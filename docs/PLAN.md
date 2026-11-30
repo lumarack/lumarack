@@ -273,7 +273,7 @@ Inheritance resolution lives in the `org` package: for a host it walks the folde
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.2d → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
 
 ### 0. Foundation
 
@@ -288,7 +288,8 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
 - [x] T1.2a `auth` core: users, Argon2id, sessions, first-run admin setup (instance admin, setup token)
 - [x] T1.2b `auth` HTTP: setup, login and logout endpoints, session cookies, Host and Origin checks, login throttling
-- [ ] T1.2c Login and setup hardening: per-username limits, progressive backoff, temporary lockout, every attempt reported (audited from T1.4), session defaults 1 h idle / 12 h absolute; setup token on stderr with 1 h expiry, web setup only on loopback, atomic completion; core dumps off and secret types redacted
+- [ ] T1.2c Login hardening: per-username limits, progressive backoff, temporary lockout, every attempt reported (audited from T1.4), session defaults 1 h idle / 12 h absolute
+- [ ] T1.2d Setup hardening: setup token on stderr with 1 h expiry, web setup only on loopback, atomic completion; core dumps off and secret types redacted
 - [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
 - [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
 - [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout

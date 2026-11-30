@@ -82,7 +82,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T2 | Username enumeration via different responses or timing (X1) | Identical response for unknown user and wrong password; run Argon2id against a dummy hash for unknown users | T1.2c | planned |
 | T3 | Session theft from the database (X6) | Store only a hash of the session token; tokens are 256-bit from crypto/rand | T1.2a | verify |
 | T4 | Abandoned sessions | 1 h idle, 12 h absolute by default; sessions revoked on password change, role removal and user disable | T1.2c, T1.3 | planned |
-| T5 | Setup token interception (X1 during first run) | Token printed to the server console only, single use, expires after 1 hour, server listens on loopback until setup completes | T1.2a/b | verify |
+| T5 | Setup token interception (X1 during first run) | Token printed to the server console only, single use, expires after 1 hour, server listens on loopback until setup completes | T1.2d, T1.6, T1.7 | planned (review of T1.2a/b failed) |
 | T6 | Unseal passphrase guessing (X1, X2) | Unseal endpoint admin-only, rate-limited, every attempt audited | T1.2c, T1.5 | planned |
 
 ### 6.2 Vault (A1, A2, A3)
@@ -92,7 +92,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T7 | Offline decryption of a stolen database or backup (X6) | Envelope encryption; DEK only stored wrapped; Argon2id for the passphrase wrap; backup DEK wrapped with a separate export passphrase | T1.1, T6.1 | done / planned |
 | T8 | Ciphertext swapped between records (X6 with write access) | Record ID as GCM associated data | T1.1 | verify |
 | T9 | Key file readable by other local users | Refuse to start if the key file is group- or world-readable | T1.7 | gap → T1.7 |
-| T10 | Secrets in core dumps or crash output | Disable core dumps at startup; never format secrets with %v; secret types implement String/GoString/LogValue as redacted | T1.1 | verify |
+| T10 | Secrets in core dumps or crash output | Disable core dumps at startup; never format secrets with %v; secret types implement String/GoString/LogValue as redacted | T1.2d | planned (review of T1.1 failed) |
 | T11 | Weakened KDF parameters written to the database | Enforce minimum Argon2id parameters when reading kdf_params | T1.1 | verify |
 
 ### 6.3 Authorization and isolation (G3)
@@ -172,7 +172,7 @@ Before T1.2c starts, verify these against the merged code and record the result 
 - T21, T24, T43: the CSP in T0.4 has no 'unsafe-inline' or 'unsafe-eval' for scripts, sets frame-ancestors 'none', and allows no third-party origins.
 - T41: workflow files set `permissions:` to the minimum needed.
 
-Any item that fails becomes part of T1.2c.
+Any item that fails becomes part of T1.2c. (Result: T5 and T10 failed; their fixes were split into T1.2d.)
 
 ## 8. Changes to the plan
 
