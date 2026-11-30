@@ -1,0 +1,103 @@
+/* Lumarack — generated from design/tokens.json. Do not edit by hand. */
+
+@font-face { font-family: "Inter"; src: url("./fonts/Inter-Variable.ttf") format("truetype"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Space Grotesk"; src: url("./fonts/SpaceGrotesk-Variable.ttf") format("truetype"); font-weight: 300 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("./fonts/JetBrainsMono-Variable.ttf") format("truetype"); font-weight: 100 800; font-style: normal; font-display: swap; }
+
+:root, [data-theme="light"] {
+  --bg-000: #F7F6F2;
+  --bg-100: #FFFFFF;
+  --bg-200: #EFEDE7;
+  --border-100: #E4E2DA;
+  --border-200: #8A8F99;
+  --ink-100: #111827;
+  --ink-200: #4B5563;
+  --accent: #D97706;
+  --accent-text: #B45309;
+  --accent-subtle: #FDF1DE;
+  --on-accent: #111827;
+  --focus: #2563EB;
+  --env-prod: #B91C1C;
+  --env-staging: #4338CA;
+  --env-lab: #0F766E;
+  --status-ok: #15803D;
+  --status-warn: #B45309;
+  --status-crit: #B91C1C;
+  --status-unknown: #6B7280;
+  --on-status-crit: #FFFFFF;
+  --shadow-popover: 0 8px 24px rgba(17, 24, 39, 0.12);
+}
+[data-theme="dark"] {
+  --bg-000: #0E1116;
+  --bg-100: #161A21;
+  --bg-200: #1E232C;
+  --border-100: #262C36;
+  --border-200: #646C7C;
+  --ink-100: #E6E8EC;
+  --ink-200: #A3A9B5;
+  --accent: #F5A524;
+  --accent-text: #F5A524;
+  --accent-subtle: #2A2214;
+  --on-accent: #111827;
+  --focus: #60A5FA;
+  --env-prod: #F87171;
+  --env-staging: #A5B4FC;
+  --env-lab: #2DD4BF;
+  --status-ok: #4ADE80;
+  --status-warn: #FBBF24;
+  --status-crit: #F87171;
+  --status-unknown: #9CA3AF;
+  --on-status-crit: #111827;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-000: #0E1116;
+    --bg-100: #161A21;
+    --bg-200: #1E232C;
+    --border-100: #262C36;
+    --border-200: #646C7C;
+    --ink-100: #E6E8EC;
+    --ink-200: #A3A9B5;
+    --accent: #F5A524;
+    --accent-text: #F5A524;
+    --accent-subtle: #2A2214;
+    --on-accent: #111827;
+    --focus: #60A5FA;
+    --env-prod: #F87171;
+    --env-staging: #A5B4FC;
+    --env-lab: #2DD4BF;
+    --status-ok: #4ADE80;
+    --status-warn: #FBBF24;
+    --status-crit: #F87171;
+    --status-unknown: #9CA3AF;
+    --on-status-crit: #111827;
+    --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+.display { font-family: var(--font-display); font-size: 40px; line-height: 44px; font-weight: 600; letter-spacing: -0.02em; }
+.heading-1 { font-family: var(--font-display); font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.01em; }
+.heading-2 { font-family: var(--font-display); font-size: 20px; line-height: 28px; font-weight: 600; }
+.body { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 400; }
+.body-strong { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 600; }
+.small { font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400; }
+.label { font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.02em; }
+.mono { font-family: var(--font-mono); font-size: 13px; line-height: 20px; font-weight: 400; }
+.mono-small { font-family: var(--font-mono); font-size: 12px; line-height: 16px; font-weight: 400; }

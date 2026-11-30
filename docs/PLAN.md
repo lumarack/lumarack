@@ -1,0 +1,340 @@
+# Lumarack — Architecture and v1 Implementation Plan
+
+## Summary and scope principles
+
+Lumarack is a self-hosted platform that gives one place to reach every layer of a server, from its hardware to its shell. Its distinguishing value is on the BMC side: one-click login to iDRAC, iLO and Supermicro panels without revealing the password, fleet-wide hardware status via Redfish, and network discovery. The SSH terminal and file transfer complement that value.
+
+The plan rests on five principles:
+
+- **One core, two shells.** All business logic lives in a single core written in Go. Web (teams) and desktop (personal) are thin shells.
+- **Risky features stay off the web.** Port forwarding, serial console, local shell and a scripting engine are desktop-only or not built at all. X11 and Cygwin-style tooling are out of scope.
+- **v1 stays small and solid.** Each release targets one shell and a narrow support matrix. The goal is flawless behavior on supported hardware, not breadth.
+- **The UI is a first-class feature.** A fast, well-designed interface is the second pillar of differentiation. The design system is built in the first sprint, not deferred.
+- **Organization and separation sit at the center of the data model.** Workspaces, folders and environments define the real boundaries for permissions, credential inheritance and visibility.
+
+## Release plan
+
+v1.0 ships the server mode (web) only. Desktop arrives in v1.1, terminal power features in v1.2, team sync and plugins in v2.
+
+| Release | Shell | Scope | Exit criteria |
+| --- | --- | --- | --- |
+| v1.0 | Web | Organization model, vault (two unseal modes), users + 3 roles, discovery, inventory, BMC proxy + auto-login, Redfish status and power actions, SSH terminal with tabs and split panes, SFTP, jump hosts, audit log, CSV/JSON/ssh_config import | Auto-login and KVM work on every card in the support matrix; single-command install |
+| v1.1 | Desktop (Windows) | Wails shell, local single-user vault, OS keychain, localhost BMC proxy, port forwarding, session recording (.cast) | Same inventory file can be imported/exported between web and desktop |
+| v1.2 | Both | Run Command on selected hosts, macros and command snippets, MultiExec (audited), keyword highlighting, Telnet, virtual media with built-in ISO serving, scheduled scans | — |
+| v1.3 | Both | YAML runbooks, OIDC/SSO, folder-level permissions, serial console on desktop, macOS and Linux desktop packages | — |
+| v2 | Both | Desktop as a client of a team server, plugin/driver architecture, scripting engine (desktop only), RDP/VNC (native client on desktop), AI assistant (natural language to a proposed command or runbook, never auto-executed) | — |
+
+### v1.0 hardware support matrix
+
+| Vendor | Card | Auto-login | HTML5 KVM | Redfish |
+| --- | --- | --- | --- | --- |
+| Dell | iDRAC9 | Yes | Yes | Yes |
+| Dell | iDRAC8 | Yes | Limited | Partial |
+| HPE | iLO 5 / iLO 6 | Yes | Yes | Yes |
+| Supermicro | X11 / X12 / X13 | Yes | Yes | Yes |
+| Generic | Any HTTPS panel | No (proxy only) | — | If available |
+
+Cards that rely on a Java-based KVM (iDRAC7, older iLO 4, X9/X10) are not supported in v1. For those, only panel proxying and Redfish/IPMI status are offered.
+
+## Architecture
+
+A Go core, embedded SQLite (cgo-free, modernc) and a single frontend embedded in the binary. The web shell runs the core as an HTTP server; the desktop shell runs the same core and the same frontend inside a Wails window.
+
+Layering rule: packages under `internal/core` know nothing about HTTP, Wails, or each other's database tables. Each package exposes its own repository and service interface. Shells call only those interfaces.
+
+```
+cmd/
+  server/            # web shell: main, config, HTTP server
+  desktop/           # desktop shell: Wails (v1.1)
+internal/
+  core/
+    org/             # folder tree, environments, tags, inheritance resolution
+    inventory/       # hosts, endpoints (SSH, BMC, HTTPS)
+    vault/           # DEK, unseal, secret encryption
+    auth/            # users, sessions, TOTP
+    rbac/            # roles and permission checks (single entry point)
+    audit/           # hash-chained event log
+    discovery/       # CIDR scan, fingerprinting (Redfish, IPMI 623, HTTP)
+    redfish/         # status collection, power actions
+    sshx/            # SSH client, jump hosts, SFTP
+    importexport/    # CSV, JSON, ssh_config, encrypted backup
+  bmc/
+    proxy/           # subdomain-based reverse proxy, WebSocket
+    session/         # BMC session pool and limit handling
+    drivers/         # idrac9, idrac8, ilo5, ilo6, supermicro: login flows
+    tlslegacy/       # separate TLS client config for legacy cards
+  api/               # HTTP handlers, JSON schemas, WebSocket endpoints
+  store/             # SQLite connection, migrations
+web/                 # frontend (SvelteKit, static build), embedded via go:embed
+design/              # design system: tokens, component styles, fonts, brand book
+```
+
+BMC drivers implement one interface: `Detect`, `Login`, `KeepAlive`, `Logout`, `RewriteResponse`. Supporting a new card means adding one driver file. The v2 plugin architecture is this interface opened to the outside.
+
+## Organization model
+
+Separation uses four distinct concepts, each with one job: **workspace** for isolation, **folder** for placement and inheritance, **environment** for risk level, **tag** for filtering. Collapsing these into a single "folder" concept is the main source of clutter in competing tools.
+
+| Concept | Purpose | Example | Rule |
+| --- | --- | --- | --- |
+| Workspace | Hard isolation boundary | Client A, Client B, Our infrastructure | Credentials, jump hosts, audit and user roles belong to a workspace; nothing is shared across workspaces |
+| Folder | Tree placement and inheritance | Frankfurt / DC1 / Rack A12 | Unlimited depth; settings inherit downward |
+| Environment | Risk level and behavior | prod, staging, lab | Inherited from the folder, overridable per host; drives UI color and confirmation behavior |
+| Tag | Free-form filtering | role:db, os:ubuntu24, cluster:percona-1 | key:value form; the basis for smart folders |
+
+### Inheritance
+
+These settings defined on a folder flow down to subfolders and hosts: credential profile (SSH and BMC separately), jump host, SSH username and port, environment, default tags. Each can be overridden at host level.
+
+The UI shows where every setting comes from ("from Frankfurt / DC1"). Invisible inheritance leads to "why is this host connecting with this password?"
+
+### Credential profiles
+
+Passwords are never embedded in hosts. A profile (e.g. "DC1 iDRAC root") is assigned to many hosts or folders. When a BMC password changes, one record is updated. Users can use profiles but cannot view their contents unless their role allows it.
+
+### Smart folders
+
+Saved filters that appear in the tree like folders: "All prod iDRAC9s", "Hosts with alerts", "Discovered in the last 30 days". Bulk power status and MultiExec operate on these views.
+
+### Permission boundaries
+
+In v1.0, roles (admin, operator, viewer) are assigned per workspace. A user can be operator in Client A and viewer in Client B. Folder-level permissions come in v1.3, but the data model supports them from the start.
+
+## User interface
+
+The UI is built around a single three-pane workspace: the organization tree on the left, tabs in the middle (terminal, BMC panel, KVM, SFTP), and the selected host's detail panel on the right. Separate pages exist only for administration (users, vault, discovery).
+
+The visual language, tokens and component styles live in `design/` (see `design/README.md`). Every UI task uses them; no hard-coded colors, sizes or spacing.
+
+### Principles
+
+- **Keyboard first.** A Ctrl+K command palette reaches any host, action or setting in two keystrokes. Tab and split shortcuts follow terminal conventions.
+- **Environment is always visible.** prod tabs and hosts carry a red top edge. Power off and reboot on prod require typing the host name to confirm.
+- **Status at a glance.** Each host in the tree shows a small indicator for power state and hardware alerts, collected from Redfish in the background.
+- **Dense but calm.** Infrastructure users see hundreds of hosts. Rows are compact, but typography and spacing follow a strict scale.
+- **Light and dark themes at equal quality.** Terminal color schemes are selectable independently of the theme.
+
+### Main screens
+
+| Screen | Contents |
+| --- | --- |
+| Workspace | Tree, tabs, detail panel; tabs split via drag and drop |
+| Host detail | Endpoints, inherited settings with their sources, Redfish summary (power, temperatures, fans, alerts), quick actions, recent audit events |
+| Fleet status | Table for the selected folder or smart folder: power, health, temperature; multi-select for bulk actions |
+| Discovery | CIDR input, live scan progress, results with vendor and type, pick a target folder and add in one click |
+| Vault and credentials | Profiles, which hosts use them, last used time |
+| Audit | Filterable event stream, session recording player (v1.1) |
+| Administration | Workspaces, users, roles, unseal status |
+
+Frontend: SvelteKit with static output. xterm.js for the terminal, Lucide for icons.
+
+## Vault, authentication and RBAC
+
+The vault uses envelope encryption and is fully separate from user login. Users never decrypt the vault; the DEK of an unsealed vault lives only in server memory.
+
+### Vault
+
+- Every secret (password, SSH key, API token) is encrypted with a single data encryption key (DEK, 256-bit) using AES-256-GCM. Each record carries its own nonce and uses its record ID as associated data.
+- The DEK is stored as two separate wrapped copies. **Passphrase mode:** wrapped with a key derived from the unseal passphrase via Argon2id. **Key mode:** wrapped with a 256-bit key read from a file or environment variable. The admin enables one or both.
+- The service starts sealed. If key mode is enabled it unseals automatically; otherwise an admin unseals it from the web UI with the passphrase. While sealed, users can log in but connections and BMC actions are disabled.
+- Changing the unseal passphrase only rewraps the DEK; secrets are not re-encrypted. DEK rotation is a separate, explicit admin operation.
+- Vault backups wrap the DEK with a separate export passphrase, so a backup is portable independently of the server's unseal key.
+
+### User login
+
+User passwords are hashed with Argon2id. TOTP is optional in v1.0; an admin can make it mandatory per workspace. Sessions use HttpOnly, SameSite=Strict cookies. The users table includes external identity fields (provider, subject) from day one; OIDC fills them in v1.3.
+
+### Roles
+
+| Permission | Admin | Operator | Viewer |
+| --- | --- | --- | --- |
+| View inventory, Redfish status | Yes | Yes | Yes |
+| Connect via SSH, SFTP, BMC panel, KVM | Yes | Yes | No |
+| Power actions, virtual media | Yes | Yes | No |
+| Edit hosts and folders, run discovery | Yes | Yes | No |
+| View or export credential contents | Yes | No | No |
+| Manage users, roles, vault, workspaces | Yes | No | No |
+
+All permission checks go through a single function in the `rbac` package. Handlers never implement their own checks.
+
+### Audit
+
+Each event records time, user, workspace, target, action and result. Each record includes the hash of the previous record, so deletion or tampering is detectable. Viewing a credential's contents is itself an audited event.
+
+## BMC proxy, Redfish and discovery
+
+The BMC proxy is subdomain-based and keeps the BMC session server-side. The user's browser only ever sees the application's own cookie; the BMC password and BMC session cookie never reach the browser.
+
+### Request flow
+
+1. The user opens a host's BMC panel. The app issues a short-lived, single-use access ticket and redirects to `<endpoint-id>.bmc.<domain>`.
+2. The proxy validates the ticket, runs the RBAC check and writes an audit record.
+3. If the session pool holds a valid session for that BMC, it is reused; otherwise the driver's `Login` step authenticates with the credential from the vault.
+4. Requests are forwarded to the BMC. Host, Origin and Referer headers are rewritten to the values the BMC expects. The BMC's Set-Cookie headers are kept server-side and not passed to the browser.
+5. KVM WebSocket connections are relayed bidirectionally the same way.
+
+### Session pool
+
+BMCs limit concurrent web sessions. The pool shares one session per BMC across multiple users and keeps it alive with `KeepAlive`. Idle sessions are closed with `Logout` after a timeout. For single-user consoles such as KVM, a second user sees "console currently in use by X".
+
+### TLS
+
+The proxy connects to BMCs with a separate TLS configuration from the `tlslegacy` package. It enables legacy protocols and ciphers only on the BMC client; the app's own HTTPS server stays on modern settings. Self-signed BMC certificates are pinned by fingerprint on first connection (TOFU), and later changes raise a warning.
+
+The user-facing side needs a wildcard DNS record and a wildcard certificate. The install docs cover three paths: a private CA, ACME DNS-01 validation, or running behind an existing reverse proxy.
+
+### Redfish
+
+A background collector polls each BMC at a configurable interval (default 5 minutes) and caches power state, overall health, temperatures, fans and active alerts. The UI reads status from this cache and never queries BMCs directly. Power actions (`On`, `GracefulShutdown`, `ForceOff`, `GracefulRestart`) go through Redfish `ComputerSystem.Reset` and are audited.
+
+### Discovery
+
+The scanner sweeps a CIDR range with bounded concurrency. Fingerprinting checks, in order: the unauthenticated `/redfish/v1` service root on 443 (vendor and model), the IPMI Get Channel Authentication Capabilities query on 623/UDP, HTTP header and page title signatures, and the SSH banner on 22. Discovered devices are added to a chosen folder with a suggested credential profile.
+
+## Fleet operations
+
+Fleet operations come in five layers, from interactive to automated: split panes, MultiExec, Run Command, macros, and YAML runbooks. An AI assistant sits on top in a later release. All of them resolve targets through the organization model (folders, environments, tags, smart folders), so "web servers in staging" is a filter, not a hand-picked list.
+
+| Feature | What it does | Release |
+| --- | --- | --- |
+| Split panes | Several terminals side by side in one tab, drag to split horizontally or vertically | v1.0 |
+| MultiExec | Keystrokes typed in one pane are broadcast live to all panes in a group; interactive | v1.2 |
+| Run Command | One command runs non-interactively on the selected hosts in parallel; results grid with exit code, duration and output per host | v1.2 |
+| Macros | Parameterized, reusable commands (`systemctl restart {{service}}`), personal or shared per workspace, bound to a shortcut or button bar; sendable to the current pane, a MultiExec group or Run Command | v1.2 |
+| YAML runbooks | Multi-step jobs (commands, file copy, sudo) run on a target set with rolling batches | v1.3 |
+| AI assistant | A question in plain language becomes a proposed command or runbook plus a target filter, shown for review | v2+ |
+
+### Run Command
+
+The user picks hosts in the tree, a smart folder, or a tag filter, types a command, and sees the resolved host list before running. Execution uses non-interactive SSH sessions with bounded concurrency. The results grid shows each host's exit code, duration and the first lines of output; the full output is stored and downloadable. Failed hosts can be re-run with one click.
+
+### YAML runbooks
+
+Runbooks cover simple, repeatable jobs; they do not replace Ansible. A minimal format keeps them readable and the engine small:
+
+```yaml
+name: install-nginx
+targets:
+  tags: [role:web]
+  environment: [staging]
+strategy:
+  batch_size: 5          # hosts per wave
+  max_fail_percent: 10   # stop the run above this
+steps:
+  - name: Install nginx
+    run: apt-get install -y nginx
+    sudo: true
+  - name: Push config
+    copy: { src: files/nginx.conf, dest: /etc/nginx/nginx.conf, mode: "0644" }
+  - name: Reload
+    run: systemctl reload nginx
+    sudo: true
+```
+
+Runbooks are stored per workspace and versioned. Every run supports a dry run that shows the target list and steps without executing.
+
+### Safety rules
+
+- A separate permission, "run commands on multiple hosts", sits apart from "connect". Admins grant it per workspace.
+- Runs that touch prod require typing the environment name to confirm.
+- Commands matching destructive patterns (`rm -rf`, `mkfs`, `dd`, `shutdown`, `DROP`) trigger an extra confirmation. This is a guard against mistakes, not a security boundary.
+- Every run is audited with the user, command or runbook version, target list and per-host result.
+
+### AI assistant (v2+)
+
+The user asks in plain language, for example "install nginx on the web servers" or "delete /tmp/old.log on the test servers". The model receives the inventory's structure (tag keys and values, environments, folder names, OS) but never credentials or secrets. It returns a structured proposal: a target filter, a command or runbook, a short explanation and a risk level.
+
+The UI shows the resolved host list and the proposal for editing. Nothing runs without explicit approval, and the approved proposal executes through the normal Run Command or runbook engine with full audit. The provider is pluggable: a local model via Ollama, any OpenAI-compatible endpoint, or Anthropic. Admins can disable the assistant or limit what inventory data it may see.
+
+## Data model
+
+All tables live in one SQLite file in WAL mode. Every workspace-scoped table carries `workspace_id`, and every query filters on it. IDs are UUIDv7 (time-sortable).
+
+| Table | Key columns | Notes |
+| --- | --- | --- |
+| workspaces | id, name, color | Isolation boundary |
+| folders | id, workspace_id, parent_id, name, sort_order, settings (JSON) | Settings: environment, credential profiles, jump host, SSH user/port, default tags |
+| hosts | id, workspace_id, folder_id, name, setting_overrides (JSON), notes | Overrides of inherited settings live only here |
+| endpoints | id, host_id, kind (ssh, bmc, https), address, port, driver, tls_fingerprint | A host can have multiple endpoints |
+| tags | id, workspace_id, key, value | key:value |
+| host_tags | host_id, tag_id | — |
+| smart_folders | id, workspace_id, name, filter (JSON) | Saved filter |
+| credential_profiles | id, workspace_id, name, kind, username, secret_ref | The secret itself lives in secrets |
+| secrets | id, ciphertext, nonce, created_at, rotated_at | AES-256-GCM with the DEK |
+| vault_keys | id, mode (passphrase, key), wrapped_dek, kdf_params | Unseal copies |
+| users | id, username, password_hash, totp_secret_ref, external_provider, external_subject | OIDC columns ready for v1.3 |
+| memberships | user_id, workspace_id, role | Per-workspace role |
+| sessions | id, user_id, last_seen, ip | — |
+| redfish_cache | endpoint_id, power, health, sensors (JSON), alerts (JSON), updated_at | Written by the collector, read by the UI |
+| discovery_runs | id, workspace_id, cidr, status, results (JSON) | — |
+| audit_events | id, ts, user_id, workspace_id, target, action, result, prev_hash, hash | Append-only |
+
+Inheritance resolution lives in the `org` package: for a host it walks the folder chain from the root down, merges settings, then applies host overrides. The result returns every setting together with its source; the UI shows "inherited from" using this.
+
+## v1.0 task list
+
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
+
+### 0. Foundation
+
+- [ ] T0.1 Repo skeleton: directory layout, Go module, Makefile, golangci-lint, CI (test + lint)
+- [ ] T0.2 `store`: SQLite connection, WAL, migration framework, initial schema
+- [ ] T0.3 Design system in code: tokens from `design/tokens.json` to CSS variables, base components (button, input, badge, environment tag, host row) as Svelte components
+- [ ] T0.4 Frontend skeleton: SvelteKit static build, embedded in the Go binary, empty three-pane workspace
+
+### 1. Security core
+
+- [ ] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
+- [ ] T1.2 `auth`: user creation, Argon2id, session cookies, first-run admin setup flow
+- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships
+- [ ] T1.4 `audit`: hash-chained append, chain verification command
+- [ ] T1.5 Unseal and login screens
+
+### 2. Organization
+
+- [ ] T2.1 `org`: workspaces, folder tree CRUD, move, inheritance resolution (with sources)
+- [ ] T2.2 `inventory`: host and endpoint CRUD, tags, smart folder filter engine
+- [ ] T2.3 Credential profiles and assignment
+- [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette
+
+### 3. SSH
+
+- [ ] T3.1 `sshx`: connection, host key verification, jump host chains
+- [ ] T3.2 WebSocket terminal endpoint + xterm.js tabs and splits
+- [ ] T3.3 SFTP: list, upload, download, UI pane
+
+### 4. BMC
+
+- [ ] T4.1 `tlslegacy` client and TOFU certificate pinning
+- [ ] T4.2 `bmc/proxy`: subdomain routing, ticket validation, header rewriting, WebSocket relay
+- [ ] T4.3 `bmc/session`: session pool, KeepAlive, idle logout, KVM lock
+- [ ] T4.4 Driver: iDRAC9
+- [ ] T4.5 Driver: iLO 5 / iLO 6
+- [ ] T4.6 Driver: Supermicro X11–X13
+- [ ] T4.7 Driver: iDRAC8
+
+### 5. Redfish and discovery
+
+- [ ] T5.1 `redfish`: collector, cache, power actions
+- [ ] T5.2 UI: status indicators in the tree, fleet status table, confirmed power actions
+- [ ] T5.3 `discovery`: CIDR scan, fingerprinting, results screen, one-click add
+
+### 6. Portability and release
+
+- [ ] T6.1 `importexport`: CSV/JSON import and export, ssh_config import, encrypted vault backup
+- [ ] T6.2 docker-compose.yml, the three wildcard certificate install paths, README and support matrix
+- [ ] T6.3 Acceptance test on real hardware: every card in the support matrix
+
+## Decisions
+
+- Name: Lumarack.
+- Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
+- Frontend: SvelteKit, static build, embedded in the binary.
+- License: AGPL-3.0 with a Contributor License Agreement (keeps a future commercial edition possible).
+
+## Open items
+
+- [ ] Secure the name: GitHub org, lumarack.com / lumarack.dev, Docker Hub, trademark check (TMview, classes 9 and 42).
+- [ ] Legal review of the CLA draft before accepting the first external contribution.
+- [ ] Real hardware available for the v1.0 acceptance test: which iDRAC, iLO and Supermicro models are on hand?
+- [ ] Should desktop (v1.1) start with Windows only?

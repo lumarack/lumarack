@@ -1,0 +1,27 @@
+# Build output
+/bin/
+/dist/
+/web/build/
+/web/.svelte-kit/
+/web/node_modules/
+
+# Local data and secrets
+*.db
+*.db-wal
+*.db-shm
+*.key
+.env
+.env.*
+!.env.example
+
+# Go
+*.test
+*.out
+coverage.*
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
