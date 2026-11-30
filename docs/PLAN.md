@@ -1,4 +1,4 @@
-# Lumarack — Architecture and v1 Implementation Plan
+﻿# Lumarack â€” Architecture and v1 Implementation Plan
 
 ## Summary and scope principles
 
@@ -20,9 +20,9 @@ v1.0 ships the server mode (web) only. Desktop arrives in v1.1, terminal power f
 | --- | --- | --- | --- |
 | v1.0 | Web | Organization model, vault (two unseal modes), users + 3 roles, discovery, inventory, BMC proxy + auto-login, Redfish status and power actions, SSH terminal with tabs and split panes, SFTP, jump hosts, audit log, CSV/JSON/ssh_config import | Auto-login and KVM work on every card in the support matrix; single-command install |
 | v1.1 | Desktop (Windows) | Wails shell, local single-user vault, OS keychain, localhost BMC proxy, port forwarding, session recording (.cast); server: Prometheus `/metrics`, `/healthz` reporting sealed or unsealed, audit export to syslog or JSON (for SIEMs such as Wazuh) | Same inventory file can be imported/exported between web and desktop |
-| v1.2 | Both | Run Command on selected hosts, macros and command snippets, MultiExec (audited), keyword highlighting, Telnet, virtual media with built-in ISO serving, scheduled scans | — |
-| v1.3 | Both | YAML runbooks, OIDC/SSO, folder-level permissions, serial console on desktop, macOS and Linux desktop packages | — |
-| v2 | Both | Desktop as a client of a team server, plugin/driver architecture, scripting engine (desktop only), RDP/VNC (native client on desktop), AI assistant (natural language to a proposed command or runbook, never auto-executed) | — |
+| v1.2 | Both | Run Command on selected hosts, macros and command snippets, MultiExec (audited), keyword highlighting, Telnet, virtual media with built-in ISO serving, scheduled scans | â€” |
+| v1.3 | Both | YAML runbooks, OIDC/SSO, folder-level permissions, serial console on desktop, macOS and Linux desktop packages | â€” |
+| v2 | Both | Desktop as a client of a team server, plugin/driver architecture, scripting engine (desktop only), RDP/VNC (native client on desktop), AI assistant (natural language to a proposed command or runbook, never auto-executed) | â€” |
 
 ### v1.0 hardware support matrix
 
@@ -32,7 +32,7 @@ v1.0 ships the server mode (web) only. Desktop arrives in v1.1, terminal power f
 | Dell | iDRAC8 | Yes | Limited | Partial |
 | HPE | iLO 5 / iLO 6 | Yes | Yes | Yes |
 | Supermicro | X11 / X12 / X13 | Yes | Yes | Yes |
-| Generic | Any HTTPS panel | No (proxy only) | — | If available |
+| Generic | Any HTTPS panel | No (proxy only) | â€” | If available |
 
 Cards that rely on a Java-based KVM (iDRAC7, older iLO 4, X9/X10) are not supported in v1. For those, only panel proxying and Redfish/IPMI status are offered.
 
@@ -257,23 +257,23 @@ All tables live in one SQLite file in WAL mode. Every workspace-scoped table car
 | hosts | id, workspace_id, folder_id, name, setting_overrides (JSON), notes | Overrides of inherited settings live only here |
 | endpoints | id, host_id, kind (ssh, bmc, https), address, port, driver, tls_fingerprint | A host can have multiple endpoints |
 | tags | id, workspace_id, key, value | key:value |
-| host_tags | host_id, tag_id | — |
+| host_tags | host_id, tag_id | â€” |
 | smart_folders | id, workspace_id, name, filter (JSON) | Saved filter |
 | credential_profiles | id, workspace_id, name, kind, username, secret_ref | The secret itself lives in secrets |
 | secrets | id, ciphertext, nonce, created_at, rotated_at | AES-256-GCM with the DEK |
 | vault_keys | id, mode (passphrase, key), wrapped_dek, kdf_params | Unseal copies |
 | users | id, username, password_hash, totp_secret_ref, external_provider, external_subject | OIDC columns ready for v1.3 |
 | memberships | user_id, workspace_id, role | Per-workspace role |
-| sessions | id, user_id, last_seen, ip | — |
+| sessions | id, user_id, last_seen, ip | â€” |
 | redfish_cache | endpoint_id, power, health, sensors (JSON), alerts (JSON), updated_at | Written by the collector, read by the UI |
-| discovery_runs | id, workspace_id, cidr, status, results (JSON) | — |
+| discovery_runs | id, workspace_id, cidr, status, results (JSON) | â€” |
 | audit_events | id, ts, user_id, workspace_id, target, action, result, prev_hash, hash | Append-only |
 
 Inheritance resolution lives in the `org` package: for a host it walks the folder chain from the root down, merges settings, then applies host overrides. The result returns every setting together with its source; the UI shows "inherited from" using this.
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c â†’ T1.3 â†’ T1.4 â†’ T1.5 â†’ T1.6 â†’ T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
 
 ### 0. Foundation
 
@@ -281,7 +281,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T0.2 `store`: SQLite connection, WAL, migration framework, initial schema
 - [x] T0.3 Design system in code: tokens from `design/tokens.json` to CSS variables, base components (button, input, badge, environment tag, host row) as Svelte components
 - [x] T0.4 Frontend skeleton: SvelteKit static build, embedded in the Go binary, empty three-pane workspace
-- [ ] T0.5 Dependency security: govulncheck in `make check` and CI, Dependabot for Go modules, npm (`web/`) and GitHub Actions, weekly
+- [x] T0.5 Dependency security: govulncheck in `make check` and CI, Dependabot for Go modules, npm (`web/`) and GitHub Actions, weekly
 
 ### 1. Security core
 
@@ -315,7 +315,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [ ] T4.3 `bmc/session`: session pool, KeepAlive, idle logout, KVM lock
 - [ ] T4.4 Driver: iDRAC9
 - [ ] T4.5 Driver: iLO 5 / iLO 6
-- [ ] T4.6 Driver: Supermicro X11–X13
+- [ ] T4.6 Driver: Supermicro X11â€“X13
 - [ ] T4.7 Driver: iDRAC8
 
 ### 5. Redfish and discovery
