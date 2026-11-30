@@ -1,0 +1,70 @@
+// Command lumarack runs the Lumarack web server.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/lumarack/lumarack/internal/api"
+)
+
+type config struct {
+	listen    string
+	dataDir   string
+	logFormat string
+}
+
+func parseConfig(args []string, output io.Writer) (config, error) {
+	var cfg config
+	fs := flag.NewFlagSet("lumarack", flag.ContinueOnError)
+	fs.SetOutput(output)
+	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8443", "address to listen on")
+	fs.StringVar(&cfg.dataDir, "data-dir", "./data", "directory for the database and other state")
+	fs.StringVar(&cfg.logFormat, "log-format", "text", "log format: text or json")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
+	}
+	if fs.NArg() > 0 {
+		return config{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if cfg.logFormat != "text" && cfg.logFormat != "json" {
+		return config{}, fmt.Errorf("invalid --log-format %q: want text or json", cfg.logFormat)
+	}
+	return cfg, nil
+}
+
+func newLogger(format string, w io.Writer) *slog.Logger {
+	if format == "json" {
+		return slog.New(slog.NewJSONHandler(w, nil))
+	}
+	return slog.New(slog.NewTextHandler(w, nil))
+}
+
+func main() {
+	cfg, err := parseConfig(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
+	logger := newLogger(cfg.logFormat, os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir)
+	if err := api.NewServer(cfg.listen, logger).Run(ctx); err != nil {
+		logger.Error("server failed", "err", err)
+		stop()
+		os.Exit(1)
+	}
+}

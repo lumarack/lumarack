@@ -277,7 +277,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 0. Foundation
 
-- [ ] T0.1 Repo skeleton: directory layout, Go module, Makefile, golangci-lint, CI (test + lint)
+- [x] T0.1 Repo skeleton: directory layout, Go module, Makefile, golangci-lint, CI (test + lint)
 - [ ] T0.2 `store`: SQLite connection, WAL, migration framework, initial schema
 - [ ] T0.3 Design system in code: tokens from `design/tokens.json` to CSS variables, base components (button, input, badge, environment tag, host row) as Svelte components
 - [ ] T0.4 Frontend skeleton: SvelteKit static build, embedded in the Go binary, empty three-pane workspace
