@@ -19,7 +19,7 @@ v1.0 ships the server mode (web) only. Desktop arrives in v1.1, terminal power f
 | Release | Shell | Scope | Exit criteria |
 | --- | --- | --- | --- |
 | v1.0 | Web | Organization model, vault (two unseal modes), users + 3 roles, discovery, inventory, BMC proxy + auto-login, Redfish status and power actions, SSH terminal with tabs and split panes, SFTP, jump hosts, audit log, CSV/JSON/ssh_config import | Auto-login and KVM work on every card in the support matrix; single-command install |
-| v1.1 | Desktop (Windows) | Wails shell, local single-user vault, OS keychain, localhost BMC proxy, port forwarding, session recording (.cast) | Same inventory file can be imported/exported between web and desktop |
+| v1.1 | Desktop (Windows) | Wails shell, local single-user vault, OS keychain, localhost BMC proxy, port forwarding, session recording (.cast); server: Prometheus `/metrics`, `/healthz` reporting sealed or unsealed, audit export to syslog or JSON (for SIEMs such as Wazuh) | Same inventory file can be imported/exported between web and desktop |
 | v1.2 | Both | Run Command on selected hosts, macros and command snippets, MultiExec (audited), keyword highlighting, Telnet, virtual media with built-in ISO serving, scheduled scans | — |
 | v1.3 | Both | YAML runbooks, OIDC/SSO, folder-level permissions, serial console on desktop, macOS and Linux desktop packages | — |
 | v2 | Both | Desktop as a client of a team server, plugin/driver architecture, scripting engine (desktop only), RDP/VNC (native client on desktop), AI assistant (natural language to a proposed command or runbook, never auto-executed) | — |
@@ -273,7 +273,7 @@ Inheritance resolution lives in the `org` package: for a host it walks the folde
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
 
 ### 0. Foundation
 
@@ -281,15 +281,19 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T0.2 `store`: SQLite connection, WAL, migration framework, initial schema
 - [x] T0.3 Design system in code: tokens from `design/tokens.json` to CSS variables, base components (button, input, badge, environment tag, host row) as Svelte components
 - [x] T0.4 Frontend skeleton: SvelteKit static build, embedded in the Go binary, empty three-pane workspace
+- [ ] T0.5 Dependency security: govulncheck in `make check` and CI, Dependabot for Go modules, npm (`web/`) and GitHub Actions, weekly
 
 ### 1. Security core
 
 - [x] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
 - [x] T1.2a `auth` core: users, Argon2id, sessions, first-run admin setup (instance admin, setup token)
 - [x] T1.2b `auth` HTTP: setup, login and logout endpoints, session cookies, Host and Origin checks, login throttling
-- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships
-- [ ] T1.4 `audit`: hash-chained append, chain verification command
-- [ ] T1.5 Unseal and login screens
+- [ ] T1.2c Login hardening: per-username limits, progressive backoff, temporary lockout, every failure reported (audited from T1.4), session defaults 1 h idle / 12 h absolute
+- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy
+- [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c
+- [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout
+- [ ] T1.6 Admin recovery CLI: `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
+- [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults (must be done before T4.2)
 
 ### 2. Organization
 
@@ -322,9 +326,10 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 6. Portability and release
 
-- [ ] T6.1 `importexport`: CSV/JSON import and export, ssh_config import, encrypted vault backup
+- [ ] T6.1 `importexport`: CSV/JSON import and export, ssh_config import, encrypted vault backup, full SQLite online backup (`VACUUM INTO`), automatic backup before migrations run on upgrade
 - [ ] T6.2 docker-compose.yml, the three wildcard certificate install paths, README and support matrix
 - [ ] T6.3 Acceptance test on real hardware: every card in the support matrix
+- [ ] T6.4 Signed releases: GoReleaser for binaries and the GHCR image, checksums, SBOM, cosign signatures
 
 ## Decisions
 
