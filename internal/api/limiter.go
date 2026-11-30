@@ -7,9 +7,10 @@ import (
 
 // limiter counts attempts per key in a fixed window. Attempts are counted
 // before the expensive work runs, so parallel requests cannot slip past the
-// limit. It is bounded: when full, expired entries are dropped; if it is
-// still full, new keys are refused rather than evicting live counters, so a
-// flood of fresh keys cannot reset anyone's limit.
+// limit. It is bounded: when full, expired entries and entries under their
+// limit are dropped; if it is still full, new keys are refused rather than
+// evicting a key that is being throttled, so a flood of fresh keys cannot
+// reset anyone's limit.
 type limiter struct {
 	limit  int
 	window time.Duration
@@ -18,6 +19,9 @@ type limiter struct {
 
 	mu      sync.Mutex
 	entries map[string]*window
+	// noRoomUntil: a sweep found nothing to drop; until then new keys are
+	// refused without another sweep.
+	noRoomUntil time.Time
 }
 
 type window struct {
@@ -78,10 +82,25 @@ func (l *limiter) makeRoom(now time.Time) bool {
 	if len(l.entries) < l.max {
 		return true
 	}
+	if now.Before(l.noRoomUntil) {
+		return false
+	}
+	next := time.Time{}
 	for k, w := range l.entries {
-		if now.Sub(w.start) >= l.window {
+		// Keys under their limit impose nothing yet; dropping them lets a
+		// new key in without resetting anyone who is being throttled.
+		if now.Sub(w.start) >= l.window || w.count < l.limit {
 			delete(l.entries, k)
+			continue
+		}
+		if end := w.start.Add(l.window); next.IsZero() || end.Before(next) {
+			next = end
 		}
 	}
-	return len(l.entries) < l.max
+	if len(l.entries) < l.max {
+		return true
+	}
+	// Nothing can be dropped before the earliest window ends.
+	l.noRoomUntil = next
+	return false
 }

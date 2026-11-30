@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -35,44 +32,69 @@ const (
 
 	maxBodyBytes = 8 << 10
 
-	loginWindow       = 15 * time.Minute
-	loginPerUserAndIP = 5
-	loginPerIP        = 20
-	setupPerIP        = 5
-	limiterKeys       = 10000
+	loginWindow = 15 * time.Minute
+	loginPerIP  = 20
+	setupPerIP  = 5
+	limiterKeys = 10000
 	// maxInFlight caps login and setup requests being processed at once
 	// (each runs Argon2id). Over the cap the server answers 503 at once
 	// instead of queueing, so a flood cannot hold every slot.
 	maxInFlight = 8
+	// refusalEventWindow: at most one throttled, locked or busy event per
+	// client, username and result in this time.
+	refusalEventWindow = time.Minute
+)
+
+var (
+	// pairPolicy slows failed logins for one username from one IP: three
+	// free failures, then 1 s, and a 15-minute lock after the fifth.
+	pairPolicy = backoffPolicy{free: 3, base: time.Second, maxDelay: 5 * time.Minute,
+		lockAfter: 5, lockFor: loginWindow, window: loginWindow}
+	// userPolicy slows failed logins for one username from all IPs together:
+	// five free failures, then 1 s doubling, and a 15-minute lock after the
+	// tenth. Unknown usernames are counted the same way, so a lockout does not
+	// reveal whether an account exists.
+	userPolicy = backoffPolicy{free: 5, base: time.Second, maxDelay: 5 * time.Minute,
+		lockAfter: 10, lockFor: loginWindow, window: loginWindow}
 )
 
 // authHandlers serves the setup, login, logout and session endpoints.
 type authHandlers struct {
 	auth     Auth
 	logger   interface{ Error(string, ...any) }
-	byUser   *limiter // login attempts per IP and username
+	events   AuthEvents
+	gate     *refusalGate // limits refusal events per client and username
+	users    userHasher
+	byPair   *backoff // failed logins per IP and username
+	byUser   *backoff // failed logins per username, all IPs
 	byIP     *limiter // login attempts per IP
 	setupIP  *limiter // setup attempts per IP
 	inFlight chan struct{}
 }
 
-func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, now func() time.Time) *authHandlers {
+func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, events AuthEvents, now func() time.Time) *authHandlers {
 	return &authHandlers{
 		auth:     a,
 		logger:   logger,
-		byUser:   newLimiter(loginPerUserAndIP, loginWindow, limiterKeys, now),
+		events:   events,
+		gate:     newRefusalGate(refusalEventWindow, limiterKeys, now),
+		users:    newUserHasher(),
+		byPair:   newBackoff(pairPolicy, limiterKeys, now),
+		byUser:   newBackoff(userPolicy, limiterKeys, now),
 		byIP:     newLimiter(loginPerIP, loginWindow, limiterKeys, now),
 		setupIP:  newLimiter(setupPerIP, loginWindow, limiterKeys, now),
 		inFlight: make(chan struct{}, maxInFlight),
 	}
 }
 
-// enter claims an in-flight slot, or answers 503 and returns false.
-func (h *authHandlers) enter(w http.ResponseWriter) bool {
+// enter claims an in-flight slot, or reports the busy attempt, answers 503
+// and returns false.
+func (h *authHandlers) enter(ctx context.Context, w http.ResponseWriter, ev AuthEvent) bool {
 	select {
 	case h.inFlight <- struct{}{}:
 		return true
 	default:
+		h.report(ctx, ev, ResultBusy)
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a few seconds.")
 		return false
@@ -127,11 +149,12 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
+	ev := AuthEvent{Action: ActionSetup, IP: ip, UserHash: h.users.hash(req.Username)}
 	if ok, wait := h.setupIP.take(ip); !ok {
-		tooMany(w, wait)
+		h.refuse(r.Context(), w, ev, ResultThrottled, wait)
 		return
 	}
-	if !h.enter(w) {
+	if !h.enter(r.Context(), w, ev) {
 		return
 	}
 	defer h.leave()
@@ -143,6 +166,11 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 		VaultPassphrase: []byte(req.VaultPassphrase),
 		IP:              ip,
 	})
+	ev.Result = ResultFailure
+	if err == nil {
+		ev.Result, ev.UserID = ResultSuccess, sess.User.ID
+	}
+	h.events.AuthEvent(r.Context(), ev)
 	switch {
 	case err == nil:
 		h.setupIP.reset(ip)
@@ -173,35 +201,96 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	ctx := r.Context()
 	ip := clientIP(r)
-	// A fixed-size key, however long the submitted username is.
-	sum := sha256.Sum256([]byte(strings.ToLower(req.Username)))
-	userKey := ip + "\x00" + hex.EncodeToString(sum[:16])
+	// Fixed-size keys, however long the submitted username is.
+	uh := h.users.hash(req.Username)
+	pair := ip + "\x00" + uh
+	ev := AuthEvent{Action: ActionLogin, IP: ip, UserHash: uh}
+
 	if ok, wait := h.byIP.take(ip); !ok {
-		tooMany(w, wait)
+		h.refuse(ctx, w, ev, ResultThrottled, wait)
 		return
 	}
-	if ok, wait := h.byUser.take(userKey); !ok {
-		tooMany(w, wait)
+	// The pair is checked first, so a client whose own key is locked never
+	// touches the username's shared state.
+	pairTry := h.byPair.take(pair)
+	if pairTry.verdict != allowed {
+		h.refuse(ctx, w, ev, verdictResult(pairTry.verdict), pairTry.wait)
 		return
 	}
-	if !h.enter(w) {
+	userTry := h.byUser.take(uh)
+	if userTry.verdict != allowed {
+		h.byPair.refund(pairTry)
+		h.refuse(ctx, w, ev, verdictResult(userTry.verdict), userTry.wait)
+		return
+	}
+	// giveBack returns the attempt to both backoffs when it did not run or
+	// did not fail.
+	giveBack := func() {
+		h.byUser.refund(userTry)
+		h.byPair.refund(pairTry)
+	}
+	if !h.enter(ctx, w, ev) {
+		giveBack()
 		return
 	}
 	defer h.leave()
 
-	token, sess, err := h.auth.Login(r.Context(), req.Username, []byte(req.Password), ip)
+	token, sess, err := h.auth.Login(ctx, req.Username, []byte(req.Password), ip)
 	switch {
 	case err == nil:
 		h.byIP.refund(ip)
-		h.byUser.reset(userKey)
+		// A success clears this IP's failures for the username, but not the
+		// username's failures from other IPs or its lockout.
+		h.byPair.reset(pair)
+		h.byUser.refund(userTry)
+		ev.Result, ev.UserID = ResultSuccess, sess.User.ID
+		h.events.AuthEvent(ctx, ev)
 		setSessionCookie(w, token)
 		writeJSON(w, http.StatusOK, toSessionJSON(sess))
 	case errors.Is(err, auth.ErrInvalidCredentials):
+		ev.Result = ResultFailure
+		h.events.AuthEvent(ctx, ev)
+		// Exactly the attempt that reached the threshold reports the lockout.
+		if userTry.lockedNow || pairTry.lockedNow {
+			ev.Result = ResultLockout
+			h.events.AuthEvent(ctx, ev)
+		}
 		writeError(w, http.StatusUnauthorized, "The username or password is wrong.")
 	default:
+		giveBack()
+		ev.Result = ResultError
+		h.events.AuthEvent(ctx, ev)
 		h.internalError(w, "logging in", err)
 	}
+}
+
+// refuse reports a throttled or locked attempt and answers 429. Locked and
+// throttled attempts get the same body.
+func (h *authHandlers) refuse(ctx context.Context, w http.ResponseWriter, ev AuthEvent, result string, wait time.Duration) {
+	h.report(ctx, ev, result)
+	tooMany(w, wait)
+}
+
+// report emits a refusal event, at most one per client, username, action
+// and result each refusalEventWindow; the next one carries the count of
+// those suppressed in between.
+func (h *authHandlers) report(ctx context.Context, ev AuthEvent, result string) {
+	ev.Result = result
+	ok, suppressed := h.gate.pass(ev.Action + "\x00" + result + "\x00" + ev.IP + "\x00" + ev.UserHash)
+	if !ok {
+		return
+	}
+	ev.Suppressed = suppressed
+	h.events.AuthEvent(ctx, ev)
+}
+
+func verdictResult(v verdict) string {
+	if v == locked {
+		return ResultLocked
+	}
+	return ResultThrottled
 }
 
 func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {

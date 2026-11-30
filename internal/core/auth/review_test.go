@@ -50,8 +50,9 @@ func TestPurgeExpired(t *testing.T) {
 	}
 
 	// Past the absolute maximum, even with activity.
-	for range 4 {
-		e.clock.advance(DefaultSessionPolicy.Idle - time.Minute)
+	step := DefaultSessionPolicy.Idle - time.Minute
+	for range int(DefaultSessionPolicy.Max/step) + 1 {
+		e.clock.advance(step)
 		_, _ = e.s.Authenticate(ctx, active)
 	}
 	if err := e.s.PurgeExpired(ctx); err != nil {
