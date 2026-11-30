@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -37,9 +38,19 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		`INSERT INTO workspaces (id, name) VALUES ('ws-a', 'Client A'), ('ws-b', 'Client B')`,
 		`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', 'ws-a', 'DC1'), ('f-b', 'ws-b', 'DC1')`,
 		`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-a', 'ws-a', 'f-a', 'db-01')`,
+		`INSERT INTO hosts (id, workspace_id, name) VALUES ('h-b', 'ws-b', 'db-01')`,
+		`INSERT INTO tags (id, workspace_id, key, value) VALUES ('t-a', 'ws-a', 'role', 'db'), ('t-b', 'ws-b', 'role', 'db')`,
+		`INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('ws-a', 'h-a', 't-a')`,
+		`INSERT INTO secrets (id, ciphertext, nonce, created_at)
+		 VALUES ('s-1', x'00', zeroblob(12), '2026-11-30T00:00:00Z'), ('s-2', x'00', zeroblob(12), '2026-11-30T00:00:00Z')`,
+		`INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_ref) VALUES ('p-a', 'ws-a', 'DC1 iDRAC root', 'bmc', 's-1')`,
 		`INSERT INTO users (id, username) VALUES ('u-1', 'alice')`,
+		`INSERT INTO users (id, username, totp_secret_ref) VALUES ('u-2', 'bob', 's-2')`,
+		`INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-1', 'key', x'00')`,
 		`INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
 		 VALUES ('ev-1', '2026-11-30T00:00:00Z', 'h-a', 'connect', 'ok', '', 'hash-1')`,
+		`INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
+		 VALUES ('ev-2', '2026-11-30T00:00:01Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-2')`,
 	}
 	for _, q := range setup {
 		if _, err := db.ExecContext(ctx, q); err != nil {
@@ -47,28 +58,67 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		}
 	}
 
+	const (
+		check      = "CHECK constraint"
+		fk         = "FOREIGN KEY constraint"
+		unique     = "UNIQUE constraint"
+		appendOnly = "append-only"
+		owned      = "secret already has an owner"
+	)
 	rejected := []struct {
 		name  string
 		query string
+		want  string // substring of the error; empty means any error
 	}{
-		{"host in unknown workspace", `INSERT INTO hosts (id, workspace_id, name) VALUES ('h-x', 'ws-none', 'x')`},
-		{"host in other workspace's folder", `INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-x', 'ws-a', 'f-b', 'x')`},
-		{"folder under other workspace's folder", `INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('f-x', 'ws-a', 'f-b', 'x')`},
-		{"invalid JSON settings", `INSERT INTO folders (id, workspace_id, name, settings) VALUES ('f-x', 'ws-a', 'x', '{bad')`},
-		{"unknown endpoint kind", `INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-x', 'h-a', 'telnet', '10.0.0.1', 23)`},
-		{"port out of range", `INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-x', 'h-a', 'ssh', '10.0.0.1', 70000)`},
-		{"unknown role", `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u-1', 'ws-a', 'root')`},
-		{"wrong column type (STRICT)", `INSERT INTO folders (id, workspace_id, name, sort_order) VALUES ('f-x', 'ws-a', 'x', 'first')`},
-		{"audit update", `UPDATE audit_events SET result = 'denied' WHERE id = 'ev-1'`},
-		{"audit delete", `DELETE FROM audit_events WHERE id = 'ev-1'`},
+		{"host in unknown workspace", `INSERT INTO hosts (id, workspace_id, name) VALUES ('h-x', 'ws-none', 'x')`, ""},
+		{"host in other workspace's folder", `INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-x', 'ws-a', 'f-b', 'x')`, ""},
+		{"folder under other workspace's folder", `INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('f-x', 'ws-a', 'f-b', 'x')`, ""},
+		{"invalid JSON settings", `INSERT INTO folders (id, workspace_id, name, settings) VALUES ('f-x', 'ws-a', 'x', '{bad')`, ""},
+		{"unknown endpoint kind", `INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-x', 'h-a', 'telnet', '10.0.0.1', 23)`, ""},
+		{"port out of range", `INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-x', 'h-a', 'ssh', '10.0.0.1', 70000)`, ""},
+		{"unknown role", `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u-1', 'ws-a', 'root')`, ""},
+		{"wrong column type (STRICT)", `INSERT INTO folders (id, workspace_id, name, sort_order) VALUES ('f-x', 'ws-a', 'x', 'first')`, ""},
+		{"audit update", `UPDATE audit_events SET result = 'denied' WHERE id = 'ev-1'`, appendOnly},
+		{"audit delete", `DELETE FROM audit_events WHERE id = 'ev-1'`, appendOnly},
+		{"audit insert or replace", `INSERT OR REPLACE INTO audit_events (id, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-1', '2026-11-30T00:00:00Z', 'h-a', 'connect', 'denied', '', 'hash-1')`, appendOnly},
+		{"audit chain fork", `INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-3')`, appendOnly},
+		{"second audit genesis", `INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', '', 'hash-3')`, appendOnly},
+		{"folder is its own parent", `INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('f-x', 'ws-a', 'f-x', 'x')`, check},
+		{"tag from other workspace", `INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('ws-a', 'h-a', 't-b')`, fk},
+		{"host from other workspace", `INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('ws-b', 'h-a', 't-b')`, fk},
+		{"secret shared by two profiles", `INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_ref) VALUES ('p-x', 'ws-b', 'x', 'bmc', 's-1')`, unique},
+		{"profile takes a user's TOTP secret", `INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_ref) VALUES ('p-x', 'ws-a', 'x', 'bmc', 's-2')`, owned},
+		{"profile moved to a user's TOTP secret", `UPDATE credential_profiles SET secret_ref = 's-2' WHERE id = 'p-a'`, owned},
+		{"user takes a profile's secret", `INSERT INTO users (id, username, totp_secret_ref) VALUES ('u-x', 'carol', 's-1')`, owned},
+		{"user moved to a profile's secret", `UPDATE users SET totp_secret_ref = 's-1' WHERE id = 'u-1'`, owned},
+		{"username differs only in case", `INSERT INTO users (id, username) VALUES ('u-x', 'ALICE')`, unique},
+		{"workspace name differs only in case", `INSERT INTO workspaces (id, name) VALUES ('ws-x', 'client a')`, unique},
+		{"nonce not 12 bytes", `INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES ('s-x', x'00', zeroblob(8), '2026-11-30T00:00:00Z')`, check},
+		{"passphrase key without KDF params", `INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-x', 'passphrase', x'00')`, check},
 	}
 	for _, tc := range rejected {
-		if _, err := db.ExecContext(ctx, tc.query); err == nil {
+		_, err := db.ExecContext(ctx, tc.query)
+		if err == nil {
 			t.Errorf("%s: statement succeeded, want constraint error", tc.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", tc.name, err, tc.want)
 		}
 	}
 
-	// Deleting a host removes its endpoints.
+	var result string
+	if err := db.QueryRowContext(ctx, `SELECT result FROM audit_events WHERE id = 'ev-1'`).Scan(&result); err != nil {
+		t.Fatalf("read audit event: %v", err)
+	}
+	if result != "ok" {
+		t.Fatalf("audit event result = %q after rejected writes, want ok", result)
+	}
+
+	// Deleting a host removes its endpoints and tag links.
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-1', 'h-a', 'bmc', '10.0.0.2', 443)`); err != nil {
 		t.Fatalf("insert endpoint: %v", err)
@@ -77,10 +127,11 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		t.Fatalf("delete host: %v", err)
 	}
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM endpoints WHERE host_id = 'h-a'`).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT (SELECT count(*) FROM endpoints WHERE host_id = 'h-a') + (SELECT count(*) FROM host_tags WHERE host_id = 'h-a')`).Scan(&n); err != nil {
 		t.Fatalf("count endpoints: %v", err)
 	}
 	if n != 0 {
-		t.Fatalf("endpoints after host delete = %d, want 0", n)
+		t.Fatalf("endpoints and host tags after host delete = %d, want 0", n)
 	}
 }

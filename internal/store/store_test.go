@@ -186,3 +186,16 @@ func TestMigrate(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenRejectsUnsafePath(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"a?mode=memory", "a#b", "a%20b"} {
+		path := filepath.Join(t.TempDir(), name)
+		if _, err := Open(t.Context(), path); !errors.Is(err, ErrUnsafePath) {
+			t.Errorf("Open(%q) err = %v, want ErrUnsafePath", name, err)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("Open(%q) created a file", name)
+		}
+	}
+}
