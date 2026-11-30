@@ -273,7 +273,7 @@ Inheritance resolution lives in the `org` package: for a host it walks the folde
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
 
 ### 0. Foundation
 
@@ -289,11 +289,11 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.2a `auth` core: users, Argon2id, sessions, first-run admin setup (instance admin, setup token)
 - [x] T1.2b `auth` HTTP: setup, login and logout endpoints, session cookies, Host and Origin checks, login throttling
 - [ ] T1.2c Login hardening: per-username limits, progressive backoff, temporary lockout, every failure reported (audited from T1.4), session defaults 1 h idle / 12 h absolute
-- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy
-- [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c
+- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
+- [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
 - [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout
 - [ ] T1.6 Admin recovery CLI: `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
-- [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults (must be done before T4.2)
+- [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
 
 ### 2. Organization
 
@@ -311,7 +311,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 ### 4. BMC
 
 - [ ] T4.1 `tlslegacy` client and TOFU certificate pinning
-- [ ] T4.2 `bmc/proxy`: subdomain routing, ticket validation, header rewriting, WebSocket relay
+- [ ] T4.2 `bmc/proxy`: subdomain routing, ticket validation, header rewriting, WebSocket relay; the brief cites T23 and T25–T28
 - [ ] T4.3 `bmc/session`: session pool, KeepAlive, idle logout, KVM lock
 - [ ] T4.4 Driver: iDRAC9
 - [ ] T4.5 Driver: iLO 5 / iLO 6
@@ -322,7 +322,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 - [ ] T5.1 `redfish`: collector, cache, power actions
 - [ ] T5.2 UI: status indicators in the tree, fleet status table, confirmed power actions
-- [ ] T5.3 `discovery`: CIDR scan, fingerprinting, results screen, one-click add
+- [ ] T5.3 `discovery`: CIDR scan, fingerprinting, results screen, one-click add; discovery never sends credentials; the brief cites T31 and T33
 
 ### 6. Portability and release
 
