@@ -19,7 +19,7 @@ type SessionPolicy struct {
 
 // Session policy defaults and bounds.
 var (
-	DefaultSessionPolicy = SessionPolicy{Idle: 8 * time.Hour, Max: 24 * time.Hour}
+	DefaultSessionPolicy = SessionPolicy{Idle: time.Hour, Max: 12 * time.Hour}
 
 	minIdle, maxIdle = 15 * time.Minute, 24 * time.Hour
 	minMax, maxMax   = time.Hour, 30 * 24 * time.Hour
@@ -27,9 +27,9 @@ var (
 
 // SessionPolicyPresets are offered by the settings screen.
 var SessionPolicyPresets = []SessionPolicy{
-	{Idle: 30 * time.Minute, Max: 12 * time.Hour},
+	{Idle: 30 * time.Minute, Max: 8 * time.Hour},
 	DefaultSessionPolicy,
-	{Idle: 12 * time.Hour, Max: 7 * 24 * time.Hour},
+	{Idle: 8 * time.Hour, Max: 24 * time.Hour},
 }
 
 // Validate checks the policy against the bounds.

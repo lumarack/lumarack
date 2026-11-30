@@ -102,9 +102,10 @@ func (f *fakeAuth) Logout(_ context.Context, token string) error {
 }
 
 type harness struct {
-	h     http.Handler
-	auth  *fakeAuth
-	clock *testClock
+	h      http.Handler
+	auth   *fakeAuth
+	clock  *testClock
+	events *eventRecorder
 }
 
 // inFlightSlots reports the logins currently blocked inside fakeAuth.
@@ -133,7 +134,9 @@ func newHarness(fa *fakeAuth) harness {
 	c := &testClock{t: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 	cfg := testConfig(fstest.MapFS{})
 	cfg.Auth, cfg.Now = fa, c.now
-	return harness{h: NewServer(cfg).Handler(), auth: fa, clock: c}
+	ev := &eventRecorder{}
+	cfg.AuthEvents = ev
+	return harness{h: NewServer(cfg).Handler(), auth: fa, clock: c, events: ev}
 }
 
 type req struct {
@@ -370,18 +373,32 @@ func TestLoginThrottling(t *testing.T) {
 	h := newHarness(fa)
 	bad := `{"username":"admin","password":"wrong"}`
 
-	for i := range loginPerUserAndIP {
+	good := `{"username":"admin","password":"a long password"}`
+
+	// Free failures, then a delay, then a lockout for this IP and username.
+	for i := range pairPolicy.free + 1 {
 		if rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: bad}); rec.Code != 401 {
 			t.Fatalf("attempt %d = %d", i, rec.Code)
 		}
 	}
 	before := fa.logins
-	rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: `{"username":"admin","password":"a long password"}`})
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "900" {
-		t.Fatalf("over limit = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: good})
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("during backoff = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 	if fa.logins != before {
 		t.Fatal("throttled attempt still reached the password check")
+	}
+	h.clock.advance(time.Second)
+	if rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: bad}); rec.Code != 401 {
+		t.Fatalf("after backoff = %d", rec.Code)
+	}
+	rec = h.do(t, req{method: http.MethodPost, path: "/api/login", body: good})
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "900" {
+		t.Fatalf("locked = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if fa.logins != before+1 {
+		t.Fatal("locked attempt still reached the password check")
 	}
 
 	// The same IP can still log in as another user, and another IP as admin.
@@ -532,8 +549,8 @@ func TestParallelAttemptsOnOneKey(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if fa.logins > loginPerUserAndIP {
-		t.Fatalf("%d parallel attempts reached the password check, want at most %d", fa.logins, loginPerUserAndIP)
+	if want := pairPolicy.free + 1; fa.logins > want {
+		t.Fatalf("%d parallel attempts reached the password check, want at most %d", fa.logins, want)
 	}
 }
 
@@ -546,7 +563,8 @@ func TestInFlightCap(t *testing.T) {
 	for i := range maxInFlight {
 		wg.Go(func() {
 			remote := fmt.Sprintf("192.0.2.%d:1", i+1)
-			h.do(t, req{method: http.MethodPost, path: "/api/login", body: `{"username":"admin","password":"x"}`, remote: remote})
+			body := fmt.Sprintf(`{"username":"user%d","password":"x"}`, i)
+			h.do(t, req{method: http.MethodPost, path: "/api/login", body: body, remote: remote})
 		})
 	}
 	// Wait until every slot is taken.

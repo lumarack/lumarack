@@ -288,6 +288,9 @@ func TestSessionPolicy(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 
+	if want := (SessionPolicy{Idle: time.Hour, Max: 12 * time.Hour}); DefaultSessionPolicy != want {
+		t.Fatalf("DefaultSessionPolicy = %+v, want %+v", DefaultSessionPolicy, want)
+	}
 	if p, err := e.s.SessionPolicy(ctx); err != nil || p != DefaultSessionPolicy {
 		t.Fatalf("default policy = %+v, %v", p, err)
 	}

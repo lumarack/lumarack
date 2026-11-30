@@ -38,6 +38,9 @@ type Config struct {
 	// UI is the root of the frontend build.
 	UI   fs.FS
 	Auth Auth
+	// AuthEvents receives every login and setup attempt; nil writes them
+	// to Logger.
+	AuthEvents AuthEvents
 	// Now is the clock for rate limiting; nil means time.Now.
 	Now func() time.Time
 	// RequestTimeout bounds one API request, including reading its body
@@ -57,6 +60,9 @@ type Server struct {
 func NewServer(cfg Config) *Server {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.AuthEvents == nil {
+		cfg.AuthEvents = slogAuthEvents{logger: cfg.Logger}
 	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = apiTimeout
@@ -82,7 +88,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() http.Handler {
 	apiMux := http.NewServeMux()
-	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.Now).register(apiMux)
+	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.Now).register(apiMux)
 	// Unknown API paths answer 404 instead of falling back to the UI.
 	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "No such API endpoint.")
