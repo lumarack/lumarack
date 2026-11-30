@@ -1,3 +1,8 @@
 # web
 
-SvelteKit frontend (static build, embedded in the server binary). Added in T0.4; see docs/PLAN.md.
+Frontend (Svelte 5, TypeScript). Base components live in `src/lib/components/` and use the design system in `../design/`. SvelteKit, the static build and embedding come with T0.4.
+
+```
+npm test        # Vitest
+npm run check   # svelte-check
+```
