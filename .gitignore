@@ -2,7 +2,8 @@
 /bin/
 /dist/
 /data/
-/web/build/
+/web/build/*
+!/web/build/.gitkeep
 /web/.svelte-kit/
 /web/node_modules/
 

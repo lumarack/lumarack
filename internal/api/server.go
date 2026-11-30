@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,12 +27,14 @@ const (
 type Server struct {
 	addr   string
 	logger *slog.Logger
+	ui     fs.FS
 	srv    *http.Server
 }
 
-// NewServer returns a server that will listen on addr.
-func NewServer(addr string, logger *slog.Logger) *Server {
-	s := &Server{addr: addr, logger: logger}
+// NewServer returns a server that will listen on addr and serve the web UI
+// from ui, the root of the frontend build.
+func NewServer(addr string, logger *slog.Logger, ui fs.FS) *Server {
+	s := &Server{addr: addr, logger: logger, ui: ui}
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -49,7 +52,11 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
-	return mux
+	// API routes are registered under /api/ by later tasks; until then the
+	// prefix answers 404 instead of falling back to the UI.
+	mux.Handle("/api/", http.NotFoundHandler())
+	mux.Handle("/", staticHandler(s.ui))
+	return securityHeaders(mux)
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {

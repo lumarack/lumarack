@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -27,10 +28,10 @@ func TestHealthz(t *testing.T) {
 	}{
 		{name: "get", method: http.MethodGet, path: "/healthz", wantCode: http.StatusOK, wantBody: "ok"},
 		{name: "post not allowed", method: http.MethodPost, path: "/healthz", wantCode: http.StatusMethodNotAllowed},
-		{name: "unknown path", method: http.MethodGet, path: "/nope", wantCode: http.StatusNotFound},
+		{name: "unknown asset", method: http.MethodGet, path: "/nope.js", wantCode: http.StatusNotFound},
 	}
 
-	h := NewServer("127.0.0.1:0", discardLogger()).Handler()
+	h := NewServer("127.0.0.1:0", discardLogger(), fstest.MapFS{}).Handler()
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +61,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- NewServer(ln.Addr().String(), discardLogger()).Serve(ctx, ln)
+		done <- NewServer(ln.Addr().String(), discardLogger(), fstest.MapFS{}).Serve(ctx, ln)
 	}()
 
 	url := "http://" + ln.Addr().String() + "/healthz"
@@ -91,7 +92,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 func TestRunListenError(t *testing.T) {
 	t.Parallel()
 
-	if err := NewServer("not-an-address", discardLogger()).Run(t.Context()); err == nil {
+	if err := NewServer("not-an-address", discardLogger(), fstest.MapFS{}).Run(t.Context()); err == nil {
 		t.Fatal("Run with an invalid address returned nil, want error")
 	}
 }

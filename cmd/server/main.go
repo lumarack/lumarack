@@ -15,6 +15,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/web"
 )
 
 type config struct {
@@ -86,7 +87,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 		}
 	}()
 
-	return api.NewServer(cfg.listen, logger).Run(ctx)
+	return api.NewServer(cfg.listen, logger, web.UI()).Run(ctx)
 }
 
 // openStore creates the data directory if needed, opens the database and
