@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  # Weekly, so newly published vulnerabilities are reported without a push.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read

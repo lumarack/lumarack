@@ -1,7 +1,7 @@
 BIN := bin/lumarack$(shell go env GOEXE)
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build test lint check clean web dev test-web lint-web tokens
+.PHONY: build test lint vuln check clean web dev test-web lint-web tokens
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -12,7 +12,12 @@ test:
 lint:
 	golangci-lint run
 
-check: lint lint-web test test-web
+# Report known vulnerabilities in code the module can reach. govulncheck is
+# pinned as a tool in go.mod and needs network access to vuln.go.dev.
+vuln:
+	go tool govulncheck ./...
+
+check: lint lint-web vuln test test-web
 
 clean:
 	rm -rf bin
