@@ -15,6 +15,8 @@ The full design lives in `docs/PLAN.md`. When this file and the plan disagree, s
 - **Tests ship with the change.** A task is done only when its tests exist and `make check` passes.
 - **Small, reviewable diffs.** If a task turns out to need more than about 500 changed lines, stop and propose a split.
 - **Ask instead of guessing** when a requirement is ambiguous, a dependency is missing, or a decision is not covered by the plan.
+- **Security review is mandatory.** Before ending any task that touches `internal/core/{vault,auth,rbac,audit,sshx,importexport}`, `internal/bmc/`, `internal/api/` or migrations, delegate to the `security-reviewer` subagent (`.claude/agents/security-reviewer.md`) with the task ID and the full list of changed files. Fix every critical and high finding before finishing; list medium and low findings in the session summary.
+- **Use the Explore subagent** when you need to read more than about ten files to understand existing code, so that raw file contents stay out of this session.
 - At the end of a session, summarize: what changed, what was tested, what is left, and any decision you made that the plan does not cover.
 
 ## Commands
