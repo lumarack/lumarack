@@ -1,6 +1,7 @@
 # Build output
 /bin/
 /dist/
+/data/
 /web/build/
 /web/.svelte-kit/
 /web/node_modules/
