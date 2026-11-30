@@ -475,3 +475,41 @@ func TestConcurrentChangePassphraseAndSeal(t *testing.T) {
 		t.Fatalf("passphrase after concurrent changes: %v", err)
 	}
 }
+
+func TestSetupWithPassphrase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := newTestVault(t)
+
+	if err := s.SetupWithPassphrase(ctx, pass); err != nil {
+		t.Fatalf("first setup: %v", err)
+	}
+	if got := state(t, s); got != StateUnsealed {
+		t.Fatalf("state after setup = %v", got)
+	}
+	// A retried setup verifies the passphrase instead of initializing again.
+	if err := s.SetupWithPassphrase(ctx, pass); err != nil {
+		t.Fatalf("retry with the same passphrase: %v", err)
+	}
+	if err := s.SetupWithPassphrase(ctx, []byte("a different passphrase")); !errors.Is(err, ErrUnsealFailed) {
+		t.Fatalf("retry with another passphrase: err = %v, want ErrUnsealFailed", err)
+	}
+	// A wrong passphrase never seals a running vault.
+	if got := state(t, s); got != StateUnsealed {
+		t.Fatalf("state after wrong retry = %v, want unsealed", got)
+	}
+	// A sealed vault is unsealed by a retry with the right passphrase only.
+	s.Seal()
+	if err := s.SetupWithPassphrase(ctx, []byte("a different passphrase")); !errors.Is(err, ErrUnsealFailed) {
+		t.Fatalf("sealed retry with another passphrase: %v", err)
+	}
+	if err := s.SetupWithPassphrase(ctx, pass); err != nil {
+		t.Fatalf("sealed retry: %v", err)
+	}
+	if got := state(t, s); got != StateUnsealed {
+		t.Fatalf("state after sealed retry = %v", got)
+	}
+	if err := s.SetupWithPassphrase(ctx, []byte("short")); !errors.Is(err, ErrWeakPassphrase) {
+		t.Fatalf("short passphrase: %v", err)
+	}
+}

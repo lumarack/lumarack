@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -318,6 +319,38 @@ func (s *Service) setDEKIfSealed(dek []byte) error {
 	}
 	s.dek = dek
 	return nil
+}
+
+// SetupWithPassphrase initializes the vault with a passphrase during
+// first-run setup. If the vault is already initialized (an earlier setup
+// attempt stopped before its user was created), it checks the passphrase
+// instead: a sealed vault is unsealed with it; an unsealed vault is never
+// sealed, and the passphrase must unwrap the DEK already in memory. A
+// different passphrase fails with ErrUnsealFailed. Only call it while no
+// user exists.
+func (s *Service) SetupWithPassphrase(ctx context.Context, passphrase []byte) error {
+	err := s.Initialize(ctx, InitOptions{Passphrase: passphrase})
+	if !errors.Is(err, ErrAlreadyInitialized) {
+		return err
+	}
+	if !s.unsealed() {
+		return s.UnsealWithPassphrase(ctx, passphrase)
+	}
+	slot, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		return err
+	}
+	stored, err := s.unwrapPassphrase(ctx, slot, passphrase)
+	if err != nil {
+		return err
+	}
+	defer zero(stored)
+	return s.withDEK(func(dek []byte) error {
+		if subtle.ConstantTimeCompare(stored, dek) != 1 {
+			return ErrUnsealFailed
+		}
+		return nil
+	})
 }
 
 // ChangePassphrase rewraps the DEK under a new passphrase with a fresh salt.

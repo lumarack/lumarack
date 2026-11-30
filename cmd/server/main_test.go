@@ -55,6 +55,7 @@ func TestOpenStoreCreatesAndMigrates(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 
 	// The second open must find the schema already applied.
+	applied := -1
 	for range 2 {
 		db, err := openStore(t.Context(), dataDir)
 		if err != nil {
@@ -64,9 +65,10 @@ func TestOpenStoreCreatesAndMigrates(t *testing.T) {
 		if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil {
 			t.Fatalf("count migrations: %v", err)
 		}
-		if n != 1 {
-			t.Fatalf("applied migrations = %d, want 1", n)
+		if n < 1 || (applied >= 0 && n != applied) {
+			t.Fatalf("applied migrations = %d (previous open: %d)", n, applied)
 		}
+		applied = n
 		if err := db.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}

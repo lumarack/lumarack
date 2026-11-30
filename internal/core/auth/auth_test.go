@@ -1,0 +1,490 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+// testCost keeps Argon2id fast; the floor is lowered to match.
+var testCost = hashCost{Time: 1, MemoryKiB: 64, Threads: 1}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+type fakeVault struct {
+	mu         sync.Mutex
+	passphrase []byte
+	err        error
+}
+
+func (v *fakeVault) setup(_ context.Context, passphrase []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.err != nil {
+		return v.err
+	}
+	v.passphrase = bytes.Clone(passphrase)
+	return nil
+}
+
+type env struct {
+	s     *Service
+	db    *store.DB
+	clock *clock
+	vault *fakeVault
+	dir   string
+}
+
+func newEnv(t *testing.T) env {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	c := &clock{t: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	v := &fakeVault{}
+	s := New(db.DB, v.setup)
+	s.cost, s.floor, s.now = testCost, testCost, c.now
+	return env{s: s, db: db, clock: c, vault: v, dir: dir}
+}
+
+var pw = []byte("a long enough password")
+
+func mustUser(t *testing.T, e env, name string, admin bool) User {
+	t.Helper()
+	u, err := e.s.CreateUser(t.Context(), NewUser{Username: name, Password: pw, InstanceAdmin: admin})
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	return u
+}
+
+func TestCreateUser(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+
+	u := mustUser(t, e, "alice", false)
+	if u.ID == "" || u.Username != "alice" || u.InstanceAdmin {
+		t.Fatalf("user = %+v", u)
+	}
+
+	var stored string
+	if err := e.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", u.ID).Scan(&stored); err != nil {
+		t.Fatalf("read hash: %v", err)
+	}
+	if !strings.HasPrefix(stored, "$argon2id$") || strings.Contains(stored, string(pw)) {
+		t.Fatalf("stored hash = %q", stored)
+	}
+
+	tests := map[string]struct {
+		u    NewUser
+		want error
+	}{
+		"taken (case-insensitive)": {NewUser{Username: "ALICE", Password: pw}, ErrUsernameTaken},
+		"empty username":           {NewUser{Username: "", Password: pw}, ErrInvalidUsername},
+		"space in username":        {NewUser{Username: "a b", Password: pw}, ErrInvalidUsername},
+		"long username":            {NewUser{Username: strings.Repeat("a", 65), Password: pw}, ErrInvalidUsername},
+		"unicode username":         {NewUser{Username: "ålice", Password: pw}, ErrInvalidUsername},
+		"short password":           {NewUser{Username: "bob", Password: []byte("short")}, ErrWeakPassword},
+		"long password":            {NewUser{Username: "bob", Password: bytes.Repeat([]byte("x"), MaxPasswordLen+1)}, ErrPasswordTooLong},
+	}
+	for name, tc := range tests {
+		if _, err := e.s.CreateUser(ctx, tc.u); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+	}
+
+	got, err := e.s.User(ctx, u.ID)
+	if err != nil || got != u {
+		t.Fatalf("User = %+v, %v", got, err)
+	}
+	if _, err := e.s.User(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing user: %v", err)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u := mustUser(t, e, "alice", true)
+
+	token, sess, err := e.s.Login(ctx, "Alice", pw, "10.0.0.5")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if sess.User != u || !sess.ExpiresAt.Equal(e.clock.now().Add(DefaultSessionPolicy.Max)) {
+		t.Fatalf("session = %+v", sess)
+	}
+
+	// Only the SHA-256 of the token is stored.
+	var storedID string
+	if err := e.db.QueryRowContext(ctx, "SELECT id FROM sessions").Scan(&storedID); err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+	sum := sha256.Sum256([]byte(token))
+	if storedID != hex.EncodeToString(sum[:]) || strings.Contains(storedID, token) {
+		t.Fatalf("stored session id = %q, want the token's hash", storedID)
+	}
+
+	for name, attempt := range map[string]struct {
+		user string
+		pass []byte
+	}{
+		"wrong password":   {"alice", []byte("not the password")},
+		"unknown user":     {"mallory", pw},
+		"invalid username": {"al ice", pw},
+		"empty password":   {"alice", nil},
+		"huge password":    {"alice", bytes.Repeat([]byte("x"), MaxPasswordLen+1)},
+	} {
+		if _, _, err := e.s.Login(ctx, attempt.user, attempt.pass, ""); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("%s: err = %v, want ErrInvalidCredentials", name, err)
+		}
+	}
+
+	// A user with an empty or corrupt hash can never log in.
+	if _, err := e.db.ExecContext(ctx, "UPDATE users SET password_hash = '' WHERE id = ?", u.ID); err != nil {
+		t.Fatalf("clear hash: %v", err)
+	}
+	if _, _, err := e.s.Login(ctx, "alice", pw, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("empty hash: err = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAuthenticate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mustUser(t, e, "alice", false)
+
+	login := func() string {
+		t.Helper()
+		token, _, err := e.s.Login(ctx, "alice", pw, "")
+		if err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		return token
+	}
+
+	token := login()
+	if sess, err := e.s.Authenticate(ctx, token); err != nil || sess.User.Username != "alice" {
+		t.Fatalf("authenticate = %+v, %v", sess, err)
+	}
+
+	// Activity keeps the session alive past one idle period...
+	for range 3 {
+		e.clock.advance(DefaultSessionPolicy.Idle - time.Minute)
+		if _, err := e.s.Authenticate(ctx, token); err != nil {
+			t.Fatalf("active session expired: %v", err)
+		}
+	}
+	// ...but not past the absolute maximum.
+	e.clock.advance(DefaultSessionPolicy.Max)
+	if _, err := e.s.Authenticate(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("past max: err = %v, want ErrSessionInvalid", err)
+	}
+
+	// Idle expiry.
+	token = login()
+	e.clock.advance(DefaultSessionPolicy.Idle)
+	if _, err := e.s.Authenticate(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("idle: err = %v, want ErrSessionInvalid", err)
+	}
+
+	// Malformed and unknown tokens.
+	for _, bad := range []string{"", "x", strings.Repeat("A", 43), token + "A", "../../etc"} {
+		if _, err := e.s.Authenticate(ctx, bad); !errors.Is(err, ErrSessionInvalid) {
+			t.Errorf("token %q: err = %v", bad, err)
+		}
+	}
+
+	// Expired sessions are deleted.
+	var n int
+	if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("sessions left = %d, %v; want 0", n, err)
+	}
+}
+
+func TestLogoutAndPasswordChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u := mustUser(t, e, "alice", false)
+	mustUser(t, e, "bob", false)
+
+	a1, _, _ := e.s.Login(ctx, "alice", pw, "")
+	a2, _, _ := e.s.Login(ctx, "alice", pw, "")
+	b1, _, _ := e.s.Login(ctx, "bob", pw, "")
+
+	if err := e.s.Logout(ctx, a1); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if _, err := e.s.Authenticate(ctx, a1); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("after logout: %v", err)
+	}
+	if err := e.s.Logout(ctx, "garbage"); err != nil {
+		t.Fatalf("logout of garbage token: %v", err)
+	}
+
+	newPW := []byte("another long password")
+	if err := e.s.SetPassword(ctx, u.ID, newPW); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	if _, err := e.s.Authenticate(ctx, a2); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("password change kept session: %v", err)
+	}
+	if _, err := e.s.Authenticate(ctx, b1); err != nil {
+		t.Fatalf("other user's session ended: %v", err)
+	}
+	if _, _, err := e.s.Login(ctx, "alice", pw, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("old password still works: %v", err)
+	}
+	if _, _, err := e.s.Login(ctx, "alice", newPW, ""); err != nil {
+		t.Fatalf("new password: %v", err)
+	}
+	if err := e.s.SetPassword(ctx, "missing", newPW); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing user: %v", err)
+	}
+	if err := e.s.SetPassword(ctx, u.ID, []byte("short")); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("weak password: %v", err)
+	}
+}
+
+func TestSessionPolicy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+
+	if p, err := e.s.SessionPolicy(ctx); err != nil || p != DefaultSessionPolicy {
+		t.Fatalf("default policy = %+v, %v", p, err)
+	}
+	for _, p := range SessionPolicyPresets {
+		if err := e.s.SetSessionPolicy(ctx, p); err != nil {
+			t.Fatalf("preset %+v: %v", p, err)
+		}
+		if got, _ := e.s.SessionPolicy(ctx); got != p {
+			t.Fatalf("stored %+v, read %+v", p, got)
+		}
+	}
+	for _, bad := range []SessionPolicy{
+		{Idle: time.Minute, Max: time.Hour},
+		{Idle: 25 * time.Hour, Max: 48 * time.Hour},
+		{Idle: time.Hour, Max: 31 * 24 * time.Hour},
+		{Idle: 2 * time.Hour, Max: time.Hour},
+		{},
+	} {
+		if err := e.s.SetSessionPolicy(ctx, bad); !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("policy %+v: err = %v, want ErrInvalidPolicy", bad, err)
+		}
+	}
+
+	// A stored policy outside the bounds falls back to the default.
+	if _, err := e.db.ExecContext(ctx, `UPDATE instance_settings SET value = '{"idle_seconds":1,"max_seconds":1}'`); err != nil {
+		t.Fatalf("corrupt policy: %v", err)
+	}
+	if p, _ := e.s.SessionPolicy(ctx); p != DefaultSessionPolicy {
+		t.Fatalf("corrupt policy read as %+v", p)
+	}
+
+	// A stricter policy applies to existing sessions.
+	if err := e.s.SetSessionPolicy(ctx, DefaultSessionPolicy); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	mustUser(t, e, "alice", false)
+	token, _, _ := e.s.Login(ctx, "alice", pw, "")
+	if err := e.s.SetSessionPolicy(ctx, SessionPolicy{Idle: 30 * time.Minute, Max: 1 * time.Hour}); err != nil {
+		t.Fatalf("tighten: %v", err)
+	}
+	e.clock.advance(20 * time.Minute)
+	if _, err := e.s.Authenticate(ctx, token); err != nil {
+		t.Fatalf("within new limits: %v", err)
+	}
+	e.clock.advance(20 * time.Minute)
+	if _, err := e.s.Authenticate(ctx, token); err != nil {
+		t.Fatalf("within new limits after activity: %v", err)
+	}
+	e.clock.advance(25 * time.Minute)
+	if _, err := e.s.Authenticate(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("past the new maximum: %v", err)
+	}
+}
+
+func readToken(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- test temp file
+	if err != nil {
+		t.Fatalf("read token: %v", err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func TestSetup(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	path := filepath.Join(e.dir, "setup-token")
+
+	// A pre-existing world-readable file is replaced, not reused.
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil { // #nosec G306 -- deliberately too wide
+		t.Fatalf("seed file: %v", err)
+	}
+	if err := e.s.WriteSetupToken(ctx, path); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("token file mode = %v, %v; want 0600", info.Mode().Perm(), err)
+		}
+	}
+	token := readToken(t, path)
+
+	req := SetupRequest{Token: token, Username: "admin", Password: pw, VaultPassphrase: []byte("vault passphrase!")}
+
+	bad := req
+	bad.Token = "wrong"
+	if _, _, err := e.s.CompleteSetup(ctx, bad); !errors.Is(err, ErrInvalidSetupCode) {
+		t.Fatalf("wrong token: %v", err)
+	}
+	bad = req
+	bad.Username = "bad name"
+	if _, _, err := e.s.CompleteSetup(ctx, bad); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("bad username: %v", err)
+	}
+	bad = req
+	bad.Password = []byte("short")
+	if _, _, err := e.s.CompleteSetup(ctx, bad); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("weak password: %v", err)
+	}
+	if e.vault.passphrase != nil {
+		t.Fatal("vault initialized before input was valid")
+	}
+
+	sessToken, sess, err := e.s.CompleteSetup(ctx, req)
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if !sess.User.InstanceAdmin || sess.User.Username != "admin" {
+		t.Fatalf("setup user = %+v", sess.User)
+	}
+	if string(e.vault.passphrase) != "vault passphrase!" {
+		t.Fatal("vault not initialized with the passphrase")
+	}
+	if _, err := e.s.Authenticate(ctx, sessToken); err != nil {
+		t.Fatalf("setup session: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("token file still exists: %v", err)
+	}
+
+	if _, _, err := e.s.CompleteSetup(ctx, req); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("second setup: %v", err)
+	}
+	if err := e.s.WriteSetupToken(ctx, path); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("token after setup: %v", err)
+	}
+}
+
+func TestSetupVaultFailure(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	path := filepath.Join(e.dir, "setup-token")
+	if err := e.s.WriteSetupToken(ctx, path); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+	e.vault.err = errors.New("boom")
+
+	req := SetupRequest{Token: readToken(t, path), Username: "admin", Password: pw, VaultPassphrase: []byte("vault passphrase!")}
+	if _, _, err := e.s.CompleteSetup(ctx, req); err == nil {
+		t.Fatal("setup succeeded with a failing vault")
+	}
+	if has, _ := e.s.HasUsers(ctx); has {
+		t.Fatal("user created although the vault failed")
+	}
+
+	// Retry works once the vault succeeds.
+	e.vault.err = nil
+	if _, _, err := e.s.CompleteSetup(ctx, req); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestConcurrentSetup(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	path := filepath.Join(e.dir, "setup-token")
+	if err := e.s.WriteSetupToken(ctx, path); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+	token := readToken(t, path)
+
+	const n = 4
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			_, _, errs[i] = e.s.CompleteSetup(ctx, SetupRequest{
+				Token: token, Username: fmt.Sprintf("admin%d", i), Password: pw, VaultPassphrase: []byte("vault passphrase!"),
+			})
+		})
+	}
+	wg.Wait()
+
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+		}
+	}
+	var users int
+	if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM users").Scan(&users); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if ok != 1 || users != 1 {
+		t.Fatalf("%d setups succeeded, %d users exist (%v); want exactly 1", ok, users, errs)
+	}
+}
+
+func TestNoSecretsInFormattedOutput(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		if got := fmt.Sprintf(format, e.s); got != "auth.Service" {
+			t.Errorf("%s formats as %q", format, got)
+		}
+	}
+}
