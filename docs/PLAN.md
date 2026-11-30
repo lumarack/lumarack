@@ -284,7 +284,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 1. Security core
 
-- [ ] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
+- [x] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
 - [ ] T1.2 `auth`: user creation, Argon2id, session cookies, first-run admin setup flow
 - [ ] T1.3 `rbac`: single permission function, role table, workspace memberships
 - [ ] T1.4 `audit`: hash-chained append, chain verification command

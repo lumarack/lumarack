@@ -1,0 +1,453 @@
+package vault
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/id"
+)
+
+// Mode is an unseal method.
+type Mode string
+
+// Unseal modes.
+const (
+	ModePassphrase Mode = "passphrase"
+	ModeKey        Mode = "key"
+)
+
+// State is the vault's lifecycle state.
+type State int
+
+// Vault states.
+const (
+	StateUninitialized State = iota
+	StateSealed
+	StateUnsealed
+)
+
+func (s State) String() string {
+	switch s {
+	case StateUninitialized:
+		return "uninitialized"
+	case StateSealed:
+		return "sealed"
+	case StateUnsealed:
+		return "unsealed"
+	}
+	return "unknown"
+}
+
+const (
+	// MinPassphraseLen and MaxPassphraseLen bound the unseal passphrase in
+	// bytes. A stolen database is protected only by the passphrase (and the
+	// KDF cost), so short passphrases are refused.
+	MinPassphraseLen = 12
+	// MaxPassphraseLen is the upper bound; see MinPassphraseLen.
+	MaxPassphraseLen = 1024
+	// MaxSecretSize bounds one secret: enough for an RSA-4096 key and its
+	// certificate.
+	MaxSecretSize = 64 << 10
+	// kdfConcurrency bounds parallel Argon2id runs (64 MiB each), so unseal
+	// requests cannot exhaust memory.
+	kdfConcurrency = 2
+)
+
+// Status describes the vault without revealing anything secret.
+type Status struct {
+	State State
+	Modes []Mode // enabled unseal modes
+}
+
+// InitOptions selects the unseal methods for a new vault. At least one must
+// be set. Key is the raw 32-byte key (see ParseKey). The caller owns both
+// slices and should clear them after the call.
+type InitOptions struct {
+	Passphrase []byte
+	Key        []byte
+}
+
+// Service owns the DEK. It starts sealed; the DEK exists only in memory
+// while unsealed. It is safe for concurrent use.
+//
+// Byte slices passed in (passphrases, keys, plaintext) and plaintext returned
+// stay owned by the caller, who should clear them when done.
+type Service struct {
+	repo  repository
+	cost  kdfCost // for new passphrase slots
+	floor kdfCost // minimum accepted when unsealing
+	now   func() time.Time
+	kdf   chan struct{} // semaphore for Argon2id runs
+
+	mu  sync.RWMutex
+	dek []byte // nil while sealed
+}
+
+// New returns a sealed vault backed by db.
+func New(db *sql.DB) *Service {
+	return &Service{
+		repo:  sqlRepository{db: db},
+		cost:  defaultCost,
+		floor: minCost,
+		now:   time.Now,
+		kdf:   make(chan struct{}, kdfConcurrency),
+	}
+}
+
+// String and GoString keep the DEK out of any formatted output.
+func (s *Service) String() string { return "vault.Service" }
+
+// GoString implements fmt.GoStringer for %#v.
+func (s *Service) GoString() string { return "vault.Service" }
+
+// Status reports whether the vault is initialized and unsealed.
+func (s *Service) Status(ctx context.Context) (Status, error) {
+	slots, err := s.repo.keySlots(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st := Status{State: StateUninitialized}
+	for _, slot := range slots {
+		st.Modes = append(st.Modes, slot.Mode)
+	}
+	if len(slots) > 0 {
+		st.State = StateSealed
+		if s.unsealed() {
+			st.State = StateUnsealed
+		}
+	}
+	return st, nil
+}
+
+func (s *Service) unsealed() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dek != nil
+}
+
+func checkPassphrase(p []byte) error {
+	switch {
+	case len(p) == 0:
+		return ErrEmptyPassphrase
+	case len(p) < MinPassphraseLen:
+		return ErrWeakPassphrase
+	case len(p) > MaxPassphraseLen:
+		return ErrPassphraseTooLong
+	}
+	return nil
+}
+
+// Initialize creates the DEK, stores it wrapped for each requested unseal
+// method, and leaves the vault unsealed.
+func (s *Service) Initialize(ctx context.Context, opts InitOptions) error {
+	if opts.Passphrase == nil && opts.Key == nil {
+		return ErrNoUnsealMethod
+	}
+	if opts.Passphrase != nil {
+		if err := checkPassphrase(opts.Passphrase); err != nil {
+			return err
+		}
+	}
+	if opts.Key != nil && len(opts.Key) != keySize {
+		return ErrInvalidKey
+	}
+
+	dek := make([]byte, keySize)
+	_, _ = rand.Read(dek)
+
+	var slots []keySlot
+	if opts.Passphrase != nil {
+		slot, err := s.passphraseSlot(ctx, id.New(), opts.Passphrase, dek)
+		if err != nil {
+			zero(dek)
+			return err
+		}
+		slots = append(slots, slot)
+	}
+	if opts.Key != nil {
+		wrapped, err := wrapDEK(opts.Key, dek, ModeKey)
+		if err != nil {
+			zero(dek)
+			return fmt.Errorf("wrapping key: %w", err)
+		}
+		slots = append(slots, keySlot{ID: id.New(), Mode: ModeKey, WrappedDEK: wrapped, KDFParams: []byte("{}")})
+	}
+
+	if err := s.repo.initialize(ctx, slots); err != nil {
+		zero(dek)
+		return err
+	}
+	s.setDEK(dek)
+	return nil
+}
+
+// deriveKEK runs Argon2id under the concurrency limit.
+func (s *Service) deriveKEK(ctx context.Context, params kdfParams, passphrase []byte) ([]byte, error) {
+	select {
+	case s.kdf <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting for key derivation: %w", ctx.Err())
+	}
+	defer func() { <-s.kdf }()
+	return params.deriveKEK(passphrase), nil
+}
+
+// passphraseSlot wraps dek under a new passphrase with a fresh salt.
+func (s *Service) passphraseSlot(ctx context.Context, slotID string, passphrase, dek []byte) (keySlot, error) {
+	params := newKDFParams(s.cost)
+	kek, err := s.deriveKEK(ctx, params, passphrase)
+	if err != nil {
+		return keySlot{}, err
+	}
+	defer zero(kek)
+	wrapped, err := wrapDEK(kek, dek, ModePassphrase)
+	if err != nil {
+		return keySlot{}, fmt.Errorf("wrapping key: %w", err)
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return keySlot{}, fmt.Errorf("encoding kdf params: %w", err)
+	}
+	return keySlot{ID: slotID, Mode: ModePassphrase, WrappedDEK: wrapped, KDFParams: raw}, nil
+}
+
+// UnsealWithPassphrase unseals the vault with the unseal passphrase. It
+// returns ErrAlreadyUnsealed without checking the passphrase when the vault
+// is already unsealed, so it cannot be used to guess while running.
+func (s *Service) UnsealWithPassphrase(ctx context.Context, passphrase []byte) error {
+	if s.unsealed() {
+		return ErrAlreadyUnsealed
+	}
+	slot, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		return err
+	}
+	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseLen {
+		return ErrUnsealFailed
+	}
+	dek, err := s.unwrapPassphrase(ctx, slot, passphrase)
+	if err != nil {
+		return err
+	}
+	return s.setDEKIfSealed(dek)
+}
+
+// UnsealWithKey unseals the vault with the raw 32-byte key (see ParseKey).
+func (s *Service) UnsealWithKey(ctx context.Context, key []byte) error {
+	if s.unsealed() {
+		return ErrAlreadyUnsealed
+	}
+	slot, err := s.slot(ctx, ModeKey)
+	if err != nil {
+		return err
+	}
+	if len(key) != keySize {
+		return ErrUnsealFailed
+	}
+	dek, err := unwrapDEK(key, slot.WrappedDEK, ModeKey)
+	if err != nil {
+		return ErrUnsealFailed
+	}
+	return s.setDEKIfSealed(dek)
+}
+
+func (s *Service) unwrapPassphrase(ctx context.Context, slot keySlot, passphrase []byte) ([]byte, error) {
+	params, err := parseKDFParams(slot.KDFParams, s.floor)
+	if err != nil {
+		return nil, err
+	}
+	kek, err := s.deriveKEK(ctx, params, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	defer zero(kek)
+	dek, err := unwrapDEK(kek, slot.WrappedDEK, ModePassphrase)
+	if err != nil {
+		return nil, ErrUnsealFailed
+	}
+	return dek, nil
+}
+
+// slot returns the key slot for mode.
+func (s *Service) slot(ctx context.Context, mode Mode) (keySlot, error) {
+	slots, err := s.repo.keySlots(ctx)
+	if err != nil {
+		return keySlot{}, err
+	}
+	if len(slots) == 0 {
+		return keySlot{}, ErrNotInitialized
+	}
+	for _, slot := range slots {
+		if slot.Mode == mode {
+			return slot, nil
+		}
+	}
+	return keySlot{}, ErrModeNotEnabled
+}
+
+// Seal drops the DEK from memory. Secret operations fail until the next
+// unseal.
+func (s *Service) Seal() {
+	s.setDEK(nil)
+}
+
+// setDEK replaces the in-memory DEK and zeroes the old one.
+func (s *Service) setDEK(dek []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dek != nil {
+		zero(s.dek)
+	}
+	s.dek = dek
+}
+
+// setDEKIfSealed installs dek unless another unseal won the race; an
+// unsealed vault never has its DEK swapped.
+func (s *Service) setDEKIfSealed(dek []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dek != nil {
+		zero(dek)
+		return ErrAlreadyUnsealed
+	}
+	s.dek = dek
+	return nil
+}
+
+// ChangePassphrase rewraps the DEK under a new passphrase with a fresh salt.
+// Secrets are not re-encrypted. The vault must be unsealed, and current must
+// unwrap the same DEK that is in memory. While sealed it returns ErrSealed
+// before looking at either passphrase.
+func (s *Service) ChangePassphrase(ctx context.Context, current, next []byte) error {
+	if !s.unsealed() {
+		return ErrSealed
+	}
+	if err := checkPassphrase(next); err != nil {
+		return err
+	}
+	if len(current) == 0 || len(current) > MaxPassphraseLen {
+		return ErrUnsealFailed
+	}
+	slot, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		return err
+	}
+	stored, err := s.unwrapPassphrase(ctx, slot, current)
+	if err != nil {
+		return err
+	}
+	defer zero(stored)
+
+	// The slow KDF runs outside the lock; only the compare and the cheap
+	// AES wrap hold it, so Seal is never blocked by Argon2id or the database.
+	params := newKDFParams(s.cost)
+	kek, err := s.deriveKEK(ctx, params, next)
+	if err != nil {
+		return err
+	}
+	defer zero(kek)
+
+	var wrapped []byte
+	err = s.withDEK(func(dek []byte) error {
+		if subtle.ConstantTimeCompare(stored, dek) != 1 {
+			return ErrUnsealFailed
+		}
+		var err error
+		wrapped, err = wrapDEK(kek, dek, ModePassphrase)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return fmt.Errorf("encoding kdf params: %w", err)
+	}
+	return s.repo.updateSlot(ctx, keySlot{ID: slot.ID, Mode: ModePassphrase, WrappedDEK: wrapped, KDFParams: raw})
+}
+
+// withDEK runs fn with the DEK held under a read lock, or returns ErrSealed.
+func (s *Service) withDEK(fn func(dek []byte) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.dek == nil {
+		return ErrSealed
+	}
+	return fn(s.dek)
+}
+
+// PutSecret encrypts plaintext and stores it as a new secret.
+func (s *Service) PutSecret(ctx context.Context, plaintext []byte) (string, error) {
+	if len(plaintext) > MaxSecretSize {
+		return "", ErrSecretTooLarge
+	}
+	row := secretRow{ID: id.New(), CreatedAt: s.now()}
+	err := s.withDEK(func(dek []byte) error {
+		var err error
+		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, []byte(row.ID))
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := s.repo.insertSecret(ctx, row); err != nil {
+		return "", err
+	}
+	return row.ID, nil
+}
+
+// GetSecret returns the plaintext of secret id. It is for core packages
+// only: the credential service built on it (T1.4, T2.3) authorizes and
+// audits every reveal of credential contents.
+func (s *Service) GetSecret(ctx context.Context, secretID string) ([]byte, error) {
+	if !s.unsealed() {
+		return nil, ErrSealed
+	}
+	row, err := s.repo.secret(ctx, secretID)
+	if err != nil {
+		return nil, err
+	}
+	var plaintext []byte
+	err = s.withDEK(func(dek []byte) error {
+		var err error
+		plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, []byte(row.ID))
+		if err != nil {
+			return ErrCorrupt
+		}
+		return nil
+	})
+	return plaintext, err
+}
+
+// ReplaceSecret re-encrypts secret id with new plaintext and a new nonce.
+func (s *Service) ReplaceSecret(ctx context.Context, secretID string, plaintext []byte) error {
+	if len(plaintext) > MaxSecretSize {
+		return ErrSecretTooLarge
+	}
+	row := secretRow{ID: secretID}
+	err := s.withDEK(func(dek []byte) error {
+		var err error
+		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, []byte(row.ID))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	row.RotatedAt = &now
+	return s.repo.updateSecret(ctx, row)
+}
+
+// DeleteSecret removes secret id.
+func (s *Service) DeleteSecret(ctx context.Context, secretID string) error {
+	if !s.unsealed() {
+		return ErrSealed
+	}
+	return s.repo.deleteSecret(ctx, secretID)
+}

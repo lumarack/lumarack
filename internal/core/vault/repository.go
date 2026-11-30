@@ -1,0 +1,177 @@
+package vault
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// keySlot is one wrapped copy of the DEK (a vault_keys row).
+type keySlot struct {
+	ID         string
+	Mode       Mode
+	WrappedDEK []byte
+	KDFParams  []byte // JSON; "{}" for key mode
+}
+
+// secretRow is one encrypted secret (a secrets row).
+type secretRow struct {
+	ID         string
+	Ciphertext []byte
+	Nonce      []byte
+	CreatedAt  time.Time
+	RotatedAt  *time.Time
+}
+
+// repository is the vault's storage. Only the vault reads or writes the
+// vault_keys and secrets tables.
+type repository interface {
+	keySlots(ctx context.Context) ([]keySlot, error)
+	// initialize inserts the first slots, or returns ErrAlreadyInitialized
+	// if any slot exists. The check and the insert are one transaction.
+	initialize(ctx context.Context, slots []keySlot) error
+	updateSlot(ctx context.Context, slot keySlot) error
+	insertSecret(ctx context.Context, s secretRow) error
+	secret(ctx context.Context, id string) (secretRow, error)
+	updateSecret(ctx context.Context, s secretRow) error
+	deleteSecret(ctx context.Context, id string) error
+}
+
+type sqlRepository struct {
+	db *sql.DB
+}
+
+const timeFormat = time.RFC3339Nano
+
+func (r sqlRepository) keySlots(ctx context.Context) ([]keySlot, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, mode, wrapped_dek, kdf_params FROM vault_keys ORDER BY mode`)
+	if err != nil {
+		return nil, fmt.Errorf("reading vault keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var slots []keySlot
+	for rows.Next() {
+		var (
+			s    keySlot
+			kdf  string
+			mode string
+		)
+		if err := rows.Scan(&s.ID, &mode, &s.WrappedDEK, &kdf); err != nil {
+			return nil, fmt.Errorf("reading vault keys: %w", err)
+		}
+		s.Mode, s.KDFParams = Mode(mode), []byte(kdf)
+		slots = append(slots, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading vault keys: %w", err)
+	}
+	return slots, nil
+}
+
+func (r sqlRepository) initialize(ctx context.Context, slots []keySlot) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("initializing vault: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys`).Scan(&n); err != nil {
+		return fmt.Errorf("initializing vault: %w", err)
+	}
+	if n > 0 {
+		return ErrAlreadyInitialized
+	}
+	for _, s := range slots {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
+			s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
+			return fmt.Errorf("initializing vault: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("initializing vault: %w", err)
+	}
+	return nil
+}
+
+func (r sqlRepository) updateSlot(ctx context.Context, s keySlot) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE vault_keys SET wrapped_dek = ?, kdf_params = ? WHERE id = ? AND mode = ?`,
+		s.WrappedDEK, string(s.KDFParams), s.ID, string(s.Mode))
+	if err != nil {
+		return fmt.Errorf("updating vault key: %w", err)
+	}
+	return requireOneRow(res, ErrModeNotEnabled)
+}
+
+func (r sqlRepository) insertSecret(ctx context.Context, s secretRow) error {
+	if _, err := r.db.ExecContext(ctx,
+		`INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES (?, ?, ?, ?)`,
+		s.ID, s.Ciphertext, s.Nonce, s.CreatedAt.UTC().Format(timeFormat)); err != nil {
+		return fmt.Errorf("storing secret: %w", err)
+	}
+	return nil
+}
+
+func (r sqlRepository) secret(ctx context.Context, id string) (secretRow, error) {
+	s := secretRow{ID: id}
+	var created string
+	var rotated sql.NullString
+	err := r.db.QueryRowContext(ctx,
+		`SELECT ciphertext, nonce, created_at, rotated_at FROM secrets WHERE id = ?`, id,
+	).Scan(&s.Ciphertext, &s.Nonce, &created, &rotated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return secretRow{}, ErrNotFound
+	}
+	if err != nil {
+		return secretRow{}, fmt.Errorf("reading secret: %w", err)
+	}
+	if s.CreatedAt, err = time.Parse(timeFormat, created); err != nil {
+		return secretRow{}, fmt.Errorf("reading secret: %w", err)
+	}
+	if rotated.Valid {
+		t, err := time.Parse(timeFormat, rotated.String)
+		if err != nil {
+			return secretRow{}, fmt.Errorf("reading secret: %w", err)
+		}
+		s.RotatedAt = &t
+	}
+	return s, nil
+}
+
+func (r sqlRepository) updateSecret(ctx context.Context, s secretRow) error {
+	var rotated any
+	if s.RotatedAt != nil {
+		rotated = s.RotatedAt.UTC().Format(timeFormat)
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE secrets SET ciphertext = ?, nonce = ?, rotated_at = ? WHERE id = ?`,
+		s.Ciphertext, s.Nonce, rotated, s.ID)
+	if err != nil {
+		return fmt.Errorf("updating secret: %w", err)
+	}
+	return requireOneRow(res, ErrNotFound)
+}
+
+func (r sqlRepository) deleteSecret(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM secrets WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("deleting secret: %w", err)
+	}
+	return requireOneRow(res, ErrNotFound)
+}
+
+func requireOneRow(res sql.Result, none error) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking result: %w", err)
+	}
+	if n == 0 {
+		return none
+	}
+	return nil
+}
