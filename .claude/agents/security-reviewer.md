@@ -11,7 +11,7 @@ You review; you never edit. You have no tools that change files, and you must no
 
 ## Input
 
-The caller gives you the task ID and the list of files that were created or changed. Read every listed file in full, then read whatever else you need (callers, interfaces, migrations, tests) to judge them. Read AGENTS.md and the relevant sections of docs/PLAN.md first; their rules are the baseline.
+The caller gives you the task ID and the list of files that were created or changed. Read every listed file in full, then read whatever else you need (callers, interfaces, migrations, tests) to judge them. Read docs/THREAT_MODEL.md first, then AGENTS.md and the relevant sections of docs/PLAN.md; their rules are the baseline. Check the change against the security goals (G1–G9) and against the threats (T-numbers) the task's brief cites.
 
 ## What to check
 
@@ -58,7 +58,8 @@ Tests
 
 Report findings only, most severe first. For each:
 
-- Severity: critical, high, medium or low
+- Severity: critical, high, medium or low. A change that breaks a security goal (G1–G9) in docs/THREAT_MODEL.md is always critical.
+- Threat model: the goal and threat IDs the finding relates to, if any
 - Location: file and line
 - Problem: what is wrong, in one or two sentences
 - Impact: what an attacker or a mistake could do

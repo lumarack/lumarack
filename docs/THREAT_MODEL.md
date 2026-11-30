@@ -1,0 +1,183 @@
+# Lumarack Threat Model
+
+Scope: Lumarack v1.0, server mode (web). The desktop app (v1.1) and fleet operations (v1.2+) get their own sections when they are designed.
+
+This document answers four questions: what we protect, from whom, what must always hold, and which control in which task makes it hold. Every security-relevant brief references the goals (G-numbers) and threats (T-numbers) it addresses, and the security-reviewer subagent checks changes against it.
+
+Update this file whenever a feature adds an asset, a trust boundary or an actor.
+
+## 1. Assets
+
+| ID | Asset | Why it matters |
+| --- | --- | --- |
+| A1 | BMC credentials | Full control of physical servers: power, firmware, virtual media, console. The most valuable asset in the system. |
+| A2 | SSH credentials (keys, passwords) | Operating-system access to every managed host. |
+| A3 | Vault key material: DEK, unseal passphrase, unseal key file | Whoever holds these can decrypt A1 and A2. |
+| A4 | User credentials, sessions, TOTP secrets, setup token | Lead to everything a user's role allows. |
+| A5 | BMC sessions held in the session pool | A live BMC session is equivalent to its credential until it expires. |
+| A6 | Audit log | Accountability; useless if it can be altered silently. |
+| A7 | Inventory | A map of the management network: addresses, models, firmware versions, folder structure. Valuable reconnaissance for an attacker. |
+| A8 | Command and terminal output, SFTP transfers | May contain secrets from managed hosts. |
+| A9 | The Lumarack binary and container image | A compromised release compromises every installation. |
+
+## 2. Trust boundaries
+
+| ID | Boundary | Notes |
+| --- | --- | --- |
+| B1 | Browser ↔ Lumarack server | The user's network, possibly an office LAN or VPN. |
+| B2 | Lumarack app origin ↔ BMC proxy origins | `app.example.com` and `<endpoint>.bmc.example.com` are **same-site**: cookies and same-site requests cross this boundary unless explicitly prevented. BMC panel JavaScript is vendor code and must be treated as untrusted. |
+| B3 | Lumarack server ↔ BMCs | Management network. BMCs often run old firmware, self-signed certificates and legacy TLS. |
+| B4 | Lumarack server ↔ SSH hosts | Production and lab networks. |
+| B5 | Lumarack process ↔ disk | SQLite database, unseal key file, backups. |
+| B6 | Lumarack process ↔ local shell on the server | The admin CLI (`lumarack admin …`). |
+| B7 | Upstream ↔ build | Go modules, npm packages, GitHub Actions, release pipeline. |
+
+## 3. Adversaries
+
+| ID | Adversary | Capability |
+| --- | --- | --- |
+| X1 | Unauthenticated network attacker | Can reach the Lumarack UI and API over HTTP(S). |
+| X2 | Malicious or compromised user account | Holds a valid session with role viewer or operator in one or more workspaces. |
+| X3 | Malicious website in a user's browser | Can make cross-origin and same-site requests if it controls any subdomain of the Lumarack site. |
+| X4 | Compromised or impersonated BMC / SSH host | Returns hostile content (HTML, JavaScript, headers, oversized or malformed data) and may pretend to be a device it is not. |
+| X5 | Attacker on the management network | Can intercept, downgrade or redirect traffic between Lumarack and BMCs or hosts. |
+| X6 | Attacker with read access to disk or backups | Stolen backup, VM snapshot, disk image, or a backup copied to a less protected place. |
+| X7 | Supply-chain attacker | Publishes a malicious dependency version or compromises a CI action. |
+
+## 4. Out of scope and accepted risks
+
+Stated explicitly so nobody assumes otherwise:
+
+- **Root on the Lumarack host while the vault is unsealed.** The DEK is in memory; an attacker with root can read it. Mitigations reduce exposure (no core dumps, minimal lifetime of plaintext) but cannot prevent this.
+- **A malicious admin.** Admins can view credentials by design. Their actions are audited, which is the control.
+- **A compromised user workstation.** Malware in the operator's browser acts as the operator.
+- **Physical attacks and side channels** on the Lumarack host.
+- **Denial of service by authenticated admins and operators.** Bounded resources limit accidents, not determined insiders.
+
+## 5. Security goals
+
+These are invariants. A change that breaks one is a critical finding.
+
+| ID | Goal |
+| --- | --- |
+| G1 | Plaintext secrets (A1, A2) never leave the server, except when an admin explicitly views or exports a credential, which is audited. |
+| G2 | A copy of the database or a backup, without the unseal passphrase, key file or export passphrase, reveals no secret. |
+| G3 | A user never reads or changes anything outside the workspaces they are a member of, and never does more than their role allows there. |
+| G4 | Every connection, power action, credential view or export, user, role or vault change is recorded with who, what, where, when and result; deletion or modification of recorded events is detectable. |
+| G5 | BMC credentials and BMC session cookies never reach the browser. |
+| G6 | Code served through the BMC proxy cannot read or act on the Lumarack app session, API or other endpoints. |
+| G7 | Credentials are only ever sent to a device whose identity has been verified (pinned certificate or host key). |
+| G8 | A fresh or misconfigured install is not reachable from the network and holds no usable secrets until an admin completes setup. |
+| G9 | While the vault is sealed, Lumarack makes no authenticated connection to any BMC or host. |
+
+## 6. Threats and controls
+
+Status: **done** (merged and tested), **planned** (in a task), **gap** (no task yet; must be scheduled).
+
+### 6.1 Authentication and sessions (A4)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T1 | Password guessing against login (X1) | Per-IP and per-username backoff, temporary lockout, audit of failures | T1.2c | planned |
+| T2 | Username enumeration via different responses or timing (X1) | Identical response for unknown user and wrong password; run Argon2id against a dummy hash for unknown users | T1.2c | planned |
+| T3 | Session theft from the database (X6) | Store only a hash of the session token; tokens are 256-bit from crypto/rand | T1.2a | verify |
+| T4 | Abandoned sessions | 1 h idle, 12 h absolute by default; sessions revoked on password change, role removal and user disable | T1.2c, T1.3 | planned |
+| T5 | Setup token interception (X1 during first run) | Token printed to the server console only, single use, expires after 1 hour, server listens on loopback until setup completes | T1.2a/b | verify |
+| T6 | Unseal passphrase guessing (X1, X2) | Unseal endpoint admin-only, rate-limited, every attempt audited | T1.2c, T1.5 | planned |
+
+### 6.2 Vault (A1, A2, A3)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T7 | Offline decryption of a stolen database or backup (X6) | Envelope encryption; DEK only stored wrapped; Argon2id for the passphrase wrap; backup DEK wrapped with a separate export passphrase | T1.1, T6.1 | done / planned |
+| T8 | Ciphertext swapped between records (X6 with write access) | Record ID as GCM associated data | T1.1 | verify |
+| T9 | Key file readable by other local users | Refuse to start if the key file is group- or world-readable | T1.7 | gap → T1.7 |
+| T10 | Secrets in core dumps or crash output | Disable core dumps at startup; never format secrets with %v; secret types implement String/GoString/LogValue as redacted | T1.1 | verify |
+| T11 | Weakened KDF parameters written to the database | Enforce minimum Argon2id parameters when reading kdf_params | T1.1 | verify |
+
+### 6.3 Authorization and isolation (G3)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T12 | IDOR: accessing another workspace's object by ID (X2) | Every query filters on workspace_id taken from the session's membership; tests for cross-workspace access on every endpoint | T1.3, T2.x | planned |
+| T13 | Missing authorization on a new endpoint | Single `rbac.Authorize` entry point; a test that enumerates registered routes and fails if any route lacks an authorization declaration | T1.3 | planned |
+| T14 | Stale permissions after role change | Authorization evaluated per request, not cached in the session | T1.3 | planned |
+| T15 | Operator reads a credential through a side channel (API field, export, error message) | Credential profile API never returns secret fields to non-admins; export is admin-only and audited | T2.3, T6.1 | planned |
+
+### 6.4 Audit (G4)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | planned |
+| T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | gap (accepted for v1.0, documented) |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | planned |
+
+### 6.5 Web application (B1)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T19 | CSRF (X3) | SameSite alone is not enough because BMC subdomains are same-site: add per-session CSRF tokens on state-changing requests and verify Origin | T1.2b, T1.7 | planned |
+| T20 | Cookie tossing from a BMC subdomain (X3, X4) | App cookies use the `__Host-` prefix (Secure, Path=/, no Domain), so a subdomain cannot set or overwrite them | T1.7 | gap → T1.7 |
+| T21 | XSS in the app | Strict Content-Security-Policy (no inline script, no eval), Svelte escaping, no `{@html}` on untrusted data | T0.4 | done (verify CSP) |
+| T22 | DNS rebinding and Host header attacks | Allowlist of configured hostnames; reject other Host values | T1.7 | gap → T1.7 |
+| T23 | Tokens leaking via URLs (Referer, logs, history) | Tickets in URLs are single-use and short-lived; Referrer-Policy: no-referrer; access logs strip query strings on ticket routes | T4.2 | planned |
+| T24 | Clickjacking | frame-ancestors 'none' on the app | T0.4 | done (verify) |
+
+### 6.6 BMC proxy (B2, B3)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T25 | BMC panel JavaScript calls the Lumarack API (X4) | App API rejects requests whose Origin or Host is a BMC subdomain; no CORS; app session cookie is host-only and never sent to BMC hosts | T4.2 | planned |
+| T26 | Proxy used to reach arbitrary hosts (SSRF) | Target resolved server-side from the endpoint ID in the ticket; no client-supplied URL, host or port; ticket bound to user and endpoint | T4.2 | planned |
+| T27 | One BMC origin reaching another BMC through the proxy | Proxy session cookie is host-only per endpoint subdomain and bound to that endpoint | T4.2 | planned |
+| T28 | Leaking app or user data to the BMC | Proxy strips the app's cookies, Authorization and forwarding headers before contacting the BMC | T4.2 | planned |
+| T29 | Downgrade or MITM between Lumarack and the BMC (X5) | TOFU certificate pinning; fingerprint change blocks the connection and requires an admin to accept; legacy TLS only in tlslegacy | T4.1 | planned |
+| T30 | Hostile responses from a BMC (X4): huge bodies, slow responses, malformed HTML | Size limits, timeouts and streaming limits on every proxied and Redfish response | T4.2, T5.1 | planned |
+
+### 6.7 Discovery, SSH and credentials in transit (G7)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T31 | Credential spraying: Lumarack tries stored credentials on every discovered device, sending them to a rogue device (X4, X5) | Discovery never authenticates. Credentials are sent only after an operator assigns a profile to a confirmed endpoint and its identity is pinned | T5.3, T4.1 | planned |
+| T32 | SSH password sent to an impersonated host (X5) | Host key verified before authentication; first connection requires explicit fingerprint confirmation; changed keys block the connection | T3.1 | planned |
+| T33 | Discovery used to scan networks the operator should not touch (X2) | Discovery limited to admin and operator; admins configure allowed CIDR ranges per workspace; scans audited | T5.3 | planned |
+| T34 | Jump host abuse to reach unintended networks (X2) | Jump hosts are workspace-scoped inventory entries, not free-form addresses | T3.1 | planned |
+
+### 6.8 Import, export and files (B5)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T35 | Spreadsheet formula injection in CSV export | Prefix cells starting with =, +, -, @ | T6.1 | planned |
+| T36 | Malicious ssh_config (Include, ProxyCommand, LocalCommand) | Parser reads only Host, HostName, User, Port, IdentityFile path (as a reference, not the key itself); ignores directives that execute commands | T6.1 | planned |
+| T37 | Path traversal in SFTP or file handling | Paths cleaned and confined; no following of symlinks out of an allowed root on the server side | T3.3 | planned |
+| T38 | Oversized imports | Size and row limits; streaming parse | T6.1 | planned |
+
+### 6.9 Deployment and supply chain (A9, B7)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T39 | Fresh install exposed to the network | Default listen 127.0.0.1; refuse non-loopback without TLS unless behind a configured trusted proxy | T0.1, T1.7 | done / planned |
+| T40 | Vulnerable dependency | govulncheck in CI, Dependabot | T0.5 | planned |
+| T41 | Compromised GitHub Action | Actions pinned to commit SHAs; minimal workflow permissions; outside contributors' workflows need approval | T0.1 | done (verify permissions) |
+| T42 | Tampered release | Signed binaries and images, checksums, SBOM | T6.4 | planned |
+| T43 | Outbound data leak through the UI (fonts, analytics, CDNs) | No outbound requests; fonts and assets served from the binary; CSP blocks third-party origins | T0.3, T0.4 | done (verify) |
+
+## 7. Review of merged work
+
+Before T1.2c starts, verify these against the merged code and record the result in the T1.2c pull request:
+
+- T3: session tokens are stored hashed.
+- T5: setup token is single-use, expires, is printed only to the console, and the server stays on loopback until setup completes.
+- T8, T10, T11: vault uses record ID as AAD, secret types redact themselves in fmt and slog, core dumps are disabled, minimum KDF parameters are enforced.
+- T21, T24, T43: the CSP in T0.4 has no 'unsafe-inline' or 'unsafe-eval' for scripts, sets frame-ancestors 'none', and allows no third-party origins.
+- T41: workflow files set `permissions:` to the minimum needed.
+
+Any item that fails becomes part of T1.2c.
+
+## 8. Changes to the plan
+
+- **T1.7** gains: key file permission check (T9), `__Host-` cookies (T20), Host allowlist (T22), CSRF tokens and Origin checks if not completed in T1.2b (T19).
+- **T1.3** gains: the route-enumeration test (T13).
+- **T1.4** documents T17 as an accepted v1.0 risk and logs the latest chain hash periodically.
+- **T4.2** briefs must cite T23 and T25–T28 explicitly.
+- **T5.3** must cite T31 and T33; discovery never sends credentials.
