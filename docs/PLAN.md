@@ -288,11 +288,11 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.1 `vault`: DEK generation, wrapping in passphrase and key modes, seal/unseal state machine, secret encrypt/decrypt (tests with known vectors)
 - [x] T1.2a `auth` core: users, Argon2id, sessions, first-run admin setup (instance admin, setup token)
 - [x] T1.2b `auth` HTTP: setup, login and logout endpoints, session cookies, Host and Origin checks, login throttling
-- [ ] T1.2c Login hardening: per-username limits, progressive backoff, temporary lockout, every failure reported (audited from T1.4), session defaults 1 h idle / 12 h absolute
+- [ ] T1.2c Login and setup hardening: per-username limits, progressive backoff, temporary lockout, every attempt reported (audited from T1.4), session defaults 1 h idle / 12 h absolute; setup token on stderr with 1 h expiry, web setup only on loopback, atomic completion; core dumps off and secret types redacted
 - [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
 - [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
 - [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout
-- [ ] T1.6 Admin recovery CLI: `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
+- [ ] T1.6 Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
 - [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
 
 ### 2. Organization
