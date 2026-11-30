@@ -11,9 +11,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
 )
@@ -87,7 +91,80 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 		}
 	}()
 
+	warnWidePermissions(cfg.dataDir, logger)
+
+	vlt := vault.New(db.DB)
+	users := auth.New(db.DB, vlt.SetupWithPassphrase)
+	if err := prepareSetup(ctx, users, cfg.dataDir, logger); err != nil {
+		return err
+	}
+	go purgeSessions(ctx, users, logger)
+
 	return api.NewServer(cfg.listen, logger, web.UI()).Run(ctx)
+}
+
+// sessionPurgeInterval is how often expired sessions are deleted.
+const sessionPurgeInterval = 15 * time.Minute
+
+// purgeSessions deletes expired sessions until ctx is cancelled.
+func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
+	ticker := time.NewTicker(sessionPurgeInterval)
+	defer ticker.Stop()
+	for {
+		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("purging expired sessions", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// warnWidePermissions warns when the data directory or the database can be
+// read by other local users. They hold the wrapped vault key, password
+// hashes and the setup token. On Windows the directory's ACL applies
+// instead and must be restricted by the operator.
+func warnWidePermissions(dataDir string, logger *slog.Logger) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, path := range []string{dataDir, filepath.Join(dataDir, dbFileName)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+			logger.Warn("data is accessible to other users; restrict it to the server's user (chmod go-rwx)",
+				"path", path, "mode", fmt.Sprintf("%04o", perm))
+		}
+	}
+}
+
+// setupTokenFile is the first-run setup token inside --data-dir.
+const setupTokenFile = "setup-token"
+
+// prepareSetup writes a fresh setup token while no user exists. Only the
+// file's path is logged, never the token.
+func prepareSetup(ctx context.Context, users *auth.Service, dataDir string, logger *slog.Logger) error {
+	has, err := users.HasUsers(ctx)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dataDir, setupTokenFile)
+	if has {
+		// A leftover file from an interrupted setup is useless; remove it.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing setup token: %w", err)
+		}
+		return nil
+	}
+	if err := users.WriteSetupToken(ctx, path); err != nil {
+		return err
+	}
+	logger.Info("first-run setup required: open the web UI and enter the token from the file", "token_file", path)
+	return nil
 }
 
 // openStore creates the data directory if needed, opens the database and
