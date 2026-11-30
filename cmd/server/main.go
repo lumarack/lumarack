@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,9 +25,10 @@ import (
 )
 
 type config struct {
-	listen    string
-	dataDir   string
-	logFormat string
+	listen       string
+	dataDir      string
+	logFormat    string
+	allowedHosts []string
 }
 
 func parseConfig(args []string, output io.Writer) (config, error) {
@@ -35,6 +38,8 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8443", "address to listen on")
 	fs.StringVar(&cfg.dataDir, "data-dir", "./data", "directory for the database and other state")
 	fs.StringVar(&cfg.logFormat, "log-format", "text", "log format: text or json")
+	hosts := fs.String("allowed-hosts", "",
+		"comma-separated host:port names the server answers for (default for a loopback --listen: 127.0.0.1:<port>,localhost:<port>)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -44,7 +49,49 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	if cfg.logFormat != "text" && cfg.logFormat != "json" {
 		return config{}, fmt.Errorf("invalid --log-format %q: want text or json", cfg.logFormat)
 	}
+	allowed, err := allowedHosts(cfg.listen, *hosts)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.allowedHosts = allowed
 	return cfg, nil
+}
+
+// allowedHosts returns the Host values the server answers for. An explicit
+// list wins; otherwise a loopback listen address gets the loopback names for
+// its port, and any other listen address is refused, so a server reachable
+// from the network never answers for arbitrary host names.
+func allowedHosts(listen, flagValue string) ([]string, error) {
+	if strings.TrimSpace(flagValue) != "" {
+		var hosts []string
+		for _, h := range strings.Split(flagValue, ",") {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h == "" {
+				continue
+			}
+			if strings.ContainsAny(h, "/@ ") {
+				return nil, fmt.Errorf("invalid --allowed-hosts entry %q: want host or host:port", h)
+			}
+			hosts = append(hosts, h)
+		}
+		return hosts, nil
+	}
+
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --listen %q: %w", listen, err)
+	}
+	ip := net.ParseIP(host)
+	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return nil, fmt.Errorf("--allowed-hosts is required when --listen is not a loopback address (%s)", listen)
+	}
+	hosts := []string{net.JoinHostPort("localhost", port)}
+	if host != "localhost" {
+		hosts = append(hosts, net.JoinHostPort(host, port))
+	} else {
+		hosts = append(hosts, net.JoinHostPort("127.0.0.1", port))
+	}
+	return hosts, nil
 }
 
 func newLogger(format string, w io.Writer) *slog.Logger {
@@ -100,7 +147,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 	}
 	go purgeSessions(ctx, users, logger)
 
-	return api.NewServer(cfg.listen, logger, web.UI()).Run(ctx)
+	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
+	return api.NewServer(api.Config{
+		Addr:         cfg.listen,
+		AllowedHosts: cfg.allowedHosts,
+		Logger:       logger,
+		UI:           web.UI(),
+		Auth:         users,
+	}).Run(ctx)
 }
 
 // sessionPurgeInterval is how often expired sessions are deleted.

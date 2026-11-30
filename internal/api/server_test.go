@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,13 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+// testHost is the Host of httptest requests.
+const testHost = "example.com"
+
+func testConfig(ui fs.FS) Config {
+	return Config{Addr: "127.0.0.1:0", AllowedHosts: []string{testHost}, Logger: discardLogger(), UI: ui, Auth: &fakeAuth{}}
+}
+
 func TestHealthz(t *testing.T) {
 	t.Parallel()
 
@@ -27,11 +35,11 @@ func TestHealthz(t *testing.T) {
 		wantBody string
 	}{
 		{name: "get", method: http.MethodGet, path: "/healthz", wantCode: http.StatusOK, wantBody: "ok"},
-		{name: "post not allowed", method: http.MethodPost, path: "/healthz", wantCode: http.StatusMethodNotAllowed},
+		{name: "post without origin", method: http.MethodPost, path: "/healthz", wantCode: http.StatusForbidden},
 		{name: "unknown asset", method: http.MethodGet, path: "/nope.js", wantCode: http.StatusNotFound},
 	}
 
-	h := NewServer("127.0.0.1:0", discardLogger(), fstest.MapFS{}).Handler()
+	h := NewServer(testConfig(fstest.MapFS{})).Handler()
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +69,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- NewServer(ln.Addr().String(), discardLogger(), fstest.MapFS{}).Serve(ctx, ln)
+		done <- NewServer(Config{Addr: ln.Addr().String(), AllowedHosts: []string{ln.Addr().String()}, Logger: discardLogger(), UI: fstest.MapFS{}, Auth: &fakeAuth{}}).Serve(ctx, ln)
 	}()
 
 	url := "http://" + ln.Addr().String() + "/healthz"
@@ -92,7 +100,7 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 func TestRunListenError(t *testing.T) {
 	t.Parallel()
 
-	if err := NewServer("not-an-address", discardLogger(), fstest.MapFS{}).Run(t.Context()); err == nil {
+	if err := NewServer(Config{Addr: "not-an-address", Logger: discardLogger(), UI: fstest.MapFS{}, Auth: &fakeAuth{}}).Run(t.Context()); err == nil {
 		t.Fatal("Run with an invalid address returned nil, want error")
 	}
 }

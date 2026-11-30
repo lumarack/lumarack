@@ -21,7 +21,7 @@ var builtUI = fstest.MapFS{
 
 func serve(t *testing.T, ui fstest.MapFS, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewServer("127.0.0.1:0", discardLogger(), ui).Handler()
+	h := NewServer(testConfig(ui)).Handler()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, target, nil))
 	return rec
@@ -58,9 +58,9 @@ func TestStatic(t *testing.T) {
 		{"route under immutable dir is not immutable", http.MethodGet, "/_app/immutable/route", 200, "<title>fallback</title>", "text/html", noCache},
 		{"directory is not listed", http.MethodGet, "/_app/immutable/", 200, "<title>fallback</title>", "text/html", noCache},
 		{"api prefix does not fall back", http.MethodGet, "/api/hosts", 404, "", "", noStore},
-		{"api prefix rejects other methods too", http.MethodPost, "/api/hosts", 404, "", "", noStore},
+		{"post to api without origin", http.MethodPost, "/api/hosts", 403, "", "", noStore},
 		{"head has no body", http.MethodHead, "/", 200, "", "text/html", noCache},
-		{"post is not allowed", http.MethodPost, "/", 405, "", "", noStore},
+		{"post without origin", http.MethodPost, "/", 403, "", "", noStore},
 		{"healthz still works", http.MethodGet, "/healthz", 200, "ok", "text/plain", noStore},
 	}
 
