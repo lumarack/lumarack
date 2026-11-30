@@ -3,7 +3,7 @@ WEB_DEPS := web/node_modules/.package-lock.json
 
 .PHONY: build test lint check clean web dev test-web lint-web tokens
 
-build:
+build: web
 	go build -trimpath -o $(BIN) ./cmd/server
 
 test:
@@ -30,8 +30,11 @@ test-web: $(WEB_DEPS)
 lint-web: $(WEB_DEPS)
 	cd web && npm run check
 
-web:
-	@echo "not implemented yet (T0.4)"
+# Build the frontend into web/build, which the server binary embeds.
+web: $(WEB_DEPS)
+	cd web && npm run build
 
-dev:
-	@echo "not implemented yet (T0.4)"
+# Run the Go server and the Vite dev server (with live reload) together.
+# Open the URL Vite prints; it proxies /api and /healthz to the Go server.
+dev: $(WEB_DEPS)
+	@trap 'kill 0' INT TERM EXIT; go run ./cmd/server & (cd web && npm run dev); wait

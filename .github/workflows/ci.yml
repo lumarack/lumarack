@@ -34,3 +34,6 @@ jobs:
 
       - name: make check
         run: make check
+
+      - name: make build
+        run: make build
