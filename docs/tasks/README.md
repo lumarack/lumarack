@@ -8,9 +8,14 @@ Open Claude Code (or OpenCode) at the repository root and start with:
 
 ```
 Read AGENTS.md, then docs/tasks/<task file>. Implement that task only.
-Before writing code, list the files you plan to create or change and wait for my go-ahead.
 Finish with `make check` passing and a session summary as AGENTS.md describes.
 ```
+
+### Plan approval
+
+- **Foundation tasks (T0.x):** the agent proceeds without waiting for a go-ahead.
+- **Security-sensitive tasks:** any task touching `vault`, `auth`, `rbac`, `audit`, `bmc/proxy`, `bmc/session` or `tlslegacy` starts with the agent listing the files it plans to create or change and its approach, then waiting for the maintainer's go-ahead before writing code.
+- **All other tasks:** the agent lists its plan and waits for a go-ahead, unless the maintainer says otherwise for that session.
 
 When the task is merged, tick it in `docs/PLAN.md` in the same pull request.
 

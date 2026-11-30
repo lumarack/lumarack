@@ -31,6 +31,12 @@ make check   # lint + tests; must pass before you open a pull request
 - Use Conventional Commit messages, e.g. `fix(bmc/drivers): handle iLO 6 session timeout`.
 - Describe how you tested the change. For BMC changes, name the hardware model and firmware version you tested against.
 
+## Branches and releases
+
+- `main` is always green. Work happens on short-lived branches named `task/<id>-<slug>` (for example `task/T0.1-repo-skeleton`) and is merged by pull request.
+- There are no long-lived alpha or beta branches. Pre-releases are tags: `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`.
+- `release/X.Y` branches are created only after v1.0, for patch releases.
+
 ## Using AI coding tools
 
 You are welcome to use AI tools. You remain responsible for every line you submit: review it, understand it, and test it as if you had written it by hand.
