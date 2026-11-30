@@ -26,7 +26,8 @@ The full design lives in `docs/PLAN.md`. When this file and the plan disagree, s
 make build      # build the server binary (embeds the frontend)
 make test       # go test ./... with -race
 make lint       # golangci-lint run
-make check      # lint + test; must pass before a task is done
+make vuln       # govulncheck: known vulnerabilities in reachable Go code
+make check      # lint + vuln + test; must pass before a task is done
 make web        # build the frontend (web/)
 make dev        # run the server with live frontend reload
 ```
