@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/store"
 )
 
 type config struct {
@@ -61,10 +63,45 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir)
-	if err := api.NewServer(cfg.listen, logger).Run(ctx); err != nil {
+	if err := run(ctx, cfg, logger); err != nil {
 		logger.Error("server failed", "err", err)
 		stop()
 		os.Exit(1)
 	}
+}
+
+// dbFileName is the database file inside --data-dir.
+const dbFileName = "lumarack.db"
+
+func run(ctx context.Context, cfg config, logger *slog.Logger) error {
+	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir)
+
+	db, err := openStore(ctx, cfg.dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			logger.Error("closing database", "err", err)
+		}
+	}()
+
+	return api.NewServer(cfg.listen, logger).Run(ctx)
+}
+
+// openStore creates the data directory if needed, opens the database and
+// migrates it to the current schema.
+func openStore(ctx context.Context, dataDir string) (*store.DB, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("creating data directory: %w", err)
+	}
+	db, err := store.Open(ctx, filepath.Join(dataDir, dbFileName))
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrating database: %w", err)
+	}
+	return db, nil
 }
