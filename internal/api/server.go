@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,25 +22,55 @@ const (
 
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 120 * time.Second
+	// apiTimeout bounds one API request, including waiting for a password
+	// hashing slot.
+	apiTimeout = 30 * time.Second
 )
+
+// Config configures the server.
+type Config struct {
+	// Addr is the listen address.
+	Addr string
+	// AllowedHosts are the host:port values the server answers for, in
+	// the Host header and in the Origin of state-changing requests.
+	AllowedHosts []string
+	Logger       *slog.Logger
+	// UI is the root of the frontend build.
+	UI   fs.FS
+	Auth Auth
+	// Now is the clock for rate limiting; nil means time.Now.
+	Now func() time.Time
+	// RequestTimeout bounds one API request, including reading its body
+	// and waiting for a password hashing slot; zero means 30 seconds.
+	RequestTimeout time.Duration
+}
 
 // Server is the Lumarack HTTP server.
 type Server struct {
-	addr   string
-	logger *slog.Logger
-	ui     fs.FS
-	srv    *http.Server
+	cfg     Config
+	allowed map[string]bool
+	logger  *slog.Logger
+	srv     *http.Server
 }
 
-// NewServer returns a server that will listen on addr and serve the web UI
-// from ui, the root of the frontend build.
-func NewServer(addr string, logger *slog.Logger, ui fs.FS) *Server {
-	s := &Server{addr: addr, logger: logger, ui: ui}
+// NewServer returns a server for cfg.
+func NewServer(cfg Config) *Server {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.RequestTimeout == 0 {
+		cfg.RequestTimeout = apiTimeout
+	}
+	allowed := map[string]bool{}
+	for _, h := range cfg.AllowedHosts {
+		allowed[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	s := &Server{cfg: cfg, allowed: allowed, logger: cfg.Logger}
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
 	}
 	return s
 }
@@ -50,13 +81,19 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) routes() http.Handler {
+	apiMux := http.NewServeMux()
+	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.Now).register(apiMux)
+	// Unknown API paths answer 404 instead of falling back to the UI.
+	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "No such API endpoint.")
+	})
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
-	// API routes are registered under /api/ by later tasks; until then the
-	// prefix answers 404 instead of falling back to the UI.
-	mux.Handle("/api/", http.NotFoundHandler())
-	mux.Handle("/", staticHandler(s.ui))
-	return securityHeaders(mux)
+	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
+		http.TimeoutHandler(apiMux, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
+	mux.Handle("/", staticHandler(s.cfg.UI))
+	return securityHeaders(hostGuard(s.allowed, originGuard(s.allowed, mux)))
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -68,9 +105,9 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 // Run listens on the configured address and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", s.addr)
+	ln, err := lc.Listen(ctx, "tcp", s.cfg.Addr)
 	if err != nil {
-		return fmt.Errorf("listening on %s: %w", s.addr, err)
+		return fmt.Errorf("listening on %s: %w", s.cfg.Addr, err)
 	}
 	return s.Serve(ctx, ln)
 }
