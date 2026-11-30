@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	// Registers the cgo-free "sqlite" database/sql driver.
 	_ "modernc.org/sqlite"
@@ -22,6 +23,9 @@ var pragmas = []string{
 	"synchronous(NORMAL)",
 }
 
+// ErrUnsafePath means the database path contains '?', '#' or '%'.
+var ErrUnsafePath = errors.New("path must not contain '?', '#' or '%'")
+
 // DB is the application's SQLite database.
 type DB struct {
 	*sql.DB
@@ -30,6 +34,11 @@ type DB struct {
 // Open opens the SQLite database at path, creating the file with mode 0600
 // if it does not exist. It does not run migrations; call Migrate for that.
 func Open(ctx context.Context, path string) (*DB, error) {
+	// The path is embedded in a file: URI, where these characters would
+	// change which file is opened or add connection options.
+	if strings.ContainsAny(path, "?#%") {
+		return nil, fmt.Errorf("database path %q: %w", path, ErrUnsafePath)
+	}
 	if err := createPrivateFile(path); err != nil {
 		return nil, err
 	}
