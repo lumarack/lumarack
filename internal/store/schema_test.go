@@ -49,10 +49,10 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		`INSERT INTO users (id, username) VALUES ('u-1', 'alice')`,
 		`INSERT INTO users (id, username, totp_secret_ref) VALUES ('u-2', 'bob', 's-2')`,
 		`INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-1', 'key', x'00')`,
-		`INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
-		 VALUES ('ev-1', '2026-11-30T00:00:00Z', 'h-a', 'connect', 'ok', '', 'hash-1')`,
-		`INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
-		 VALUES ('ev-2', '2026-11-30T00:00:01Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-2')`,
+		`INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+		 VALUES ('ev-1', 1, '2026-11-30T00:00:00Z', 'h-a', 'connect', 'ok', '', 'hash-1')`,
+		`INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+		 VALUES ('ev-2', 2, '2026-11-30T00:00:01Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-2')`,
 	}
 	for _, q := range setup {
 		if _, err := db.ExecContext(ctx, q); err != nil {
@@ -82,12 +82,20 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		{"wrong column type (STRICT)", `INSERT INTO folders (id, workspace_id, name, sort_order) VALUES ('f-x', 'ws-a', 'x', 'first')`, ""},
 		{"audit update", `UPDATE audit_events SET result = 'denied' WHERE id = 'ev-1'`, appendOnly},
 		{"audit delete", `DELETE FROM audit_events WHERE id = 'ev-1'`, appendOnly},
-		{"audit insert or replace", `INSERT OR REPLACE INTO audit_events (id, ts, target, action, result, prev_hash, hash)
-			VALUES ('ev-1', '2026-11-30T00:00:00Z', 'h-a', 'connect', 'denied', '', 'hash-1')`, appendOnly},
-		{"audit chain fork", `INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
-			VALUES ('ev-3', '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-3')`, appendOnly},
-		{"second audit genesis", `INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
-			VALUES ('ev-3', '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', '', 'hash-3')`, appendOnly},
+		{"audit insert or replace", `INSERT OR REPLACE INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-1', 1, '2026-11-30T00:00:00Z', 'h-a', 'connect', 'denied', '', 'hash-1')`, appendOnly},
+		{"audit chain fork", `INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', 3, '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-3')`, appendOnly},
+		{"second audit genesis", `INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', 3, '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', '', 'hash-3')`, appendOnly},
+		{"duplicate audit seq", `INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', 2, '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'hash-2', 'hash-3')`, appendOnly},
+		{"audit seq below 1", `INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', 0, '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'hash-2', 'hash-3')`, check},
+		{"empty audit user_id", `INSERT INTO audit_events (id, seq, ts, user_id, target, action, result, prev_hash, hash)
+			VALUES ('ev-3', 3, '2026-11-30T00:00:02Z', '', 'h-a', 'connect', 'ok', 'hash-2', 'hash-3')`, check},
+		{"audit details not JSON", `INSERT INTO audit_events (id, seq, ts, target, action, result, details, prev_hash, hash)
+			VALUES ('ev-3', 3, '2026-11-30T00:00:02Z', 'h-a', 'connect', 'ok', 'nope', 'hash-2', 'hash-3')`, check},
 		{"folder is its own parent", `INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('f-x', 'ws-a', 'f-x', 'x')`, check},
 		{"tag from other workspace", `INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('ws-a', 'h-a', 't-b')`, fk},
 		{"host from other workspace", `INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('ws-b', 'h-a', 't-b')`, fk},
@@ -170,6 +178,47 @@ func TestSetupCompleteBackfill(t *testing.T) {
 		}
 		if want := map[bool]int{false: 0, true: 1}[withUser]; n != want {
 			t.Errorf("with user %v: %d setup_complete rows, want %d", withUser, n, want)
+		}
+	}
+}
+
+// 0004 rebuilds audit_events and must never drop events: it aborts if the
+// table has rows.
+func TestAuditChainMigrationRefusesExistingEvents(t *testing.T) {
+	t.Parallel()
+	for _, withEvent := range []bool{false, true} {
+		db := openTemp(t)
+		ctx := t.Context()
+		before := fstest.MapFS{}
+		for _, name := range []string{"0001_initial.sql", "0002_auth.sql", "0003_setup_complete.sql"} {
+			b, err := fs.ReadFile(embeddedMigrations(), name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			before[name] = &fstest.MapFile{Data: b}
+		}
+		if err := migrate(ctx, db.DB, before); err != nil {
+			t.Fatalf("migrate to 0003: %v", err)
+		}
+		if withEvent {
+			if _, err := db.ExecContext(ctx, `INSERT INTO audit_events (id, ts, target, action, result, prev_hash, hash)
+				VALUES ('ev-1', 't', 'x', 'a', 'r', '', 'h')`); err != nil {
+				t.Fatalf("insert event: %v", err)
+			}
+		}
+		err := db.Migrate(ctx)
+		if withEvent {
+			if err == nil {
+				t.Fatal("migration dropped an existing audit event")
+			}
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("events after failed migration: %d, %v", n, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("migrate: %v", err)
 		}
 	}
 }

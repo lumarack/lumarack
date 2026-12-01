@@ -18,10 +18,11 @@ type eventRecorder struct {
 	events []AuthEvent
 }
 
-func (r *eventRecorder) AuthEvent(_ context.Context, e AuthEvent) {
+func (r *eventRecorder) AuthEvent(_ context.Context, e AuthEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
+	return nil
 }
 
 func (r *eventRecorder) results(action string) []string {

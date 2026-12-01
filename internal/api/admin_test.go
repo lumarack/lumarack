@@ -80,8 +80,9 @@ func TestSessionPolicyEndpoint(t *testing.T) {
 	if p, _ := h.auth.SessionPolicy(t.Context()); p != want {
 		t.Errorf("stored %+v, want %+v", p, want)
 	}
-	if !strings.Contains(h.log.String(), `"msg":"session policy changed","user_id":"u-root"`) {
-		t.Errorf("change not logged: %s", h.log)
+	// The service audits the change on behalf of the session's user.
+	if h.auth.actor != "u-root" {
+		t.Errorf("policy set for actor %q, want u-root", h.auth.actor)
 	}
 }
 

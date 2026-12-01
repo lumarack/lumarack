@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
 )
 
 // SessionPolicy sets how long sessions live.
@@ -75,19 +77,41 @@ func (s *Service) SessionPolicy(ctx context.Context) (SessionPolicy, error) {
 	return p, nil
 }
 
-// SetSessionPolicy stores a new policy. It applies to existing sessions too:
-// they end when the stricter of their original and the new limits is hit.
-func (s *Service) SetSessionPolicy(ctx context.Context, p SessionPolicy) error {
+// ActionSessionPolicy is the audit action for a session policy change.
+const ActionSessionPolicy = "instance.session_policy"
+
+// SetSessionPolicy stores a new policy on behalf of actorID. It applies to
+// existing sessions too: they end when the stricter of their original and
+// the new limits is hit. The change and its audit event commit together; a
+// rejected policy is audited as a failure.
+func (s *Service) SetSessionPolicy(ctx context.Context, actorID string, p SessionPolicy) error {
+	ev := audit.Event{UserID: actorID, Target: "instance", Action: ActionSessionPolicy, Result: "success",
+		Details: map[string]any{"idle_seconds": int64(p.Idle / time.Second), "max_seconds": int64(p.Max / time.Second)}}
 	if err := p.Validate(); err != nil {
+		ev.Result = "failure"
+		if aerr := s.audit.Append(ctx, ev); aerr != nil {
+			return errors.Join(err, aerr)
+		}
 		return err
 	}
 	raw, err := json.Marshal(policyJSON{IdleSeconds: int64(p.Idle / time.Second), MaxSeconds: int64(p.Max / time.Second)})
 	if err != nil {
 		return fmt.Errorf("encoding session policy: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("storing session policy: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO instance_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
 		policyKey, string(raw)); err != nil {
+		return fmt.Errorf("storing session policy: %w", err)
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("storing session policy: %w", err)
 	}
 	return nil

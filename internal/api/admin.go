@@ -77,7 +77,8 @@ func (h *adminHandlers) putSessionPolicy(w http.ResponseWriter, r *http.Request)
 		Idle: time.Duration(body.IdleSeconds) * time.Second,
 		Max:  time.Duration(body.MaxSeconds) * time.Second,
 	}
-	err := h.auth.SetSessionPolicy(r.Context(), p)
+	sess, _ := sessionFrom(r.Context())
+	err := h.auth.SetSessionPolicy(r.Context(), sess.User.ID, p)
 	switch {
 	case errors.Is(err, auth.ErrInvalidPolicy):
 		writeError(w, http.StatusBadRequest, invalid)
@@ -86,10 +87,6 @@ func (h *adminHandlers) putSessionPolicy(w http.ResponseWriter, r *http.Request)
 		h.internalError(w, "storing session policy", err)
 		return
 	}
-	sess, _ := sessionFrom(r.Context())
-	// Audited from T1.4; until then the change is logged.
-	h.logger.Info("session policy changed", "user_id", sess.User.ID,
-		"idle_seconds", body.IdleSeconds, "max_seconds", body.MaxSeconds)
 	h.writePolicy(w, p)
 }
 

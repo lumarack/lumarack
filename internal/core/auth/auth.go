@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -55,6 +56,7 @@ var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // caller.
 type Service struct {
 	db         *sql.DB
+	audit      *audit.Log
 	vaultSetup VaultSetup
 	cost       hashCost
 	floor      hashCost
@@ -75,9 +77,10 @@ type Service struct {
 // New returns the auth service backed by db. It computes one Argon2id hash
 // up front, so the first login for an unknown user costs the same as any
 // other.
-func New(db *sql.DB, vaultSetup VaultSetup) *Service {
+func New(db *sql.DB, vaultSetup VaultSetup, log *audit.Log) *Service {
 	return &Service{
 		db:         db,
+		audit:      log,
 		vaultSetup: vaultSetup,
 		cost:       defaultCost,
 		floor:      minCost,
@@ -152,6 +155,10 @@ func (s *Service) CreateUser(ctx context.Context, u NewUser) (User, error) {
 	return s.createUser(ctx, u, false)
 }
 
+// ActionFirstAdmin is the audit action for creating the first admin during
+// setup (web or CLI).
+const ActionFirstAdmin = "user.create_first_admin"
+
 // createUser inserts the user. With onlyFirst, it fails with ErrSetupDone if
 // any user exists or setup is recorded as complete, and otherwise records
 // setup as complete; the check and both inserts are one transaction.
@@ -204,6 +211,12 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (Us
 			`INSERT INTO instance_settings (key, value) VALUES (?, json_object('user_id', ?, 'at', ?))`,
 			setupCompleteKey, user.ID, formatTime(s.now())); err != nil {
 			return User{}, fmt.Errorf("recording setup completion: %w", err)
+		}
+		// The first admin and its audit event commit together; if the
+		// event cannot be written, setup rolls back and can be retried.
+		if err := s.audit.AppendTx(ctx, tx, audit.Event{Target: "user:" + user.ID, Action: ActionFirstAdmin,
+			Result: "success", Details: map[string]any{"instance_admin": user.InstanceAdmin}}); err != nil {
+			return User{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -389,13 +402,44 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 	return sess, nil
 }
 
-// Logout ends the session for token. Unknown tokens are ignored.
-func (s *Service) Logout(ctx context.Context, token string) error {
+// ActionLogout is the audit action for a logout.
+const ActionLogout = "auth.logout"
+
+// Logout ends the session for token and audits it, with the client's ip.
+// The session always ends: if the audit event cannot be written, Logout
+// returns an error wrapping ErrNotAudited after the session is gone. Unknown
+// tokens are ignored and not audited, since no session ended.
+func (s *Service) Logout(ctx context.Context, token, ip string) error {
+	if !validTokenFormat(token) {
+		return nil
+	}
+	// Neither a disconnecting client nor a failing audit write may keep the
+	// session alive.
+	ctx = context.WithoutCancel(ctx)
+	var userID string
+	err := s.db.QueryRowContext(ctx, `DELETE FROM sessions WHERE id = ? RETURNING user_id`, tokenHash(token)).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ending session: %w", err)
+	}
+	if err := s.audit.Append(ctx, audit.Event{UserID: userID, Target: "user:" + userID,
+		Action: ActionLogout, Result: "success", Details: map[string]any{"ip": truncate(ip, 64)}}); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotAudited, err)
+	}
+	return nil
+}
+
+// Revoke ends the session for token without an audit event. It undoes a
+// login or setup whose audit event could not be written, so that the
+// unrecorded session is never used. Unknown tokens are ignored.
+func (s *Service) Revoke(ctx context.Context, token string) error {
 	if !validTokenFormat(token) {
 		return nil
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, tokenHash(token)); err != nil {
-		return fmt.Errorf("ending session: %w", err)
+		return fmt.Errorf("revoking session: %w", err)
 	}
 	return nil
 }

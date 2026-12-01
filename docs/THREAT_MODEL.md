@@ -53,6 +53,7 @@ Stated explicitly so nobody assumes otherwise:
 - **A compromised user workstation.** Malware in the operator's browser acts as the operator.
 - **Physical attacks and side channels** on the Lumarack host.
 - **Denial of service by authenticated admins and operators.** Bounded resources limit accidents, not determined insiders.
+- **Truncating or rewriting the audit log with database write access (T17, v1.0).** Whoever can write the database can drop the append-only triggers, delete the newest events, or rebuild the whole chain with valid hashes; the chain alone cannot detect that. The server logs an `audit chain head` line (with an `anchor=SEQ:HASH` value) at startup, hourly when it changed, and on shutdown; keep the server log somewhere the database's writers cannot reach, and run `lumarack audit verify --anchor SEQ:HASH` with an anchor from it to detect truncation or rewriting below that point. Audit export (v1.1) is the full fix.
 
 ## 5. Security goals
 
@@ -108,9 +109,9 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 
 | ID | Threat | Control | Task | Status |
 | --- | --- | --- | --- | --- |
-| T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | planned |
-| T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | gap (accepted for v1.0, documented) |
-| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | planned |
+| T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | done |
+| T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | accepted for v1.0 (§4); head logging and `--anchor` done in T1.4 |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4); planned for later actions |
 
 ### 6.5 Web application (B1)
 

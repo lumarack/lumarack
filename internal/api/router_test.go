@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
@@ -240,7 +241,7 @@ func TestRouterRejectsBadDeclarations(t *testing.T) {
 					t.Fatal("handle did not panic")
 				}
 			}()
-			rt := &router{mux: http.NewServeMux(), auth: &fakeAuth{}, rbac: denyAll{}, logger: discardLogger()}
+			rt := testRouter(&fakeAuth{}, denyAll{}, nil)
 			rt.handle(tc.pattern, tc.access, func(http.ResponseWriter, *http.Request) {})
 		})
 	}
@@ -254,7 +255,7 @@ func TestRouterAuthorization(t *testing.T) {
 		grants: map[string]map[string]bool{"u-op": {"w1/view": true, "manage_users": true}},
 		member: map[string]map[string]bool{"u-op": {"w1": true}},
 	}
-	rt := &router{mux: http.NewServeMux(), auth: fa, rbac: fr, logger: discardLogger()}
+	rt := testRouter(fa, fr, nil)
 	var gotUser, gotWS string
 	ok := func(w http.ResponseWriter, r *http.Request) {
 		s, _ := sessionFrom(r.Context())
@@ -326,4 +327,12 @@ func TestNoRBACDeniesAll(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status %d, want 403", rec.Code)
 	}
+}
+
+// testRouter returns a router writing audit events to log; nil logs only.
+func testRouter(a Auth, authz Authorizer, log AuditLog) *router {
+	if log == nil {
+		log = logOnlyAudit{logger: discardLogger()}
+	}
+	return newRouter(a, authz, log, discardLogger(), time.Now)
 }

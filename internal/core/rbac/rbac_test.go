@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -26,7 +27,7 @@ func newEnv(t *testing.T) env {
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return env{s: New(db.DB), db: db}
+	return env{s: New(db.DB, audit.New(db.DB)), db: db}
 }
 
 func (e env) exec(t *testing.T, query string, args ...any) {
@@ -52,7 +53,7 @@ func (e env) workspace(t *testing.T, id string) {
 
 func (e env) member(t *testing.T, userID, workspaceID string, role Role) {
 	t.Helper()
-	if err := e.s.SetMembership(t.Context(), userID, workspaceID, role); err != nil {
+	if err := e.s.SetMembership(t.Context(), "actor", userID, workspaceID, role); err != nil {
 		t.Fatalf("set membership: %v", err)
 	}
 }
@@ -241,7 +242,7 @@ func TestChangesTakeEffectAtOnce(t *testing.T) {
 	if err := e.s.Authorize(ctx, "u", PermConnect, "w1"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("after demotion: err = %v, want ErrForbidden", err)
 	}
-	if err := e.s.RemoveMembership(ctx, "u", "w1"); err != nil {
+	if err := e.s.RemoveMembership(ctx, "actor", "u", "w1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.s.Authorize(ctx, "u", PermView, "w1"); !errors.Is(err, ErrNotMember) {
@@ -273,16 +274,16 @@ func TestMemberships(t *testing.T) {
 	e.member(t, "a", "w2", RoleViewer)
 	e.member(t, "b", "w2", RoleOperator)
 
-	if err := e.s.SetMembership(ctx, "a", "w1", "owner"); !errors.Is(err, ErrInvalidRole) {
+	if err := e.s.SetMembership(ctx, "actor", "a", "w1", "owner"); !errors.Is(err, ErrInvalidRole) {
 		t.Errorf("invalid role: err = %v", err)
 	}
-	if err := e.s.SetMembership(ctx, "ghost", "w1", RoleViewer); !errors.Is(err, ErrNotFound) {
+	if err := e.s.SetMembership(ctx, "actor", "ghost", "w1", RoleViewer); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown user: err = %v", err)
 	}
-	if err := e.s.SetMembership(ctx, "a", "nope", RoleViewer); !errors.Is(err, ErrNotFound) {
+	if err := e.s.SetMembership(ctx, "actor", "a", "nope", RoleViewer); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown workspace: err = %v", err)
 	}
-	if err := e.s.RemoveMembership(ctx, "b", "w1"); !errors.Is(err, ErrNotFound) {
+	if err := e.s.RemoveMembership(ctx, "actor", "b", "w1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("remove missing: err = %v", err)
 	}
 
@@ -314,10 +315,96 @@ func TestMemberships(t *testing.T) {
 	}
 
 	// Removing b from w2 leaves a's membership there.
-	if err := e.s.RemoveMembership(ctx, "b", "w2"); err != nil {
+	if err := e.s.RemoveMembership(ctx, "actor", "b", "w2"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.s.Authorize(ctx, "a", PermView, "w2"); err != nil {
 		t.Errorf("a lost w2: %v", err)
+	}
+}
+
+// auditRows returns "action result user target workspace details" for each
+// event, in chain order.
+func (e env) auditRows(t *testing.T) []string {
+	t.Helper()
+	rows, err := e.db.QueryContext(t.Context(), `SELECT action || ' ' || result || ' ' || coalesce(user_id, '-') || ' ' ||
+		target || ' ' || coalesce(workspace_id, '-') || ' ' || details FROM audit_events ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestMembershipChangesAreAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w1")
+	e.user(t, "root", true)
+	e.user(t, "b", false)
+
+	steps := []struct {
+		run  func() error
+		want string
+	}{
+		{func() error { return e.s.SetMembership(ctx, "root", "root", "w1", RoleAdmin) },
+			`membership.set success root user:root w1 {"role":"admin","self":true}`},
+		{func() error { return e.s.SetMembership(ctx, "root", "b", "w1", RoleViewer) },
+			`membership.set success root user:b w1 {"role":"viewer"}`},
+		{func() error { return e.s.SetMembership(ctx, "root", "b", "w1", "owner") },
+			`membership.set failure root user:b w1 {"error":"role must be admin, operator or viewer","role":"owner"}`},
+		{func() error { return e.s.SetMembership(ctx, "root", "ghost", "w1", RoleViewer) },
+			`membership.set failure root user:ghost w1 {"error":"user, workspace or membership not found","role":"viewer"}`},
+		{func() error { return e.s.RemoveMembership(ctx, "root", "b", "w1") },
+			`membership.remove success root user:b w1 {}`},
+		{func() error { return e.s.RemoveMembership(ctx, "root", "b", "w1") },
+			`membership.remove failure root user:b w1 {"error":"user, workspace or membership not found"}`},
+	}
+	for i, st := range steps {
+		_ = st.run()
+		got := e.auditRows(t)
+		if len(got) != i+1 || got[i] != st.want {
+			t.Fatalf("step %d: events %q, want last %q", i, got, st.want)
+		}
+	}
+	rep, err := audit.New(e.db.DB).Verify(ctx)
+	if err != nil || !rep.OK() {
+		t.Fatalf("verify: %+v, %v", rep, err)
+	}
+}
+
+// Input the audit log would reject is recorded as "invalid", so a refused
+// change with bad input still leaves an event.
+func TestInvalidMembershipInputIsAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w1")
+	long := strings.Repeat("x", 5000)
+	if err := e.s.SetMembership(ctx, "root", long, "w1", Role(long)); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := e.s.RemoveMembership(ctx, "root", "u", long); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	got := e.auditRows(t)
+	want := []string{
+		`membership.set failure root user:invalid w1 {"error":"role must be admin, operator or viewer","role":"invalid"}`,
+		`membership.remove failure root user:u invalid {"error":"user, workspace or membership not found"}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
