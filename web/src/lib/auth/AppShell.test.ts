@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { admin, fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { admin, fakeServer, operator, resetAdmin, type Reply } from '../fake-server.test-util';
 import AppShell from './AppShell.svelte';
 
 const children = createRawSnippet(() => ({ render: () => '<p>Workspace content</p>' }));
@@ -412,5 +412,215 @@ describe('login and logout', () => {
     await login();
     expect(await screen.findByRole('alert')).toHaveTextContent('cannot be reached');
     expect(valueOf('Password')).toBe('');
+  });
+});
+
+describe('password change', () => {
+  const newSecrets = ['New password', 'Repeat the new password'];
+
+  async function change(current: string, label = 'One-time password', repeat = 'new password 12') {
+    await type(label, current);
+    await type('New password', 'new password 12');
+    await type('Repeat the new password', repeat);
+    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+  }
+
+  function expectCleared(label = 'One-time password') {
+    for (const l of [label, ...newSecrets]) expect(valueOf(l)).toBe('');
+  }
+
+  function forced(extra: Record<string, Reply | Reply[]> = {}) {
+    return fakeServer({
+      'GET /api/setup': setupDone,
+      'GET /api/session': { status: 200, body: resetAdmin },
+      'GET /api/vault/status': unsealed,
+      ...extra,
+    });
+  }
+
+  it('sends a session that must change its password straight to the form, with nothing else', async () => {
+    const srv = forced();
+    start();
+    expect(await screen.findByRole('heading', { name: 'Choose a new password' })).toBeInTheDocument();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    // The top bar offers only "Log out"; the one "Change password" is the submit.
+    expect(screen.getAllByRole('button', { name: 'Change password' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+    const autocomplete: Record<string, string> = {
+      'One-time password': 'current-password',
+      'New password': 'new-password',
+      'Repeat the new password': 'new-password',
+    };
+    for (const [label, value] of Object.entries(autocomplete)) {
+      expect(screen.getByLabelText(label)).toHaveAttribute('autocomplete', value);
+      expect(screen.getByLabelText(label)).toHaveAttribute('type', 'password');
+    }
+    const user = document.querySelector<HTMLInputElement>('input[autocomplete="username"]')!;
+    expect(user.value).toBe('root-admin');
+    expect(user.hidden).toBe(true);
+    // The server refuses everything else for this session; the app does not ask.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(srv.calls.map((c) => c.path)).toEqual(['/api/setup', '/api/session']);
+  });
+
+  it('sends a login with the one-time password to the form', async () => {
+    fakeServer({
+      'GET /api/setup': setupDone,
+      'GET /api/session': noSession,
+      'POST /api/login': { status: 200, body: resetAdmin },
+    });
+    start();
+    await screen.findByRole('heading', { name: 'Sign in' });
+    await type('Username', 'root-admin');
+    await type('Password', 'ONETIMEPASSWORD');
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('heading', { name: 'Choose a new password' })).toBeInTheDocument();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+  });
+
+  it('opens the workspace once the forced change succeeds', async () => {
+    const srv = forced({ 'POST /api/password': { status: 200, body: admin } });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Your password was changed.');
+    expect(srv.bodyOf('POST', '/api/password')).toEqual({
+      currentPassword: 'ONETIMEPASSWORD',
+      newPassword: 'new password 12',
+    });
+    expectJSONWrites(srv.writes());
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/vault/status', expect.anything()));
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('stays on the form when the new session still requires a change', async () => {
+    forced({ 'POST /api/password': { status: 200, body: resetAdmin } });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('heading', { name: 'Choose a new password' })).toBeInTheDocument();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+  });
+
+  it('shows a wrong current password, clears the secrets and keeps the form', async () => {
+    forced({ 'POST /api/password': { status: 403, body: { error: 'The current password is wrong.' } } });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('wrong one');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The current password is wrong.');
+    expectCleared();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+  });
+
+  it('shows the wait after a 429', async () => {
+    forced({
+      'POST /api/password': {
+        status: 429,
+        body: { error: 'Too many attempts. Wait and try again.' },
+        headers: { 'Retry-After': '900' },
+      },
+    });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    expect(await screen.findByRole('alert')).toHaveTextContent('You can try again in 15 minutes.');
+  });
+
+  it('refuses mismatched new passwords without calling the server', async () => {
+    const srv = forced();
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD', 'One-time password', 'something else 1');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByLabelText('Repeat the new password')).toHaveAccessibleDescription('The new passwords do not match.');
+    expect(srv.writes()).toHaveLength(0);
+    expectCleared();
+  });
+
+  it('returns to login with the reason after a 409', async () => {
+    forced({
+      'POST /api/password': { status: 409, body: { error: 'Your password was changed elsewhere meanwhile. Sign in again.' } },
+    });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('changed elsewhere meanwhile');
+    expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument();
+  });
+
+  it('ends the new session when the change succeeds after Log out', async () => {
+    const srv = forced({ 'POST /api/password': { status: 200, body: admin }, 'POST /api/logout': { status: 204 } });
+    const inner = fetch;
+    let release: (() => void) | undefined;
+    vi.stubGlobal('fetch', (path: string, init?: RequestInit) =>
+      path === '/api/password'
+        ? new Promise<Response>((resolve) => (release = () => resolve(inner(path, init))))
+        : inner(path, init),
+    );
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await screen.findByRole('heading', { name: 'Sign in' });
+    release!();
+    await waitFor(() => expect(srv.writes().map((c) => c.path)).toEqual(['/api/logout', '/api/password', '/api/logout']));
+    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+  });
+
+  it('keeps an open password form when the expiry check finds the session still valid', async () => {
+    const soon = { ...operator, expiresAt: new Date(Date.now() + 50).toISOString() };
+    fakeServer({
+      'GET /api/setup': setupDone,
+      'GET /api/session': [{ status: 200, body: soon }, { status: 200, body: operator }],
+      'GET /api/vault/status': unsealed,
+    });
+    start();
+    await screen.findByText('Workspace content');
+    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await type('Current password', 'typed already');
+    await new Promise((r) => setTimeout(r, 1300));
+    expect(screen.getByRole('heading', { name: 'Change password' })).toBeInTheDocument();
+    expect(valueOf('Current password')).toBe('typed already');
+  });
+
+  it('returns to login on a 401', async () => {
+    forced({ 'POST /api/password': { status: 401, body: { error: 'Sign in to continue.' } } });
+    start();
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    await change('ONETIMEPASSWORD');
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('lets a signed-in user change the password from the workspace, or cancel', async () => {
+    const srv = fakeServer({
+      'GET /api/setup': setupDone,
+      'GET /api/session': { status: 200, body: operator },
+      'GET /api/vault/status': unsealed,
+      'POST /api/password': { status: 200, body: operator },
+    });
+    start();
+    await screen.findByText('Workspace content');
+    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    expect(await screen.findByRole('heading', { name: 'Change password' })).toBeInTheDocument();
+    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(srv.writes()).toHaveLength(0);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await screen.findByRole('heading', { name: 'Change password' });
+    await change('old password 12', 'Current password');
+    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Your other sessions were signed out.');
+    expect(srv.bodyOf('POST', '/api/password')).toEqual({
+      currentPassword: 'old password 12',
+      newPassword: 'new password 12',
+    });
   });
 });
