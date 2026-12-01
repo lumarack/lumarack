@@ -12,13 +12,17 @@ describe('Api', () => {
       'GET /api/session': { status: 401, body: { error: 'Sign in.' } },
       'POST /api/login': { status: 401, body: { error: 'wrong' } },
       'POST /api/logout': { status: 204 },
+      'POST /api/setup': { status: 403, body: { error: 'bad token' } },
+      'POST /api/vault/unseal': { status: 204 },
     });
     const api = new Api(() => {});
     await api.session();
     await api.login('u', 'p');
     await api.logout();
+    await api.setup({ token: 't', username: 'u', password: 'p', vaultPassphrase: 'v' });
+    await api.unseal('v');
 
-    expect(srv.writes().map((c) => c.path)).toEqual(['/api/login', '/api/logout']);
+    expect(srv.writes().map((c) => c.path)).toEqual(['/api/login', '/api/logout', '/api/setup', '/api/vault/unseal']);
     for (const call of srv.calls) expect(call.init.credentials).toBe('same-origin');
     for (const call of srv.writes()) {
       expect(new Headers(call.init.headers).get('Content-Type')).toBe('application/json');
@@ -28,6 +32,21 @@ describe('Api', () => {
     expect(read.init.body).toBeUndefined();
     expect(srv.bodyOf('POST', '/api/logout')).toEqual({});
     expect(srv.bodyOf('POST', '/api/login')).toEqual({ username: 'u', password: 'p' });
+    expect(srv.bodyOf('POST', '/api/setup')).toEqual({ token: 't', username: 'u', password: 'p', vaultPassphrase: 'v' });
+    expect(srv.bodyOf('POST', '/api/vault/unseal')).toEqual({ passphrase: 'v' });
+  });
+
+  it('calls onUnauthorized on a 401 from unseal, but not from setup', async () => {
+    fakeServer({
+      'POST /api/setup': { status: 401, body: { error: 'no' } },
+      'POST /api/vault/unseal': { status: 401, body: { error: 'expired' } },
+    });
+    const onUnauthorized = vi.fn();
+    const api = new Api(onUnauthorized);
+    await api.setup({ token: 't', username: 'u', password: 'p', vaultPassphrase: 'v' });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    await api.unseal('v');
+    expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 
   it('reads 404 from GET /api/setup as setup complete', async () => {
@@ -103,10 +122,23 @@ describe('Api answers it does not trust', () => {
     fakeServer({
       'POST /api/login': { status: 200, body },
       'GET /api/session': { status: 200, body },
+      'POST /api/setup': { status: 200, body },
     });
     const api = new Api(() => {});
     expect(await api.login('u', 'p')).toMatchObject({ ok: false, kind: 'error' });
     expect(await api.session()).toMatchObject({ ok: false, kind: 'error' });
+    expect(await api.setup({ token: 't', username: 'u', password: 'p', vaultPassphrase: 'v' })).toMatchObject({
+      ok: false,
+      kind: 'error',
+    });
+  });
+
+  it.each([
+    ['no body', undefined],
+    ['an unknown state', { state: 'open' }],
+  ])('treats a 200 vault status with %s as an error', async (_, body) => {
+    fakeServer({ 'GET /api/vault/status': { status: 200, body } });
+    expect(await new Api(() => {}).vaultStatus()).toMatchObject({ ok: false, kind: 'error' });
   });
 });
 

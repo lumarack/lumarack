@@ -294,7 +294,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
 - [x] T1.5a Unseal endpoint: vault status and passphrase unseal for instance admins, with the T1.2c backoff and lockout and every attempt audited
 - [x] T1.5b Login screen and logout: API client, start routing, login, logout
-- [ ] T1.5c Setup screen, sealed-vault banner and unseal form
+- [x] T1.5c Setup screen, sealed-vault banner and unseal form
 - [ ] T1.6 Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
 - [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
 

@@ -1,15 +1,18 @@
 <!--
-  The top bar and the start routing: a setup notice when setup is required,
-  login without a session, otherwise the workspace (children). A 401 on any
-  call that needs a session returns to login.
+  The top bar and the start routing: setup when required, login without a
+  session, otherwise the workspace (children) with the sealed-vault banner.
+  A 401 on any call that needs a session, or reaching the session's
+  expiresAt, returns to login.
 -->
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { Api, errorText, setApi, type Session } from '../api';
+  import { onDestroy, type Snippet } from 'svelte';
+  import { Api, errorText, setApi, type Session, type VaultState } from '../api';
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Button from '../components/Button.svelte';
   import LoginForm from './LoginForm.svelte';
+  import SetupForm from './SetupForm.svelte';
+  import VaultBanner from './VaultBanner.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -17,20 +20,66 @@
 
   let view = $state<View>('loading');
   let session = $state<Session | null>(null);
+  let vault = $state<VaultState | null>(null);
   let error = $state('');
   let loggingOut = $state(false);
 
+  /** setTimeout's largest delay; a longer session is checked again then. */
+  const maxTimerMs = 2 ** 31 - 1;
+  /** Checked a little after expiresAt, so the server has ended the session. */
+  const expiryGraceMs = 1000;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Changes on every sign-in and sign-out, so a reply that arrives after
+   * either one (a slow session check or vault status) is dropped.
+   */
+  let generation = 0;
+
   function signedOut() {
+    generation++;
+    clearTimeout(expiryTimer);
     session = null;
+    vault = null;
     view = 'login';
   }
 
   const api = setApi(new Api(signedOut));
 
   function signedIn(s: Session) {
+    generation++;
     session = s;
     error = '';
     view = 'workspace';
+    scheduleExpiry(s.expiresAt);
+    void refreshVault();
+  }
+
+  /**
+   * At expiresAt, asks the server again; anything but a session signs out.
+   * An expiresAt that is not in the future (a client clock ahead of the
+   * server's) sets no timer, so the check can never repeat in a loop or keep
+   * an idle session alive; the next 401 still returns to login.
+   */
+  function scheduleExpiry(expiresAt: string) {
+    clearTimeout(expiryTimer);
+    const left = Date.parse(expiresAt) - Date.now();
+    if (!(left > 0)) return;
+    const delay = Math.min(left + expiryGraceMs, maxTimerMs);
+    expiryTimer = setTimeout(async () => {
+      const gen = generation;
+      const res = await api.session();
+      if (gen !== generation) return;
+      if (res.ok) signedIn(res.data);
+      else signedOut();
+    }, delay);
+  }
+
+  async function refreshVault() {
+    const gen = generation;
+    const res = await api.vaultStatus();
+    if (gen !== generation || !session) return;
+    if (res.ok) vault = res.data.state;
+    else if (res.kind !== 'unauthorized') error = `The vault status could not be read. ${errorText(res)}`;
   }
 
   async function start() {
@@ -65,6 +114,8 @@
     else error = `You are still signed in. ${errorText(res)}`;
   }
 
+  onDestroy(() => clearTimeout(expiryTimer));
+
   void start();
 </script>
 
@@ -94,16 +145,13 @@
       <Button onclick={start}>Try again</Button>
     </div>
   {:else if view === 'setup'}
-    <main class="center">
-      <h1 class="heading-2">Setup required</h1>
-      <p class="body">
-        This instance has no admin yet. Send the setup token that the server printed to its console to
-        <code class="mono">POST /api/setup</code>, then reload this page.
-      </p>
-    </main>
+    <main class="center"><SetupForm onSetup={signedIn} onGone={start} /></main>
   {:else if view === 'login'}
     <main class="center"><LoginForm onLogin={signedIn} /></main>
   {:else if session}
+    {#if vault === 'sealed'}
+      <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
+    {/if}
     {@render children()}
   {/if}
 </div>
@@ -156,7 +204,6 @@
     overflow: auto;
   }
 
-  .center h1,
   .center p {
     margin: 0;
   }

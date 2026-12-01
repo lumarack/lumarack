@@ -14,6 +14,14 @@ export interface Session {
   expiresAt: string;
 }
 
+/** The POST /api/setup request: the setup token and the first instance admin. */
+export interface SetupInput {
+  token: string;
+  username: string;
+  password: string;
+  vaultPassphrase: string;
+}
+
 export type VaultState = 'uninitialized' | 'sealed' | 'unsealed';
 
 export type ApiError =
@@ -77,6 +85,12 @@ function isSession(data: unknown): data is Session {
     'instanceAdmin' in user &&
     typeof user.instanceAdmin === 'boolean'
   );
+}
+
+const vaultStates: readonly string[] = ['uninitialized', 'sealed', 'unsealed'];
+
+function isVaultState(data: unknown): data is { state: VaultState } {
+  return !!data && typeof data === 'object' && 'state' in data && vaultStates.includes(String(data.state));
 }
 
 /** Turns a 2xx without a valid session body into an error. */
@@ -144,6 +158,11 @@ export class Api {
     return res;
   }
 
+  /** Completes first-run setup; the answer is the new admin's session. */
+  async setup(input: SetupInput): Promise<ApiResult<Session>> {
+    return checkSession(await this.#request('POST', '/api/setup', input, false));
+  }
+
   /** The current session; 401 (no session) does not trigger onUnauthorized. */
   async session(): Promise<ApiResult<Session>> {
     return checkSession(await this.#request('GET', '/api/session', undefined, false));
@@ -157,8 +176,15 @@ export class Api {
     return this.#request('POST', '/api/logout', {}, false);
   }
 
-  vaultStatus(): Promise<ApiResult<{ state: VaultState }>> {
-    return this.#request('GET', '/api/vault/status', undefined, true);
+  async vaultStatus(): Promise<ApiResult<{ state: VaultState }>> {
+    const res = await this.#request<{ state: VaultState }>('GET', '/api/vault/status', undefined, true);
+    if (!res.ok || isVaultState(res.data)) return res;
+    return { ok: false, kind: 'error', status: res.status, message: malformed };
+  }
+
+  /** Unseals the vault with its passphrase; only instance admins may (T6). */
+  unseal(passphrase: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/vault/unseal', { passphrase }, true);
   }
 }
 
