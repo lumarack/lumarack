@@ -2,8 +2,7 @@
   import '../../../design/tokens.css';
   import '../../../design/components.css';
   import favicon from '../../../assets/logo/favicon.svg';
-  import lockupDark from '../../../assets/logo/lumarack-lockup-dark.svg';
-  import lockupLight from '../../../assets/logo/lumarack-lockup-light.svg';
+  import AppShell from '../lib/auth/AppShell.svelte';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
@@ -14,15 +13,7 @@
   <link rel="icon" href={favicon} type="image/svg+xml" />
 </svelte:head>
 
-<div class="shell">
-  <header class="topbar">
-    <picture>
-      <source srcset={lockupDark} media="(prefers-color-scheme: dark)" />
-      <img class="lockup" src={lockupLight} alt="Lumarack" />
-    </picture>
-  </header>
-  {@render children()}
-</div>
+<AppShell>{@render children()}</AppShell>
 
 <style>
   :global(html, body) {
@@ -52,26 +43,5 @@
     white-space: nowrap;
     width: 1px;
     height: 1px;
-  }
-
-  .shell {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-  }
-
-  .topbar {
-    display: flex;
-    align-items: center;
-    padding: var(--space-2) var(--space-4);
-    border-bottom: 1px solid var(--border-100);
-    background: var(--bg-100);
-  }
-
-  /* The lockup scales with the type scale rather than a fixed pixel size. */
-  .lockup {
-    display: block;
-    height: 1.5rem;
-    width: auto;
   }
 </style>
