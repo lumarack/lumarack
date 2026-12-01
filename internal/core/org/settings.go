@@ -1,0 +1,411 @@
+package org
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Settings are the inheritable settings of a folder, and a host's
+// overrides of them. A nil field is absent and inherits; an empty
+// DefaultTags list is set and means "no tags".
+type Settings struct {
+	Environment          *string   `json:"environment,omitempty"`
+	SSHCredentialProfile *string   `json:"ssh_credential_profile,omitempty"`
+	BMCCredentialProfile *string   `json:"bmc_credential_profile,omitempty"`
+	JumpHost             *string   `json:"jump_host,omitempty"`
+	SSHUser              *string   `json:"ssh_user,omitempty"`
+	SSHPort              *int      `json:"ssh_port,omitempty"`
+	DefaultTags          *[]string `json:"default_tags,omitempty"`
+}
+
+// Bounds on settings.
+const (
+	// MaxSettingsBytes is the largest settings document accepted or read.
+	MaxSettingsBytes = 8 << 10
+	// MaxDefaultTags is how many default tags one level may set.
+	MaxDefaultTags = 32
+	maxTagValueLen = 128
+)
+
+// Environments are the environment values, matching the design tokens.
+var Environments = []string{"prod", "staging", "lab"}
+
+var (
+	// sshUserPattern is the username pattern of user accounts, without a
+	// leading "-" so that it can never read as a command-line option.
+	sshUserPattern = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
+	tagKeyPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	// idPattern accepts the IDs the service creates (UUIDv7, lower-case).
+	idPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+// Errors for refused settings. They wrap the setting's key, never its
+// value.
+var (
+	ErrInvalidSettings = errors.New("settings are not valid")
+	ErrUnknownRef      = errors.New("referenced credential profile or jump host is not in this workspace")
+)
+
+// SettingError is a refused setting: Err is ErrInvalidSettings or
+// ErrUnknownRef, Key the setting's key.
+type SettingError struct {
+	Key string
+	Err error
+}
+
+func (e *SettingError) Error() string { return e.Err.Error() + ": " + e.Key }
+func (e *SettingError) Unwrap() error { return e.Err }
+
+// ErrCorruptSettings means stored settings do not pass validation. The
+// service never writes such settings.
+var ErrCorruptSettings = errors.New("stored settings are corrupt")
+
+// ActionFolderSettings is the audit action for changing folder settings.
+const ActionFolderSettings = "folder.settings"
+
+// ParseSettings decodes a settings document strictly (see DecodeSettings)
+// and validates every present value.
+func ParseSettings(data []byte) (Settings, error) {
+	st, err := DecodeSettings(data)
+	if err != nil {
+		return Settings{}, err
+	}
+	if err := st.Validate(); err != nil {
+		return Settings{}, err
+	}
+	return st, nil
+}
+
+// DecodeSettings decodes a settings document strictly: at most
+// MaxSettingsBytes, exactly one JSON object, no unknown keys. It does not
+// validate values; SetFolderSettings does, and audits a refusal.
+func DecodeSettings(data []byte) (Settings, error) {
+	var st Settings
+	if len(data) > MaxSettingsBytes {
+		return Settings{}, fmt.Errorf("%w: larger than %d bytes", ErrInvalidSettings, MaxSettingsBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&st); err != nil {
+		return Settings{}, fmt.Errorf("%w: not a settings object", ErrInvalidSettings)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Settings{}, fmt.Errorf("%w: not a single object", ErrInvalidSettings)
+	}
+	return st, nil
+}
+
+// Validate checks the format and bounds of every present setting. It does
+// not check that referenced IDs exist.
+func (st Settings) Validate() error {
+	bad := func(key string) error { return &SettingError{Key: key, Err: ErrInvalidSettings} }
+	if st.Environment != nil && !slices.Contains(Environments, *st.Environment) {
+		return bad("environment")
+	}
+	for key, v := range map[string]*string{"ssh_credential_profile": st.SSHCredentialProfile,
+		"bmc_credential_profile": st.BMCCredentialProfile, "jump_host": st.JumpHost} {
+		if v != nil && !idPattern.MatchString(*v) {
+			return bad(key)
+		}
+	}
+	if st.SSHUser != nil && !sshUserPattern.MatchString(*st.SSHUser) {
+		return bad("ssh_user")
+	}
+	if st.SSHPort != nil && (*st.SSHPort < 1 || *st.SSHPort > 65535) {
+		return bad("ssh_port")
+	}
+	if st.DefaultTags != nil {
+		tags := *st.DefaultTags
+		if len(tags) > MaxDefaultTags {
+			return bad("default_tags")
+		}
+		seen := map[string]bool{}
+		for _, t := range tags {
+			if !validTag(t) || seen[t] {
+				return bad("default_tags")
+			}
+			seen[t] = true
+		}
+	}
+	return nil
+}
+
+// validTag checks a "key:value" tag: a key of 1 to 64 letters, digits, ".",
+// "_" or "-", and a value of 1 to 128 bytes of text without control or
+// format characters and without surrounding space.
+func validTag(t string) bool {
+	key, value, ok := strings.Cut(t, ":")
+	if !ok || !tagKeyPattern.MatchString(key) || value == "" || len(value) > maxTagValueLen ||
+		!utf8.ValidString(value) || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return false
+		}
+	}
+	return true
+}
+
+// SourceKind says which level a resolved setting comes from.
+type SourceKind string
+
+// Sources of a resolved setting.
+const (
+	SourceDefault SourceKind = "default"
+	SourceFolder  SourceKind = "folder"
+	SourceHost    SourceKind = "host"
+)
+
+// Source is where a resolved setting comes from. For SourceFolder,
+// FolderID is the folder that sets it and Path its names from the top
+// level down; the names are kept apart, since a name may contain "/".
+type Source struct {
+	Kind     SourceKind
+	FolderID string
+	Path     []string
+}
+
+// Resolved is one resolved setting. Value is nil when no level sets it;
+// its source is then SourceDefault.
+type Resolved[T any] struct {
+	Value  *T
+	Source Source
+}
+
+// ResolvedSettings holds every setting after inheritance.
+type ResolvedSettings struct {
+	Environment          Resolved[string]
+	SSHCredentialProfile Resolved[string]
+	BMCCredentialProfile Resolved[string]
+	JumpHost             Resolved[string]
+	SSHUser              Resolved[string]
+	SSHPort              Resolved[int]
+	DefaultTags          Resolved[[]string]
+}
+
+func pick[T any](dst *Resolved[T], v *T, src Source) {
+	if dst.Value == nil && v != nil {
+		dst.Value, dst.Source = v, src
+	}
+}
+
+// apply fills every setting still unset from st.
+func (r *ResolvedSettings) apply(st Settings, src Source) {
+	pick(&r.Environment, st.Environment, src)
+	pick(&r.SSHCredentialProfile, st.SSHCredentialProfile, src)
+	pick(&r.BMCCredentialProfile, st.BMCCredentialProfile, src)
+	pick(&r.JumpHost, st.JumpHost, src)
+	pick(&r.SSHUser, st.SSHUser, src)
+	pick(&r.SSHPort, st.SSHPort, src)
+	pick(&r.DefaultTags, st.DefaultTags, src)
+}
+
+// SetFolderSettings replaces a folder's own settings. Referenced
+// credential profiles and the jump host must exist in the same workspace.
+// The audit event names the changed keys, with values only for IDs and the
+// environment.
+func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st Settings) error {
+	ev := newEvent(ActionFolderSettings, actorID, workspaceID, "folder:"+auditID(folderID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := st.Validate(); err != nil {
+			return err
+		}
+		old, err := folderSettings(ctx, tx, workspaceID, folderID)
+		// Corrupt stored settings may be replaced, so they can be repaired
+		// through the audited API; every key counts as changed.
+		corrupt := errors.Is(err, ErrCorruptSettings)
+		if err != nil && !corrupt {
+			return err
+		}
+		if err := checkRefs(ctx, tx, workspaceID, st); err != nil {
+			return err
+		}
+		changed := []string{"*"}
+		if corrupt {
+			ev.Details["previous"] = "corrupt"
+		} else if changed, err = changedKeys(old, st); err != nil {
+			return err
+		}
+		ev.Details["changed"] = changed
+		for key, v := range map[string]*string{"environment": st.Environment, "ssh_credential_profile": st.SSHCredentialProfile,
+			"bmc_credential_profile": st.BMCCredentialProfile, "jump_host": st.JumpHost} {
+			if v != nil && (corrupt || slices.Contains(changed, key)) {
+				ev.Details[key] = *v
+			}
+		}
+		data, err := json.Marshal(st)
+		if err != nil {
+			return fmt.Errorf("encoding settings: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE folders SET settings = ? WHERE workspace_id = ? AND id = ?`,
+			string(data), workspaceID, folderID); err != nil {
+			return fmt.Errorf("writing settings: %w", err)
+		}
+		return nil
+	})
+}
+
+// checkRefs refuses credential profile and jump host IDs that are not in
+// the workspace (T12, T34).
+func checkRefs(ctx context.Context, tx *sql.Tx, workspaceID string, st Settings) error {
+	refs := []struct {
+		key, table string
+		id         *string
+	}{
+		{"ssh_credential_profile", "credential_profiles", st.SSHCredentialProfile},
+		{"bmc_credential_profile", "credential_profiles", st.BMCCredentialProfile},
+		{"jump_host", "hosts", st.JumpHost},
+	}
+	for _, ref := range refs {
+		if ref.id == nil {
+			continue
+		}
+		var ok bool
+		// The table name is one of the constants above, never input.
+		q := `SELECT EXISTS (SELECT 1 FROM ` + ref.table + ` WHERE workspace_id = ? AND id = ?)` // #nosec G202
+		if err := tx.QueryRowContext(ctx, q, workspaceID, *ref.id).Scan(&ok); err != nil {
+			return fmt.Errorf("checking %s: %w", ref.key, err)
+		}
+		if !ok {
+			return &SettingError{Key: ref.key, Err: ErrUnknownRef}
+		}
+	}
+	return nil
+}
+
+// changedKeys lists the keys whose value differs between old and st, in
+// key order.
+func changedKeys(old, st Settings) ([]string, error) {
+	a, err := settingsMap(old)
+	if err != nil {
+		return nil, err
+	}
+	b, err := settingsMap(st)
+	if err != nil {
+		return nil, err
+	}
+	changed := []string{}
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			changed = append(changed, key)
+		}
+	}
+	for key, v := range b {
+		if !bytes.Equal(a[key], v) {
+			changed = append(changed, key)
+		}
+	}
+	slices.Sort(changed)
+	return changed, nil
+}
+
+func settingsMap(st Settings) (map[string]json.RawMessage, error) {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return nil, fmt.Errorf("encoding settings: %w", err)
+	}
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("encoding settings: %w", err)
+	}
+	return m, nil
+}
+
+func folderSettings(ctx context.Context, q queryRower, workspaceID, folderID string) (Settings, error) {
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT settings FROM folders WHERE workspace_id = ? AND id = ?`,
+		workspaceID, folderID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Settings{}, ErrNotFound
+	}
+	if err != nil {
+		return Settings{}, fmt.Errorf("reading settings: %w", err)
+	}
+	return storedSettings(raw)
+}
+
+// storedSettings re-validates settings read from the database.
+func storedSettings(raw string) (Settings, error) {
+	st, err := ParseSettings([]byte(raw))
+	if err != nil {
+		// %v, not %w: corrupt settings are a server fault, not a refusal.
+		return Settings{}, fmt.Errorf("%w: %v", ErrCorruptSettings, err) //nolint:errorlint // see above
+	}
+	return st, nil
+}
+
+// FolderSettings returns a folder's own settings and its resolved
+// settings, read in one statement.
+func (s *Service) FolderSettings(ctx context.Context, workspaceID, folderID string) (Settings, ResolvedSettings, error) {
+	chain, err := ancestorChain(ctx, s.db, workspaceID, folderID)
+	if err != nil {
+		return Settings{}, ResolvedSettings{}, err
+	}
+	r, err := resolve(chain, Settings{})
+	if err != nil {
+		return Settings{}, ResolvedSettings{}, err
+	}
+	own, _ := storedSettings(chain[0].settings) // validated by resolve
+	return own, r, nil
+}
+
+// Resolve resolves the settings of a host in folderID (empty for a host
+// outside any folder) with the host's overrides: the host's overrides win,
+// then the nearest folder that sets a setting, up to the top level. The
+// folder walk filters on workspaceID and has the bounds of the tree.
+func (s *Service) Resolve(ctx context.Context, workspaceID, folderID string, overrides Settings) (ResolvedSettings, error) {
+	if err := overrides.Validate(); err != nil {
+		return ResolvedSettings{}, err
+	}
+	var chain []node
+	if folderID != "" {
+		var err error
+		if chain, err = ancestorChain(ctx, s.db, workspaceID, folderID); err != nil {
+			return ResolvedSettings{}, err
+		}
+	}
+	return resolve(chain, overrides)
+}
+
+// resolve applies overrides, then chain (nearest folder first).
+func resolve(chain []node, overrides Settings) (ResolvedSettings, error) {
+	var r ResolvedSettings
+	r.apply(overrides, Source{Kind: SourceHost})
+	for i, n := range chain {
+		st, err := storedSettings(n.settings)
+		if err != nil {
+			return ResolvedSettings{}, err
+		}
+		path := make([]string, 0, len(chain)-i)
+		for j := len(chain) - 1; j >= i; j-- {
+			path = append(path, chain[j].Name)
+		}
+		r.apply(st, Source{Kind: SourceFolder, FolderID: n.ID, Path: path})
+	}
+	def := Source{Kind: SourceDefault}
+	setDefault(&r.Environment, def)
+	setDefault(&r.SSHCredentialProfile, def)
+	setDefault(&r.BMCCredentialProfile, def)
+	setDefault(&r.JumpHost, def)
+	setDefault(&r.SSHUser, def)
+	setDefault(&r.SSHPort, def)
+	setDefault(&r.DefaultTags, def)
+	return r, nil
+}
+
+func setDefault[T any](r *Resolved[T], def Source) {
+	if r.Value == nil {
+		r.Source = def
+	}
+}

@@ -23,6 +23,8 @@ type Org interface {
 	MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (org.Folder, error)
 	DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error
 	Folders(ctx context.Context, workspaceID string) ([]org.Folder, error)
+	SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st org.Settings) error
+	FolderSettings(ctx context.Context, workspaceID, folderID string) (org.Settings, org.ResolvedSettings, error)
 }
 
 // orgHandlers serves workspaces and the folder tree.
@@ -51,6 +53,8 @@ func (h *orgHandlers) register(rt *router) {
 	rt.handle("PATCH /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.updateFolder))
 	rt.handle("DELETE /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.deleteFolder))
 	rt.handle("POST /api/workspaces/{workspace}/folders/{folder}/move", edit, h.with(h.moveFolder))
+	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}/settings", workspace(rbac.PermView), h.with(h.folderSettings))
+	rt.handle("PUT /api/workspaces/{workspace}/folders/{folder}/settings", edit, h.with(h.setFolderSettings))
 }
 
 // with answers 500 when the server was built without an org service
@@ -323,6 +327,10 @@ func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of folders.")
 	case errors.Is(err, org.ErrNotEmpty):
 		writeError(w, http.StatusConflict, "Only empty folders and workspaces can be deleted.")
+	case errors.Is(err, org.ErrInvalidSettings):
+		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
+	case errors.Is(err, org.ErrUnknownRef):
+		writeError(w, http.StatusBadRequest, "No such credential profile or jump host in this workspace: "+settingKey(err)+".")
 	default:
 		h.internalError(w, doing, err)
 	}

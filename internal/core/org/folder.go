@@ -256,34 +256,55 @@ type querier interface {
 }
 
 // ancestors returns folderID and its ancestors, nearest first, ending at a
-// top-level folder. Every step filters on workspaceID. The walk is bounded
-// by MaxDepth and detects cycles: a stored tree that loops or is too deep
-// gives ErrCorrupt, never an endless walk.
+// top-level folder. See ancestorChain for the bounds.
 func ancestors(ctx context.Context, q querier, workspaceID, folderID string) ([]Folder, error) {
-	rows, err := q.QueryContext(ctx, `WITH RECURSIVE up (id, parent_id, name, sort_order, depth) AS (
-			SELECT id, parent_id, name, sort_order, 1 FROM folders WHERE workspace_id = ?1 AND id = ?2
+	chain, err := ancestorChain(ctx, q, workspaceID, folderID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Folder, len(chain))
+	for i, n := range chain {
+		out[i] = n.Folder
+	}
+	return out, nil
+}
+
+// node is a folder with its stored settings, not yet validated.
+type node struct {
+	Folder
+	settings string
+}
+
+// ancestorChain returns folderID and its ancestors with their settings,
+// nearest first, ending at a top-level folder, read in one statement.
+// Every step filters on workspaceID. The walk is bounded by MaxDepth and
+// detects cycles: a stored tree that loops or is too deep gives
+// ErrCorrupt, never an endless walk.
+func ancestorChain(ctx context.Context, q querier, workspaceID, folderID string) ([]node, error) {
+	rows, err := q.QueryContext(ctx, `WITH RECURSIVE up (id, parent_id, name, sort_order, settings, depth) AS (
+			SELECT id, parent_id, name, sort_order, settings, 1 FROM folders WHERE workspace_id = ?1 AND id = ?2
 			UNION ALL
-			SELECT f.id, f.parent_id, f.name, f.sort_order, up.depth + 1
+			SELECT f.id, f.parent_id, f.name, f.sort_order, f.settings, up.depth + 1
 			FROM folders f JOIN up ON f.id = up.parent_id
 			WHERE f.workspace_id = ?1 AND up.depth <= ?3)
-		SELECT id, coalesce(parent_id, ''), name, sort_order FROM up ORDER BY depth`,
+		SELECT id, coalesce(parent_id, ''), name, sort_order, settings FROM up ORDER BY depth`,
 		workspaceID, folderID, MaxDepth)
 	if err != nil {
 		return nil, fmt.Errorf("reading folder ancestors: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var chain []Folder
+	var chain []node
 	seen := map[string]bool{}
 	for rows.Next() {
-		f := Folder{WorkspaceID: workspaceID}
-		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.SortOrder); err != nil {
+		n := node{Folder: Folder{WorkspaceID: workspaceID}}
+		if err := rows.Scan(&n.ID, &n.ParentID, &n.Name, &n.SortOrder, &n.settings); err != nil {
 			return nil, fmt.Errorf("reading folder ancestors: %w", err)
 		}
-		if seen[f.ID] || len(chain) >= MaxDepth {
+		if seen[n.ID] || len(chain) >= MaxDepth {
 			return nil, ErrCorrupt
 		}
-		seen[f.ID] = true
-		chain = append(chain, f)
+		seen[n.ID] = true
+		chain = append(chain, n)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading folder ancestors: %w", err)
