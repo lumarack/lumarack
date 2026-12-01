@@ -7,4 +7,9 @@ describe('EnvironmentTag', () => {
     render(EnvironmentTag, { environment });
     expect(screen.getByText(environment)).toHaveClass('lr-env', `lr-env--${environment}`);
   });
+
+  it('says so when no environment is set', () => {
+    render(EnvironmentTag, { environment: null });
+    expect(screen.getByText('no env')).toHaveClass('lr-env', 'lr-env--none');
+  });
 });

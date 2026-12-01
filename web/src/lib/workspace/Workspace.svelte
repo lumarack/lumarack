@@ -1,0 +1,436 @@
+<!--
+  The workspace: a workspace picker and the organization tree on the left,
+  the tab area in the middle (empty until terminals exist), and the
+  selection's detail on the right. Controls a role cannot use are hidden;
+  the server still decides every write.
+-->
+<script lang="ts">
+  import { replaceState } from '$app/navigation';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash from '@lucide/svelte/icons/trash-2';
+  import { errorText, getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import Input from '../components/Input.svelte';
+  import {
+    canEdit,
+    createFolder,
+    createHost,
+    deleteFolder,
+    deleteHost,
+    listWorkspaces,
+    renameFolder,
+    renameHost,
+    type Workspace,
+  } from './api';
+  import Tree from './Tree.svelte';
+  import { folderKey, hostKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
+
+  type Edit =
+    | { mode: 'new-folder'; parent: string | null }
+    | { mode: 'new-host'; parent: string | null }
+    | { mode: 'rename'; row: Row }
+    | { mode: 'delete'; row: Row };
+
+  const api = getApi();
+
+  let workspaces = $state<Workspace[]>([]);
+  let current = $state<Workspace | null>(null);
+  let model = $state<TreeModel | null>(null);
+  let phase = $state<'loading' | 'failed' | 'ready'>('loading');
+  let loadError = $state('');
+  let treeError = $state('');
+  let selected = $state<Row | null>(null);
+  /** The tree being loaded; an older one that answers late is dropped. */
+  let opening: TreeModel | null = null;
+
+  let edit = $state<Edit | null>(null);
+  let name = $state('');
+  let editError = $state('');
+  let busy = $state(false);
+
+  const editable = $derived(!!current && canEdit(current.role));
+  const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
+
+  function writeURL(ws: string) {
+    const url = new URL(location.href);
+    url.searchParams.set('w', ws);
+    try {
+      replaceState(url, {});
+    } catch {
+      // Before the router starts; the next selection writes it.
+    }
+  }
+
+  async function start() {
+    phase = 'loading';
+    const res = await listWorkspaces(api);
+    if (!res.ok) {
+      loadError = errorText(res);
+      phase = 'failed';
+      return;
+    }
+    workspaces = res.data;
+    phase = 'ready';
+    const wanted = new URL(location.href).searchParams.get('w');
+    const ws = workspaces.find((w) => w.id === wanted) ?? workspaces[0];
+    if (ws) await open(ws);
+  }
+
+  async function open(ws: Workspace) {
+    current = ws;
+    selected = null;
+    treeError = '';
+    edit = null;
+    writeURL(ws.id);
+    model = null;
+    const m = new TreeModel(api, ws.id);
+    opening = m;
+    const err = await m.load();
+    if (opening !== m) return;
+    treeError = err;
+    if (!err) model = m;
+  }
+
+  function pick(event: Event) {
+    const ws = workspaces.find((w) => w.id === (event.currentTarget as HTMLSelectElement).value);
+    if (ws) void open(ws);
+  }
+
+  /** Where new items go: the selected folder, the selected host's folder, else the top level. */
+  function parentOfSelection(): string | null {
+    if (selected?.kind === 'folder') return selected.folder!.id;
+    if (selected?.kind === 'host') return selected.host!.folderId;
+    return null;
+  }
+
+  function where(parent: string | null, host: boolean): string {
+    if (parent && model) return `in ${model.pathOf(parent).join(' / ')}`;
+    return host ? 'outside any folder' : 'at the top level';
+  }
+
+  function begin(e: Edit) {
+    edit = e;
+    editError = '';
+    name = e.mode === 'rename' ? e.row.label : '';
+  }
+
+  function close() {
+    if (!busy) edit = null;
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!edit || !model || !current || busy) return;
+    const m = model;
+    const ws = current.id;
+    busy = true;
+    editError = '';
+    const err = await apply(m, ws, edit);
+    busy = false;
+    if (err) {
+      editError = err;
+      return;
+    }
+    edit = null;
+  }
+
+  /** Runs the edit; answers its error text, or '' after the tree is updated. */
+  async function apply(m: TreeModel, ws: string, e: Edit): Promise<string> {
+    if (e.mode === 'new-folder') {
+      const res = await createFolder(api, ws, name, e.parent);
+      if (!res.ok) return errorText(res);
+      if (e.parent) m.setExpanded(folderKey(e.parent), true);
+      await refresh(m);
+      selectKey(m, folderKey(res.data.id));
+    } else if (e.mode === 'new-host') {
+      const res = await createHost(api, ws, name, e.parent);
+      if (!res.ok) return errorText(res);
+      const group = e.parent ? folderKey(e.parent) : unfiledKey;
+      m.setExpanded(group, true);
+      await refresh(m);
+      await m.loadHosts(group);
+      selectKey(m, hostKey(group, res.data.id));
+    } else if (e.mode === 'rename') {
+      const r = e.row;
+      const res =
+        r.kind === 'folder'
+          ? await renameFolder(api, ws, r.folder!.id, name)
+          : await renameHost(api, ws, r.host!.id, name);
+      if (!res.ok) return errorText(res);
+      await refresh(m);
+      selectKey(m, r.key);
+    } else {
+      const r = e.row;
+      const res = r.kind === 'folder' ? await deleteFolder(api, ws, r.folder!.id) : await deleteHost(api, ws, r.host!.id);
+      if (!res.ok) return errorText(res);
+      if (selected?.key === r.key) selected = null;
+      await refresh(m);
+    }
+    return '';
+  }
+
+  async function refresh(m: TreeModel) {
+    const err = await m.reload();
+    if (model === m) treeError = err;
+  }
+
+  function selectKey(m: TreeModel, key: string) {
+    if (model !== m) return;
+    selected = m.rows.find((r) => r.key === key) ?? null;
+  }
+
+  function renameRow(r: Row) {
+    if (editable) begin({ mode: 'rename', row: r });
+  }
+
+  function deleteRow(r: Row) {
+    if (editable) begin({ mode: 'delete', row: r });
+  }
+
+  const kindWord = (r: Row) => (r.kind === 'folder' ? 'folder' : 'host');
+
+  void start();
+</script>
+
+<main class="workspace">
+  <nav class="pane tree" aria-label="Organization">
+    {#if phase === 'loading'}
+      <p class="empty small" role="status">Loading workspaces…</p>
+    {:else if phase === 'failed'}
+      <p class="lr-field__error" role="alert">{loadError}</p>
+      <Button onclick={start}>Try again</Button>
+    {:else if workspaces.length === 0}
+      <h2 class="pane-title label">Organization</h2>
+      <p class="empty small">You are not a member of any workspace yet. Ask an instance admin to add you to one.</p>
+    {:else}
+      <div class="lr-field picker">
+        <label class="lr-field__label" for="workspace-picker">Workspace</label>
+        <select id="workspace-picker" class="lr-input" value={current?.id} onchange={pick}>
+          {#each workspaces as w (w.id)}
+            <option value={w.id}>{w.name} ({w.role})</option>
+          {/each}
+        </select>
+      </div>
+
+      {#if editable}
+        <div class="toolbar" role="toolbar" aria-label="Tree actions">
+          <Button
+            variant="ghost"
+            aria-label="New folder"
+            title="New folder"
+            onclick={() => begin({ mode: 'new-folder', parent: parentOfSelection() })}
+          >
+            {#snippet icon()}<FolderPlus />{/snippet}
+          </Button>
+          <Button
+            variant="ghost"
+            aria-label="New host"
+            title="New host"
+            onclick={() => begin({ mode: 'new-host', parent: parentOfSelection() })}
+          >
+            {#snippet icon()}<Plus />{/snippet}
+          </Button>
+          <Button
+            variant="ghost"
+            aria-label="Rename"
+            disabled={!renamable}
+            disabledReason="Select a folder or host to rename."
+            onclick={() => selected && renameRow(selected)}
+          >
+            {#snippet icon()}<Pencil />{/snippet}
+          </Button>
+          <Button
+            variant="ghost"
+            aria-label="Delete"
+            disabled={!renamable}
+            disabledReason="Select a folder or host to delete."
+            onclick={() => selected && deleteRow(selected)}
+          >
+            {#snippet icon()}<Trash />{/snippet}
+          </Button>
+        </div>
+      {/if}
+
+      {#if treeError}
+        <p class="lr-field__error" role="alert">{treeError}</p>
+        {#if !model && current}
+          {@const ws = current}
+          <Button onclick={() => open(ws)}>Try again</Button>
+        {/if}
+      {/if}
+
+      {#if !model && !treeError}
+        <p class="empty small" role="status">Loading folders…</p>
+      {:else if model}
+        <Tree
+          {model}
+          selected={selected?.key ?? null}
+          onSelect={(r) => (selected = r)}
+          onRename={editable ? renameRow : undefined}
+          onDelete={editable ? deleteRow : undefined}
+        />
+      {/if}
+    {/if}
+  </nav>
+
+  <section class="pane tabs" aria-label="Tabs">
+    <div class="empty-state">
+      <h1 class="heading-2">No host open</h1>
+      <p class="body">Select a host in the tree to see its details.</p>
+    </div>
+  </section>
+
+  <aside class="pane detail" aria-label="Detail">
+    {#if selected?.kind === 'host' && selected.host}
+      <h2 class="display detail-name">{selected.host.name}</h2>
+      <p class="detail-meta">
+        <EnvironmentTag environment={selected.host.environment} />
+        <span class="small">{where(selected.host.folderId, true)}</span>
+      </p>
+    {:else if selected?.kind === 'folder' && selected.folder && model}
+      <h2 class="display detail-name">{selected.folder.name}</h2>
+      <p class="small detail-meta">{where(selected.folder.parentId, false)}</p>
+    {:else if selected}
+      <h2 class="display detail-name">{selected.label}</h2>
+    {:else}
+      <h2 class="pane-title label">Detail</h2>
+      <p class="empty small">Nothing selected.</p>
+    {/if}
+  </aside>
+</main>
+
+{#if edit}
+  {#if edit.mode === 'delete'}
+    {@const r = edit.row}
+    <Dialog title="Delete {kindWord(r)} {r.label}?" onClose={close}>
+      <form class="dialog-form" onsubmit={submit}>
+        <p class="lr-dialog__body">
+          {#if r.kind === 'folder'}Only an empty folder can be deleted.{/if}
+          This cannot be undone.
+        </p>
+        {#if editError}<p class="lr-field__error" role="alert">{editError}</p>{/if}
+        <div class="lr-dialog__actions">
+          <Button onclick={close} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant="danger" disabled={busy}>Delete {r.label}</Button>
+        </div>
+      </form>
+    </Dialog>
+  {:else}
+    {@const title =
+      edit.mode === 'rename'
+        ? `Rename ${kindWord(edit.row)} ${edit.row.label}`
+        : edit.mode === 'new-folder'
+          ? `New folder ${where(edit.parent, false)}`
+          : `New host ${where(edit.parent, true)}`}
+    <Dialog {title} onClose={close}>
+      <form class="dialog-form" onsubmit={submit}>
+        <Input label="Name" name="name" required autocomplete="off" bind:value={name} error={editError} />
+        <div class="lr-dialog__actions">
+          <Button onclick={close} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {edit.mode === 'rename' ? 'Rename' : 'Create'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  {/if}
+{/if}
+
+<style>
+  /* Pane widths are layout dimensions, kept here in one place. */
+  .workspace {
+    --tree-width: minmax(14rem, 18rem);
+    --detail-width: minmax(16rem, 22rem);
+
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: var(--tree-width) 1fr var(--detail-width);
+  }
+
+  .pane {
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg-100);
+    padding: var(--space-4);
+  }
+
+  .tree {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    border-right: 1px solid var(--border-100);
+  }
+
+  .tree p {
+    margin: 0;
+  }
+
+  .picker select {
+    width: 100%;
+  }
+
+  .toolbar {
+    display: flex;
+    gap: var(--space-1);
+  }
+
+  .detail {
+    border-left: 1px solid var(--border-100);
+  }
+
+  .detail-name {
+    margin: 0 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  .detail-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-000);
+  }
+
+  .pane-title {
+    margin: 0 0 var(--space-3);
+    color: var(--ink-200);
+  }
+
+  .empty {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .empty-state {
+    text-align: center;
+    padding: var(--space-12);
+  }
+
+  .empty-state h1 {
+    margin: 0 0 var(--space-2);
+  }
+
+  .empty-state p {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .dialog-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+</style>

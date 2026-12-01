@@ -192,8 +192,8 @@ func folderRef(w http.ResponseWriter, v *string) (string, bool) {
 // maxHostLimit is the longest limit parameter accepted.
 const maxHostLimit = 4
 
-// hostQuery reads the folder, cursor and limit of a host list from the
-// query string, or answers 400 or 404.
+// hostQuery reads the folder or unfiled flag, cursor and limit of a host
+// list from the query string, or answers 400 or 404.
 func hostQuery(w http.ResponseWriter, r *http.Request) (inventory.HostQuery, bool) {
 	query := r.URL.Query()
 	folder := query.Get("folder")
@@ -202,6 +202,13 @@ func hostQuery(w http.ResponseWriter, r *http.Request) (inventory.HostQuery, boo
 		return inventory.HostQuery{}, false
 	}
 	q := inventory.HostQuery{FolderID: folder, Cursor: query.Get("cursor")}
+	if query.Has("unfiled") {
+		if query.Get("unfiled") != "true" || folder != "" {
+			writeError(w, http.StatusBadRequest, "Give unfiled=true without a folder, or a folder.")
+			return inventory.HostQuery{}, false
+		}
+		q.Unfiled = true
+	}
 	if v := query.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || len(v) > maxHostLimit || n < 1 || n > inventory.MaxPage {

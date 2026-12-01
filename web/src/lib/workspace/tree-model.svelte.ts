@@ -1,0 +1,214 @@
+// The organization tree of one workspace: folders, the hosts in each
+// folder (loaded when first expanded, page by page), hosts outside any
+// folder and smart folders. rows is the visible tree, flattened in order,
+// with what the ARIA tree pattern needs on each row.
+import { errorText, type Api, type ApiResult } from '../api';
+import {
+  listFolders,
+  listHosts,
+  listSmartFolders,
+  smartFolderHosts,
+  type Folder,
+  type Host,
+  type HostPage,
+  type SmartFolder,
+} from './api';
+
+export type RowKind = 'folder' | 'host' | 'unfiled' | 'smart-root' | 'smart' | 'more' | 'status';
+
+export interface Row {
+  key: string;
+  kind: RowKind;
+  label: string;
+  level: number;
+  posinset: number;
+  setsize: number;
+  parentKey: string | null;
+  /** Whether the row has children it can show (folders and groups). */
+  expandable: boolean;
+  expanded: boolean;
+  folder?: Folder;
+  host?: Host;
+  smart?: SmartFolder;
+  /** For host, more and status rows: the list they belong to. */
+  group?: string;
+  /** For status rows: a failed load that Enter retries. */
+  failed?: boolean;
+}
+
+interface HostList {
+  hosts: Host[];
+  next: string | null;
+  state: 'loading' | 'ready' | 'failed';
+  error: string;
+}
+
+export const unfiledKey = 'unfiled';
+export const smartRootKey = 'smart-root';
+export const folderKey = (id: string) => `folder:${id}`;
+export const smartKey = (id: string) => `smart:${id}`;
+export const hostKey = (group: string, id: string) => `host:${group}:${id}`;
+
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+
+type Draft = Omit<Row, 'posinset' | 'setsize'>;
+
+export class TreeModel {
+  folders = $state<Folder[]>([]);
+  smartFolders = $state<SmartFolder[]>([]);
+  lists = $state<Record<string, HostList>>({});
+  expanded = $state<Record<string, boolean>>({});
+
+  #api: Api;
+  readonly workspace: string;
+
+  rows = $derived.by(() => this.#flatten());
+
+  constructor(api: Api, workspace: string) {
+    this.#api = api;
+    this.workspace = workspace;
+  }
+
+  /** Loads folders and smart folders; answers the error text, or '' on success. */
+  async load(): Promise<string> {
+    const [folders, smart] = await Promise.all([
+      listFolders(this.#api, this.workspace),
+      listSmartFolders(this.#api, this.workspace),
+    ]);
+    if (!folders.ok) return errorText(folders);
+    if (!smart.ok) return errorText(smart);
+    this.folders = folders.data;
+    this.smartFolders = smart.data;
+    return '';
+  }
+
+  /** Reads the folders again, and every host list that was loaded. */
+  async reload(): Promise<string> {
+    const err = await this.load();
+    if (err) return err;
+    const known = new Set(this.folders.map((f) => folderKey(f.id)));
+    for (const group of Object.keys(this.lists)) {
+      if (group.startsWith('folder:') && !known.has(group)) delete this.lists[group];
+      else void this.loadHosts(group);
+    }
+    return '';
+  }
+
+  childFolders(parentId: string | null): Folder[] {
+    return this.folders
+      .filter((f) => f.parentId === parentId)
+      .sort((a, b) => a.sortOrder - b.sortOrder || byName(a.name, b.name));
+  }
+
+  folder(id: string): Folder | undefined {
+    return this.folders.find((f) => f.id === id);
+  }
+
+  /** The folder's names from the top level down, bounded against cycles. */
+  pathOf(id: string | null): string[] {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    let cur = id ? this.folder(id) : undefined;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      names.unshift(cur.name);
+      cur = cur.parentId ? this.folder(cur.parentId) : undefined;
+    }
+    return names;
+  }
+
+  /** The host list key of a folder or a group row. */
+  static groupOf(row: Row): string | null {
+    if (row.kind === 'folder' || row.kind === 'unfiled' || row.kind === 'smart') return row.key;
+    return null;
+  }
+
+  setExpanded(key: string, open: boolean) {
+    this.expanded[key] = open;
+    if (open && key !== smartRootKey && !this.lists[key]) void this.loadHosts(key);
+  }
+
+  /** Loads the first page of a host list, or with more the next one. */
+  async loadHosts(group: string, more = false): Promise<void> {
+    const list = this.lists[group];
+    if (more && (!list || !list.next || list.state === 'loading')) return;
+    const cursor = more ? list!.next : null;
+    if (!more) this.lists[group] = { hosts: list?.hosts ?? [], next: null, state: 'loading', error: '' };
+    else list!.state = 'loading';
+    const res = await this.#fetch(group, cursor);
+    const cur = this.lists[group];
+    if (!cur) return;
+    if (!res.ok) {
+      cur.state = 'failed';
+      cur.error = errorText(res);
+      return;
+    }
+    cur.hosts = more ? [...cur.hosts, ...res.data.hosts] : res.data.hosts;
+    cur.next = res.data.next;
+    cur.state = 'ready';
+  }
+
+  #fetch(group: string, cursor: string | null): Promise<ApiResult<HostPage>> {
+    if (group === unfiledKey) return listHosts(this.#api, this.workspace, { unfiled: true }, cursor);
+    if (group.startsWith('smart:')) return smartFolderHosts(this.#api, this.workspace, group.slice(6), cursor);
+    return listHosts(this.#api, this.workspace, { folder: group.slice(7) }, cursor);
+  }
+
+  #flatten(): Row[] {
+    const out: Row[] = [];
+    const top: Draft[] = this.childFolders(null).map((f) => this.#folderDraft(f, 1, null));
+    top.push({ key: unfiledKey, kind: 'unfiled', label: 'Unfiled', level: 1, parentKey: null, expandable: true, expanded: !!this.expanded[unfiledKey] });
+    if (this.smartFolders.length > 0) {
+      top.push({ key: smartRootKey, kind: 'smart-root', label: 'Smart folders', level: 1, parentKey: null, expandable: true, expanded: !!this.expanded[smartRootKey] });
+    }
+    this.#emit(out, top, new Set());
+    return out;
+  }
+
+  #folderDraft(f: Folder, level: number, parentKey: string | null): Draft {
+    const key = folderKey(f.id);
+    return { key, kind: 'folder', label: f.name, level, parentKey, expandable: true, expanded: !!this.expanded[key], folder: f };
+  }
+
+  /** Appends siblings and, for expanded ones, their children; seen stops cycles. */
+  #emit(out: Row[], siblings: Draft[], seen: Set<string>) {
+    siblings.forEach((d, i) => {
+      out.push({ ...d, posinset: i + 1, setsize: siblings.length });
+      if (!d.expanded || seen.has(d.key)) return;
+      const next = new Set(seen).add(d.key);
+      this.#emit(out, this.#children(d), next);
+    });
+  }
+
+  #children(d: Draft): Draft[] {
+    const level = d.level + 1;
+    if (d.kind === 'smart-root') {
+      return this.smartFolders.map((s) => {
+        const key = smartKey(s.id);
+        return { key, kind: 'smart', label: s.name, level, parentKey: d.key, expandable: true, expanded: !!this.expanded[key], smart: s };
+      });
+    }
+    const subfolders = d.kind === 'folder' ? this.childFolders(d.folder!.id).map((f) => this.#folderDraft(f, level, d.key)) : [];
+    return [...subfolders, ...this.#hostDrafts(d, level, subfolders.length > 0)];
+  }
+
+  #hostDrafts(d: Draft, level: number, hasFolders: boolean): Draft[] {
+    const group = d.key;
+    const status = (label: string, failed = false): Draft => ({
+      key: `status:${group}`, kind: 'status', label, level, parentKey: group, expandable: false, expanded: false, group, failed,
+    });
+    if (d.smart?.corrupt) return [status('This filter can no longer be read.')];
+    const list = this.lists[group];
+    if (!list || (list.state === 'loading' && list.hosts.length === 0)) return [status('Loading hosts…')];
+    const rows: Draft[] = list.hosts.map((h) => ({
+      key: hostKey(group, h.id), kind: 'host', label: h.name, level, parentKey: group, expandable: false, expanded: false, host: h, group,
+    }));
+    if (list.state === 'failed') rows.push(status(`${list.error} Press Enter to try again.`, true));
+    else if (list.next) {
+      rows.push({ key: `more:${group}`, kind: 'more', label: list.state === 'loading' ? 'Loading more hosts…' : 'Show more hosts', level, parentKey: group, expandable: false, expanded: false, group });
+    } else if (rows.length === 0 && !hasFolders) {
+      rows.push(status(d.kind === 'smart' ? 'No hosts match this filter.' : 'No hosts.'));
+    }
+    return rows;
+  }
+}

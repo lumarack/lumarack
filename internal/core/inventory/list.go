@@ -20,8 +20,8 @@ const (
 	DefaultPage = 200
 )
 
-// ErrInvalidPage means a host list cursor was not one the list gave, or
-// the limit is out of range.
+// ErrInvalidPage means a host list cursor was not one the list gave, the
+// limit is out of range, or both a folder and Unfiled were asked for.
 var ErrInvalidPage = errors.New("page cursor or limit is not valid")
 
 // maxCursorBytes bounds a cursor: a name, an ID and the encoding.
@@ -35,10 +35,12 @@ type HostView struct {
 }
 
 // HostQuery selects a page of the host list. FolderID limits it to the
-// hosts directly in that folder; Cursor is the Next of the previous page;
-// Limit is 1 to MaxPage, 0 for DefaultPage.
+// hosts directly in that folder, and Unfiled to the hosts outside any
+// folder; at most one of them is set. Cursor is the Next of the previous
+// page; Limit is 1 to MaxPage, 0 for DefaultPage.
 type HostQuery struct {
 	FolderID string
+	Unfiled  bool
 	Cursor   string
 	Limit    int
 }
@@ -89,8 +91,8 @@ func inherited(key string) (top, child string) {
 
 // hostsQueryParams is how many parameters hostsQuery uses itself: the
 // workspace (?1), org.MaxDepth (?2), the folder (?3), the cursor's name and
-// ID (?4, ?5) and the limit (?6).
-const hostsQueryParams = 6
+// ID (?4, ?5), the limit (?6) and whether only unfiled hosts are listed (?7).
+const hostsQueryParams = 7
 
 // hostsQuery lists hosts with their resolved environment and default tags
 // from one recursive walk down the workspace's folder tree, bounded by
@@ -119,7 +121,7 @@ func hostsQuery(extra string) string {
 				JOIN tags g ON g.workspace_id = ht.workspace_id AND g.id = ht.tag_id
 				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value))
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
-		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3)
+		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3) AND (?7 = 0 OR h.folder_id IS NULL)
 			AND (?4 IS NULL OR h.name > ?4 COLLATE NOCASE OR (h.name = ?4 COLLATE NOCASE AND h.id > ?5))` + extra + `
 		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?6`
 }
@@ -140,7 +142,7 @@ func (s *Service) hostPage(ctx context.Context, workspaceID string, q HostQuery,
 	if q.Limit == 0 {
 		q.Limit = DefaultPage
 	}
-	if q.Limit < 0 || q.Limit > MaxPage {
+	if q.Limit < 0 || q.Limit > MaxPage || (q.Unfiled && q.FolderID != "") {
 		return HostPage{}, ErrInvalidPage
 	}
 	var after any
@@ -153,7 +155,7 @@ func (s *Service) hostPage(ctx context.Context, workspaceID string, q HostQuery,
 		after, afterID = c.Name, c.ID
 	}
 	// One more than the page, to know whether a next page exists.
-	args := append([]any{workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit + 1}, extra...)
+	args := append([]any{workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit + 1, q.Unfiled}, extra...)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return HostPage{}, fmt.Errorf("listing hosts: %w", err)

@@ -39,6 +39,8 @@ export type ApiResult<T> = { ok: true; status: number; data: T } | ({ ok: false 
 
 type Fetch = typeof fetch;
 
+export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
 const unreachable = 'The server cannot be reached. Check that it is running and try again.';
 const malformed = 'The server sent an answer the app does not understand. Reload the page and try again.';
 
@@ -125,7 +127,7 @@ export class Api {
   }
 
   async #request<T>(
-    method: 'GET' | 'POST',
+    method: Method,
     path: string,
     body: unknown,
     needsSession: boolean,
@@ -176,6 +178,25 @@ export class Api {
     const { csrfToken, ...session } = res.data;
     this.#csrfToken = csrfToken;
     return { ...res, data: session };
+  }
+
+  /**
+   * A call that needs a session, for the workspace modules. isValid checks
+   * a 2xx body; a body that fails it is reported as malformed, never used.
+   */
+  async send<T>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    isValid?: (data: unknown) => data is T,
+  ): Promise<ApiResult<T>> {
+    // Only this server's API: a path like //host/… would carry the CSRF
+    // token to another origin.
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('send: not an API path');
+    const res = await this.#request<unknown>(method, path, body, true);
+    if (!res.ok) return res;
+    if (isValid && !isValid(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data as T };
   }
 
   /** setupRequired is false once setup is complete (the server answers 404). */
@@ -234,4 +255,9 @@ export function setApi(api: Api): Api {
 
 export function getApi(): Api {
   return getContext<Api>(key);
+}
+
+/** The context that setApi creates, for rendering a component in a test. */
+export function apiContext(api: Api): Map<symbol, Api> {
+  return new Map([[key, api]]);
 }

@@ -1,0 +1,156 @@
+<!--
+  The organization tree, following the WAI-ARIA tree pattern: one tab stop,
+  arrows to move, open and close, Home and End, type-ahead on names, Enter
+  to select, F2 to rename and Delete to delete. Every host shows its
+  environment.
+-->
+<script lang="ts">
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import FolderClosed from '@lucide/svelte/icons/folder';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import Inbox from '@lucide/svelte/icons/inbox';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
+  import Server from '@lucide/svelte/icons/server';
+  import { tick } from 'svelte';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import type { Row, TreeModel } from './tree-model.svelte';
+
+  interface Props {
+    model: TreeModel;
+    /** The key of the selected row, or null. */
+    selected: string | null;
+    onSelect: (row: Row) => void;
+    onRename?: (row: Row) => void;
+    onDelete?: (row: Row) => void;
+  }
+
+  let { model, selected, onSelect, onRename, onDelete }: Props = $props();
+
+  let focusKey = $state<string | null>(null);
+  let root = $state<HTMLDivElement>();
+  const uid = $props.id();
+
+  const rows = $derived(model.rows);
+  /** The row that holds the tab stop: the focused one, else the selected one, else the first. */
+  const current = $derived(
+    rows.find((r) => r.key === focusKey) ?? rows.find((r) => r.key === selected) ?? rows[0],
+  );
+
+  const selectable = (r: Row) => r.kind !== 'status' && r.kind !== 'more';
+  const rowId = (r: Row) => `${uid}-${r.key}`;
+  const deepLevel = 12;
+
+  async function focusRow(r: Row | undefined) {
+    if (!r) return;
+    focusKey = r.key;
+    await tick();
+    root?.querySelector<HTMLElement>(`[data-key="${CSS.escape(r.key)}"]`)?.focus();
+  }
+
+  function activate(r: Row) {
+    if (r.kind === 'more') void model.loadHosts(r.group!, true);
+    else if (r.kind === 'status' && r.failed) void model.loadHosts(r.group!);
+    else if (selectable(r)) onSelect(r);
+  }
+
+  function click(r: Row) {
+    focusKey = r.key;
+    if (r.expandable) model.setExpanded(r.key, !r.expanded);
+    activate(r);
+  }
+
+  function typeAhead(r: Row, ch: string) {
+    const i = rows.indexOf(r);
+    const order = [...rows.slice(i + 1), ...rows.slice(0, i + 1)];
+    return order.find((x) => selectable(x) && x.label.toLowerCase().startsWith(ch));
+  }
+
+  function keydown(event: KeyboardEvent) {
+    const r = current;
+    if (!r || event.altKey || event.ctrlKey || event.metaKey) return;
+    const i = rows.indexOf(r);
+    let handled = true;
+    switch (event.key) {
+      case 'ArrowDown':
+        void focusRow(rows[i + 1]);
+        break;
+      case 'ArrowUp':
+        void focusRow(rows[i - 1]);
+        break;
+      case 'Home':
+        void focusRow(rows[0]);
+        break;
+      case 'End':
+        void focusRow(rows[rows.length - 1]);
+        break;
+      case 'ArrowRight':
+        if (r.expandable && !r.expanded) model.setExpanded(r.key, true);
+        else if (r.expanded && rows[i + 1]?.parentKey === r.key) void focusRow(rows[i + 1]);
+        break;
+      case 'ArrowLeft':
+        if (r.expanded) model.setExpanded(r.key, false);
+        else void focusRow(rows.find((x) => x.key === r.parentKey));
+        break;
+      case 'Enter':
+      case ' ':
+        activate(r);
+        break;
+      case 'F2':
+        if (onRename && (r.kind === 'folder' || r.kind === 'host')) onRename(r);
+        else handled = false;
+        break;
+      case 'Delete':
+        if (onDelete && (r.kind === 'folder' || r.kind === 'host')) onDelete(r);
+        else handled = false;
+        break;
+      default:
+        if (event.key.length === 1 && event.key.trim()) void focusRow(typeAhead(r, event.key.toLowerCase()));
+        else handled = false;
+    }
+    if (handled) event.preventDefault();
+  }
+</script>
+
+<!-- Keys are handled once for the whole tree; each row is focusable. -->
+<div bind:this={root} class="lr-tree" role="tree" aria-label="Folders and hosts" tabindex="-1" onkeydown={keydown}>
+  {#each rows as r (r.key)}
+    <!-- The tree handles the keys of every row (keydown above). -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      id={rowId(r)}
+      data-key={r.key}
+      class="lr-tree__item"
+      class:lr-tree__item--status={r.kind === 'status'}
+      class:lr-tree__item--failed={r.failed}
+      class:lr-tree__item--more={r.kind === 'more'}
+      class:lr-tree__item--deep={r.level >= deepLevel}
+      role="treeitem"
+      tabindex={r.key === current?.key ? 0 : -1}
+      aria-level={r.level}
+      aria-posinset={r.posinset}
+      aria-setsize={r.setsize}
+      aria-expanded={r.expandable ? r.expanded : undefined}
+      aria-selected={selectable(r) ? r.key === selected : undefined}
+      onclick={() => click(r)}
+      onfocus={() => (focusKey = r.key)}
+    >
+      <span class="lr-tree__twisty" aria-hidden="true">
+        {#if r.expandable}
+          {#if r.expanded}<ChevronDown />{:else}<ChevronRight />{/if}
+        {/if}
+      </span>
+      {#if r.kind !== 'status' && r.kind !== 'more'}
+        <span class="lr-tree__icon" aria-hidden="true">
+          {#if r.kind === 'host'}<Server />
+          {:else if r.kind === 'unfiled'}<Inbox />
+          {:else if r.kind === 'smart' || r.kind === 'smart-root'}<ListFilter />
+          {:else if r.expanded}<FolderOpen />
+          {:else}<FolderClosed />{/if}
+        </span>
+      {/if}
+      <span class="lr-tree__label" class:lr-tree__label--host={r.kind === 'host'}>{r.label}</span>
+      {#if r.host}<EnvironmentTag environment={r.host.environment} />{/if}
+    </div>
+  {/each}
+</div>
