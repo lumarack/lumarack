@@ -8,3 +8,5 @@ The organization tree shows a workspace's folders, its hosts outside any folder 
 - Hosts show their name in `mono-small` and always their environment tag. Folders, groups and smart folders show a 16px Lucide icon in `ink-200`.
 - The selected row uses `accent-subtle`; keyboard focus is the blue `focus` ring, so the two never look alike.
 - Loading, empty and failed lists are rows of their own (`lr-tree__item--status`); a failed list says what failed and that Enter tries again.
+- Moves (operators and admins): folders and hosts drag onto folders, hosts onto Unfiled, and folders onto the tree's free space (the top level). The row under the pointer that takes the drop is outlined dashed in `accent` on `accent-subtle` (`lr-tree__item--drop`); the free space gets the same outline (`lr-tree--drop`). A row that cannot take the drop (the item's own place, a folder itself or its subfolders) shows nothing and refuses it.
+- Every drag has a keyboard equivalent: Ctrl+Shift+M on a row, or "Move to…" in the toolbar, opens a folder picker and then the same preview.

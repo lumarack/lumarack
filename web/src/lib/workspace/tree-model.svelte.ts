@@ -117,6 +117,42 @@ export class TreeModel {
     return names;
   }
 
+  /** Whether folder id is ancestor itself or lies below it, bounded against cycles. */
+  isWithin(id: string, ancestor: string): boolean {
+    const seen = new Set<string>();
+    let cur: string | null = id;
+    while (cur && !seen.has(cur)) {
+      if (cur === ancestor) return true;
+      seen.add(cur);
+      cur = this.folder(cur)?.parentId ?? null;
+    }
+    return false;
+  }
+
+  /** The name of a host the tree has loaded. */
+  hostName(id: string): string | undefined {
+    for (const list of Object.values(this.lists)) {
+      const h = list.hosts.find((x) => x.id === id);
+      if (h) return h.name;
+    }
+    return undefined;
+  }
+
+  /**
+   * Where a row can move to: dest is a folder ID, or null for the top level
+   * (folders) or outside any folder (hosts). Its current place, the folder
+   * itself and its subfolders are refused before any request; the server
+   * refuses them too.
+   */
+  canMove(row: Row, dest: string | null): boolean {
+    if (row.kind === 'host' && row.host) return row.host.folderId !== dest;
+    if (row.kind === 'folder' && row.folder) {
+      if (row.folder.parentId === dest) return false;
+      return dest === null || !this.isWithin(dest, row.folder.id);
+    }
+    return false;
+  }
+
   /** The host list key of a folder or a group row. */
   static groupOf(row: Row): string | null {
     if (row.kind === 'folder' || row.kind === 'unfiled' || row.kind === 'smart') return row.key;

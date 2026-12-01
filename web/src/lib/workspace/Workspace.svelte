@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
   import { replaceState } from '$app/navigation';
+  import FolderInput from '@lucide/svelte/icons/folder-input';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
@@ -22,10 +23,15 @@
     deleteFolder,
     deleteHost,
     listWorkspaces,
+    moveFolder,
+    moveHost,
     renameFolder,
+    resolvedSettings,
     renameHost,
     type Workspace,
   } from './api';
+  import { inheritedChanges, type Moved, type MoveStep } from './move';
+  import MoveDialog from './MoveDialog.svelte';
   import Tree from './Tree.svelte';
   import { folderKey, hostKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -51,6 +57,17 @@
   let name = $state('');
   let editError = $state('');
   let busy = $state(false);
+
+  /** A move in progress, and why the last one failed (shown next to the tree). */
+  let moving = $state<{ row: Row; step: MoveStep } | null>(null);
+  let moveBusy = $state(false);
+  let moveError = $state('');
+  let moveAlert = $state<HTMLParagraphElement>();
+
+  // A refused move may come from a drop deep in a long tree; bring its message into view.
+  $effect(() => {
+    if (moveError) moveAlert?.scrollIntoView?.({ block: 'nearest' });
+  });
 
   const editable = $derived(!!current && canEdit(current.role));
   const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
@@ -85,6 +102,8 @@
     selected = null;
     treeError = '';
     edit = null;
+    moving = null;
+    moveError = '';
     writeURL(ws.id);
     model = null;
     const m = new TreeModel(api, ws.id);
@@ -191,6 +210,85 @@
     if (editable) begin({ mode: 'delete', row: r });
   }
 
+  const movedOf = (r: Row): Moved => (r.kind === 'folder' ? { folder: r.folder!.id } : { host: r.host!.id });
+
+  /** Ctrl+Shift+M or the toolbar: pick a destination, then the same preview as a drop. */
+  function startMove(r: Row) {
+    if (!editable || moveBusy || (r.kind !== 'folder' && r.kind !== 'host')) return;
+    moveError = '';
+    moving = { row: r, step: { phase: 'pick' } };
+  }
+
+  function dropMove(r: Row, dest: string | null) {
+    if (!editable || moveBusy) return;
+    moveError = '';
+    void preview(r, dest);
+  }
+
+  /**
+   * Reads the resolved settings of the item and the destination from the
+   * server and lists what the move changes. A move that changes nothing is
+   * sent at once.
+   */
+  async function preview(r: Row, dest: string | null) {
+    if (!model || !current) return;
+    const m = model;
+    const ws = current.id;
+    const moved = movedOf(r);
+    moveBusy = true;
+    const [item, target] = await Promise.all([
+      resolvedSettings(api, ws, moved),
+      dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+    ]);
+    moveBusy = false;
+    if (model !== m) return;
+    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    if (failed) {
+      moving = { row: r, step: { phase: 'preview', dest, changes: [], error: errorText(failed) } };
+      return;
+    }
+    if (!item.ok) return;
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    if (changes.length === 0) {
+      moving = null;
+      await send(r, dest);
+      return;
+    }
+    moving = { row: r, step: { phase: 'preview', dest, changes, error: '' } };
+  }
+
+  /** Sends the move; a refusal is shown next to the tree, which stays as it was. */
+  async function send(r: Row, dest: string | null) {
+    if (!model || !current || moveBusy) return;
+    const m = model;
+    const ws = current.id;
+    moveBusy = true;
+    const res =
+      r.kind === 'folder' ? await moveFolder(api, ws, r.folder!.id, dest) : await moveHost(api, ws, r.host!.id, dest);
+    moveBusy = false;
+    moving = null;
+    if (model !== m) return;
+    if (!res.ok) {
+      moveError = errorText(res);
+      return;
+    }
+    if (dest) m.setExpanded(folderKey(dest), true);
+    if (r.kind === 'host') {
+      const group = dest ? folderKey(dest) : unfiledKey;
+      m.setExpanded(group, true);
+      await refresh(m);
+      await m.loadHosts(group);
+      selectKey(m, hostKey(group, r.host!.id));
+    } else {
+      await refresh(m);
+      selectKey(m, folderKey(r.folder!.id));
+    }
+  }
+
+  function closeMove() {
+    if (!moveBusy) moving = null;
+  }
+
   const kindWord = (r: Row) => (r.kind === 'folder' ? 'folder' : 'host');
 
   void start();
@@ -252,6 +350,16 @@
           >
             {#snippet icon()}<Trash />{/snippet}
           </Button>
+          <Button
+            variant="ghost"
+            aria-label="Move to…"
+            aria-keyshortcuts="Control+Shift+M"
+            disabled={!renamable || moveBusy}
+            disabledReason="Select a folder or host to move."
+            onclick={() => selected && startMove(selected)}
+          >
+            {#snippet icon()}<FolderInput />{/snippet}
+          </Button>
         </div>
       {/if}
 
@@ -263,6 +371,12 @@
         {/if}
       {/if}
 
+      {#if moveError}
+        <p bind:this={moveAlert} class="lr-field__error" role="alert">{moveError}</p>
+      {:else if moveBusy && !moving}
+        <p class="empty small" role="status">Checking what the move changes…</p>
+      {/if}
+
       {#if !model && !treeError}
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
@@ -272,6 +386,8 @@
           onSelect={(r) => (selected = r)}
           onRename={editable ? renameRow : undefined}
           onDelete={editable ? deleteRow : undefined}
+          onMove={editable ? startMove : undefined}
+          onDrop={editable ? dropMove : undefined}
         />
       {/if}
     {/if}
@@ -302,6 +418,21 @@
     {/if}
   </aside>
 </main>
+
+{#if moving && model && current}
+  {@const mv = moving}
+  {@const isAdmin = current.role === 'admin'}
+  <MoveDialog
+    {model}
+    row={mv.row}
+    step={mv.step}
+    {isAdmin}
+    busy={moveBusy}
+    onPick={(dest) => preview(mv.row, dest)}
+    onConfirm={() => mv.step.phase === 'preview' && send(mv.row, mv.step.dest)}
+    onClose={closeMove}
+  />
+{/if}
 
 {#if edit}
   {#if edit.mode === 'delete'}

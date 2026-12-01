@@ -6,3 +6,5 @@ A modal dialog for one decision: create, rename, confirm a delete. It is a `role
 - The title says what will happen and names the target: "Delete folder Paris?". The confirming button repeats the target: "Delete Paris".
 - Server errors are shown inside the dialog, under the field they concern; the dialog stays open so nothing typed is lost.
 - The panel uses `bg-100`, `radius-lg` and `shadow-popover`, which is reserved for dialogs, menus and the command palette.
+- A list of what an action changes uses `lr-dialog__list`, with values in `lr-dialog__value`: "environment **staging** → **prod**".
+- When the action is not offered, `lr-dialog__notice` says why, in body text on `bg-200` with a `status-warn` edge, and the dialog has only a Close button: "Only workspace admins can make this move…".

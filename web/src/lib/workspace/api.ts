@@ -188,6 +188,73 @@ export function deleteHost(api: Api, ws: string, id: string) {
   return api.send<undefined>('DELETE', `${base(ws)}/hosts/${enc(id)}`);
 }
 
+/** Moves a host into a folder, or out of any folder with null. */
+export async function moveHost(api: Api, ws: string, id: string, folderId: string | null) {
+  const path = `${base(ws)}/hosts/${enc(id)}/move`;
+  return mapped(await api.send('POST', path, { folderId }, single(hostOf)), (d) => hostOf(d)!);
+}
+
+/** Moves a folder, with its subtree, under another folder, or to the top level with null. */
+export function moveFolder(api: Api, ws: string, id: string, parentId: string | null) {
+  return api.send('POST', `${base(ws)}/folders/${enc(id)}/move`, { parentId }, single(folderOf));
+}
+
+/** The keys a folder or host inherits, in the order the UI lists them. */
+export const settingKeys = [
+  'environment',
+  'ssh_credential_profile',
+  'bmc_credential_profile',
+  'jump_host',
+  'ssh_user',
+  'ssh_port',
+  'default_tags',
+] as const;
+
+export type SettingKey = (typeof settingKeys)[number];
+
+/** One resolved setting as the server resolved it, with where it comes from. */
+export interface ResolvedSetting {
+  value: unknown;
+  source: 'default' | 'folder' | 'host';
+  folderId: string | null;
+  /** For profile keys: the profile's name, null when unset or unknown. */
+  name: string | null;
+}
+
+export type ResolvedSettings = Record<SettingKey, ResolvedSetting>;
+
+const sources: readonly string[] = ['default', 'folder', 'host'];
+
+function resolvedOf(v: unknown): ResolvedSetting | null {
+  if (!isObj(v) || !isStr(v.source) || !sources.includes(v.source) || !('value' in v)) return null;
+  if (v.folderId !== undefined && !isStr(v.folderId)) return null;
+  if (v.name !== undefined && !isNullableStr(v.name)) return null;
+  return {
+    value: v.value,
+    source: v.source as ResolvedSetting['source'],
+    folderId: isStr(v.folderId) ? v.folderId : null,
+    name: isStr(v.name) ? v.name : null,
+  };
+}
+
+function resolvedSettingsOf(data: unknown): ResolvedSettings | null {
+  if (!isObj(data) || !isObj(data.resolved)) return null;
+  const out: Partial<ResolvedSettings> = {};
+  for (const key of settingKeys) {
+    const r = resolvedOf(data.resolved[key]);
+    if (!r) return null;
+    out[key] = r;
+  }
+  return out as ResolvedSettings;
+}
+
+/** A folder's or host's resolved settings, as the server resolves them. */
+export async function resolvedSettings(api: Api, ws: string, item: { folder: string } | { host: string }) {
+  const path = 'folder' in item ? `folders/${enc(item.folder)}` : `hosts/${enc(item.host)}`;
+  const res = await api.send('GET', `${base(ws)}/${path}/settings`, undefined, single(resolvedSettingsOf));
+  return mapped(res, (d) => resolvedSettingsOf(d)!);
+}
+
 /** Whether a role may create, rename, delete and move. The server decides; this only hides controls. */
 export function canEdit(role: Role): boolean {
   return role === 'admin' || role === 'operator';

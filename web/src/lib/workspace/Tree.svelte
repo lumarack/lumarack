@@ -1,8 +1,9 @@
 <!--
   The organization tree, following the WAI-ARIA tree pattern: one tab stop,
   arrows to move, open and close, Home and End, type-ahead on names, Enter
-  to select, F2 to rename and Delete to delete. Every host shows its
-  environment.
+  to select, F2 to rename, Delete to delete and Ctrl+Shift+M to move.
+  Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
+  the tree's free space (the top level). Every host shows its environment.
 -->
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -23,9 +24,17 @@
     onSelect: (row: Row) => void;
     onRename?: (row: Row) => void;
     onDelete?: (row: Row) => void;
+    /** Starts a keyboard move of the row. */
+    onMove?: (row: Row) => void;
+    /** Moves the row to a folder ID, or null for the top level or outside any folder. */
+    onDrop?: (row: Row, dest: string | null) => void;
   }
 
-  let { model, selected, onSelect, onRename, onDelete }: Props = $props();
+  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop }: Props = $props();
+
+  /** The row being dragged, and the key of the drop target under it ('' for the top level). */
+  let dragging = $state<Row | null>(null);
+  let dropKey = $state<string | null>(null);
 
   let focusKey = $state<string | null>(null);
   let root = $state<HTMLDivElement>();
@@ -66,8 +75,63 @@
     return order.find((x) => selectable(x) && x.label.toLowerCase().startsWith(ch));
   }
 
+  const movable = (r: Row) => r.kind === 'folder' || r.kind === 'host';
+
+  /** The folder ID a row takes drops for, null for Unfiled, undefined for none. */
+  function destOf(target: Row | null, r: Row): string | null | undefined {
+    if (!target) return r.kind === 'folder' ? null : undefined;
+    if (target.kind === 'folder') return target.folder!.id;
+    if (target.kind === 'unfiled' && r.kind === 'host') return null;
+    return undefined;
+  }
+
+  function dragStart(event: DragEvent, r: Row) {
+    if (!onDrop || !movable(r)) return;
+    dragging = r;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      // A private type with no value: the row's name never leaves the app.
+      event.dataTransfer.setData('application/x-lumarack-row', '');
+    }
+  }
+
+  function dragEnd() {
+    dragging = null;
+    dropKey = null;
+  }
+
+  /** A drag over a row (target) or over the tree's free space (null). */
+  function dragOver(event: DragEvent, target: Row | null) {
+    if (!target && event.target !== root) return;
+    event.stopPropagation();
+    const r = dragging;
+    const dest = r ? destOf(target, r) : undefined;
+    if (!r || dest === undefined || !model.canMove(r, dest)) {
+      dropKey = null;
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    dropKey = target?.key ?? '';
+  }
+
+  function drop(event: DragEvent, target: Row | null) {
+    if (!target && event.target !== root) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const r = dragging;
+    dragEnd();
+    const dest = r ? destOf(target, r) : undefined;
+    if (r && dest !== undefined && model.canMove(r, dest)) onDrop?.(r, dest);
+  }
+
   function keydown(event: KeyboardEvent) {
     const r = current;
+    if (r && onMove && movable(r) && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') {
+      event.preventDefault();
+      onMove(r);
+      return;
+    }
     if (!r || event.altKey || event.ctrlKey || event.metaKey) return;
     const i = rows.indexOf(r);
     let handled = true;
@@ -113,7 +177,17 @@
 </script>
 
 <!-- Keys are handled once for the whole tree; each row is focusable. -->
-<div bind:this={root} class="lr-tree" role="tree" aria-label="Folders and hosts" tabindex="-1" onkeydown={keydown}>
+<div
+  bind:this={root}
+  class="lr-tree"
+  class:lr-tree--drop={dropKey === ''}
+  role="tree"
+  aria-label="Folders and hosts"
+  tabindex="-1"
+  onkeydown={keydown}
+  ondragover={(e) => dragOver(e, null)}
+  ondrop={(e) => drop(e, null)}
+>
   {#each rows as r (r.key)}
     <!-- The tree handles the keys of every row (keydown above). -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -125,6 +199,8 @@
       class:lr-tree__item--failed={r.failed}
       class:lr-tree__item--more={r.kind === 'more'}
       class:lr-tree__item--deep={r.level >= deepLevel}
+      class:lr-tree__item--drop={dropKey === r.key}
+      draggable={onDrop && movable(r) ? 'true' : undefined}
       role="treeitem"
       tabindex={r.key === current?.key ? 0 : -1}
       aria-level={r.level}
@@ -134,6 +210,10 @@
       aria-selected={selectable(r) ? r.key === selected : undefined}
       onclick={() => click(r)}
       onfocus={() => (focusKey = r.key)}
+      ondragstart={(e) => dragStart(e, r)}
+      ondragend={dragEnd}
+      ondragover={(e) => dragOver(e, r)}
+      ondrop={(e) => drop(e, r)}
     >
       <span class="lr-tree__twisty" aria-hidden="true">
         {#if r.expandable}
