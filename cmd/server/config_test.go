@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -69,6 +70,25 @@ func TestParseConfigFlags(t *testing.T) {
 			want: config{listen: "[::1]:8443", dataDir: dir, logFormat: "text",
 				allowedHosts: []string{"localhost:8443", "[::1]:8443"}},
 		},
+		{
+			name: "trusted proxies",
+			args: []string{"--data-dir", dir, "--listen", "0.0.0.0:8080", "--allowed-hosts", "lumarack.example.com",
+				"--trusted-proxies", "10.0.0.0/8, 192.0.2.7,2001:db8::/32,::ffff:198.51.100.0/120,10.1.2.3/8"},
+			want: config{listen: "0.0.0.0:8080", dataDir: dir, logFormat: "text",
+				allowedHosts: []string{"lumarack.example.com"},
+				trustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("192.0.2.7/32"),
+					netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("10.0.0.0/8")}},
+		},
+		{name: "trusted proxy not an address", args: []string{"--data-dir", dir, "--trusted-proxies", "proxy.example"}, wantErr: "trusted_proxies"},
+		{name: "trusted proxy bad cidr", args: []string{"--data-dir", dir, "--trusted-proxies", "10.0.0.0/33"}, wantErr: "trusted_proxies"},
+		{name: "trusted proxy with zone", args: []string{"--data-dir", dir, "--trusted-proxies", "fe80::1%eth0"}, wantErr: "trusted_proxies"},
+		{name: "trusted proxy everything v4", args: []string{"--data-dir", dir, "--trusted-proxies", "0.0.0.0/0"}, wantErr: "every address"},
+		{name: "trusted proxy everything v6", args: []string{"--data-dir", dir, "--trusted-proxies", "::/0"}, wantErr: "every address"},
+		{name: "trusted proxy mapped v6 range", args: []string{"--data-dir", dir, "--trusted-proxies", "::ffff:0:0/80"}, wantErr: "IPv4"},
+		{name: "allowed host empty port", args: []string{"--data-dir", dir, "--allowed-hosts", "lumarack.example.com:"}, wantErr: "allowed_hosts"},
+		{name: "allowed host bad port", args: []string{"--data-dir", dir, "--allowed-hosts", "lumarack.example.com:99999"}, wantErr: "allowed_hosts"},
+		{name: "allowed host open bracket", args: []string{"--data-dir", dir, "--allowed-hosts", "[::1"}, wantErr: "allowed_hosts"},
+		{name: "allowed host bare ipv6", args: []string{"--data-dir", dir, "--allowed-hosts", "::1"}, wantErr: "allowed_hosts"},
 		{name: "invalid log format", args: []string{"--data-dir", dir, "--log-format", "xml"}, wantErr: "log_format"},
 		{name: "unknown flag", args: []string{"--nope"}, wantErr: "not defined"},
 		{name: "extra argument", args: []string{"--data-dir", dir, "serve"}, wantErr: "unexpected arguments"},
@@ -160,6 +180,25 @@ tls:
 	}
 	if !reflect.DeepEqual(got.allowedHosts, []string{"a.example:1001", "b.example:1001"}) {
 		t.Fatalf("allowed hosts = %v", got.allowedHosts)
+	}
+
+	// trusted_proxies comes from the file as a list, and the environment
+	// beats it.
+	pdir := t.TempDir()
+	writeConfig(t, pdir, "trusted_proxies: [10.0.0.1, 10.0.1.0/24]")
+	got, err = parseConfig([]string{"--data-dir", pdir}, envMap(nil), io.Discard)
+	if err != nil {
+		t.Fatalf("parse with file proxies: %v", err)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32"), netip.MustParsePrefix("10.0.1.0/24")}; !reflect.DeepEqual(got.trustedProxies, want) {
+		t.Fatalf("trusted proxies = %v, want %v", got.trustedProxies, want)
+	}
+	got, err = parseConfig([]string{"--data-dir", pdir}, envMap(map[string]string{"LUMARACK_TRUSTED_PROXIES": "192.0.2.1"}), io.Discard)
+	if err != nil {
+		t.Fatalf("parse with env proxies: %v", err)
+	}
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}; !reflect.DeepEqual(got.trustedProxies, want) {
+		t.Fatalf("trusted proxies = %v, want %v", got.trustedProxies, want)
 	}
 }
 
@@ -256,5 +295,28 @@ func TestParseConfigRefusesWritableFile(t *testing.T) {
 	if _, err := parseConfig([]string{"--data-dir", dir}, envMap(nil), io.Discard); err == nil ||
 		!strings.Contains(err.Error(), "chmod go-w") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestValidAllowedHost(t *testing.T) {
+	t.Parallel()
+	for h, want := range map[string]bool{
+		"lumarack.example.com": true, "lumarack.example.com:8443": true, "192.0.2.1:443": true,
+		"[::1]:8443": true, "[2001:db8::1]": true, "localhost": true,
+		"lumarack.example.com:": false, "host:0": false, "host:65536": false, "host:+80": false, "host:http": false,
+		"[::1": false, "::1": false, "[host]:80": false, "[[::1]]:80": false, "": false, "a b": false,
+	} {
+		if got := validAllowedHost(h); got != want {
+			t.Errorf("validAllowedHost(%q) = %v, want %v", h, got, want)
+		}
+	}
+}
+
+func TestWideProxies(t *testing.T) {
+	t.Parallel()
+	got := wideProxies([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/1"), netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("::/8"), netip.MustParsePrefix("2001:db8::/32")})
+	if !reflect.DeepEqual(got, []string{"0.0.0.0/1", "::/8"}) {
+		t.Fatalf("wide = %v", got)
 	}
 }

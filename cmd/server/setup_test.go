@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,26 +109,58 @@ func TestPrepareSetup(t *testing.T) {
 	}
 }
 
-// Acceptance: a non-loopback listen on an empty data directory exits with
-// the setup message before serving anything.
-func TestRunRefusesNetworkListenBeforeSetup(t *testing.T) {
+// Web setup off loopback needs TLS or a trusted proxy (T1.7b); without
+// either, a non-loopback listen on an empty data directory is refused
+// before a token is printed. The token stays required everywhere.
+func TestPrepareSetupOffLoopback(t *testing.T) {
 	t.Parallel()
-	certFile, keyFile := writeCertPair(t, t.TempDir())
-	for _, listen := range []string{"0.0.0.0:0", "[::]:0", "192.0.2.10:8443", "lumarack.example.com:8443"} {
-		cfg := config{listen: listen, dataDir: t.TempDir(), allowedHosts: []string{"lumarack.example.com"},
-			tlsCertFile: certFile, tlsKeyFile: keyFile}
-		var console bytes.Buffer
-		err := run(t.Context(), cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), &console)
-		if !errors.Is(err, errSetupNeedsLoopback) {
-			t.Errorf("%s: err = %v, want errSetupNeedsLoopback", listen, err)
-		}
-		if console.Len() != 0 {
-			t.Errorf("%s: token printed although the server refused to start", listen)
-		}
+	ctx := t.Context()
+	proxies := []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32")}
+	tests := []struct {
+		name      string
+		cfg       config
+		wantToken bool
+	}{
+		{name: "plain http", cfg: config{listen: "0.0.0.0:8443"}},
+		{name: "plain http ipv6", cfg: config{listen: "[::]:8443"}},
+		{name: "plain http host name", cfg: config{listen: "lumarack.example.com:8443"}},
+		{name: "tls", cfg: config{listen: "0.0.0.0:8443", tlsCertFile: "c.pem", tlsKeyFile: "k.pem"}, wantToken: true},
+		{name: "trusted proxy", cfg: config{listen: "192.0.2.10:8080", trustedProxies: proxies}, wantToken: true},
 	}
-	if !strings.Contains(errSetupNeedsLoopback.Error(), "--listen 127.0.0.1:<port>") ||
-		!strings.Contains(errSetupNeedsLoopback.Error(), "lumarack admin setup") {
-		t.Errorf("message = %q", errSetupNeedsLoopback)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			db, err := openStore(ctx, dir)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			tc.cfg.dataDir = dir
+			users := auth.New(db.DB, noVault, audit.New(db.DB))
+			var console bytes.Buffer
+			err = prepareSetup(ctx, users, tc.cfg, slog.New(slog.DiscardHandler), &console)
+			if !tc.wantToken {
+				if !errors.Is(err, errSetupNeedsLoopback) || console.Len() != 0 {
+					t.Fatalf("err = %v, console %q; want errSetupNeedsLoopback and no token", err, console.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			token, _ := bannerToken(t, console.String())
+			req := auth.SetupRequest{Token: "wrong-" + token, SetupInput: auth.SetupInput{
+				Username: "admin", Password: []byte("a long enough password"), VaultPassphrase: []byte("vault passphrase!")}}
+			if _, _, err := users.CompleteSetup(ctx, req); !errors.Is(err, auth.ErrInvalidSetupCode) {
+				t.Fatalf("setup without the printed token: %v", err)
+			}
+		})
+	}
+	for _, want := range []string{"TLS", "trusted_proxies", "--listen 127.0.0.1:<port>", "lumarack admin setup"} {
+		if !strings.Contains(errSetupNeedsLoopback.Error(), want) {
+			t.Errorf("message %q does not name %s", errSetupNeedsLoopback, want)
+		}
 	}
 }
 
@@ -146,7 +179,7 @@ func TestRunRefusesPlainHTTPOffLoopback(t *testing.T) {
 			t.Errorf("%s: data directory created before the refusal", listen)
 		}
 	}
-	for _, want := range []string{"tls.cert_file", "tls.key_file", "--tls-cert-file"} {
+	for _, want := range []string{"tls.cert_file", "tls.key_file", "--tls-cert-file", "trusted_proxies", "--trusted-proxies"} {
 		if !strings.Contains(errNeedsTLS.Error(), want) {
 			t.Errorf("message %q does not name %s", errNeedsTLS, want)
 		}

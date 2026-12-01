@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -19,9 +21,12 @@ type config struct {
 	dataDir      string
 	logFormat    string
 	allowedHosts []string
-	tlsCertFile  string
-	tlsKeyFile   string
-	vaultKeyFile string
+	// trustedProxies are the reverse proxies whose forwarded client
+	// address and scheme are believed.
+	trustedProxies []netip.Prefix
+	tlsCertFile    string
+	tlsKeyFile     string
+	vaultKeyFile   string
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -34,6 +39,10 @@ type settingSource struct {
 
 // tlsEnabled reports whether the server serves HTTPS.
 func (c config) tlsEnabled() bool { return c.tlsCertFile != "" }
+
+// exposable reports whether the server may listen on a non-loopback
+// address: it serves TLS itself or sits behind a trusted proxy (T39).
+func (c config) exposable() bool { return c.tlsEnabled() || len(c.trustedProxies) > 0 }
 
 // configFileName is the config file looked up in the data directory when
 // --config is not given.
@@ -50,11 +59,12 @@ const envPrefix = "LUMARACK_"
 
 // fileConfig is the YAML config file. Unknown keys are an error.
 type fileConfig struct {
-	Listen       string   `yaml:"listen"`
-	DataDir      string   `yaml:"data_dir"`
-	AllowedHosts []string `yaml:"allowed_hosts"`
-	LogFormat    string   `yaml:"log_format"`
-	TLS          struct {
+	Listen         string   `yaml:"listen"`
+	DataDir        string   `yaml:"data_dir"`
+	AllowedHosts   []string `yaml:"allowed_hosts"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	LogFormat      string   `yaml:"log_format"`
+	TLS            struct {
 		CertFile string `yaml:"cert_file"`
 		KeyFile  string `yaml:"key_file"`
 	} `yaml:"tls"`
@@ -69,7 +79,7 @@ type setting struct {
 	usage string
 	def   string
 	file  func(*fileConfig) string
-	dst   func(*config) *string
+	dst   func(*rawConfig) *string
 }
 
 // flagName is the setting's flag: "tls.cert_file" becomes "tls-cert-file".
@@ -83,29 +93,35 @@ func (s setting) envName() string {
 	return envPrefix + strings.ToUpper(strings.ReplaceAll(s.key, ".", "_"))
 }
 
-// rawConfig holds allowed_hosts as a comma-separated string until it is
-// validated.
+// rawConfig holds the list settings as comma-separated strings until they
+// are validated.
 type rawConfig struct {
 	config
-	allowedHosts string
+	allowedHosts   string
+	trustedProxies string
 }
 
 var settings = []setting{
 	{key: "listen", usage: "address to listen on", def: "127.0.0.1:8443",
-		file: func(f *fileConfig) string { return f.Listen }, dst: func(c *config) *string { return &c.listen }},
+		file: func(f *fileConfig) string { return f.Listen }, dst: func(c *rawConfig) *string { return &c.listen }},
 	{key: "data_dir", usage: "directory for the database and other state", def: defaultDataDir,
-		file: func(f *fileConfig) string { return f.DataDir }, dst: func(c *config) *string { return &c.dataDir }},
+		file: func(f *fileConfig) string { return f.DataDir }, dst: func(c *rawConfig) *string { return &c.dataDir }},
 	{key: "log_format", usage: "log format: text or json", def: "text",
-		file: func(f *fileConfig) string { return f.LogFormat }, dst: func(c *config) *string { return &c.logFormat }},
+		file: func(f *fileConfig) string { return f.LogFormat }, dst: func(c *rawConfig) *string { return &c.logFormat }},
 	{key: "allowed_hosts", usage: "comma-separated host:port names the server answers for " +
 		"(default for a loopback --listen: 127.0.0.1:<port>,localhost:<port>)",
-		file: func(f *fileConfig) string { return strings.Join(f.AllowedHosts, ",") }},
+		file: func(f *fileConfig) string { return strings.Join(f.AllowedHosts, ",") },
+		dst:  func(c *rawConfig) *string { return &c.allowedHosts }},
+	{key: "trusted_proxies", usage: "comma-separated IPs or CIDRs of reverse proxies whose " +
+		"X-Forwarded-For and X-Forwarded-Proto are believed; allows plain HTTP on a non-loopback listen",
+		file: func(f *fileConfig) string { return strings.Join(f.TrustedProxies, ",") },
+		dst:  func(c *rawConfig) *string { return &c.trustedProxies }},
 	{key: "tls.cert_file", usage: "PEM certificate chain; serves HTTPS when set with --tls-key-file",
-		file: func(f *fileConfig) string { return f.TLS.CertFile }, dst: func(c *config) *string { return &c.tlsCertFile }},
+		file: func(f *fileConfig) string { return f.TLS.CertFile }, dst: func(c *rawConfig) *string { return &c.tlsCertFile }},
 	{key: "tls.key_file", usage: "PEM private key for --tls-cert-file (mode 0600)",
-		file: func(f *fileConfig) string { return f.TLS.KeyFile }, dst: func(c *config) *string { return &c.tlsKeyFile }},
+		file: func(f *fileConfig) string { return f.TLS.KeyFile }, dst: func(c *rawConfig) *string { return &c.tlsKeyFile }},
 	{key: "vault.key_file", usage: "vault unseal key file for key-mode unseal at startup (mode 0600)",
-		file: func(f *fileConfig) string { return f.Vault.KeyFile }, dst: func(c *config) *string { return &c.vaultKeyFile }},
+		file: func(f *fileConfig) string { return f.Vault.KeyFile }, dst: func(c *rawConfig) *string { return &c.vaultKeyFile }},
 }
 
 // parseConfig merges, for each setting, the flag, the LUMARACK_ environment
@@ -169,11 +185,7 @@ func parseConfig(args []string, getenv func(string) (string, bool), output io.Wr
 		} else if v := strings.TrimSpace(s.file(&file)); v != "" {
 			value, source = v, "file "+path
 		}
-		if s.dst == nil {
-			raw.allowedHosts = value
-		} else {
-			*s.dst(&raw.config) = value
-		}
+		*s.dst(&raw) = value
 		if source != "" {
 			raw.sources = append(raw.sources, settingSource{key: s.key, source: source, value: value})
 		}
@@ -239,7 +251,49 @@ func (raw rawConfig) validate() (config, error) {
 		return config{}, err
 	}
 	cfg.allowedHosts = allowed
+	if cfg.trustedProxies, err = trustedProxies(raw.trustedProxies); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+// trustedProxies parses a comma-separated list of IP addresses and CIDR
+// prefixes. A prefix that covers every address is refused: it would let
+// any client set its own address and scheme.
+func trustedProxies(value string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, e := range strings.Split(value, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		var p netip.Prefix
+		if strings.Contains(e, "/") {
+			var err error
+			if p, err = netip.ParsePrefix(e); err != nil {
+				return nil, fmt.Errorf("invalid trusted_proxies entry %q: want an IP address or CIDR", e)
+			}
+			if p.Addr().Is4In6() {
+				if p.Bits() < 96 {
+					return nil, fmt.Errorf("invalid trusted_proxies entry %q: write IPv4 ranges as IPv4", e)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			p = p.Masked()
+		} else {
+			a, err := netip.ParseAddr(e)
+			if err != nil || a.Zone() != "" {
+				return nil, fmt.Errorf("invalid trusted_proxies entry %q: want an IP address or CIDR", e)
+			}
+			a = a.Unmap()
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("invalid trusted_proxies entry %q: it would trust every address", e)
+		}
+		prefixes = append(prefixes, p)
+	}
+	return prefixes, nil
 }
 
 // allowedHosts returns the Host values the server answers for. An explicit
@@ -258,8 +312,8 @@ func allowedHosts(listen, value string) ([]string, error) {
 			if h == "" {
 				continue
 			}
-			if strings.ContainsAny(h, "/@ ") {
-				return nil, fmt.Errorf("invalid allowed_hosts entry %q: want host or host:port", h)
+			if !validAllowedHost(h) {
+				return nil, fmt.Errorf("invalid allowed_hosts entry %q: want host or host:port, IPv6 in brackets", h)
 			}
 			hosts = append(hosts, h)
 		}
@@ -277,4 +331,44 @@ func allowedHosts(listen, value string) ([]string, error) {
 		hosts = append(hosts, net.JoinHostPort("127.0.0.1", port))
 	}
 	return hosts, nil
+}
+
+// validAllowedHost reports whether h is a host name or address, optionally
+// with a port from 1 to 65535; an IPv6 address must be in brackets.
+func validAllowedHost(h string) bool {
+	if strings.ContainsAny(h, "/@ ") {
+		return false
+	}
+	bracketed := strings.HasPrefix(h, "[")
+	host, port, err := net.SplitHostPort(h)
+	switch {
+	case err == nil:
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.HasPrefix(port, "+") {
+			return false
+		}
+	case bracketed:
+		if !strings.HasSuffix(h, "]") {
+			return false
+		}
+		host = h[1 : len(h)-1]
+	default:
+		host = h
+	}
+	if bracketed {
+		return strings.Contains(host, ":") && net.ParseIP(host) != nil
+	}
+	return host != "" && !strings.ContainsAny(host, "[]:")
+}
+
+// wideProxies returns the trusted_proxies entries that cover a very large
+// part of the address space (shorter than /8 for IPv4, /32 for IPv6); such
+// a list likely trusts clients, not just proxies.
+func wideProxies(prefixes []netip.Prefix) []string {
+	var wide []string
+	for _, p := range prefixes {
+		if (p.Addr().Is4() && p.Bits() < 8) || (p.Addr().Is6() && p.Bits() < 32) {
+			wide = append(wide, p.String())
+		}
+	}
+	return wide
 }

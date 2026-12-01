@@ -118,9 +118,9 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | ID | Threat | Control | Task | Status |
 | --- | --- | --- | --- | --- |
 | T19 | CSRF (X3) | SameSite alone is not enough because BMC subdomains are same-site: add per-session CSRF tokens on state-changing requests and verify Origin | T1.2b, T1.7 | planned |
-| T20 | Cookie tossing from a BMC subdomain (X3, X4) | App cookies use the `__Host-` prefix (Secure, Path=/, no Domain), so a subdomain cannot set or overwrite them | T1.7 | gap → T1.7 |
+| T20 | Cookie tossing from a BMC subdomain (X3, X4) | App cookies use the `__Host-` prefix (Secure, Path=/, no Domain), so a subdomain cannot set or overwrite them | T1.7 | done |
 | T21 | XSS in the app | Strict Content-Security-Policy (no inline script, no eval), Svelte escaping, no `{@html}` on untrusted data | T0.4 | done (verify CSP) |
-| T22 | DNS rebinding and Host header attacks | Allowlist of configured hostnames; reject other Host values | T1.7 | gap → T1.7 |
+| T22 | DNS rebinding and Host header attacks | Allowlist of configured hostnames; reject other Host values | T1.7 | done |
 | T23 | Tokens leaking via URLs (Referer, logs, history) | Tickets in URLs are single-use and short-lived; Referrer-Policy: no-referrer; access logs strip query strings on ticket routes | T4.2 | planned |
 | T24 | Clickjacking | frame-ancestors 'none' on the app | T0.4 | done (verify) |
 
@@ -157,7 +157,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 
 | ID | Threat | Control | Task | Status |
 | --- | --- | --- | --- | --- |
-| T39 | Fresh install exposed to the network | Default listen 127.0.0.1; refuse non-loopback without TLS unless behind a configured trusted proxy | T0.1, T1.7 | done / planned |
+| T39 | Fresh install exposed to the network | Default listen 127.0.0.1; refuse non-loopback without TLS unless behind a configured trusted proxy | T0.1, T1.7 | done |
 | T40 | Vulnerable dependency | govulncheck in CI, Dependabot | T0.5 | planned |
 | T41 | Compromised GitHub Action | Actions pinned to commit SHAs; minimal workflow permissions; outside contributors' workflows need approval | T0.1 | done (verify permissions) |
 | T42 | Tampered release | Signed binaries and images, checksums, SBOM | T6.4 | planned |

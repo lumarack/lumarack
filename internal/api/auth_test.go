@@ -187,6 +187,7 @@ type req struct {
 	origin, ctype      string
 	cookie             string
 	remote             string
+	header             http.Header
 }
 
 func (h harness) do(t *testing.T, r req) *httptest.ResponseRecorder {
@@ -197,7 +198,7 @@ func (h harness) do(t *testing.T, r req) *httptest.ResponseRecorder {
 	}
 	hr := httptest.NewRequestWithContext(t.Context(), r.method, r.path, body)
 	if r.origin == "" && r.method != http.MethodGet {
-		r.origin = "https://" + testHost
+		r.origin = "http://" + testHost
 	}
 	if r.origin != "-" {
 		hr.Header.Set("Origin", r.origin)
@@ -214,6 +215,11 @@ func (h harness) do(t *testing.T, r req) *httptest.ResponseRecorder {
 	}
 	if r.remote != "" {
 		hr.RemoteAddr = r.remote
+	}
+	for k, vs := range r.header {
+		for _, v := range vs {
+			hr.Header.Add(k, v)
+		}
 	}
 	rec := httptest.NewRecorder()
 	h.h.ServeHTTP(rec, hr)
@@ -379,20 +385,28 @@ func TestHostAndOriginGuards(t *testing.T) {
 	h := newHarness(&fakeAuth{hasUsers: true, password: "a long password"})
 	login := `{"username":"admin","password":"a long password"}`
 
+	// A loopback listen address without TLS or a trusted proxy accepts
+	// exactly http://example.com (port 80): scheme, host and port must match.
 	origins := map[string]int{
-		"https://" + testHost:           200,
-		"http://" + testHost:            200,
-		"https://EXAMPLE.com":           200,
-		"-":                             403, // missing
-		"null":                          403,
-		"https://evil.example":          403,
-		"https://example.com.evil.test": 403,
-		"https://bmc1.example.com":      403, // a same-site subdomain
-		"https://example.com:8443":      403, // another port
-		"ftp://example.com":             403,
-		"https://user@example.com":      403,
-		"https://example.com/path":      403,
-		"example.com":                   403,
+		"http://" + testHost:           200,
+		"http://EXAMPLE.com":           200,
+		"http://example.com:80":        200, // the default port, spelled out
+		"http://example.com/":          200,
+		"https://" + testHost:          403, // another scheme
+		"https://example.com:80":       403,
+		"http://example.com:8443":      403, // another port
+		"http://example.com:":          403,
+		"-":                            403, // missing
+		"null":                         403,
+		"http://evil.example":          403,
+		"http://example.com.evil.test": 403,
+		"http://bmc1.example.com":      403, // a same-site subdomain
+		"ftp://example.com":            403,
+		"http://user@example.com":      403,
+		"http://example.com/path":      403,
+		"http://example.com?":          403,
+		"http://example.com#x":         403,
+		"example.com":                  403,
 	}
 	for origin, want := range origins {
 		rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: login, origin: origin})
@@ -634,7 +648,7 @@ func TestMoreGuardCases(t *testing.T) {
 			t.Errorf("Host %q = %d, want %d", host, rec.Code, want)
 		}
 	}
-	if rec := h.do(t, req{method: http.MethodPost, path: "/api/login", origin: "https://example.com.",
+	if rec := h.do(t, req{method: http.MethodPost, path: "/api/login", origin: "http://example.com.",
 		body: `{"username":"admin","password":"a long password"}`}); rec.Code != 403 {
 		t.Errorf("trailing-dot Origin = %d, want 403", rec.Code)
 	}

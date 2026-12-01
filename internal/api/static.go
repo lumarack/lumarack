@@ -65,11 +65,13 @@ func securityHeaders(next http.Handler) http.Handler {
 // includeSubDomains: the operator's other subdomains are not ours to pin.
 const hstsValue = "max-age=31536000"
 
-// hsts adds Strict-Transport-Security; used only when the server itself
-// serves TLS.
+// hsts adds Strict-Transport-Security when the client reached the server
+// over HTTPS: the server's own TLS, or a trusted proxy that says so.
 func hsts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Strict-Transport-Security", hstsValue)
+		if requestClient(r).https {
+			w.Header().Set("Strict-Transport-Security", hstsValue)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

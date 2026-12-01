@@ -559,15 +559,12 @@ func tooMany(w http.ResponseWriter, wait time.Duration) {
 	writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait and try again.")
 }
 
-// clientIP is the throttling key for the connection's remote address: the
-// IPv4 address, or the /64 prefix of an IPv6 address (one host usually owns
-// a whole /64). Forwarded headers are not trusted (reverse proxies come with
-// T6.2).
+// clientIP is the throttling key and audit address of the request's
+// client: the remote address, or the address a trusted proxy forwarded
+// (forwardedClient). It is the IPv4 address, or the /64 prefix of an IPv6
+// address (one host usually owns a whole /64).
 func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
+	host := requestClient(r).addr
 	ip := net.ParseIP(host)
 	if ip == nil {
 		return host

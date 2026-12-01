@@ -63,8 +63,8 @@ func TestRestrictedSessionRoutes(t *testing.T) {
 		}
 		method, path, _ := strings.Cut(rt.pattern, " ")
 		path = strings.ReplaceAll(path, "{"+workspacePathValue+"}", "w1")
-		r := httptest.NewRequestWithContext(t.Context(), method, "https://"+testHost+path, strings.NewReader("{}"))
-		r.Header.Set("Origin", "https://"+testHost)
+		r := httptest.NewRequestWithContext(t.Context(), method, "http://"+testHost+path, strings.NewReader("{}"))
+		r.Header.Set("Origin", "http://"+testHost)
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tok}) // #nosec G124 -- request side
 		rec := httptest.NewRecorder()
