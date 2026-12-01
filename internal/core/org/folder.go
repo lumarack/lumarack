@@ -1,0 +1,328 @@
+package org
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/lumarack/lumarack/internal/id"
+)
+
+// Folder is a node of a workspace's tree. ParentID is empty for a
+// top-level folder.
+type Folder struct {
+	ID          string
+	WorkspaceID string
+	ParentID    string
+	Name        string
+	SortOrder   int
+}
+
+// NewFolder describes a folder to create; an empty ParentID makes it a
+// top-level folder.
+type NewFolder struct {
+	ParentID  string
+	Name      string
+	SortOrder int
+}
+
+// FolderUpdate holds the fields to change; nil leaves a field as it is.
+type FolderUpdate struct {
+	Name      *string
+	SortOrder *int
+}
+
+// Audit actions for folders.
+const (
+	ActionFolderCreate = "folder.create"
+	ActionFolderUpdate = "folder.update"
+	ActionFolderMove   = "folder.move"
+	ActionFolderDelete = "folder.delete"
+)
+
+// CreateFolder creates a folder in the workspace. The parent, if any, must
+// be in the same workspace, and sibling names are unique, ignoring ASCII
+// case.
+func (s *Service) CreateFolder(ctx context.Context, actorID, workspaceID string, in NewFolder) (Folder, error) {
+	f := Folder{ID: id.New(), WorkspaceID: workspaceID, ParentID: in.ParentID, SortOrder: in.SortOrder}
+	ev := newEvent(ActionFolderCreate, actorID, workspaceID, "folder:"+f.ID)
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		var err error
+		if f.Name, err = cleanName(in.Name); err != nil {
+			return err
+		}
+		if !validSortOrder(f.SortOrder) {
+			return ErrInvalidSortOrder
+		}
+		ev.Details["name"], ev.Details["parent"], ev.Details["sort_order"] = f.Name, auditID(f.ParentID), f.SortOrder
+		if _, err := workspace(ctx, tx, workspaceID); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM folders WHERE workspace_id = ?`,
+			workspaceID).Scan(&count); err != nil {
+			return fmt.Errorf("counting folders: %w", err)
+		}
+		if count >= MaxFolders {
+			return ErrTooMany
+		}
+		if f.ParentID != "" {
+			chain, err := ancestors(ctx, tx, workspaceID, f.ParentID)
+			if err != nil {
+				return err
+			}
+			if len(chain)+1 > MaxDepth {
+				return ErrTooDeep
+			}
+		}
+		if err := folderNameFree(ctx, tx, workspaceID, f.ParentID, f.ID, f.Name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO folders (id, workspace_id, parent_id, name, sort_order)
+			VALUES (?, ?, ?, ?, ?)`, f.ID, workspaceID, nullable(f.ParentID), f.Name, f.SortOrder); err != nil {
+			return fmt.Errorf("creating folder: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Folder{}, err
+	}
+	return f, nil
+}
+
+// UpdateFolder renames a folder or changes its sort order.
+func (s *Service) UpdateFolder(ctx context.Context, actorID, workspaceID, folderID string, u FolderUpdate) (Folder, error) {
+	var f Folder
+	ev := newEvent(ActionFolderUpdate, actorID, workspaceID, "folder:"+auditID(folderID))
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		var err error
+		if f, err = folder(ctx, tx, workspaceID, folderID); err != nil {
+			return err
+		}
+		if u.Name != nil {
+			name, err := cleanName(*u.Name)
+			if err != nil {
+				return err
+			}
+			if err := folderNameFree(ctx, tx, workspaceID, f.ParentID, f.ID, name); err != nil {
+				return err
+			}
+			ev.Details["old_name"], ev.Details["name"] = f.Name, name
+			f.Name = name
+		}
+		if u.SortOrder != nil {
+			if !validSortOrder(*u.SortOrder) {
+				return ErrInvalidSortOrder
+			}
+			ev.Details["sort_order"] = *u.SortOrder
+			f.SortOrder = *u.SortOrder
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE folders SET name = ?, sort_order = ? WHERE workspace_id = ? AND id = ?`,
+			f.Name, f.SortOrder, workspaceID, f.ID); err != nil {
+			return fmt.Errorf("updating folder: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Folder{}, err
+	}
+	return f, nil
+}
+
+// MoveFolder moves a folder, with its subtree, under parentID (empty for
+// the top level) in the same workspace. Moving a folder into itself or one
+// of its subfolders is refused, as is a move that would nest the subtree
+// deeper than MaxDepth. A nil sortOrder keeps the folder's sort order.
+func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (Folder, error) {
+	var f Folder
+	ev := newEvent(ActionFolderMove, actorID, workspaceID, "folder:"+auditID(folderID))
+	ev.Details["parent"] = auditID(parentID)
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		var err error
+		if f, err = folder(ctx, tx, workspaceID, folderID); err != nil {
+			return err
+		}
+		ev.Details["old_parent"] = f.ParentID
+		if sortOrder != nil {
+			if !validSortOrder(*sortOrder) {
+				return ErrInvalidSortOrder
+			}
+			f.SortOrder = *sortOrder
+		}
+		ev.Details["sort_order"] = f.SortOrder
+		depth := 0
+		if parentID != "" {
+			chain, err := ancestors(ctx, tx, workspaceID, parentID)
+			if err != nil {
+				return err
+			}
+			for _, a := range chain {
+				if a.ID == f.ID {
+					return ErrCycle
+				}
+			}
+			depth = len(chain)
+		}
+		height, err := subtreeHeight(ctx, tx, workspaceID, f.ID)
+		if err != nil {
+			return err
+		}
+		if depth+height > MaxDepth {
+			return ErrTooDeep
+		}
+		if err := folderNameFree(ctx, tx, workspaceID, parentID, f.ID, f.Name); err != nil {
+			return err
+		}
+		f.ParentID = parentID
+		if _, err := tx.ExecContext(ctx, `UPDATE folders SET parent_id = ?, sort_order = ? WHERE workspace_id = ? AND id = ?`,
+			nullable(f.ParentID), f.SortOrder, workspaceID, f.ID); err != nil {
+			return fmt.Errorf("moving folder: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Folder{}, err
+	}
+	return f, nil
+}
+
+// DeleteFolder deletes an empty folder: one without subfolders or hosts.
+func (s *Service) DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error {
+	ev := newEvent(ActionFolderDelete, actorID, workspaceID, "folder:"+auditID(folderID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		f, err := folder(ctx, tx, workspaceID, folderID)
+		if err != nil {
+			return err
+		}
+		ev.Details["name"], ev.Details["parent"] = f.Name, f.ParentID
+		var used bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM folders WHERE workspace_id = ?1 AND parent_id = ?2) OR
+			EXISTS (SELECT 1 FROM hosts WHERE workspace_id = ?1 AND folder_id = ?2)`,
+			workspaceID, f.ID).Scan(&used); err != nil {
+			return fmt.Errorf("checking folder contents: %w", err)
+		}
+		if used {
+			return ErrNotEmpty
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE workspace_id = ? AND id = ?`,
+			workspaceID, f.ID); err != nil {
+			return fmt.Errorf("deleting folder: %w", err)
+		}
+		return nil
+	})
+}
+
+// Folders returns every folder of the workspace, ordered by sort order and
+// name.
+func (s *Service) Folders(ctx context.Context, workspaceID string) ([]Folder, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, workspace_id, coalesce(parent_id, ''), name, sort_order
+		FROM folders WHERE workspace_id = ? ORDER BY sort_order, name COLLATE NOCASE, id`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("listing folders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Folder{}
+	for rows.Next() {
+		var f Folder
+		if err := rows.Scan(&f.ID, &f.WorkspaceID, &f.ParentID, &f.Name, &f.SortOrder); err != nil {
+			return nil, fmt.Errorf("listing folders: %w", err)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing folders: %w", err)
+	}
+	return out, nil
+}
+
+func folder(ctx context.Context, q queryRower, workspaceID, folderID string) (Folder, error) {
+	var f Folder
+	err := q.QueryRowContext(ctx, `SELECT id, workspace_id, coalesce(parent_id, ''), name, sort_order
+		FROM folders WHERE workspace_id = ? AND id = ?`, workspaceID, folderID).
+		Scan(&f.ID, &f.WorkspaceID, &f.ParentID, &f.Name, &f.SortOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Folder{}, ErrNotFound
+	}
+	if err != nil {
+		return Folder{}, fmt.Errorf("reading folder: %w", err)
+	}
+	return f, nil
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// ancestors returns folderID and its ancestors, nearest first, ending at a
+// top-level folder. Every step filters on workspaceID. The walk is bounded
+// by MaxDepth and detects cycles: a stored tree that loops or is too deep
+// gives ErrCorrupt, never an endless walk.
+func ancestors(ctx context.Context, q querier, workspaceID, folderID string) ([]Folder, error) {
+	rows, err := q.QueryContext(ctx, `WITH RECURSIVE up (id, parent_id, name, sort_order, depth) AS (
+			SELECT id, parent_id, name, sort_order, 1 FROM folders WHERE workspace_id = ?1 AND id = ?2
+			UNION ALL
+			SELECT f.id, f.parent_id, f.name, f.sort_order, up.depth + 1
+			FROM folders f JOIN up ON f.id = up.parent_id
+			WHERE f.workspace_id = ?1 AND up.depth <= ?3)
+		SELECT id, coalesce(parent_id, ''), name, sort_order FROM up ORDER BY depth`,
+		workspaceID, folderID, MaxDepth)
+	if err != nil {
+		return nil, fmt.Errorf("reading folder ancestors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var chain []Folder
+	seen := map[string]bool{}
+	for rows.Next() {
+		f := Folder{WorkspaceID: workspaceID}
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.SortOrder); err != nil {
+			return nil, fmt.Errorf("reading folder ancestors: %w", err)
+		}
+		if seen[f.ID] || len(chain) >= MaxDepth {
+			return nil, ErrCorrupt
+		}
+		seen[f.ID] = true
+		chain = append(chain, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading folder ancestors: %w", err)
+	}
+	if len(chain) == 0 {
+		return nil, ErrNotFound
+	}
+	if chain[len(chain)-1].ParentID != "" {
+		return nil, ErrCorrupt
+	}
+	return chain, nil
+}
+
+// subtreeHeight returns the number of levels in the subtree rooted at
+// folderID (1 for a folder without subfolders). The walk stops one level
+// past MaxDepth, so a looping tree reports a height above MaxDepth.
+func subtreeHeight(ctx context.Context, q queryRower, workspaceID, folderID string) (int, error) {
+	var h int
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE down (id, depth) AS (
+			SELECT id, 1 FROM folders WHERE workspace_id = ?1 AND id = ?2
+			UNION ALL
+			SELECT f.id, down.depth + 1 FROM folders f JOIN down ON f.parent_id = down.id
+			WHERE f.workspace_id = ?1 AND down.depth <= ?3)
+		SELECT coalesce(max(depth), 0) FROM down`, workspaceID, folderID, MaxDepth).Scan(&h)
+	if err != nil {
+		return 0, fmt.Errorf("reading subtree: %w", err)
+	}
+	return h, nil
+}
+
+func folderNameFree(ctx context.Context, tx *sql.Tx, workspaceID, parentID, folderID, name string) error {
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM folders
+		WHERE workspace_id = ? AND parent_id IS ? AND name = ? COLLATE NOCASE AND id <> ?)`,
+		workspaceID, nullable(parentID), name, folderID).Scan(&taken); err != nil {
+		return fmt.Errorf("checking folder name: %w", err)
+	}
+	if taken {
+		return ErrNameTaken
+	}
+	return nil
+}

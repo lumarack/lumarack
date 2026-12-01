@@ -92,6 +92,8 @@ var reviewedRoutes = map[string]string{
 	"POST /api/password": "authenticated",
 	// The state only, so the UI can say connections are disabled.
 	"GET /api/vault/status": "authenticated",
+	// The caller's own memberships only (T2.1a).
+	"GET /api/workspaces": "authenticated",
 }
 
 func TestUncheckedRoutesAreReviewed(t *testing.T) {
