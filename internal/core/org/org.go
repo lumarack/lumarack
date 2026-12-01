@@ -69,6 +69,9 @@ func validColor(c string) bool {
 	return false
 }
 
+// CleanName is cleanName for other packages' names, such as host names.
+func CleanName(name string) (string, error) { return cleanName(name) }
+
 // cleanName trims name and checks it: 1 to maxNameLen bytes of UTF-8, no
 // control characters, no format characters (bidirectional overrides,
 // zero-width characters) and no line or paragraph separators, which could
@@ -162,6 +165,13 @@ const maxAuditID = 64
 func auditID(v string) string {
 	if len(v) > maxAuditID || !utf8.ValidString(v) {
 		return "invalid"
+	}
+	// No control or format characters: a log viewer or export must not
+	// render a client-chosen ID as something else.
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return "invalid"
+		}
 	}
 	return v
 }

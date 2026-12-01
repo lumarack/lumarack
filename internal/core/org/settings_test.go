@@ -229,3 +229,35 @@ func TestStoredSettingsAreRevalidated(t *testing.T) {
 		}
 	}
 }
+
+// TestMoveRecordsInheritedChanges: a move that changes what the subtree
+// inherits says so in its event (T2.1b review).
+func TestMoveRecordsInheritedChanges(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	w := e.workspace(t, "A")
+	prod := e.folder(t, w.ID, "", "Prod")
+	lab := e.folder(t, w.ID, "", "Lab")
+	moved := e.folder(t, w.ID, prod.ID, "Rack")
+	e.setSettings(t, w.ID, prod.ID, Settings{Environment: ptr("prod"), SSHUser: ptr("root")})
+	e.setSettings(t, w.ID, lab.ID, Settings{Environment: ptr("lab"), SSHUser: ptr("root")})
+
+	if _, err := e.s.MoveFolder(t.Context(), "u", w.ID, moved.ID, lab.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	ev := e.lastEvent(t)
+	changed, _ := ev.details["inherited_changed"].([]any)
+	values, _ := ev.details["inherited"].(map[string]any)
+	if len(changed) != 1 || changed[0] != "environment" || values["environment"] != "lab" || len(values) != 1 {
+		t.Fatalf("event %+v", ev.details)
+	}
+
+	// Corrupt settings do not block a move.
+	e.exec(t, `UPDATE folders SET settings = '{"ssh_port": 0}' WHERE id = ?`, lab.ID)
+	if _, err := e.s.MoveFolder(t.Context(), "u", w.ID, moved.ID, prod.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.lastEvent(t); ev.details["inherited_changed"] != "unknown" {
+		t.Fatalf("corrupt: %+v", ev.details)
+	}
+}

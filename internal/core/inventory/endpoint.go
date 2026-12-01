@@ -1,0 +1,333 @@
+package inventory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/lumarack/lumarack/internal/id"
+)
+
+// Endpoint is one way to reach a host. TLSFingerprint is the pinned
+// certificate or host key; it is never set through this service and is
+// cleared when the address or port changes.
+type Endpoint struct {
+	ID             string
+	HostID         string
+	Kind           string
+	Address        string
+	Port           int
+	Driver         string
+	TLSFingerprint string
+}
+
+// NewEndpoint describes an endpoint to create. Port 0 means the kind's
+// default port.
+type NewEndpoint struct {
+	Kind    string
+	Address string
+	Port    int
+	Driver  string
+}
+
+// EndpointUpdate holds the fields to change; nil leaves a field as it is.
+// The kind cannot change.
+type EndpointUpdate struct {
+	Address *string
+	Port    *int
+	Driver  *string
+}
+
+// Endpoint kinds and their default ports.
+var defaultPorts = map[string]int{"ssh": 22, "bmc": 443, "https": 443}
+
+// BMCDrivers are the drivers a BMC endpoint may name; empty means detect.
+var BMCDrivers = []string{"", "idrac", "ilo", "supermicro", "redfish"}
+
+// Audit actions for endpoints.
+const (
+	ActionEndpointCreate = "endpoint.create"
+	ActionEndpointUpdate = "endpoint.update"
+	ActionEndpointDelete = "endpoint.delete"
+)
+
+var (
+	dnsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	// numericLabel matches labels that some resolvers read as part of an
+	// IPv4 address ("2130706433", "0x7f.1").
+	numericLabel = regexp.MustCompile(`^([0-9]+|0[xX][0-9A-Fa-f]*)$`)
+)
+
+// maxAddressLen is the longest DNS name.
+const maxAddressLen = 253
+
+// cleanAddress checks an endpoint address and returns it in canonical
+// form. It accepts an IP address without zone that DeniedAddr allows, or
+// a DNS name of letters, digits and hyphens other than "localhost" and
+// names that read as a number. URLs, ports, user names and brackets are
+// refused. Names are checked again, after resolution, when connecting
+// (T3.1, T4.2).
+func cleanAddress(addr string) (string, error) {
+	if addr == "" || len(addr) > maxAddressLen {
+		return "", ErrInvalidAddress
+	}
+	if ip, err := netip.ParseAddr(addr); err == nil {
+		if ip.Zone() != "" || DeniedAddr(ip) {
+			return "", ErrInvalidAddress
+		}
+		return ip.Unmap().String(), nil
+	}
+	labels := strings.Split(addr, ".")
+	numeric := true
+	for _, l := range labels {
+		if !dnsLabel.MatchString(l) {
+			return "", ErrInvalidAddress
+		}
+		numeric = numeric && numericLabel.MatchString(l)
+	}
+	name := strings.ToLower(addr)
+	if numeric || name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return "", ErrInvalidAddress
+	}
+	return name, nil
+}
+
+// deniedPrefixes are addresses an endpoint may never point at, besides
+// the classes DeniedAddr checks: cloud metadata services that are not
+// link-local, and the limited broadcast address.
+var deniedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"), // AWS IPv6 metadata
+}
+
+// embeddedV4 are IPv6 prefixes whose last 32 bits carry an IPv4 address
+// that some stacks reach: IPv4-compatible, IPv4-translated and NAT64.
+var embeddedV4 = []netip.Prefix{
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+}
+
+// DeniedAddr reports whether ip points at the server itself, its local
+// link or a metadata service: loopback, unspecified, link-local,
+// multicast, 0.0.0.0/8, broadcast and known metadata addresses, also when
+// embedded in an IPv6 address. Endpoint writes use it, and the connect-time
+// checks of T3.1 and T4.2 must use it on resolved addresses.
+func DeniedAddr(ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if ip.Is6() {
+		for _, p := range embeddedV4 {
+			if p.Contains(ip) && ip != netip.IPv6Unspecified() {
+				b := ip.As16()
+				if DeniedAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})) {
+					return true
+				}
+			}
+		}
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	for _, p := range deniedPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func validDriver(kind, driver string) bool {
+	if kind == "bmc" {
+		return slices.Contains(BMCDrivers, driver)
+	}
+	return driver == ""
+}
+
+func endpointDetails(details map[string]any, hostID string, e Endpoint) {
+	details["host"], details["kind"], details["address"], details["port"], details["driver"] =
+		hostID, e.Kind, e.Address, e.Port, e.Driver
+}
+
+// CreateEndpoint adds an endpoint to a host of the workspace.
+func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in NewEndpoint) (Endpoint, error) {
+	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
+	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
+	ev.Details["host"] = auditID(hostID)
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		def, ok := defaultPorts[e.Kind]
+		if !ok {
+			return ErrInvalidKind
+		}
+		ev.Details["kind"] = e.Kind
+		if e.Port == 0 {
+			e.Port = def
+		}
+		if e.Port < 1 || e.Port > 65535 {
+			return ErrInvalidPort
+		}
+		if !validDriver(e.Kind, e.Driver) {
+			return ErrInvalidDriver
+		}
+		var err error
+		if e.Address, err = cleanAddress(in.Address); err != nil {
+			return err
+		}
+		endpointDetails(ev.Details, hostID, e)
+		if _, _, err := host(ctx, tx, workspaceID, hostID); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM endpoints
+			WHERE host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, hostID, workspaceID).Scan(&count); err != nil {
+			return fmt.Errorf("counting endpoints: %w", err)
+		}
+		if count >= MaxEndpoints {
+			return ErrTooManyEndpoints
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO endpoints (id, host_id, kind, address, port, driver)
+			VALUES (?, ?, ?, ?, ?, ?)`, e.ID, hostID, e.Kind, e.Address, e.Port, e.Driver); err != nil {
+			return fmt.Errorf("creating endpoint: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return e, nil
+}
+
+// UpdateEndpoint changes an endpoint's address, port or driver. A new
+// address or port clears the pinned fingerprint, so that the device behind
+// it needs a confirmed first pin before credentials are sent (G7, T44).
+func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string, u EndpointUpdate) (Endpoint, error) {
+	var e Endpoint
+	ev := newEvent(ActionEndpointUpdate, actorID, workspaceID, "endpoint:"+auditID(endpointID))
+	ev.Details["host"] = auditID(hostID)
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		var err error
+		if e, err = endpoint(ctx, tx, workspaceID, hostID, endpointID); err != nil {
+			return err
+		}
+		oldAddress, oldPort := e.Address, e.Port
+		moved := false
+		if u.Address != nil {
+			addr, err := cleanAddress(*u.Address)
+			if err != nil {
+				return err
+			}
+			moved = addr != e.Address
+			e.Address = addr
+		}
+		if u.Port != nil {
+			if *u.Port < 1 || *u.Port > 65535 {
+				return ErrInvalidPort
+			}
+			moved = moved || *u.Port != e.Port
+			e.Port = *u.Port
+		}
+		if u.Driver != nil {
+			if !validDriver(e.Kind, *u.Driver) {
+				return ErrInvalidDriver
+			}
+			e.Driver = *u.Driver
+		}
+		endpointDetails(ev.Details, hostID, e)
+		if moved {
+			ev.Details["old_address"], ev.Details["old_port"] = oldAddress, oldPort
+			ev.Details["fingerprint_cleared"] = e.TLSFingerprint != ""
+			e.TLSFingerprint = ""
+			// The cached Redfish state is the old device's.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM redfish_cache WHERE endpoint_id = ?`, e.ID); err != nil {
+				return fmt.Errorf("clearing redfish cache: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE endpoints SET address = ?, port = ?, driver = ?, tls_fingerprint = ?
+			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`,
+			e.Address, e.Port, e.Driver, e.TLSFingerprint, e.ID, hostID, workspaceID); err != nil {
+			return fmt.Errorf("updating endpoint: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return e, nil
+}
+
+// DeleteEndpoint deletes an endpoint of a host of the workspace.
+func (s *Service) DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error {
+	ev := newEvent(ActionEndpointDelete, actorID, workspaceID, "endpoint:"+auditID(endpointID))
+	ev.Details["host"] = auditID(hostID)
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		e, err := endpoint(ctx, tx, workspaceID, hostID, endpointID)
+		if err != nil {
+			return err
+		}
+		endpointDetails(ev.Details, hostID, e)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM endpoints
+			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, e.ID, hostID, workspaceID); err != nil {
+			return fmt.Errorf("deleting endpoint: %w", err)
+		}
+		return nil
+	})
+}
+
+// Endpoints returns the endpoints of a host of the workspace.
+func (s *Service) Endpoints(ctx context.Context, workspaceID, hostID string) ([]Endpoint, error) {
+	if _, _, err := host(ctx, s.db, workspaceID, hostID); err != nil {
+		return nil, err
+	}
+	return endpoints(ctx, s.db, workspaceID, hostID)
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// endpoints lists a host's endpoints. endpoints has no workspace_id, so
+// every query joins hosts and filters there (T12).
+func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]Endpoint, error) {
+	rows, err := q.QueryContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint
+		FROM endpoints e JOIN hosts h ON h.id = e.host_id
+		WHERE h.workspace_id = ? AND e.host_id = ? ORDER BY e.kind, e.address, e.id`, workspaceID, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("listing endpoints: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Endpoint{}
+	for rows.Next() {
+		var e Endpoint
+		if err := rows.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint); err != nil {
+			return nil, fmt.Errorf("listing endpoints: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing endpoints: %w", err)
+	}
+	return out, nil
+}
+
+// endpoint reads one endpoint of a host of the workspace.
+func endpoint(ctx context.Context, q queryRower, workspaceID, hostID, endpointID string) (Endpoint, error) {
+	var e Endpoint
+	err := q.QueryRowContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint
+		FROM endpoints e JOIN hosts h ON h.id = e.host_id
+		WHERE h.workspace_id = ? AND e.host_id = ? AND e.id = ?`, workspaceID, hostID, endpointID).
+		Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Endpoint{}, ErrNotFound
+	}
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("reading endpoint: %w", err)
+	}
+	return e, nil
+}
