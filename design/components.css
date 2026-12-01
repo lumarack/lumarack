@@ -56,7 +56,7 @@
 .lr-hostrow__meta { color: var(--ink-200); font-size: 12px; }
 
 /* Tree (organization). Rows are flat treeitems; depth comes from aria-level, so no inline style is needed. Deeper levels keep the level-12 indent. */
-.lr-tree { display: flex; flex-direction: column; color: var(--ink-100); font-size: 14px; line-height: 20px; }
+.lr-tree { display: flex; flex-direction: column; flex: 1 0 auto; padding-bottom: var(--space-8); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-tree:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lr-tree__item { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2); border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; color: var(--ink-100); }
 .lr-tree__item:hover { background: var(--bg-200); }
@@ -81,6 +81,10 @@
 .lr-tree__item[aria-level="10"] { padding-left: calc(var(--space-2) + 9 * var(--space-4)); }
 .lr-tree__item[aria-level="11"] { padding-left: calc(var(--space-2) + 10 * var(--space-4)); }
 .lr-tree__item--deep { padding-left: calc(var(--space-2) + 11 * var(--space-4)); }
+/* Drag and drop: the drop target is outlined in the accent colour; the tree's free space takes folders to the top level. */
+.lr-tree__item[draggable="true"] { cursor: grab; }
+.lr-tree__item--drop, .lr-tree__item--drop:hover { background: var(--accent-subtle); outline: 2px dashed var(--accent); outline-offset: -2px; }
+.lr-tree--drop { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 
 /* Dialog: a modal panel over a dimmed backdrop. */
 .lr-backdrop { position: fixed; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding: var(--space-12) var(--space-4); background: color-mix(in srgb, var(--bg-000) 70%, transparent); z-index: 10; }
@@ -88,3 +92,8 @@
 .lr-dialog__title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .lr-dialog__body { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 20px; }
 .lr-dialog__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.lr-dialog__form { display: flex; flex-direction: column; gap: var(--space-4); }
+.lr-dialog__list { margin: 0; padding-left: var(--space-6); color: var(--ink-100); font-size: 14px; line-height: 20px; }
+.lr-dialog__value { font-weight: 600; overflow-wrap: anywhere; }
+/* A reason the dialog's action is not offered: body text on bg-200, the warning colour only as an edge. */
+.lr-dialog__notice { margin: 0; padding: var(--space-3); color: var(--ink-100); background: var(--bg-200); border-left: 4px solid var(--status-warn); border-radius: var(--radius-sm); font-size: 14px; line-height: 20px; }
