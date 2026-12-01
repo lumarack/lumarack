@@ -1,6 +1,8 @@
 <!--
   The top bar and the start routing: setup when required, login without a
-  session, otherwise the workspace (children) with the sealed-vault banner.
+  session, the password change when the session requires one (after a reset,
+  T1.6) and nothing else until it succeeds, otherwise the workspace
+  (children) with the sealed-vault banner.
   A 401 on any call that needs a session, or reaching the session's
   expiresAt, returns to login.
 -->
@@ -11,17 +13,20 @@
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Button from '../components/Button.svelte';
   import LoginForm from './LoginForm.svelte';
+  import PasswordForm from './PasswordForm.svelte';
   import SetupForm from './SetupForm.svelte';
   import VaultBanner from './VaultBanner.svelte';
 
   let { children }: { children: Snippet } = $props();
 
-  type View = 'loading' | 'failed' | 'setup' | 'login' | 'workspace';
+  type View = 'loading' | 'failed' | 'setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
   let session = $state<Session | null>(null);
   let vault = $state<VaultState | null>(null);
   let error = $state('');
+  /** Confirms a finished action, such as a password change. */
+  let notice = $state('');
   let loggingOut = $state(false);
 
   /** setTimeout's largest delay; a longer session is checked again then. */
@@ -34,24 +39,76 @@
    * either one (a slow session check or vault status) is dropped.
    */
   let generation = 0;
+  /**
+   * Changes only on sign-out, so a password change that finishes after a
+   * sign-out (Log out, a 401) is not taken as a new sign-in.
+   */
+  let signOuts = 0;
 
-  function signedOut() {
+  /** message, if any, is shown above the login form. */
+  function signedOut(message = '') {
     generation++;
+    signOuts++;
     clearTimeout(expiryTimer);
     session = null;
     vault = null;
+    error = message;
+    notice = '';
     view = 'login';
   }
 
-  const api = setApi(new Api(signedOut));
+  const api = setApi(new Api(() => signedOut()));
 
+  /**
+   * A session that must change its password gets only the password form:
+   * the server refuses everything else for it, so not even the vault status
+   * is asked.
+   */
   function signedIn(s: Session) {
     generation++;
     session = s;
     error = '';
-    view = 'workspace';
+    notice = '';
+    vault = null;
     scheduleExpiry(s.expiresAt);
+    if (s.passwordChangeRequired) {
+      view = 'password';
+      return;
+    }
+    view = 'workspace';
     void refreshVault();
+  }
+
+  /**
+   * Called as a change request starts. A success after a sign-out meanwhile
+   * ends the new session again (the server already set its cookie) instead
+   * of signing in; a 409 after one changes nothing.
+   */
+  function beginPasswordChange() {
+    const at = signOuts;
+    return {
+      changed(s: Session) {
+        if (at !== signOuts) {
+          void api.logout();
+          return;
+        }
+        signedIn(s);
+        notice = 'Your password was changed. Your other sessions were signed out.';
+      },
+      ended(message: string) {
+        if (at === signOuts) signedOut(message);
+      },
+    };
+  }
+
+  function openPasswordForm() {
+    error = '';
+    notice = '';
+    view = 'password';
+  }
+
+  function closePasswordForm() {
+    view = 'workspace';
   }
 
   /**
@@ -69,8 +126,12 @@
       const gen = generation;
       const res = await api.session();
       if (gen !== generation) return;
-      if (res.ok) signedIn(res.data);
-      else signedOut();
+      if (!res.ok) signedOut();
+      else if (view === 'password' && !res.data.passwordChangeRequired) {
+        // Keep an open password form (and what was typed) as it is.
+        session = res.data;
+        scheduleExpiry(res.data.expiresAt);
+      } else signedIn(res.data);
     }, delay);
   }
 
@@ -128,13 +189,18 @@
     {#if session}
       <div class="account">
         <span class="small">{session.user.username}</span>
+        {#if view === 'workspace'}
+          <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
+        {/if}
         <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
       </div>
     {/if}
   </header>
 
-  {#if view === 'workspace' && error}
+  {#if (view === 'workspace' || view === 'password') && error}
     <p class="lr-field__error notice" role="alert">{error}</p>
+  {:else if view === 'workspace' && notice}
+    <p class="body notice" role="status">{notice}</p>
   {/if}
 
   {#if view === 'loading'}
@@ -147,7 +213,19 @@
   {:else if view === 'setup'}
     <main class="center"><SetupForm onSetup={signedIn} onGone={start} /></main>
   {:else if view === 'login'}
-    <main class="center"><LoginForm onLogin={signedIn} /></main>
+    <main class="center">
+      {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+      <LoginForm onLogin={signedIn} />
+    </main>
+  {:else if view === 'password' && session}
+    <main class="center">
+      <PasswordForm
+        username={session.user.username}
+        forced={session.passwordChangeRequired}
+        begin={beginPasswordChange}
+        onCancel={closePasswordForm}
+      />
+    </main>
   {:else if session}
     {#if vault === 'sealed'}
       <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />

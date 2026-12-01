@@ -12,6 +12,11 @@ export interface User {
 export interface Session {
   user: User;
   expiresAt: string;
+  /**
+   * The password was reset (T1.6): until it is changed, the server answers
+   * only GET /api/session and POST /api/password for this session.
+   */
+  passwordChangeRequired: boolean;
 }
 
 /** The POST /api/setup request: the setup token and the first instance admin. */
@@ -74,8 +79,13 @@ function messageOf(body: unknown, status: number): string {
   return `The request failed (HTTP ${status}).`;
 }
 
+/**
+ * A session body must say whether a password change is required; a body
+ * without the flag is refused rather than read as "not required".
+ */
 function isSession(data: unknown): data is Session {
   if (!data || typeof data !== 'object' || !('user' in data)) return false;
+  if (!('passwordChangeRequired' in data) || typeof data.passwordChangeRequired !== 'boolean') return false;
   const user = data.user;
   return (
     !!user &&
@@ -174,6 +184,14 @@ export class Api {
 
   logout(): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/logout', {}, false);
+  }
+
+  /**
+   * Replaces the signed-in user's password. On success every other session
+   * has ended and the answer is the caller's new session.
+   */
+  async changePassword(currentPassword: string, newPassword: string): Promise<ApiResult<Session>> {
+    return checkSession(await this.#request('POST', '/api/password', { currentPassword, newPassword }, true));
   }
 
   async vaultStatus(): Promise<ApiResult<{ state: VaultState }>> {

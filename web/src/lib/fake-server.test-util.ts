@@ -42,9 +42,14 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>) {
 export const admin = {
   user: { id: 'u1', username: 'root-admin', instanceAdmin: true },
   expiresAt: '2026-12-01T12:00:00Z',
+  passwordChangeRequired: false,
 };
 
 export const operator = {
   user: { id: 'u2', username: 'oper', instanceAdmin: false },
   expiresAt: '2026-12-01T12:00:00Z',
+  passwordChangeRequired: false,
 };
+
+/** A session after `lumarack admin reset-password`: restricted until changed. */
+export const resetAdmin = { ...admin, passwordChangeRequired: true };
