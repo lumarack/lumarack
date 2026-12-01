@@ -126,6 +126,18 @@ func (b *backoff) refund(a attempt) {
 	}
 }
 
+// isLocked reports whether key is locked now.
+func (b *backoff) isLocked(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f, ok := b.entries[key]
+	if !ok {
+		return false
+	}
+	v, until := b.blocked(f)
+	return v == locked && b.now().Before(until)
+}
+
 // reset forgets key.
 func (b *backoff) reset(key string) {
 	b.mu.Lock()

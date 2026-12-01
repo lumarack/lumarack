@@ -273,7 +273,7 @@ Inheritance resolution lives in the `org` package: for a host it walks the folde
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.2d → T1.3 → T1.4 → T1.5 → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.2d → T1.3 → T1.4 → T1.5a → T1.5b → T1.6 → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
 
 ### 0. Foundation
 
@@ -292,7 +292,8 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.2d Setup hardening: setup token on stderr with 1 h expiry, web setup only on loopback, atomic completion; core dumps off and secret types redacted
 - [x] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
 - [x] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
-- [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout
+- [x] T1.5a Unseal endpoint: vault status and passphrase unseal for instance admins, with the T1.2c backoff and lockout and every attempt audited
+- [ ] T1.5b Setup, login and unseal screens, logout, and a sealed-vault banner
 - [ ] T1.6 Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
 - [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
 

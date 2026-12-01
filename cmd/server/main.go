@@ -188,6 +188,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Logger:       logger,
 		UI:           web.UI(),
 		Auth:         users,
+		Vault:        api.VaultService(vlt),
 		RBAC:         rbac.New(db.DB, auditLog),
 		Audit:        auditLog,
 		UsernameKey:  userKey,

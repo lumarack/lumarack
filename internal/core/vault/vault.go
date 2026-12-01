@@ -251,22 +251,78 @@ func (s *Service) passphraseSlot(ctx context.Context, slotID string, passphrase,
 // returns ErrAlreadyUnsealed without checking the passphrase when the vault
 // is already unsealed, so it cannot be used to guess while running.
 func (s *Service) UnsealWithPassphrase(ctx context.Context, passphrase []byte) error {
+	p, err := s.PrepareUnsealWithPassphrase(ctx, passphrase)
+	if err != nil {
+		return err
+	}
+	return p.Commit()
+}
+
+// PrepareUnsealWithPassphrase checks the passphrase and unwraps the DEK
+// without installing it, so a caller can record the unseal before it takes
+// effect. It returns the same errors as UnsealWithPassphrase. The caller
+// must call Commit or Discard on the result.
+func (s *Service) PrepareUnsealWithPassphrase(ctx context.Context, passphrase []byte) (*PendingUnseal, error) {
 	if s.unsealed() {
-		return ErrAlreadyUnsealed
+		return nil, ErrAlreadyUnsealed
 	}
 	slot, err := s.slot(ctx, ModePassphrase)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseLen {
-		return ErrUnsealFailed
+		return nil, ErrUnsealFailed
 	}
 	dek, err := s.unwrapPassphrase(ctx, slot, passphrase)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.setDEKIfSealed(dek)
+	return &PendingUnseal{s: s, dek: dek}, nil
 }
+
+// PendingUnseal holds a DEK that unwrapped correctly but is not installed
+// yet. It formats and logs redacted.
+type PendingUnseal struct {
+	s   *Service
+	mu  sync.Mutex
+	dek []byte
+}
+
+// Commit installs the DEK. It returns ErrAlreadyUnsealed if the vault was
+// unsealed in the meantime, and ErrSealed if the pending unseal was already
+// committed or discarded.
+func (p *PendingUnseal) Commit() error {
+	p.mu.Lock()
+	dek := p.dek
+	p.dek = nil
+	p.mu.Unlock()
+	if dek == nil {
+		return ErrSealed
+	}
+	return p.s.setDEKIfSealed(dek)
+}
+
+// Discard zeroes the DEK without installing it.
+func (p *PendingUnseal) Discard() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	zero(p.dek)
+	p.dek = nil
+}
+
+func (p *PendingUnseal) String() string { return "vault.PendingUnseal" }
+
+// GoString implements fmt.GoStringer for %#v.
+func (p *PendingUnseal) GoString() string { return p.String() }
+
+// Format writes the redacted form for every verb (%d, %x and the rest).
+func (p *PendingUnseal) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, p.String()) }
+
+// LogValue implements slog.LogValuer.
+func (p *PendingUnseal) LogValue() slog.Value { return slog.StringValue(p.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (p *PendingUnseal) MarshalJSON() ([]byte, error) { return json.Marshal(p.String()) }
 
 // UnsealWithKey unseals the vault with the raw 32-byte key (see ParseKey).
 func (s *Service) UnsealWithKey(ctx context.Context, key []byte) error {
