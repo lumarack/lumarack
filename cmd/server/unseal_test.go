@@ -39,7 +39,7 @@ func TestUnsealAfterRestart(t *testing.T) {
 	users := auth.New(db.DB, vlt.SetupWithPassphrase, auditLog)
 	const host = "127.0.0.1:8443"
 	var logs bytes.Buffer
-	h := api.NewServer(api.Config{AllowedHosts: []string{host}, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+	h := api.NewServer(api.Config{Addr: host, AllowedHosts: []string{host}, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
 		UI: fstest.MapFS{}, Auth: users, Vault: api.VaultService(vlt), RBAC: rbac.New(db.DB, auditLog), Audit: auditLog}).Handler()
 	do := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "http://"+host+path, strings.NewReader(body))

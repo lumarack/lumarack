@@ -86,12 +86,17 @@ const dbFileName = "lumarack.db"
 // run starts the server. console is the raw stderr, where the setup token
 // is printed outside the structured log.
 func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer) error {
-	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir, "tls", cfg.tlsEnabled())
+	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir, "tls", cfg.tlsEnabled(),
+		"trusted_proxies", len(cfg.trustedProxies))
 	for _, src := range cfg.sources {
 		logger.Info("setting", "key", src.key, "source", src.source, "value", src.value)
 	}
-	if !cfg.tlsEnabled() && !loopbackListen(ctx, cfg.listen) {
+	if !cfg.exposable() && !loopbackListen(ctx, cfg.listen) {
 		return errNeedsTLS
+	}
+	if wide := wideProxies(cfg.trustedProxies); len(wide) > 0 {
+		logger.Warn("trusted_proxies covers a very large address range; clients in it can set their own address and scheme",
+			"entries", strings.Join(wide, ","))
 	}
 	var cert *tls.Certificate
 	if cfg.tlsEnabled() {
@@ -150,6 +155,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
+		TrustedProxies: cfg.trustedProxies,
 		AllowedHosts:   cfg.allowedHosts,
 		Logger:         logger,
 		UI:             web.UI(),
@@ -224,16 +230,20 @@ const legacySetupTokenFile = "setup-token"
 // errNeedsTLS is returned when the server would serve plain HTTP on a
 // non-loopback address (T39, G8).
 var errNeedsTLS = errors.New("refusing to serve plain HTTP on a non-loopback address: " +
-	"set tls.cert_file and tls.key_file (--tls-cert-file, --tls-key-file), or listen on 127.0.0.1")
+	"set tls.cert_file and tls.key_file (--tls-cert-file, --tls-key-file), " +
+	"or trusted_proxies (--trusted-proxies) when a reverse proxy terminates TLS, or listen on 127.0.0.1")
 
 // errSetupNeedsLoopback is returned when setup is incomplete and the server
-// would listen on a non-loopback address (G8, T39).
-var errSetupNeedsLoopback = errors.New("first-run setup is not complete, so the server only listens on a loopback address: " +
-	"run once with --listen 127.0.0.1:<port> to complete setup, or use `lumarack admin setup`")
+// would listen on a non-loopback address without TLS or a trusted proxy
+// (G8, T39). run refuses that combination first; this guards prepareSetup
+// on its own.
+var errSetupNeedsLoopback = errors.New("first-run setup is not complete, and the server would serve it over plain HTTP: " +
+	"configure TLS or trusted_proxies, run once with --listen 127.0.0.1:<port>, or use `lumarack admin setup`")
 
 // prepareSetup removes a leftover token file and, while setup is incomplete,
-// refuses a non-loopback listen address and prints a fresh setup token to
-// console. The token never goes to the structured log.
+// refuses a non-loopback listen address without TLS or a trusted proxy and
+// prints a fresh setup token to console; web setup always needs the token
+// (T5). The token never goes to the structured log.
 func prepareSetup(ctx context.Context, users *auth.Service, cfg config, logger *slog.Logger, console io.Writer) error {
 	path := filepath.Join(cfg.dataDir, legacySetupTokenFile)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -246,7 +256,7 @@ func prepareSetup(ctx context.Context, users *auth.Service, cfg config, logger *
 	if done {
 		return nil
 	}
-	if !loopbackListen(ctx, cfg.listen) {
+	if !cfg.exposable() && !loopbackListen(ctx, cfg.listen) {
 		return errSetupNeedsLoopback
 	}
 	token, expires, err := users.IssueSetupToken(ctx)

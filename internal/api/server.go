@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
+	"net/netip"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -37,8 +37,15 @@ type Config struct {
 	// TLSCertificate, when set, makes the server serve HTTPS only, with
 	// TLS 1.2 or later and Go's default cipher suites, and send HSTS.
 	TLSCertificate *tls.Certificate
-	// AllowedHosts are the host:port values the server answers for, in
-	// the Host header and in the Origin of state-changing requests.
+	// TrustedProxies are the addresses of reverse proxies whose
+	// X-Forwarded-For and X-Forwarded-Proto are believed. With any set,
+	// the server accepts only https origins, and without TLSCertificate it
+	// answers only requests from these addresses and loopback.
+	TrustedProxies []netip.Prefix
+	// AllowedHosts are the host or host:port values the server answers
+	// for, in the Host header and in the Origin of state-changing
+	// requests. A host without a port means the default port of the
+	// accepted scheme.
 	AllowedHosts []string
 	Logger       *slog.Logger
 	// UI is the root of the frontend build.
@@ -67,7 +74,7 @@ type Config struct {
 // Server is the Lumarack HTTP server.
 type Server struct {
 	cfg     Config
-	allowed map[string]bool
+	origins origins
 	logger  *slog.Logger
 	srv     *http.Server
 	// apiRoutes lists every API route and its access declaration.
@@ -94,11 +101,7 @@ func NewServer(cfg Config) *Server {
 	if cfg.RBAC == nil {
 		cfg.RBAC = denyAll{}
 	}
-	allowed := map[string]bool{}
-	for _, h := range cfg.AllowedHosts {
-		allowed[strings.ToLower(strings.TrimSpace(h))] = true
-	}
-	s := &Server{cfg: cfg, allowed: allowed, logger: cfg.Logger}
+	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger}
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -107,6 +110,23 @@ func NewServer(cfg Config) *Server {
 		TLSConfig:         serverTLSConfig(cfg.TLSCertificate),
 	}
 	return s
+}
+
+// originScheme is the one scheme the server accepts in an Origin: https
+// with TLS or a trusted proxy, http only on a loopback listen address
+// without either, and none otherwise (T1.7b).
+func originScheme(cfg Config) string {
+	if cfg.TLSCertificate != nil || len(cfg.TrustedProxies) > 0 {
+		return "https"
+	}
+	host, _, err := net.SplitHostPort(cfg.Addr)
+	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return "http"
+	}
+	return ""
 }
 
 // serverTLSConfig is the application's own HTTPS configuration: modern
@@ -141,9 +161,11 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
 		http.TimeoutHandler(rt, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
 	mux.Handle("/", staticHandler(s.cfg.UI))
-	h := securityHeaders(hostGuard(s.allowed, originGuard(s.allowed, mux)))
-	if s.cfg.TLSCertificate != nil {
-		h = hsts(h)
+	h := forwardedClient(s.cfg.TrustedProxies,
+		securityHeaders(hsts(hostGuard(s.origins, originGuard(s.origins, mux)))))
+	if s.cfg.TLSCertificate == nil && len(s.cfg.TrustedProxies) > 0 {
+		// Plain HTTP behind a proxy: only the proxy (and loopback) is served.
+		h = proxyOnly(s.cfg.TrustedProxies, h)
 	}
 	return h
 }
