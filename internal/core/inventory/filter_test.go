@@ -368,5 +368,17 @@ func FuzzParseFilter(f *testing.F) {
 		if _, err := e.s.FilterHosts(t.Context(), ws.ID, filter, HostQuery{}); err != nil {
 			t.Fatalf("%s: %v", data, err)
 		}
+		// The stored, canonical form parses to itself.
+		canon, err := filter.Canonical()
+		if err != nil {
+			t.Fatalf("%s: canonical: %v", data, err)
+		}
+		again, err := ParseFilter(canon)
+		if err != nil {
+			t.Fatalf("%s: canonical %s: %v", data, canon, err)
+		}
+		if twice, err := again.Canonical(); err != nil || string(twice) != string(canon) {
+			t.Fatalf("%s: canonical %s, then %s %v", data, canon, twice, err)
+		}
 	})
 }

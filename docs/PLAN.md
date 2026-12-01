@@ -310,7 +310,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T2.2a Hosts and endpoints: host CRUD and move, host setting overrides with reference checks, endpoint CRUD with address checks and fingerprint clearing, jump host delete refusal, inherited changes in move events (T12, T18, T26, T44)
 - [x] T2.2b Tags and host listing: host tags, effective tags with inherited defaults, tag list, resolved environment in the host list, paged host list (T12, T18)
 - [x] T2.2c1 Filter engine: bounded filter language compiled to parameterized, workspace-scoped SQL, `POST /hosts/filter` preview, injection, fuzz and cross-workspace tests (T12, T13)
-- [ ] T2.2c2 Smart folders: smart folder CRUD and audit, `/smart-folders` routes (T12, T18)
+- [x] T2.2c2 Smart folders: smart folder CRUD and audit, `/smart-folders` routes (T12, T18)
 - [ ] T2.3 Credential profiles and assignment
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette
 

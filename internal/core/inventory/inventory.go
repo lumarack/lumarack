@@ -46,7 +46,8 @@ var ErrNotAudited = errors.New("failure event not written")
 // from org.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrTooManyHosts,
 	ErrTooManyEndpoints, ErrInUse, ErrInvalidKind, ErrInvalidAddress, ErrInvalidPort, ErrInvalidDriver,
-	ErrInvalidTags, ErrTooManyTags, org.ErrInvalidSettings, org.ErrUnknownRef}
+	ErrInvalidTags, ErrTooManyTags, ErrInvalidFilter, ErrSmartFolderNotFound, ErrSmartFolderNameTaken,
+	ErrTooManySmartFolders, org.ErrInvalidSettings, org.ErrUnknownRef}
 
 func refused(err error) bool {
 	for _, r := range refusals {
