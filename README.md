@@ -66,6 +66,8 @@ Contributions are welcome once the foundation is in place. Please read [CONTRIBU
 
 ## Security
 
+Locked out, or lost the unseal passphrase? See [docs/RECOVERY.md](docs/RECOVERY.md) for what can and cannot be recovered.
+
 Please do not open public issues for security problems. See [SECURITY.md](SECURITY.md) for how to report a vulnerability privately.
 
 ## License

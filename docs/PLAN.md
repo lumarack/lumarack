@@ -296,7 +296,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.5b Login screen and logout: API client, start routing, login, logout
 - [x] T1.5c Setup screen, sealed-vault banner and unseal form
 - [x] T1.6a Forced password change: "password change required" flag, restricted sessions, self-service `POST /api/password`, audited reset and change in core
-- [ ] T1.6b Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
+- [x] T1.6b Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
 - [ ] T1.6c Password change screen and the forced-change flow in the frontend
 - [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
 
