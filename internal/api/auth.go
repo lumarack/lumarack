@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"mime"
 	"net"
@@ -18,7 +20,8 @@ import (
 
 // Auth is what the HTTP layer needs from the auth service.
 type Auth interface {
-	HasUsers(ctx context.Context) (bool, error)
+	SetupComplete(ctx context.Context) (bool, error)
+	CheckSetupToken(token string) bool
 	CompleteSetup(ctx context.Context, req auth.SetupRequest) (string, auth.Session, error)
 	Login(ctx context.Context, username string, password []byte, ip string) (string, auth.Session, error)
 	Authenticate(ctx context.Context, token string) (auth.Session, error)
@@ -56,7 +59,15 @@ var (
 	// reveal whether an account exists.
 	userPolicy = backoffPolicy{free: 5, base: time.Second, maxDelay: 5 * time.Minute,
 		lockAfter: 10, lockFor: loginWindow, window: loginWindow}
+	// Wrong setup tokens are slowed per IP like one username from one IP,
+	// and across all clients like one username from every IP.
+	setupPairPolicy = pairPolicy
+	setupAllPolicy  = userPolicy
 )
+
+// setupAllKey is the single key that counts wrong setup tokens from every
+// client together.
+const setupAllKey = "all"
 
 // authHandlers serves the setup, login, logout and session endpoints.
 type authHandlers struct {
@@ -68,7 +79,10 @@ type authHandlers struct {
 	byPair   *backoff // failed logins per IP and username
 	byUser   *backoff // failed logins per username, all IPs
 	byIP     *limiter // login attempts per IP
-	setupIP  *limiter // setup attempts per IP
+	setupIP  *limiter // wrong setup tokens per IP
+	setupTry *limiter // setup attempts with a valid token, per IP
+	setupBad *backoff // wrong setup tokens per IP
+	setupAll *backoff // wrong setup tokens from all IPs
 	inFlight chan struct{}
 }
 
@@ -83,6 +97,9 @@ func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, events A
 		byUser:   newBackoff(userPolicy, limiterKeys, now),
 		byIP:     newLimiter(loginPerIP, loginWindow, limiterKeys, now),
 		setupIP:  newLimiter(setupPerIP, loginWindow, limiterKeys, now),
+		setupTry: newLimiter(setupPerIP, loginWindow, limiterKeys, now),
+		setupBad: newBackoff(setupPairPolicy, limiterKeys, now),
+		setupAll: newBackoff(setupAllPolicy, 1, now),
 		inFlight: make(chan struct{}, maxInFlight),
 	}
 }
@@ -129,57 +146,142 @@ func toSessionJSON(s auth.Session) sessionJSON {
 	}
 }
 
-func (h *authHandlers) setupStatus(w http.ResponseWriter, r *http.Request) {
-	has, err := h.auth.HasUsers(r.Context())
+// setupDone answers 404 and returns true once setup is complete, so the
+// setup endpoints disappear (T5). The frontend reads 404 as "complete".
+func (h *authHandlers) setupDone(w http.ResponseWriter, r *http.Request) bool {
+	done, err := h.auth.SetupComplete(r.Context())
 	if err != nil {
 		h.internalError(w, "checking setup state", err)
-		return
+		return true
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"setupRequired": !has})
+	if done {
+		http.NotFound(w, r)
+		return true
+	}
+	return false
 }
 
-func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Token           string `json:"token"`
-		Username        string `json:"username"`
-		Password        string `json:"password"`
-		VaultPassphrase string `json:"vaultPassphrase"`
+func (h *authHandlers) setupStatus(w http.ResponseWriter, r *http.Request) {
+	if h.setupDone(w, r) {
+		return
 	}
+	writeJSON(w, http.StatusOK, map[string]bool{"setupRequired": true})
+}
+
+// setupBody is the POST /api/setup request. It formats and logs redacted.
+type setupBody struct {
+	Token           string `json:"token"`
+	Username        string `json:"username"`
+	Password        string `json:"password"`
+	VaultPassphrase string `json:"vaultPassphrase"`
+}
+
+func (b setupBody) String() string {
+	return fmt.Sprintf("api.setupBody{Token:%s Username:%q Password:%s VaultPassphrase:%s}", redacted, b.Username, redacted, redacted)
+}
+
+// GoString implements fmt.GoStringer for %#v.
+func (b setupBody) GoString() string { return b.String() }
+
+// LogValue implements slog.LogValuer.
+func (b setupBody) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("token", redacted), slog.String("username", b.Username),
+		slog.String("password", redacted), slog.String("vault_passphrase", redacted))
+}
+
+// Format writes the redacted form for every verb (%d, %x and the rest).
+func (b setupBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (b setupBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
+
+// loginBody is the POST /api/login request. It formats and logs redacted.
+type loginBody struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (b loginBody) String() string {
+	return fmt.Sprintf("api.loginBody{Username:%q Password:%s}", b.Username, redacted)
+}
+
+// GoString implements fmt.GoStringer for %#v.
+func (b loginBody) GoString() string { return b.String() }
+
+// LogValue implements slog.LogValuer.
+func (b loginBody) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("username", b.Username), slog.String("password", redacted))
+}
+
+// Format writes the redacted form for every verb (%d, %x and the rest).
+func (b loginBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (b loginBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
+
+const redacted = "[REDACTED]"
+
+func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
+	if h.setupDone(w, r) {
+		return
+	}
+	var req setupBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	ctx := r.Context()
 	ip := clientIP(r)
 	ev := AuthEvent{Action: ActionSetup, IP: ip, UserHash: h.users.hash(req.Username)}
-	if ok, wait := h.setupIP.take(ip); !ok {
-		h.refuse(r.Context(), w, ev, ResultThrottled, wait)
+
+	// The token is checked first and cheaply. Only wrong tokens meet the
+	// backoffs, so whoever floods setup with guesses cannot lock out the
+	// operator holding the real token.
+	if !h.auth.CheckSetupToken(req.Token) {
+		h.wrongSetupToken(ctx, w, ev)
 		return
 	}
-	if !h.enter(r.Context(), w, ev) {
+	// A valid token still runs Argon2id and the vault KDF; bound that too
+	// (it also bounds guessing the passphrase of a vault left initialized by
+	// an aborted setup).
+	if ok, wait := h.setupTry.take(ip); !ok {
+		h.refuse(ctx, w, ev, ResultThrottled, wait)
+		return
+	}
+	if !h.enter(ctx, w, ev) {
+		h.setupTry.refund(ip)
 		return
 	}
 	defer h.leave()
 
-	token, sess, err := h.auth.CompleteSetup(r.Context(), auth.SetupRequest{
-		Token:           req.Token,
-		Username:        req.Username,
-		Password:        []byte(req.Password),
-		VaultPassphrase: []byte(req.VaultPassphrase),
-		IP:              ip,
+	token, sess, err := h.auth.CompleteSetup(ctx, auth.SetupRequest{
+		Token: req.Token,
+		SetupInput: auth.SetupInput{
+			Username:        req.Username,
+			Password:        []byte(req.Password),
+			VaultPassphrase: []byte(req.VaultPassphrase),
+		},
+		IP: ip,
 	})
-	ev.Result = ResultFailure
-	if err == nil {
-		ev.Result, ev.UserID = ResultSuccess, sess.User.ID
-	}
-	h.events.AuthEvent(r.Context(), ev)
 	switch {
 	case err == nil:
-		h.setupIP.reset(ip)
+		ev.Result, ev.UserID = ResultSuccess, sess.User.ID
+	case errors.Is(err, auth.ErrInvalidSetupCode) || isSetupInputError(err):
+		// ErrInvalidSetupCode here: the token expired since the check.
+		ev.Result = ResultFailure
+	default:
+		ev.Result = ResultError
+	}
+	h.events.AuthEvent(ctx, ev)
+
+	switch {
+	case err == nil:
+		h.setupTry.reset(ip)
 		setSessionCookie(w, token)
 		writeJSON(w, http.StatusOK, toSessionJSON(sess))
 	case errors.Is(err, auth.ErrSetupDone):
-		writeError(w, http.StatusConflict, "Setup is already complete. Log in instead.")
+		http.NotFound(w, r)
 	case errors.Is(err, auth.ErrInvalidSetupCode):
-		writeError(w, http.StatusForbidden, "The setup token is not valid. Copy it from the setup-token file in the data directory.")
+		writeError(w, http.StatusForbidden, invalidSetupTokenMsg)
 	case errors.Is(err, auth.ErrInvalidUsername):
 		writeError(w, http.StatusBadRequest, "Use 1 to 64 letters, digits, '.', '_' or '-' for the username.")
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrPasswordTooLong):
@@ -193,11 +295,49 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+const invalidSetupTokenMsg = "The setup token is not valid or has expired. Copy it from the server's console output, or restart the server for a new one."
+
+// wrongSetupToken counts a wrong token against the per-IP limit and the
+// per-IP and global backoffs, reports it, and answers 403 or 429.
+func (h *authHandlers) wrongSetupToken(ctx context.Context, w http.ResponseWriter, ev AuthEvent) {
+	if ok, wait := h.setupIP.take(ev.IP); !ok {
+		h.refuse(ctx, w, ev, ResultThrottled, wait)
+		return
 	}
+	ipTry := h.setupBad.take(ev.IP)
+	if ipTry.verdict != allowed {
+		h.refuse(ctx, w, ev, verdictResult(ipTry.verdict), ipTry.wait)
+		return
+	}
+	allTry := h.setupAll.take(setupAllKey)
+	if allTry.verdict != allowed {
+		h.setupBad.refund(ipTry)
+		h.refuse(ctx, w, ev, verdictResult(allTry.verdict), allTry.wait)
+		return
+	}
+	ev.Result = ResultFailure
+	h.events.AuthEvent(ctx, ev)
+	if ipTry.lockedNow || allTry.lockedNow {
+		ev.Result = ResultLockout
+		h.events.AuthEvent(ctx, ev)
+	}
+	writeError(w, http.StatusForbidden, invalidSetupTokenMsg)
+}
+
+// isSetupInputError reports errors caused by the submitted input rather
+// than the server.
+func isSetupInputError(err error) bool {
+	for _, e := range []error{auth.ErrSetupDone, auth.ErrInvalidUsername, auth.ErrWeakPassword, auth.ErrPasswordTooLong,
+		vault.ErrEmptyPassphrase, vault.ErrWeakPassphrase, vault.ErrPassphraseTooLong, vault.ErrUnsealFailed} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
+	var req loginBody
 	if !decodeJSON(w, r, &req) {
 		return
 	}

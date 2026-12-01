@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +34,7 @@ type fakeAuth struct {
 	waiting   int           // logins waiting on block
 }
 
-func (f *fakeAuth) HasUsers(context.Context) (bool, error) {
+func (f *fakeAuth) SetupComplete(context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hasUsers, nil
@@ -65,6 +68,8 @@ func (f *fakeAuth) CompleteSetup(_ context.Context, req auth.SetupRequest) (stri
 	token, s := f.newSession(req.Username, true)
 	return token, s, nil
 }
+
+func (f *fakeAuth) CheckSetupToken(token string) bool { return token == "setup-token" }
 
 func (f *fakeAuth) Login(_ context.Context, username string, password []byte, ip string) (string, auth.Session, error) {
 	if f.block != nil {
@@ -211,13 +216,18 @@ func TestSetupFlow(t *testing.T) {
 		t.Fatal("setup did not set the session cookie")
 	}
 
+	// After setup, both endpoints are gone, and calls are not auth events.
+	events := len(h.events.results(ActionSetup))
 	rec = h.do(t, req{method: http.MethodPost, path: "/api/setup", body: fmt.Sprintf(body, "setup-token")})
-	if rec.Code != http.StatusConflict {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("second setup = %d", rec.Code)
 	}
 	rec = h.do(t, req{method: http.MethodGet, path: "/api/setup"})
-	if !strings.Contains(rec.Body.String(), `"setupRequired":false`) {
-		t.Fatalf("setup status after setup = %s", rec.Body)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("setup status after setup = %d %s", rec.Code, rec.Body)
+	}
+	if got := len(h.events.results(ActionSetup)); got != events {
+		t.Fatalf("calls after setup produced %d events", got-events)
 	}
 }
 
@@ -426,15 +436,102 @@ func TestLoginThrottling(t *testing.T) {
 
 func TestSetupThrottling(t *testing.T) {
 	t.Parallel()
-	h := newHarness(&fakeAuth{})
 	body := `{"token":"guess","username":"admin","password":"a long password","vaultPassphrase":"vault passphrase"}`
-	for range setupPerIP {
-		if rec := h.do(t, req{method: http.MethodPost, path: "/api/setup", body: body}); rec.Code != 403 {
-			t.Fatalf("guess = %d", rec.Code)
+	post := func(h harness) int {
+		return h.do(t, req{method: http.MethodPost, path: "/api/setup", body: body}).Code
+	}
+
+	// Per IP: free guesses, then a delay.
+	h := newHarness(&fakeAuth{})
+	for i := range setupPairPolicy.free + 1 {
+		if code := post(h); code != 403 {
+			t.Fatalf("guess %d = %d", i, code)
 		}
 	}
-	if rec := h.do(t, req{method: http.MethodPost, path: "/api/setup", body: body}); rec.Code != 429 {
-		t.Fatalf("over setup limit = %d", rec.Code)
+	if code := post(h); code != 429 {
+		t.Fatalf("guess within the delay = %d", code)
+	}
+
+	// Waiting out the delays, the lockAfter-th guess starts a lockout.
+	h = newHarness(&fakeAuth{})
+	for i := range setupPairPolicy.lockAfter {
+		if code := post(h); code != 403 {
+			t.Fatalf("guess %d = %d", i, code)
+		}
+		h.clock.advance(setupPairPolicy.maxDelay)
+	}
+	if got := h.events.results(ActionSetup); got[len(got)-1] != ResultLockout {
+		t.Fatalf("lockout not reported: %v", got)
+	}
+	if code := post(h); code != 429 {
+		t.Fatalf("guess while locked = %d", code)
+	}
+}
+
+// Wrong tokens from many IPs together lock guessing for everyone, so
+// spreading guesses over addresses does not help.
+func TestSetupGlobalLockout(t *testing.T) {
+	t.Parallel()
+	h := newHarness(&fakeAuth{})
+	body := `{"token":"%s","username":"admin","password":"a long password","vaultPassphrase":"vault passphrase"}`
+	post := func(token string, i int) int {
+		return h.do(t, req{method: http.MethodPost, path: "/api/setup", body: fmt.Sprintf(body, token),
+			remote: fmt.Sprintf("192.0.2.%d:1", i)}).Code
+	}
+	for i := range setupAllPolicy.lockAfter {
+		if code := post("guess", i+1); code != 403 {
+			t.Fatalf("guess %d = %d", i, code)
+		}
+		h.clock.advance(setupAllPolicy.maxDelay)
+	}
+	if code := post("guess", 100); code != 429 {
+		t.Fatalf("guess while globally locked = %d", code)
+	}
+	// The lock never stops the real token (it has 256 bits; the lock only
+	// slows guessing).
+	if code := post("setup-token", 101); code != 200 {
+		t.Fatalf("setup with the real token while locked = %d", code)
+	}
+}
+
+// Rejected input does not count as a wrong token.
+func TestSetupInputErrorsNotCounted(t *testing.T) {
+	t.Parallel()
+	h := newHarness(&fakeAuth{setupErr: auth.ErrWeakPassword})
+	for i := range setupPerIP {
+		if rec := h.do(t, req{method: http.MethodPost, path: "/api/setup",
+			body: `{"token":"setup-token","username":"admin","password":"p","vaultPassphrase":"v"}`}); rec.Code != 400 {
+			t.Fatalf("attempt %d = %d", i, rec.Code)
+		}
+	}
+	if got := h.events.results(ActionSetup); strings.Join(got, ",") != "failure,failure,failure,failure,failure" {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+func TestRequestBodiesRedact(t *testing.T) {
+	t.Parallel()
+	for _, v := range []any{
+		setupBody{Token: "secret-token", Username: "admin", Password: "secret-password", VaultPassphrase: "secret-passphrase"},
+		loginBody{Username: "admin", Password: "secret-password"},
+	} {
+		var out []string
+		for _, f := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x", "%q"} {
+			out = append(out, fmt.Sprintf(f, v))
+		}
+		if b, err := json.Marshal(v); err != nil {
+			t.Fatalf("marshal: %v", err)
+		} else {
+			out = append(out, string(b))
+		}
+		var buf bytes.Buffer
+		slog.New(slog.NewJSONHandler(&buf, nil)).Info("req", "body", v)
+		out = append(out, buf.String())
+		for _, o := range out {
+			if strings.Contains(o, "secret-") || !strings.Contains(o, "REDACTED") {
+				t.Errorf("not redacted: %s", o)
+			}
+		}
 	}
 }
 

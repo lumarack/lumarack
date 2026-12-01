@@ -1,8 +1,10 @@
 package store
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func migratedDB(t *testing.T) *DB {
@@ -133,5 +135,41 @@ func TestInitialSchemaConstraints(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("endpoints and host tags after host delete = %d, want 0", n)
+	}
+}
+
+// 0003 marks setup complete on installs that already have a user, and only
+// on those.
+func TestSetupCompleteBackfill(t *testing.T) {
+	t.Parallel()
+	for _, withUser := range []bool{false, true} {
+		db := openTemp(t)
+		ctx := t.Context()
+		before := fstest.MapFS{}
+		for _, name := range []string{"0001_initial.sql", "0002_auth.sql"} {
+			b, err := fs.ReadFile(embeddedMigrations(), name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			before[name] = &fstest.MapFile{Data: b}
+		}
+		if err := migrate(ctx, db.DB, before); err != nil {
+			t.Fatalf("migrate to 0002: %v", err)
+		}
+		if withUser {
+			if _, err := db.ExecContext(ctx, `INSERT INTO users (id, username) VALUES ('u-1', 'alice')`); err != nil {
+				t.Fatalf("insert user: %v", err)
+			}
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM instance_settings WHERE key = 'setup_complete'`).Scan(&n); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		if want := map[bool]int{false: 0, true: 1}[withUser]; n != want {
+			t.Errorf("with user %v: %d setup_complete rows, want %d", withUser, n, want)
+		}
 	}
 }
