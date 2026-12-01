@@ -85,7 +85,7 @@ const setupAllKey = "all"
 // authHandlers serves the setup, login, logout and session endpoints.
 type authHandlers struct {
 	auth     Auth
-	logger   interface{ Error(string, ...any) }
+	logger   authLogger
 	events   AuthEvents
 	gate     *refusalGate // limits refusal events per client and username
 	failGate *refusalGate // limits failure events per client and username
@@ -100,7 +100,13 @@ type authHandlers struct {
 	inFlight chan struct{}
 }
 
-func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, events AuthEvents, userKey []byte, now func() time.Time) *authHandlers {
+// authLogger is the log the auth handlers write to.
+type authLogger interface {
+	Error(msg string, args ...any)
+	Info(msg string, args ...any)
+}
+
+func newAuthHandlers(a Auth, logger authLogger, events AuthEvents, userKey []byte, now func() time.Time) *authHandlers {
 	return &authHandlers{
 		auth:     a,
 		logger:   logger,
@@ -156,10 +162,14 @@ type sessionJSON struct {
 	// PasswordChangeRequired: only POST /api/password and GET /api/session
 	// work until the password is changed.
 	PasswordChangeRequired bool `json:"passwordChangeRequired"`
+	// CSRFToken goes in the X-CSRF-Token header of every write (T19).
+	CSRFToken string `json:"csrfToken"`
 }
 
-func toSessionJSON(s auth.Session) sessionJSON {
+// toSessionJSON is the session body; csrf is the session's CSRF token.
+func toSessionJSON(s auth.Session, csrf string) sessionJSON {
 	return sessionJSON{
+		CSRFToken:              csrf,
 		User:                   userJSON{ID: s.User.ID, Username: s.User.Username, InstanceAdmin: s.User.InstanceAdmin},
 		ExpiresAt:              s.ExpiresAt,
 		PasswordChangeRequired: s.User.PasswordChangeRequired,
@@ -302,7 +312,7 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		h.setupTry.reset(ip)
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(sess))
+		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
 	case errors.Is(err, auth.ErrSetupDone):
 		http.NotFound(w, r)
 	case errors.Is(err, auth.ErrInvalidSetupCode):
@@ -393,7 +403,7 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(sess))
+		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		h.reportFailure(ctx, ev)
 		// Exactly the attempt that reached the threshold reports the lockout.
@@ -504,9 +514,24 @@ func verdictResult(v verdict) string {
 	return ResultThrottled
 }
 
+// logout ends the cookie's session. When the cookie names a valid session,
+// the request must carry its CSRF token (T19), so another page cannot log
+// the user out; an unknown or expired session is only cleared.
 func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookie); err == nil {
-		err := h.auth.Logout(r.Context(), c.Value, clientIP(r))
+		sess, err := h.auth.Authenticate(r.Context(), c.Value)
+		switch {
+		case err == nil:
+			if reason := csrfCheck(r, c.Value); reason != "" {
+				h.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
+				writeError(w, http.StatusForbidden, csrfRejectedMsg)
+				return
+			}
+		case !errors.Is(err, auth.ErrSessionInvalid):
+			h.internalError(w, "checking session", err)
+			return
+		}
+		err = h.auth.Logout(r.Context(), c.Value, clientIP(r))
 		switch {
 		case errors.Is(err, auth.ErrNotAudited):
 			// The session has ended; only its event is missing.
@@ -522,7 +547,7 @@ func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
-	writeJSON(w, http.StatusOK, toSessionJSON(sess))
+	writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfFrom(r.Context())))
 }
 
 // internalError logs err (which never carries secrets) and answers 500.

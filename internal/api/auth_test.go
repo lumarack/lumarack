@@ -186,8 +186,11 @@ type req struct {
 	method, path, body string
 	origin, ctype      string
 	cookie             string
-	remote             string
-	header             http.Header
+	// csrf is the X-CSRF-Token: empty derives it from cookie on writes,
+	// "-" omits it.
+	csrf   string
+	remote string
+	header http.Header
 }
 
 func (h harness) do(t *testing.T, r req) *httptest.ResponseRecorder {
@@ -212,6 +215,12 @@ func (h harness) do(t *testing.T, r req) *httptest.ResponseRecorder {
 	if r.cookie != "" {
 		// A request cookie carries only name and value.
 		hr.AddCookie(&http.Cookie{Name: SessionCookie, Value: r.cookie}) // #nosec G124 -- request side
+	}
+	if r.csrf == "" && r.cookie != "" && !safeMethod(r.method) {
+		r.csrf = csrfToken(r.cookie)
+	}
+	if r.csrf != "-" && r.csrf != "" {
+		hr.Header.Set(CSRFHeader, r.csrf)
 	}
 	if r.remote != "" {
 		hr.RemoteAddr = r.remote

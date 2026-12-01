@@ -43,12 +43,14 @@ export const admin = {
   user: { id: 'u1', username: 'root-admin', instanceAdmin: true },
   expiresAt: '2026-12-01T12:00:00Z',
   passwordChangeRequired: false,
+  csrfToken: 'csrf-admin',
 };
 
 export const operator = {
   user: { id: 'u2', username: 'oper', instanceAdmin: false },
   expiresAt: '2026-12-01T12:00:00Z',
   passwordChangeRequired: false,
+  csrfToken: 'csrf-operator',
 };
 
 /** A session after `lumarack admin reset-password`: restricted until changed. */

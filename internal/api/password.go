@@ -70,7 +70,7 @@ func (h *authHandlers) changePassword(w http.ResponseWriter, r *http.Request) {
 		h.byPair.reset(ip + "\x00" + uh)
 		h.byUser.refund(userTry)
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(newSess))
+		writeJSON(w, http.StatusOK, toSessionJSON(newSess, csrfToken(token)))
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		h.reportFailure(ctx, ev)
 		if userTry.lockedNow || pairTry.lockedNow {

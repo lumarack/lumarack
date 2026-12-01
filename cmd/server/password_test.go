@@ -39,6 +39,7 @@ func TestResetPasswordRoundTrip(t *testing.T) {
 	var logs bytes.Buffer
 	h := api.NewServer(api.Config{Addr: host, AllowedHosts: []string{host}, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
 		UI: fstest.MapFS{}, Auth: users, Vault: api.VaultService(vlt), RBAC: rbac.New(db.DB, auditLog), Audit: auditLog}).Handler()
+	csrfOf := map[string]string{} // session cookie -> CSRF token
 	do := func(method, path, body, cookie string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "http://"+host+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:5000"
@@ -46,11 +47,16 @@ func TestResetPasswordRoundTrip(t *testing.T) {
 			r.Header.Set("Origin", "http://"+host)
 			r.Header.Set("Content-Type", "application/json")
 		}
+		if method != http.MethodGet && cookie != "" {
+			// The CSRF token comes from the session body (T19).
+			r.Header.Set("X-CSRF-Token", csrfOf[cookie])
+		}
 		if cookie != "" {
 			r.AddCookie(&http.Cookie{Name: api.SessionCookie, Value: cookie}) // #nosec G124 -- request side
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
+		recordCSRF(csrfOf, rec)
 		return rec
 	}
 	cookieOf := func(rec *httptest.ResponseRecorder) string {
@@ -135,6 +141,22 @@ func TestResetPasswordRoundTrip(t *testing.T) {
 	for _, secret := range []string{otp, oldPW, newPW} {
 		if strings.Contains(logs.String(), secret) {
 			t.Fatal("password in the server log")
+		}
+	}
+}
+
+// recordCSRF remembers the CSRF token of a session body under the session
+// cookie set with it, as the web client does (T19).
+func recordCSRF(csrfOf map[string]string, rec *httptest.ResponseRecorder) {
+	var body struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.CSRFToken == "" {
+		return
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == api.SessionCookie {
+			csrfOf[c.Value] = body.CSRFToken
 		}
 	}
 }

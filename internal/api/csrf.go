@@ -1,0 +1,48 @@
+package api
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"net/http"
+)
+
+// CSRFHeader carries the session's CSRF token on state-changing requests
+// (T19).
+const CSRFHeader = "X-CSRF-Token"
+
+// csrfLabel is the fixed message the CSRF token is derived over. Changing
+// it invalidates every token in use.
+const csrfLabel = "lumarack/csrf/v1"
+
+const csrfRejectedMsg = "The request is missing a valid CSRF token. Reload the page and try again."
+
+// csrfToken derives the CSRF token of the session with the raw token
+// sessionToken: HMAC-SHA256 keyed with the session token over a fixed label,
+// base64url (T1.7c). Nothing is stored. Only the session token's hash is in
+// the database (T3), so a database reader cannot compute it, and neither can
+// a page that cannot read the HttpOnly cookie. A new session (login, setup,
+// password change) gets a new token.
+func csrfToken(sessionToken string) string {
+	m := hmac.New(sha256.New, []byte(sessionToken))
+	_, _ = m.Write([]byte(csrfLabel))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// csrfCheck reports why r does not carry exactly one X-CSRF-Token matching
+// sessionToken, or "" when it does. The reason is for the log; the token
+// never is.
+func csrfCheck(r *http.Request, sessionToken string) string {
+	got := r.Header.Values(CSRFHeader)
+	switch {
+	case len(got) == 0:
+		return "missing"
+	case len(got) > 1:
+		return "repeated"
+	}
+	if subtle.ConstantTimeCompare([]byte(got[0]), []byte(csrfToken(sessionToken))) != 1 {
+		return "mismatch"
+	}
+	return ""
+}

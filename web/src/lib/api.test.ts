@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, errorText, formatWait } from './api';
-import { fakeServer } from './fake-server.test-util';
+import { admin, fakeServer } from './fake-server.test-util';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -128,6 +128,80 @@ describe('Api', () => {
   });
 });
 
+describe('Api CSRF token (T19)', () => {
+  const csrfOf = (init: RequestInit) => new Headers(init.headers).get('X-CSRF-Token');
+
+  it('sends the token from the login body on every later write, and keeps it out of the session', async () => {
+    const srv = fakeServer({
+      'POST /api/login': { status: 200, body: admin },
+      'POST /api/vault/unseal': { status: 204 },
+      'POST /api/logout': { status: 204 },
+    });
+    const api = new Api(() => {});
+    const res = await api.login('u', 'p');
+    expect(res.ok && 'csrfToken' in res.data).toBe(false);
+    await api.unseal('v');
+    await api.logout();
+    expect(srv.writes().map((c) => csrfOf(c.init))).toEqual([null, 'csrf-admin', 'csrf-admin']);
+    for (const call of srv.calls) expect(call.path).not.toContain('csrf');
+  });
+
+  it('reads the token from GET /api/session after a reload', async () => {
+    const srv = fakeServer({
+      'GET /api/session': { status: 200, body: admin },
+      'POST /api/vault/unseal': { status: 204 },
+    });
+    const api = new Api(() => {});
+    await api.session();
+    await api.unseal('v');
+    expect(csrfOf(srv.writes()[0].init)).toBe('csrf-admin');
+  });
+
+  it('replaces the token after a password change', async () => {
+    const srv = fakeServer({
+      'POST /api/login': { status: 200, body: admin },
+      'POST /api/password': { status: 200, body: { ...admin, csrfToken: 'csrf-new' } },
+      'POST /api/vault/unseal': { status: 204 },
+    });
+    const api = new Api(() => {});
+    await api.login('u', 'p');
+    await api.changePassword('old', 'new');
+    await api.unseal('v');
+    expect(srv.writes().map((c) => csrfOf(c.init))).toEqual([null, 'csrf-admin', 'csrf-new']);
+  });
+
+  it('sends no token without a session and reports the 403', async () => {
+    const srv = fakeServer({
+      'POST /api/vault/unseal': {
+        status: 403,
+        body: { error: 'The request is missing a valid CSRF token. Reload the page and try again.' },
+      },
+    });
+    const onUnauthorized = vi.fn();
+    const res = await new Api(onUnauthorized).unseal('v');
+    expect(csrfOf(srv.calls[0].init)).toBeNull();
+    expect(res).toMatchObject({ ok: false, kind: 'error', status: 403, message: expect.stringMatching(/CSRF/) });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('forgets the token after logout and after a 401', async () => {
+    const srv = fakeServer({
+      'POST /api/login': { status: 200, body: admin },
+      'POST /api/logout': { status: 204 },
+      'GET /api/vault/status': { status: 401, body: { error: 'expired' } },
+      'POST /api/vault/unseal': { status: 204 },
+    });
+    const api = new Api(() => {});
+    await api.login('u', 'p');
+    await api.logout();
+    await api.unseal('v');
+    await api.login('u', 'p');
+    await api.vaultStatus();
+    await api.unseal('v');
+    expect(srv.writes().map((c) => csrfOf(c.init))).toEqual([null, 'csrf-admin', null, null, null]);
+  });
+});
+
 describe('Api answers it does not trust', () => {
   it('refuses redirects and sets a timeout on every request', async () => {
     const srv = fakeServer({ 'POST /api/login': { status: 307, headers: { Location: 'https://elsewhere.example/' } } });
@@ -143,6 +217,8 @@ describe('Api answers it does not trust', () => {
     ['no user', { expiresAt: 'x' }],
     ['a user without a name', { user: { id: 'u1', instanceAdmin: false }, passwordChangeRequired: false }],
     ['no passwordChangeRequired flag', { user: { id: 'u1', username: 'u', instanceAdmin: false }, expiresAt: 'x' }],
+    ['no CSRF token', { ...admin, csrfToken: undefined }],
+    ['an empty CSRF token', { ...admin, csrfToken: '' }],
     [
       'a passwordChangeRequired that is not a boolean',
       { user: { id: 'u1', username: 'u', instanceAdmin: false }, expiresAt: 'x', passwordChangeRequired: 'false' },
