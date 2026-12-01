@@ -55,6 +55,9 @@ type Config struct {
 	Vault Vault
 	// RBAC decides every permission; nil denies every non-public route.
 	RBAC Authorizer
+	// Org manages workspaces and folders; nil answers 500 on its routes
+	// (tests).
+	Org Org
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -153,6 +156,7 @@ func (s *Server) routes() http.Handler {
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
+	newOrgHandlers(s.cfg.Org, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 

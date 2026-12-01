@@ -1,0 +1,409 @@
+package org
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+type env struct {
+	s  *Service
+	db *store.DB
+}
+
+func newEnv(t *testing.T) env {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return env{s: New(db.DB, audit.New(db.DB)), db: db}
+}
+
+func (e env) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	if _, err := e.db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (e env) workspace(t *testing.T, name string) Workspace {
+	t.Helper()
+	w, err := e.s.CreateWorkspace(t.Context(), "actor", name, "")
+	if err != nil {
+		t.Fatalf("create workspace %q: %v", name, err)
+	}
+	return w
+}
+
+func (e env) folder(t *testing.T, ws, parent, name string) Folder {
+	t.Helper()
+	f, err := e.s.CreateFolder(t.Context(), "actor", ws, NewFolder{ParentID: parent, Name: name})
+	if err != nil {
+		t.Fatalf("create folder %q: %v", name, err)
+	}
+	return f
+}
+
+type event struct {
+	user, workspace, target, action, result string
+	details                                 map[string]any
+}
+
+// lastEvent returns the newest audit event.
+func (e env) lastEvent(t *testing.T) event {
+	t.Helper()
+	var ev event
+	var user, ws *string
+	var details string
+	err := e.db.QueryRowContext(t.Context(), `SELECT user_id, workspace_id, target, action, result, details
+		FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&user, &ws, &ev.target, &ev.action, &ev.result, &details)
+	if err != nil {
+		t.Fatalf("reading audit event: %v", err)
+	}
+	if user != nil {
+		ev.user = *user
+	}
+	if ws != nil {
+		ev.workspace = *ws
+	}
+	if err := json.Unmarshal([]byte(details), &ev.details); err != nil {
+		t.Fatalf("details: %v", err)
+	}
+	return ev
+}
+
+func (e env) eventCount(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_events`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestWorkspaceLifecycle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+
+	w, err := e.s.CreateWorkspace(ctx, "admin", "  Client A ", "blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Name != "Client A" || w.Color != "blue" || w.ID == "" {
+		t.Fatalf("created %+v", w)
+	}
+	ev := e.lastEvent(t)
+	if ev.action != ActionWorkspaceCreate || ev.result != "success" || ev.user != "admin" ||
+		ev.workspace != w.ID || ev.target != "workspace:"+w.ID || ev.details["name"] != "Client A" {
+		t.Fatalf("create event %+v", ev)
+	}
+
+	name, color := "Client B", "red"
+	w, err = e.s.UpdateWorkspace(ctx, "admin", w.ID, WorkspaceUpdate{Name: &name, Color: &color})
+	if err != nil || w.Name != name || w.Color != color {
+		t.Fatalf("update: %+v %v", w, err)
+	}
+	if got, _ := e.s.Workspace(ctx, w.ID); got != w {
+		t.Fatalf("stored %+v, want %+v", got, w)
+	}
+	if ev := e.lastEvent(t); ev.action != ActionWorkspaceUpdate || ev.details["old_name"] != "Client A" {
+		t.Fatalf("update event %+v", ev)
+	}
+
+	e.exec(t, `INSERT INTO users (id, username) VALUES ('u1', 'u1')`)
+	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u1', ?, 'viewer')`, w.ID)
+	if err := e.s.DeleteWorkspace(ctx, "admin", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.lastEvent(t); ev.action != ActionWorkspaceDelete || ev.details["memberships_removed"] != float64(1) {
+		t.Fatalf("delete event %+v", ev)
+	}
+	var removed int
+	if err := e.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action = 'membership.remove'
+		AND target = 'user:u1' AND workspace_id = ? AND details ->> 'role' = 'viewer'
+		AND details ->> 'reason' = 'workspace_deleted'`, w.ID).Scan(&removed); err != nil || removed != 1 {
+		t.Fatalf("membership.remove events: %d %v", removed, err)
+	}
+	if _, err := e.s.Workspace(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after delete: %v", err)
+	}
+}
+
+func TestWorkspaceRefusals(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	a := e.workspace(t, "Client A")
+	long := strings.Repeat("x", 129)
+
+	cases := []struct {
+		name string
+		do   func() error
+		want error
+	}{
+		{"empty name", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "  ", ""); return err }, ErrInvalidName},
+		{"long name", func() error { _, err := e.s.CreateWorkspace(ctx, "u", long, ""); return err }, ErrInvalidName},
+		{"control", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "a\x00b", ""); return err }, ErrInvalidName},
+		{"zero width", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "Prod\u200b", ""); return err }, ErrInvalidName},
+		{"separator", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "a\u2028b", ""); return err }, ErrInvalidName},
+		{"bidi", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "a\u202eb", ""); return err }, ErrInvalidName},
+		{"not utf-8", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "a\xffb", ""); return err }, ErrInvalidName},
+		{"color", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "C", "#ff0000"); return err }, ErrInvalidColor},
+		{"taken", func() error { _, err := e.s.CreateWorkspace(ctx, "u", "client a", ""); return err }, ErrNameTaken},
+		{"unknown update", func() error {
+			_, err := e.s.UpdateWorkspace(ctx, "u", "nope", WorkspaceUpdate{})
+			return err
+		}, ErrNotFound},
+		{"unknown delete", func() error { return e.s.DeleteWorkspace(ctx, "u", strings.Repeat("z", 100)) }, ErrNotFound},
+	}
+	for _, c := range cases {
+		before := e.eventCount(t)
+		if err := c.do(); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+			continue
+		}
+		if e.eventCount(t) != before+1 {
+			t.Errorf("%s: refusal not audited", c.name)
+			continue
+		}
+		if ev := e.lastEvent(t); ev.result != "failure" || ev.details["error"] != c.want.Error() {
+			t.Errorf("%s: event %+v", c.name, ev)
+		}
+	}
+
+	e.folder(t, a.ID, "", "DC1")
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("delete with folders: %v", err)
+	}
+	if ev := e.lastEvent(t); ev.workspace != a.ID || ev.result != "failure" {
+		t.Fatalf("event %+v", ev)
+	}
+}
+
+func TestWorkspacesOfListsMembershipsOnly(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	a, b := e.workspace(t, "B side"), e.workspace(t, "A side")
+	e.workspace(t, "Other")
+	e.exec(t, `INSERT INTO users (id, username) VALUES ('u1', 'u1')`)
+	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u1', ?, 'viewer'), ('u1', ?, 'admin')`, a.ID, b.ID)
+	got, err := e.s.WorkspacesOf(t.Context(), "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != b.ID || got[0].Role != "admin" || got[1].ID != a.ID || got[1].Role != "viewer" {
+		t.Fatalf("got %+v", got)
+	}
+	if all, _ := e.s.AllWorkspaces(t.Context()); len(all) != 3 {
+		t.Fatalf("all = %+v", all)
+	}
+	if none, _ := e.s.WorkspacesOf(t.Context(), "nobody"); none == nil || len(none) != 0 {
+		t.Fatalf("none = %#v", none)
+	}
+}
+
+func TestFolderLifecycle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	w := e.workspace(t, "W")
+	dc := e.folder(t, w.ID, "", "Frankfurt")
+	if ev := e.lastEvent(t); ev.action != ActionFolderCreate || ev.workspace != w.ID || ev.target != "folder:"+dc.ID {
+		t.Fatalf("create event %+v", ev)
+	}
+	rack := e.folder(t, w.ID, dc.ID, "DC1")
+	e.folder(t, w.ID, "", "DC1") // same name, other parent
+
+	if _, err := e.s.CreateFolder(ctx, "u", w.ID, NewFolder{ParentID: dc.ID, Name: "dc1"}); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("sibling name: %v", err)
+	}
+	if _, err := e.s.CreateFolder(ctx, "u", w.ID, NewFolder{Name: "x", SortOrder: -1}); !errors.Is(err, ErrInvalidSortOrder) {
+		t.Fatalf("sort order: %v", err)
+	}
+
+	name, order := "DC 1", 5
+	got, err := e.s.UpdateFolder(ctx, "u", w.ID, rack.ID, FolderUpdate{Name: &name, SortOrder: &order})
+	if err != nil || got.Name != name || got.SortOrder != 5 || got.ParentID != dc.ID {
+		t.Fatalf("update: %+v %v", got, err)
+	}
+
+	if err := e.s.DeleteFolder(ctx, "u", w.ID, dc.ID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("delete with subfolder: %v", err)
+	}
+	e.exec(t, `INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h1', ?, ?, 'h1')`, w.ID, rack.ID)
+	if err := e.s.DeleteFolder(ctx, "u", w.ID, rack.ID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("delete with host: %v", err)
+	}
+	e.exec(t, `DELETE FROM hosts`)
+	if err := e.s.DeleteFolder(ctx, "u", w.ID, rack.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.lastEvent(t); ev.action != ActionFolderDelete || ev.result != "success" {
+		t.Fatalf("delete event %+v", ev)
+	}
+	list, err := e.s.Folders(ctx, w.ID)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("folders = %+v %v", list, err)
+	}
+}
+
+// TestFoldersStayInTheirWorkspace (T12): no folder operation reaches a
+// folder or parent of another workspace.
+func TestFoldersStayInTheirWorkspace(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	a, b := e.workspace(t, "A"), e.workspace(t, "B")
+	fa := e.folder(t, a.ID, "", "in A")
+	fb := e.folder(t, b.ID, "", "in B")
+	name := "renamed"
+
+	checks := map[string]error{}
+	_, checks["create under other parent"] = e.s.CreateFolder(ctx, "u", a.ID, NewFolder{ParentID: fb.ID, Name: "x"})
+	_, checks["update"] = e.s.UpdateFolder(ctx, "u", a.ID, fb.ID, FolderUpdate{Name: &name})
+	_, checks["move other folder"] = e.s.MoveFolder(ctx, "u", a.ID, fb.ID, "", nil)
+	_, checks["move under other parent"] = e.s.MoveFolder(ctx, "u", a.ID, fa.ID, fb.ID, nil)
+	checks["delete"] = e.s.DeleteFolder(ctx, "u", a.ID, fb.ID)
+	_, checks["create in unknown workspace"] = e.s.CreateFolder(ctx, "u", "nope", NewFolder{Name: "x"})
+	for name, err := range checks {
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v, want ErrNotFound", name, err)
+		}
+	}
+	list, _ := e.s.Folders(ctx, a.ID)
+	if len(list) != 1 || list[0].ID != fa.ID {
+		t.Fatalf("A lists %+v", list)
+	}
+	if got, _ := e.s.Folders(ctx, b.ID); len(got) != 1 || got[0].Name != "in B" {
+		t.Fatalf("B changed: %+v", got)
+	}
+}
+
+func TestMoveFolder(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	w := e.workspace(t, "W")
+	root := e.folder(t, w.ID, "", "root")
+	child := e.folder(t, w.ID, root.ID, "child")
+	grand := e.folder(t, w.ID, child.ID, "grand")
+	other := e.folder(t, w.ID, "", "other")
+
+	for name, target := range map[string]string{"itself": root.ID, "child": child.ID, "grandchild": grand.ID} {
+		if _, err := e.s.MoveFolder(ctx, "u", w.ID, root.ID, target, nil); !errors.Is(err, ErrCycle) {
+			t.Errorf("into %s: %v", name, err)
+		}
+		if ev := e.lastEvent(t); ev.action != ActionFolderMove || ev.result != "failure" {
+			t.Errorf("into %s: event %+v", name, ev)
+		}
+	}
+
+	order := 3
+	moved, err := e.s.MoveFolder(ctx, "u", w.ID, child.ID, other.ID, &order)
+	if err != nil || moved.ParentID != other.ID || moved.SortOrder != 3 {
+		t.Fatalf("move: %+v %v", moved, err)
+	}
+	if ev := e.lastEvent(t); ev.details["old_parent"] != root.ID || ev.details["parent"] != other.ID {
+		t.Fatalf("move event %+v", ev)
+	}
+	chain, err := ancestors(ctx, e.db, w.ID, grand.ID)
+	if err != nil || len(chain) != 3 || chain[2].ID != other.ID {
+		t.Fatalf("chain after move: %+v %v", chain, err)
+	}
+	if moved, err = e.s.MoveFolder(ctx, "u", w.ID, child.ID, "", nil); err != nil || moved.ParentID != "" {
+		t.Fatalf("move to top level: %+v %v", moved, err)
+	}
+	e.folder(t, w.ID, other.ID, "child")
+	if _, err := e.s.MoveFolder(ctx, "u", w.ID, child.ID, other.ID, nil); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("name clash: %v", err)
+	}
+}
+
+func TestDepthBound(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	w := e.workspace(t, "W")
+	parent := ""
+	var chain []Folder
+	for i := range MaxDepth {
+		f := e.folder(t, w.ID, parent, fmt.Sprintf("level %d", i+1))
+		chain = append(chain, f)
+		parent = f.ID
+	}
+	if _, err := e.s.CreateFolder(ctx, "u", w.ID, NewFolder{ParentID: parent, Name: "too deep"}); !errors.Is(err, ErrTooDeep) {
+		t.Fatalf("create at depth 33: %v", err)
+	}
+	// A two-level subtree fits at depth 31 but not under level 31.
+	top := e.folder(t, w.ID, "", "top")
+	e.folder(t, w.ID, top.ID, "below")
+	if _, err := e.s.MoveFolder(ctx, "u", w.ID, top.ID, chain[MaxDepth-2].ID, nil); !errors.Is(err, ErrTooDeep) {
+		t.Fatalf("move to depth 32+1: %v", err)
+	}
+	if _, err := e.s.MoveFolder(ctx, "u", w.ID, top.ID, chain[MaxDepth-3].ID, nil); err != nil {
+		t.Fatalf("move to depth 31+1: %v", err)
+	}
+}
+
+// TestCorruptTreeIsBounded (T0.2): a cycle written behind the service's
+// back makes walks fail instead of looping.
+func TestCorruptTreeIsBounded(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	w := e.workspace(t, "W")
+	a := e.folder(t, w.ID, "", "a")
+	b := e.folder(t, w.ID, a.ID, "b")
+	c := e.folder(t, w.ID, "", "c")
+	e.exec(t, `UPDATE folders SET parent_id = ? WHERE id = ?`, b.ID, a.ID)
+
+	if _, err := ancestors(ctx, e.db, w.ID, a.ID); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("ancestors: %v", err)
+	}
+	if _, err := e.s.CreateFolder(ctx, "u", w.ID, NewFolder{ParentID: b.ID, Name: "x"}); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("create under cycle: %v", err)
+	}
+	// Server-side failures are audited too, without the error text.
+	if ev := e.lastEvent(t); ev.action != ActionFolderCreate || ev.result != "failure" || ev.details["error"] != "internal" {
+		t.Fatalf("event %+v", ev)
+	}
+	if _, err := e.s.MoveFolder(ctx, "u", w.ID, a.ID, c.ID, nil); !errors.Is(err, ErrTooDeep) {
+		t.Fatalf("move looping subtree: %v", err)
+	}
+}
+
+func TestFolderCountBound(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	w := e.workspace(t, "W")
+	e.exec(t, `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO folders (id, workspace_id, name) SELECT 'f' || i, ?, 'f' || i FROM n`, MaxFolders, w.ID)
+	if _, err := e.s.CreateFolder(t.Context(), "u", w.ID, NewFolder{Name: "one more"}); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("create past the bound: %v", err)
+	}
+}
+
+// TestUnwrittenFailureEventIsReported: if a failure event cannot be
+// written, the caller still sees the refusal and also ErrNotAudited.
+func TestUnwrittenFailureEventIsReported(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.exec(t, `CREATE TRIGGER fail_failures BEFORE INSERT ON audit_events WHEN NEW.result = 'failure'
+		BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`)
+	_, err := e.s.CreateWorkspace(t.Context(), "u", "", "")
+	if !errors.Is(err, ErrInvalidName) || !errors.Is(err, ErrNotAudited) {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -1,0 +1,334 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+// Org is what the HTTP layer needs from the org service.
+type Org interface {
+	CreateWorkspace(ctx context.Context, actorID, name, color string) (org.Workspace, error)
+	UpdateWorkspace(ctx context.Context, actorID, workspaceID string, u org.WorkspaceUpdate) (org.Workspace, error)
+	DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error
+	AllWorkspaces(ctx context.Context) ([]org.Workspace, error)
+	WorkspacesOf(ctx context.Context, userID string) ([]org.MemberWorkspace, error)
+	CreateFolder(ctx context.Context, actorID, workspaceID string, in org.NewFolder) (org.Folder, error)
+	UpdateFolder(ctx context.Context, actorID, workspaceID, folderID string, u org.FolderUpdate) (org.Folder, error)
+	MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (org.Folder, error)
+	DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error
+	Folders(ctx context.Context, workspaceID string) ([]org.Folder, error)
+}
+
+// orgHandlers serves workspaces and the folder tree.
+type orgHandlers struct {
+	org    Org
+	logger *slog.Logger
+}
+
+func newOrgHandlers(o Org, logger *slog.Logger) *orgHandlers {
+	return &orgHandlers{org: o, logger: logger}
+}
+
+func (h *orgHandlers) register(rt *router) {
+	// The caller's own memberships only.
+	rt.handle("GET /api/workspaces", authenticated(), h.with(h.myWorkspaces))
+
+	manage := instance(rbac.PermManageWorkspaces)
+	rt.handle("GET /api/admin/workspaces", manage, h.with(h.allWorkspaces))
+	rt.handle("POST /api/admin/workspaces", manage, h.with(h.createWorkspace))
+	rt.handle("PATCH /api/admin/workspaces/{id}", manage, h.with(h.updateWorkspace))
+	rt.handle("DELETE /api/admin/workspaces/{id}", manage, h.with(h.deleteWorkspace))
+
+	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView), h.with(h.folders))
+	edit := workspace(rbac.PermEdit)
+	rt.handle("POST /api/workspaces/{workspace}/folders", edit, h.with(h.createFolder))
+	rt.handle("PATCH /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.updateFolder))
+	rt.handle("DELETE /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.deleteFolder))
+	rt.handle("POST /api/workspaces/{workspace}/folders/{folder}/move", edit, h.with(h.moveFolder))
+}
+
+// with answers 500 when the server was built without an org service
+// (tests).
+func (h *orgHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.org == nil {
+			h.internalError(w, "serving organization", errors.New("no org service configured"))
+			return
+		}
+		fn(w, r)
+	}
+}
+
+type workspaceJSON struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color"`
+	Role  string `json:"role,omitempty"`
+}
+
+type folderJSON struct {
+	ID        string  `json:"id"`
+	ParentID  *string `json:"parentId"`
+	Name      string  `json:"name"`
+	SortOrder int     `json:"sortOrder"`
+}
+
+func toWorkspaceJSON(w org.Workspace) workspaceJSON {
+	return workspaceJSON{ID: w.ID, Name: w.Name, Color: w.Color}
+}
+
+func toFolderJSON(f org.Folder) folderJSON {
+	out := folderJSON{ID: f.ID, Name: f.Name, SortOrder: f.SortOrder}
+	if f.ParentID != "" {
+		p := f.ParentID
+		out.ParentID = &p
+	}
+	return out
+}
+
+// actor returns the ID of the user the router authenticated.
+func actor(r *http.Request) string {
+	sess, _ := sessionFrom(r.Context())
+	return sess.User.ID
+}
+
+// maxPathID bounds IDs taken from the path; longer ones cannot exist.
+const maxPathID = 64
+
+// pathID returns the path value name, or answers 404 if it is too long to
+// be an ID.
+func pathID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
+	v := r.PathValue(name)
+	if v == "" || len(v) > maxPathID {
+		writeError(w, http.StatusNotFound, "No such workspace or folder.")
+		return "", false
+	}
+	return v, true
+}
+
+func (h *orgHandlers) myWorkspaces(w http.ResponseWriter, r *http.Request) {
+	list, err := h.org.WorkspacesOf(r.Context(), actor(r))
+	if err != nil {
+		h.internalError(w, "listing workspaces", err)
+		return
+	}
+	out := make([]workspaceJSON, 0, len(list))
+	for _, m := range list {
+		j := toWorkspaceJSON(m.Workspace)
+		j.Role = m.Role
+		out = append(out, j)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
+}
+
+func (h *orgHandlers) allWorkspaces(w http.ResponseWriter, r *http.Request) {
+	list, err := h.org.AllWorkspaces(r.Context())
+	if err != nil {
+		h.internalError(w, "listing workspaces", err)
+		return
+	}
+	out := make([]workspaceJSON, 0, len(list))
+	for _, ws := range list {
+		out = append(out, toWorkspaceJSON(ws))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
+}
+
+func (h *orgHandlers) createWorkspace(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	ws, err := h.org.CreateWorkspace(r.Context(), actor(r), body.Name, body.Color)
+	if err != nil {
+		h.orgError(w, "creating workspace", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toWorkspaceJSON(ws))
+}
+
+func (h *orgHandlers) updateWorkspace(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var body struct {
+		Name  *string `json:"name"`
+		Color *string `json:"color"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	ws, err := h.org.UpdateWorkspace(r.Context(), actor(r), id, org.WorkspaceUpdate{Name: body.Name, Color: body.Color})
+	if err != nil {
+		h.orgError(w, "updating workspace", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkspaceJSON(ws))
+}
+
+func (h *orgHandlers) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := h.org.DeleteWorkspace(r.Context(), actor(r), id); err != nil {
+		h.orgError(w, "deleting workspace", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *orgHandlers) folders(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	list, err := h.org.Folders(r.Context(), ws)
+	if err != nil {
+		h.internalError(w, "listing folders", err)
+		return
+	}
+	out := make([]folderJSON, 0, len(list))
+	for _, f := range list {
+		out = append(out, toFolderJSON(f))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": out})
+}
+
+func (h *orgHandlers) createFolder(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var body struct {
+		ParentID  *string `json:"parentId"`
+		Name      string  `json:"name"`
+		SortOrder int     `json:"sortOrder"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	in := org.NewFolder{Name: body.Name, SortOrder: body.SortOrder}
+	if body.ParentID != nil {
+		if *body.ParentID == "" || len(*body.ParentID) > maxPathID {
+			writeError(w, http.StatusNotFound, "No such workspace or folder.")
+			return
+		}
+		in.ParentID = *body.ParentID
+	}
+	f, err := h.org.CreateFolder(r.Context(), actor(r), ws, in)
+	if err != nil {
+		h.orgError(w, "creating folder", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toFolderJSON(f))
+}
+
+func (h *orgHandlers) updateFolder(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	id, ok := pathID(w, r, "folder")
+	if !ok {
+		return
+	}
+	var body struct {
+		Name      *string `json:"name"`
+		SortOrder *int    `json:"sortOrder"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	f, err := h.org.UpdateFolder(r.Context(), actor(r), ws, id, org.FolderUpdate{Name: body.Name, SortOrder: body.SortOrder})
+	if err != nil {
+		h.orgError(w, "updating folder", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toFolderJSON(f))
+}
+
+func (h *orgHandlers) moveFolder(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	id, ok := pathID(w, r, "folder")
+	if !ok {
+		return
+	}
+	// parentId is required, null for the top level, so that a body
+	// without it cannot move a folder to the top level by accident.
+	var body struct {
+		ParentID  json.RawMessage `json:"parentId"`
+		SortOrder *int            `json:"sortOrder"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	var parent *string
+	if len(body.ParentID) == 0 || json.Unmarshal(body.ParentID, &parent) != nil {
+		writeError(w, http.StatusBadRequest, "Give parentId: a folder ID, or null for the top level.")
+		return
+	}
+	parentID := ""
+	if parent != nil {
+		if *parent == "" || len(*parent) > maxPathID {
+			writeError(w, http.StatusNotFound, "No such workspace or folder.")
+			return
+		}
+		parentID = *parent
+	}
+	f, err := h.org.MoveFolder(r.Context(), actor(r), ws, id, parentID, body.SortOrder)
+	if err != nil {
+		h.orgError(w, "moving folder", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toFolderJSON(f))
+}
+
+func (h *orgHandlers) deleteFolder(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	id, ok := pathID(w, r, "folder")
+	if !ok {
+		return
+	}
+	if err := h.org.DeleteFolder(r.Context(), actor(r), ws, id); err != nil {
+		h.orgError(w, "deleting folder", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// orgError answers a refused change with its status and message, and
+// anything else with 500.
+func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
+	if errors.Is(err, org.ErrNotAudited) {
+		h.logger.Error("writing audit event", "doing", doing, "err", err)
+	}
+	switch {
+	case errors.Is(err, org.ErrNotFound):
+		writeError(w, http.StatusNotFound, "No such workspace or folder.")
+	case errors.Is(err, org.ErrInvalidName):
+		writeError(w, http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
+	case errors.Is(err, org.ErrInvalidColor):
+		writeError(w, http.StatusBadRequest, "Pick one of the workspace colors.")
+	case errors.Is(err, org.ErrInvalidSortOrder):
+		writeError(w, http.StatusBadRequest, "The sort order must be between 0 and 1000000.")
+	case errors.Is(err, org.ErrNameTaken):
+		writeError(w, http.StatusConflict, "That name is already in use here.")
+	case errors.Is(err, org.ErrCycle):
+		writeError(w, http.StatusConflict, "A folder cannot move into itself or one of its subfolders.")
+	case errors.Is(err, org.ErrTooDeep):
+		writeError(w, http.StatusConflict, "Folders nest at most 32 levels deep.")
+	case errors.Is(err, org.ErrTooMany):
+		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of folders.")
+	case errors.Is(err, org.ErrNotEmpty):
+		writeError(w, http.StatusConflict, "Only empty folders and workspaces can be deleted.")
+	default:
+		h.internalError(w, doing, err)
+	}
+}
+
+func (h *orgHandlers) internalError(w http.ResponseWriter, doing string, err error) {
+	h.logger.Error(doing, "err", err)
+	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
+}
