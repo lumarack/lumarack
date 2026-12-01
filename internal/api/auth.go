@@ -29,6 +29,9 @@ type Auth interface {
 	// Revoke ends a session without an audit event. It undoes a login or
 	// setup whose audit event could not be written.
 	Revoke(ctx context.Context, token string) error
+	// ChangePassword checks current and sets next for userID, ends the
+	// user's sessions and returns a new one.
+	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
 	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
 	SetSessionPolicy(ctx context.Context, actorID string, p auth.SessionPolicy) error
 }
@@ -138,6 +141,7 @@ func (h *authHandlers) register(rt *router) {
 	rt.handle("POST /api/login", public(), h.login)
 	rt.handle("POST /api/logout", public(), h.logout)
 	rt.handle("GET /api/session", authenticated(), h.session)
+	rt.handle("POST /api/password", authenticated(), h.changePassword)
 }
 
 type userJSON struct {
@@ -149,12 +153,16 @@ type userJSON struct {
 type sessionJSON struct {
 	User      userJSON  `json:"user"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// PasswordChangeRequired: only POST /api/password and GET /api/session
+	// work until the password is changed.
+	PasswordChangeRequired bool `json:"passwordChangeRequired"`
 }
 
 func toSessionJSON(s auth.Session) sessionJSON {
 	return sessionJSON{
-		User:      userJSON{ID: s.User.ID, Username: s.User.Username, InstanceAdmin: s.User.InstanceAdmin},
-		ExpiresAt: s.ExpiresAt,
+		User:                   userJSON{ID: s.User.ID, Username: s.User.Username, InstanceAdmin: s.User.InstanceAdmin},
+		ExpiresAt:              s.ExpiresAt,
+		PasswordChangeRequired: s.User.PasswordChangeRequired,
 	}
 }
 
@@ -364,34 +372,12 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	pair := ip + "\x00" + uh
 	ev := AuthEvent{Action: ActionLogin, IP: ip, UserHash: uh}
 
-	if ok, wait := h.byIP.take(ip); !ok {
-		h.refuse(ctx, w, ev, ResultThrottled, wait)
-		return
-	}
-	// The pair is checked first, so a client whose own key is locked never
-	// touches the username's shared state.
-	pairTry := h.byPair.take(pair)
-	if pairTry.verdict != allowed {
-		h.refuse(ctx, w, ev, verdictResult(pairTry.verdict), pairTry.wait)
-		return
-	}
-	userTry := h.byUser.take(uh)
-	if userTry.verdict != allowed {
-		h.byPair.refund(pairTry)
-		h.refuse(ctx, w, ev, verdictResult(userTry.verdict), userTry.wait)
-		return
-	}
-	// giveBack returns the attempt to both backoffs when it did not run or
-	// did not fail.
-	giveBack := func() {
-		h.byUser.refund(userTry)
-		h.byPair.refund(pairTry)
-	}
-	if !h.enter(ctx, w, ev) {
-		giveBack()
+	pairTry, userTry, ok := h.admit(ctx, w, ev, pair)
+	if !ok {
 		return
 	}
 	defer h.leave()
+	giveBack := func() { h.giveBack(pairTry, userTry) }
 
 	token, sess, err := h.auth.Login(ctx, req.Username, []byte(req.Password), ip)
 	switch {
@@ -422,6 +408,41 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		h.emit(ctx, ev)
 		h.internalError(w, "logging in", err)
 	}
+}
+
+// admit runs a password attempt through the per-IP limit, the pair and
+// username backoffs and an in-flight slot. Otherwise it reports the refusal,
+// answers 429 or 503 and returns false. On true the caller must call leave.
+func (h *authHandlers) admit(ctx context.Context, w http.ResponseWriter, ev AuthEvent, pair string) (pairTry, userTry attempt, ok bool) {
+	if ok, wait := h.byIP.take(ev.IP); !ok {
+		h.refuse(ctx, w, ev, ResultThrottled, wait)
+		return attempt{}, attempt{}, false
+	}
+	// The pair is checked first, so a client whose own key is locked never
+	// touches the username's shared state.
+	pairTry = h.byPair.take(pair)
+	if pairTry.verdict != allowed {
+		h.refuse(ctx, w, ev, verdictResult(pairTry.verdict), pairTry.wait)
+		return attempt{}, attempt{}, false
+	}
+	userTry = h.byUser.take(ev.UserHash)
+	if userTry.verdict != allowed {
+		h.byPair.refund(pairTry)
+		h.refuse(ctx, w, ev, verdictResult(userTry.verdict), userTry.wait)
+		return attempt{}, attempt{}, false
+	}
+	if !h.enter(ctx, w, ev) {
+		h.giveBack(pairTry, userTry)
+		return attempt{}, attempt{}, false
+	}
+	return pairTry, userTry, true
+}
+
+// giveBack returns an attempt to both backoffs when it did not run or did
+// not fail.
+func (h *authHandlers) giveBack(pairTry, userTry attempt) {
+	h.byUser.refund(userTry)
+	h.byPair.refund(pairTry)
 }
 
 // refuse reports a throttled or locked attempt and answers 429. Locked and

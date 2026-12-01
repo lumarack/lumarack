@@ -88,6 +88,8 @@ var reviewedRoutes = map[string]string{
 	"POST /api/login":  "public",
 	"POST /api/logout": "public",
 	"GET /api/session": "authenticated",
+	// Checks the current password, throttled like login (T1.6).
+	"POST /api/password": "authenticated",
 	// The state only, so the UI can say connections are disabled.
 	"GET /api/vault/status": "authenticated",
 }

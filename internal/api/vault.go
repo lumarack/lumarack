@@ -48,6 +48,7 @@ const ActionVaultUnseal = "vault.unseal"
 
 // ResultConflict means the unseal was refused without running the KDF because
 // the vault is already unsealed, not initialized, or has no passphrase slot.
+// A password change that lost a race with a reset reports it too.
 const ResultConflict = "conflict"
 
 // unsealAllKey is the single key that counts wrong passphrases from every

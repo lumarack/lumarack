@@ -154,6 +154,12 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		if !ok {
 			return
 		}
+		// A reset password must be replaced before anything else (T1.6).
+		if sess.User.PasswordChangeRequired && !passwordChangeRoutes[pattern] {
+			rt.deny(r, sess, a, "", "password_change_required")
+			writeError(w, http.StatusForbidden, passwordChangeRequiredMsg)
+			return
+		}
 		if !rt.authorize(w, r, sess, a) {
 			return
 		}
@@ -164,6 +170,16 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		h(w, r.WithContext(ctx))
 	})
 }
+
+// passwordChangeRoutes are the only authenticated routes a session may call
+// while its user must change their password. Keep this list short and
+// reviewed: everything else answers 403.
+var passwordChangeRoutes = map[string]bool{
+	"GET /api/session":   true,
+	"POST /api/password": true,
+}
+
+const passwordChangeRequiredMsg = "Change your password to continue."
 
 // authenticate checks the session cookie, or answers 401 or 500.
 func (rt *router) authenticate(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
