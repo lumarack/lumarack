@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -18,8 +19,10 @@ type Inventory interface {
 	UpdateHost(ctx context.Context, actorID, workspaceID, hostID string, u inventory.HostUpdate) (inventory.Host, error)
 	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
-	Host(ctx context.Context, workspaceID, hostID string) (inventory.Host, []inventory.Endpoint, error)
-	Hosts(ctx context.Context, workspaceID, folderID string) ([]inventory.Host, error)
+	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
+	Hosts(ctx context.Context, workspaceID string, q inventory.HostQuery) (inventory.HostPage, error)
+	SetHostTags(ctx context.Context, actorID, workspaceID, hostID string, tags []string) ([]string, error)
+	Tags(ctx context.Context, workspaceID string) ([]inventory.Tag, error)
 	SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error
 	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
 	CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in inventory.NewEndpoint) (inventory.Endpoint, error)
@@ -49,6 +52,8 @@ func (h *inventoryHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/{host}/move", edit, h.with(h.moveHost))
 	rt.handle("GET "+base+"/{host}/settings", view, h.with(h.hostSettings))
 	rt.handle("PUT "+base+"/{host}/settings", edit, h.with(h.setHostSettings))
+	rt.handle("PUT "+base+"/{host}/tags", edit, h.with(h.setHostTags))
+	rt.handle("GET /api/workspaces/{workspace}/tags", view, h.with(h.tags))
 	rt.handle("GET "+base+"/{host}/endpoints", view, h.with(h.endpoints))
 	rt.handle("POST "+base+"/{host}/endpoints", edit, h.with(h.createEndpoint))
 	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.updateEndpoint))
@@ -70,10 +75,25 @@ func (h *inventoryHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
 const msgNoHost = "No such host, endpoint or folder."
 
 type hostJSON struct {
-	ID       string  `json:"id"`
-	FolderID *string `json:"folderId"`
-	Name     string  `json:"name"`
-	Notes    *string `json:"notes,omitempty"`
+	ID          string        `json:"id"`
+	FolderID    *string       `json:"folderId"`
+	Name        string        `json:"name"`
+	Notes       *string       `json:"notes,omitempty"`
+	Environment *resolvedJSON `json:"environment,omitempty"`
+	Tags        *hostTagsJSON `json:"tags,omitempty"`
+}
+
+// hostTagsJSON are a host's own tags and its inherited default tags with
+// their source.
+type hostTagsJSON struct {
+	Own       []string     `json:"own"`
+	Inherited resolvedJSON `json:"inherited"`
+}
+
+type tagJSON struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	Hosts int    `json:"hosts"`
 }
 
 type endpointJSON struct {
@@ -101,6 +121,19 @@ func listHostJSON(x inventory.Host) hostJSON {
 		f := x.FolderID
 		out.FolderID = &f
 	}
+	return out
+}
+
+// listHostViewJSON returns a host of the list with its resolved
+// environment and effective tags.
+func listHostViewJSON(v inventory.HostView) hostJSON {
+	out := listHostJSON(v.Host)
+	env := toResolvedJSON(v.Environment)
+	inherited := toResolvedJSON(v.Tags.Inherited)
+	if inherited.Value == nil {
+		inherited.Value = []string{}
+	}
+	out.Environment, out.Tags = &env, &hostTagsJSON{Own: v.Tags.Own, Inherited: inherited}
 	return out
 }
 
@@ -142,23 +175,85 @@ func folderRef(w http.ResponseWriter, v *string) (string, bool) {
 	return *v, true
 }
 
+// maxHostLimit is the longest limit parameter accepted.
+const maxHostLimit = 4
+
 func (h *inventoryHandlers) hosts(w http.ResponseWriter, r *http.Request) {
 	ws, _ := workspaceFrom(r.Context())
-	folder := r.URL.Query().Get("folder")
+	query := r.URL.Query()
+	folder := query.Get("folder")
 	if len(folder) > maxPathID {
 		writeError(w, http.StatusNotFound, msgNoHost)
 		return
 	}
-	list, err := h.inv.Hosts(r.Context(), ws, folder)
+	q := inventory.HostQuery{FolderID: folder, Cursor: query.Get("cursor")}
+	if v := query.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || len(v) > maxHostLimit || n < 1 || n > inventory.MaxPage {
+			writeError(w, http.StatusBadRequest, "The limit must be between 1 and 1000.")
+			return
+		}
+		q.Limit = n
+	}
+	page, err := h.inv.Hosts(r.Context(), ws, q)
+	if errors.Is(err, inventory.ErrInvalidPage) {
+		writeError(w, http.StatusBadRequest, "The cursor is not valid. Start again from the first page.")
+		return
+	}
 	if err != nil {
 		h.internalError(w, "listing hosts", err)
 		return
 	}
-	out := make([]hostJSON, 0, len(list))
-	for _, x := range list {
-		out = append(out, listHostJSON(x))
+	out := make([]hostJSON, 0, len(page.Hosts))
+	for _, x := range page.Hosts {
+		out = append(out, listHostViewJSON(x))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hosts": out})
+	resp := map[string]any{"hosts": out, "next": nil}
+	if page.Next != "" {
+		resp["next"] = page.Next
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// maxTagsBodyBytes bounds a PUT of a host's tags: 64 tags of up to 193
+// bytes, with room for JSON escapes.
+const maxTagsBodyBytes = 64 << 10
+
+func (h *inventoryHandlers) setHostTags(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Tags *[]string `json:"tags"`
+	}
+	if !decodeJSONMax(w, r, &body, maxTagsBodyBytes) {
+		return
+	}
+	if body.Tags == nil {
+		writeError(w, http.StatusBadRequest, "Give tags: a list of key:value tags, empty for none.")
+		return
+	}
+	own, err := h.inv.SetHostTags(r.Context(), actor(r), ws, id, *body.Tags)
+	if err != nil {
+		h.inventoryError(w, "setting host tags", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": own})
+}
+
+func (h *inventoryHandlers) tags(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	list, err := h.inv.Tags(r.Context(), ws)
+	if err != nil {
+		h.internalError(w, "listing tags", err)
+		return
+	}
+	out := make([]tagJSON, 0, len(list))
+	for _, t := range list {
+		out = append(out, tagJSON{Key: t.Key, Value: t.Value, Hosts: t.Hosts})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": out})
 }
 
 func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +288,10 @@ func (h *inventoryHandlers) host(w http.ResponseWriter, r *http.Request) {
 		h.inventoryError(w, "reading host", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": toHostJSON(x), "endpoints": toEndpointsJSON(eps)})
+	out := listHostViewJSON(x)
+	notes := x.Notes
+	out.Notes = &notes
+	writeJSON(w, http.StatusOK, map[string]any{"host": out, "endpoints": toEndpointsJSON(eps)})
 }
 
 func (h *inventoryHandlers) updateHost(w http.ResponseWriter, r *http.Request) {
@@ -412,6 +510,10 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		writeError(w, http.StatusBadRequest, "The address must be an IP address or DNS name, not loopback, link-local or multicast.")
 	case errors.Is(err, inventory.ErrInvalidPort):
 		writeError(w, http.StatusBadRequest, "The port must be between 1 and 65535.")
+	case errors.Is(err, inventory.ErrInvalidTags):
+		writeError(w, http.StatusBadRequest, "Tags are at most 64 distinct key:value tags: a key of letters, digits, '.', '_' or '-', and a value of text.")
+	case errors.Is(err, inventory.ErrTooManyTags):
+		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of tags.")
 	case errors.Is(err, inventory.ErrInvalidDriver):
 		writeError(w, http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
 	case errors.Is(err, org.ErrInvalidSettings):

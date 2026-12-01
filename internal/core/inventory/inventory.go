@@ -46,7 +46,7 @@ var ErrNotAudited = errors.New("failure event not written")
 // from org.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrTooManyHosts,
 	ErrTooManyEndpoints, ErrInUse, ErrInvalidKind, ErrInvalidAddress, ErrInvalidPort, ErrInvalidDriver,
-	org.ErrInvalidSettings, org.ErrUnknownRef}
+	ErrInvalidTags, ErrTooManyTags, org.ErrInvalidSettings, org.ErrUnknownRef}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -81,7 +81,14 @@ func (s *Service) write(ctx context.Context, ev *audit.Event, fn func(*sql.Tx) e
 		return s.auditFailure(ctx, *ev, err)
 	}
 	if err := s.audit.AppendTx(ctx, tx, *ev); err != nil {
-		return err
+		if !errors.Is(err, audit.ErrInvalidEvent) {
+			return err
+		}
+		// An event the log refuses is recorded as an internal failure
+		// without its details, so the attempt is still audited.
+		_ = tx.Rollback()
+		ev.Details = map[string]any{}
+		return s.auditFailure(ctx, *ev, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing: %w", err)

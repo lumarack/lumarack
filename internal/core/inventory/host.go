@@ -195,7 +195,8 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 	return h, nil
 }
 
-// DeleteHost deletes a host with its endpoints and tags. A host that is the
+// DeleteHost deletes a host with its endpoints and tags, and the tags no
+// other host carries. A host that is the
 // jump host of a folder or another host is refused (ErrInUse) until those
 // settings change, so that no setting silently loses its jump host.
 func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error {
@@ -233,7 +234,9 @@ func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID s
 			workspaceID, h.ID); err != nil {
 			return fmt.Errorf("deleting host: %w", err)
 		}
-		return nil
+		n, err := deleteUnusedTags(ctx, tx, workspaceID)
+		ev.Details["tags_deleted"] = n
+		return err
 	})
 }
 
@@ -300,47 +303,33 @@ func (s *Service) HostSettings(ctx context.Context, workspaceID, hostID string) 
 	return own, r, nil
 }
 
-// Host returns one host with its endpoints.
-func (s *Service) Host(ctx context.Context, workspaceID, hostID string) (Host, []Endpoint, error) {
-	// Two reads without a transaction: the store's transactions take the
-	// write lock, and a host moved in between only gives a stale answer.
-	h, _, err := host(ctx, s.db, workspaceID, hostID)
+// Host returns one host with its endpoints, resolved environment and
+// effective tags. Inherited values carry their full source.
+func (s *Service) Host(ctx context.Context, workspaceID, hostID string) (HostView, []Endpoint, error) {
+	// Several reads without a transaction: the store's transactions take
+	// the write lock, and a host changed in between only gives a stale
+	// answer.
+	h, raw, err := host(ctx, s.db, workspaceID, hostID)
 	if err != nil {
-		return Host{}, nil, err
+		return HostView{}, nil, err
+	}
+	overrides, err := storedOverrides(raw)
+	if err != nil {
+		return HostView{}, nil, err
+	}
+	r, err := org.ResolveIn(ctx, s.db, workspaceID, h.FolderID, overrides)
+	if err != nil {
+		return HostView{}, nil, err
+	}
+	own, err := ownTags(ctx, s.db, workspaceID, h.ID)
+	if err != nil {
+		return HostView{}, nil, err
 	}
 	eps, err := endpoints(ctx, s.db, workspaceID, h.ID)
 	if err != nil {
-		return Host{}, nil, err
+		return HostView{}, nil, err
 	}
-	return h, eps, nil
-}
-
-// Hosts returns the hosts of the workspace, ordered by name; with a
-// folderID, only the hosts directly in that folder.
-func (s *Service) Hosts(ctx context.Context, workspaceID, folderID string) ([]Host, error) {
-	q := `SELECT id, coalesce(folder_id, ''), name, notes FROM hosts WHERE workspace_id = ?`
-	args := []any{workspaceID}
-	if folderID != "" {
-		q += ` AND folder_id = ?`
-		args = append(args, folderID)
-	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY name COLLATE NOCASE, id`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("listing hosts: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := []Host{}
-	for rows.Next() {
-		h := Host{WorkspaceID: workspaceID}
-		if err := rows.Scan(&h.ID, &h.FolderID, &h.Name, &h.Notes); err != nil {
-			return nil, fmt.Errorf("listing hosts: %w", err)
-		}
-		out = append(out, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing hosts: %w", err)
-	}
-	return out, nil
+	return HostView{Host: h, Environment: r.Environment, Tags: HostTags{Own: own, Inherited: r.DefaultTags}}, eps, nil
 }
 
 type queryRower interface {
