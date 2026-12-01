@@ -143,6 +143,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T32 | SSH password sent to an impersonated host (X5) | Host key verified before authentication; first connection requires explicit fingerprint confirmation; changed keys block the connection | T3.1 | planned |
 | T33 | Discovery used to scan networks the operator should not touch (X2) | Discovery limited to admin and operator; admins configure allowed CIDR ranges per workspace; scans audited | T5.3 | planned |
 | T34 | Jump host abuse to reach unintended networks (X2) | Jump hosts are workspace-scoped inventory entries, not free-form addresses | T3.1 | planned |
+| T44 | Operator points an inherited credential profile or jump host at a device they control, so that TOFU pins it and stored credentials, or other users' SSH sessions, go to it (X2) | Before any credential is sent to an endpoint pinned for the first time, a workspace admin confirms its fingerprint; until then the connection is refused. Profile and jump host changes on folders are audited (`folder.settings`) | T3.1, T4.1, T5.3 | planned |
 
 ### 6.8 Import, export and files (B5)
 
@@ -182,3 +183,4 @@ Any item that fails becomes part of T1.2c. (Result: T5 and T10 failed; their fix
 - **T1.4** documents T17 as an accepted v1.0 risk and logs the latest chain hash periodically.
 - **T4.2** briefs must cite T23 and T25–T28 explicitly.
 - **T5.3** must cite T31 and T33; discovery never sends credentials.
+- **T3.1, T4.1, T5.3** must cite T44: TOFU alone does not stop an operator who controls the first device to answer; a first pin needs an admin's confirmation before credentials are sent (T2.1b review).
