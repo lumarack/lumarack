@@ -40,6 +40,8 @@ type Config struct {
 	// UI is the root of the frontend build.
 	UI   fs.FS
 	Auth Auth
+	// Vault is unsealed through the API; nil means no vault (tests).
+	Vault Vault
 	// RBAC decides every permission; nil denies every non-public route.
 	RBAC Authorizer
 	// Audit receives auth events and authorization denials; nil writes
@@ -82,6 +84,9 @@ func NewServer(cfg Config) *Server {
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = apiTimeout
 	}
+	if cfg.Vault == nil {
+		cfg.Vault = noVault{}
+	}
 	if cfg.RBAC == nil {
 		cfg.RBAC = denyAll{}
 	}
@@ -106,7 +111,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() http.Handler {
 	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.cfg.Audit, s.logger, s.cfg.Now)
-	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now).register(rt)
+	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
+	ah.register(rt)
+	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes

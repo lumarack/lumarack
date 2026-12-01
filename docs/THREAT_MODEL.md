@@ -84,7 +84,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T3 | Session theft from the database (X6) | Store only a hash of the session token; tokens are 256-bit from crypto/rand | T1.2a | verify |
 | T4 | Abandoned sessions | 1 h idle, 12 h absolute by default; sessions revoked on password change, role removal and user disable | T1.2c, T1.3 | planned |
 | T5 | Setup token interception (X1 during first run) | Token printed to the server console only, single use, expires after 1 hour, server listens on loopback until setup completes | T1.2d, T1.6, T1.7 | planned (review of T1.2a/b failed) |
-| T6 | Unseal passphrase guessing (X1, X2) | Unseal endpoint admin-only, rate-limited, every attempt audited | T1.2c, T1.5 | planned |
+| T6 | Unseal passphrase guessing (X1, X2) | Unseal endpoint admin-only, rate-limited, every attempt audited | T1.2c, T1.5a | done |
 
 ### 6.2 Vault (A1, A2, A3)
 
