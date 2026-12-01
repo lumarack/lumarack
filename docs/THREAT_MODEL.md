@@ -82,7 +82,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T1 | Password guessing against login (X1) | Per-IP and per-username backoff, temporary lockout, audit of failures | T1.2c | planned |
 | T2 | Username enumeration via different responses or timing (X1) | Identical response for unknown user and wrong password; run Argon2id against a dummy hash for unknown users | T1.2c | planned |
 | T3 | Session theft from the database (X6) | Store only a hash of the session token; tokens are 256-bit from crypto/rand | T1.2a | verify |
-| T4 | Abandoned sessions | 1 h idle, 12 h absolute by default; sessions revoked on password change, role removal and user disable | T1.2c, T1.3 | planned |
+| T4 | Abandoned sessions | 1 h idle, 12 h absolute by default; sessions revoked on password change, reset and instance-admin removal; workspace role changes take effect per request (T14); sessions revoked on user disable (planned) | T1.2c, T1.3, T2.1c | planned |
 | T5 | Setup token interception (X1 during first run) | Token printed to the server console only, single use, expires after 1 hour, server listens on loopback until setup completes | T1.2d, T1.6, T1.7 | planned (review of T1.2a/b failed) |
 | T6 | Unseal passphrase guessing (X1, X2) | Unseal endpoint admin-only, rate-limited, every attempt audited | T1.2c, T1.5a | done |
 
@@ -111,7 +111,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | done |
 | T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | accepted for v1.0 (§4); head logging and `--anchor` done in T1.4 |
-| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4); planned for later actions |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c); planned for later actions |
 
 ### 6.5 Web application (B1)
 

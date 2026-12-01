@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -80,7 +82,14 @@ var (
 	ErrNotMember   = errors.New("not a member of the workspace")
 	ErrInvalidRole = errors.New("role must be admin, operator or viewer")
 	ErrNotFound    = errors.New("user, workspace or membership not found")
+	// ErrNotAudited is joined to a refusal whose failure event could not
+	// be written; callers log it.
+	ErrNotAudited = errors.New("failure event not written")
 )
+
+// failureAuditTimeout bounds writing a failure event after the request is
+// gone.
+const failureAuditTimeout = 5 * time.Second
 
 // Service decides permissions and stores memberships.
 type Service struct {
@@ -146,6 +155,7 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 // Membership is a user's role in a workspace.
 type Membership struct {
 	UserID      string
+	Username    string
 	WorkspaceID string
 	Role        Role
 }
@@ -269,23 +279,107 @@ func auditValue(v string, n int) string {
 // audit error if the event could not be written.
 func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error) error {
 	ev.Result = "failure"
-	ev.Details["error"] = cause.Error()
-	if err := s.audit.Append(ctx, ev); err != nil {
-		return errors.Join(cause, err)
+	ev.Details["error"] = "internal"
+	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) {
+		ev.Details["error"] = cause.Error()
+	}
+	// Written even if the request is cancelled, so that a client cannot
+	// drop the event by disconnecting.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
+	defer cancel()
+	if errors.Is(cause, ErrNotFound) && ev.WorkspaceID != "" {
+		// A workspace that does not exist is only a requested one, as in
+		// the router's denials, never the event's workspace.
+		var n int
+		if err := s.db.QueryRowContext(actx, `SELECT count(*) FROM workspaces WHERE id = ?`, ev.WorkspaceID).Scan(&n); err != nil || n == 0 {
+			ev.Details["requested_workspace"], ev.WorkspaceID = ev.WorkspaceID, ""
+		}
+	}
+	if err := s.audit.Append(actx, ev); err != nil {
+		return errors.Join(cause, ErrNotAudited, err)
 	}
 	return cause
 }
 
 // Memberships returns the user's memberships, ordered by workspace ID.
 func (s *Service) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return s.list(ctx, `SELECT user_id, workspace_id, role FROM memberships
-		WHERE user_id = ? ORDER BY workspace_id`, userID)
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role FROM memberships m
+		JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.workspace_id`, userID)
 }
 
-// Members returns the workspace's memberships, ordered by user ID.
+// Members returns the workspace's memberships, ordered by username, or
+// ErrNotFound if the workspace does not exist.
 func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership, error) {
-	return s.list(ctx, `SELECT user_id, workspace_id, role FROM memberships
-		WHERE workspace_id = ? ORDER BY user_id`, workspaceID)
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM workspaces WHERE id = ?`, workspaceID).Scan(&n); err != nil {
+		return nil, fmt.Errorf("reading workspace: %w", err)
+	}
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role FROM memberships m
+		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.username`, workspaceID)
+}
+
+// usernamePattern is the auth package's username rule. A refused username
+// outside it is audited as "invalid", never as typed.
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// SetMember is SetMembership for the user with this exact username
+// (case-insensitive, as usernames are unique), so that a workspace admin
+// can add someone without listing every user. An unknown username is
+// audited as a failure and returns ErrNotFound.
+func (s *Service) SetMember(ctx context.Context, actorID, workspaceID, username string, role Role) error {
+	if !role.Valid() {
+		// Refused before the lookup, so that the answer does not tell
+		// whether the username exists.
+		ev := membershipEvent(ActionMembershipSet, actorID, "", workspaceID)
+		ev.Target = "user"
+		ev.Details["role"] = auditValue(string(role), 32)
+		ev.Details["username"] = auditUsername(username)
+		return s.auditFailure(ctx, ev, ErrInvalidRole)
+	}
+	userID, err := s.userID(ctx, actorID, workspaceID, username, ActionMembershipSet)
+	if err != nil {
+		return err
+	}
+	return s.SetMembership(ctx, actorID, userID, workspaceID, role)
+}
+
+// RemoveMember is RemoveMembership for the user with this username.
+func (s *Service) RemoveMember(ctx context.Context, actorID, workspaceID, username string) error {
+	userID, err := s.userID(ctx, actorID, workspaceID, username, ActionMembershipRemove)
+	if err != nil {
+		return err
+	}
+	return s.RemoveMembership(ctx, actorID, userID, workspaceID)
+}
+
+// userID resolves username, auditing an unknown one as a failed action.
+func (s *Service) userID(ctx context.Context, actorID, workspaceID, username, action string) (string, error) {
+	var userID string
+	err := sql.ErrNoRows
+	if usernamePattern.MatchString(username) {
+		err = s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&userID)
+	}
+	if err == nil {
+		return userID, nil
+	}
+	ev := membershipEvent(action, actorID, "", workspaceID)
+	ev.Target = "user"
+	ev.Details["username"] = auditUsername(username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", s.auditFailure(ctx, ev, ErrNotFound)
+	}
+	return "", s.auditFailure(ctx, ev, fmt.Errorf("reading user: %w", err))
+}
+
+// auditUsername returns username, or "invalid" if it is not a valid one.
+func auditUsername(username string) string {
+	if !usernamePattern.MatchString(username) {
+		return "invalid"
+	}
+	return username
 }
 
 func (s *Service) list(ctx context.Context, query, arg string) ([]Membership, error) {
@@ -297,7 +391,7 @@ func (s *Service) list(ctx context.Context, query, arg string) ([]Membership, er
 	var out []Membership
 	for rows.Next() {
 		var m Membership
-		if err := rows.Scan(&m.UserID, &m.WorkspaceID, &m.Role); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role); err != nil {
 			return nil, fmt.Errorf("listing memberships: %w", err)
 		}
 		out = append(out, m)

@@ -306,7 +306,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 - [x] T2.1a Workspaces and folder tree: workspace CRUD for instance admins, folder CRUD and move with cycle and depth bounds, every write audited (T12, T18)
 - [x] T2.1b Folder settings and inheritance resolution, each setting with its source
-- [ ] T2.1c Users and memberships: user management, instance admin changes with session revocation (T4), membership endpoints for instance admins and workspace admins
+- [x] T2.1c Users and memberships: user management, instance admin changes with session revocation (T4), membership endpoints for instance admins and workspace admins
 - [ ] T2.2 `inventory`: host and endpoint CRUD, tags, smart folder filter engine
 - [ ] T2.3 Credential profiles and assignment
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette
