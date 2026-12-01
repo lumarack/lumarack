@@ -187,7 +187,7 @@ func TestAdminSetupRefusals(t *testing.T) {
 // both succeed (T1.6, T5).
 func TestAdminSetupRacesWebSetup(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := privateDir(t)
 	db, server := openData(t, dir)
 	ctx := t.Context()
 	token, _, err := server.IssueSetupToken(ctx)
@@ -235,7 +235,7 @@ func otpFrom(t *testing.T, stdout string) string {
 
 func TestAdminResetPassword(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := privateDir(t)
 	db, users := openData(t, dir) // stays open, like a running server
 	ctx := t.Context()
 	if _, err := users.Setup(ctx, auth.SetupInput{Username: "admin", Password: []byte(cliPassword),
@@ -285,13 +285,13 @@ func TestAdminResetPassword(t *testing.T) {
 
 func TestAdminResetPasswordRefusals(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := privateDir(t)
 	db, users := openData(t, dir)
 	if _, err := users.Setup(t.Context(), auth.SetupInput{Username: "admin", Password: []byte(cliPassword),
 		VaultPassphrase: []byte(cliPassphrase)}); err != nil {
 		t.Fatal(err)
 	}
-	empty := t.TempDir()
+	empty := privateDir(t)
 	tests := []struct {
 		name   string
 		args   []string
@@ -324,7 +324,7 @@ func TestAdminResetPasswordRefusals(t *testing.T) {
 // A database locked by another process fails with a clear message.
 func TestAdminResetPasswordBusy(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := privateDir(t)
 	db, users := openData(t, dir)
 	ctx := t.Context()
 	if _, err := users.Setup(ctx, auth.SetupInput{Username: "admin", Password: []byte(cliPassword),
@@ -351,13 +351,13 @@ func TestAdminRefusesWidePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permissions")
 	}
-	dir := t.TempDir()
+	dir := privateDir(t)
 	_, users := openData(t, dir)
 	if _, err := users.Setup(context.Background(), auth.SetupInput{Username: "admin", Password: []byte(cliPassword),
 		VaultPassphrase: []byte(cliPassphrase)}); err != nil {
 		t.Fatal(err)
 	}
-	fresh := t.TempDir()
+	fresh := privateDir(t)
 	for _, tc := range []struct {
 		path string
 		mode os.FileMode
@@ -397,4 +397,15 @@ func TestAdminCommandUsage(t *testing.T) {
 	if code, stdout, _ := runAdmin(t, &fakeConsole{}, "help"); code != exitOK || !strings.Contains(stdout, "reset-password") {
 		t.Fatalf("help: %d %q", code, stdout)
 	}
+}
+
+// privateDir returns a temporary data directory with the mode the commands
+// require (t.TempDir is 0755 under a usual umask).
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a directory needs the execute bit
+		t.Fatal(err)
+	}
+	return dir
 }
