@@ -61,6 +61,19 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// hstsValue tells browsers to use HTTPS only for this host for a year. No
+// includeSubDomains: the operator's other subdomains are not ours to pin.
+const hstsValue = "max-age=31536000"
+
+// hsts adds Strict-Transport-Security; used only when the server itself
+// serves TLS.
+func hsts(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", hstsValue)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // staticHandler serves the single-page app from ui. Existing files are served
 // as they are; paths without a file extension fall back to the SPA entry page
 // so the client router can handle them; missing assets and directories are

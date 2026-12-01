@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,6 +34,9 @@ const (
 type Config struct {
 	// Addr is the listen address.
 	Addr string
+	// TLSCertificate, when set, makes the server serve HTTPS only, with
+	// TLS 1.2 or later and Go's default cipher suites, and send HSTS.
+	TLSCertificate *tls.Certificate
 	// AllowedHosts are the host:port values the server answers for, in
 	// the Host header and in the Origin of state-changing requests.
 	AllowedHosts []string
@@ -100,8 +104,22 @@ func NewServer(cfg Config) *Server {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
+		TLSConfig:         serverTLSConfig(cfg.TLSCertificate),
 	}
 	return s
+}
+
+// serverTLSConfig is the application's own HTTPS configuration: modern
+// defaults only. Legacy protocols and ciphers live in internal/bmc/tlslegacy
+// and never apply here (architecture rule 5). Nil without a certificate.
+func serverTLSConfig(cert *tls.Certificate) *tls.Config {
+	if cert == nil {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{*cert},
+	}
 }
 
 // Handler returns the server's HTTP handler.
@@ -123,7 +141,11 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
 		http.TimeoutHandler(rt, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
 	mux.Handle("/", staticHandler(s.cfg.UI))
-	return securityHeaders(hostGuard(s.allowed, originGuard(s.allowed, mux)))
+	h := securityHeaders(hostGuard(s.allowed, originGuard(s.allowed, mux)))
+	if s.cfg.TLSCertificate != nil {
+		h = hsts(h)
+	}
+	return h
 }
 
 // denyAll is the Authorizer used when none is configured.
@@ -152,11 +174,19 @@ func (s *Server) Run(ctx context.Context) error {
 // Serve serves on ln until ctx is cancelled, then shuts down gracefully
 // within ShutdownTimeout. It returns nil after a clean shutdown.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	// Decide once, before serving: net/http sets up HTTP/2 on the server
+	// (and its TLS config) inside Serve, so reading those fields afterwards
+	// would race.
+	useTLS := s.cfg.TLSCertificate != nil
 	errCh := make(chan error, 1)
 	go func() {
+		if useTLS {
+			errCh <- s.srv.ServeTLS(ln, "", "")
+			return
+		}
 		errCh <- s.srv.Serve(ln)
 	}()
-	s.logger.Info("server started", "addr", ln.Addr().String())
+	s.logger.Info("server started", "addr", ln.Addr().String(), "tls", useTLS)
 
 	select {
 	case err := <-errCh:

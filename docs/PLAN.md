@@ -273,7 +273,7 @@ Inheritance resolution lives in the `org` package: for a host it walks the folde
 
 ## v1.0 task list
 
-Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.2d → T1.3 → T1.4 → T1.5a → T1.5b → T1.5c → T1.6a → T1.6b → T1.6c → T1.7. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
+Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. Phase 1 runs in the order T1.2c → T1.2d → T1.3 → T1.4 → T1.5a → T1.5b → T1.5c → T1.6a → T1.6b → T1.6c → T1.7a → T1.7b → T1.7c. Every task ships with its own tests; the next task starts only after the previous one's tests pass. Detailed prompts for upcoming tasks live in `docs/tasks/`. Security goals (G), threats (T) and the task that controls each threat are in `docs/THREAT_MODEL.md`; security-relevant briefs cite them.
 
 ### 0. Foundation
 
@@ -298,7 +298,9 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.6a Forced password change: "password change required" flag, restricted sessions, self-service `POST /api/password`, audited reset and change in core
 - [x] T1.6b Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
 - [x] T1.6c Password change screen and the forced-change flow in the frontend
-- [ ] T1.7 App TLS and configuration: YAML config with environment overrides, TLS from cert/key files or plain HTTP behind trusted proxies, secure defaults, unseal key file permission check (T9), per-session CSRF tokens on state-changing requests (T19), `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22) (must be done before T4.2)
+- [x] T1.7a Config file and TLS: YAML config with environment overrides, TLS from cert/key files, secure defaults, unseal key file permission check (T9) and key-file unseal at startup
+- [ ] T1.7b Trusted proxies and exact origins: plain HTTP behind trusted proxies, forwarded client IP and scheme, exact Origin matching, web setup off loopback with TLS or a proxy, `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22)
+- [ ] T1.7c CSRF tokens: per-session tokens on state-changing requests (T19), sent by the web client (T1.7 must be done before T4.2)
 
 ### 2. Organization
 

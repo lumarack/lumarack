@@ -326,21 +326,32 @@ func (p *PendingUnseal) MarshalJSON() ([]byte, error) { return json.Marshal(p.St
 
 // UnsealWithKey unseals the vault with the raw 32-byte key (see ParseKey).
 func (s *Service) UnsealWithKey(ctx context.Context, key []byte) error {
-	if s.unsealed() {
-		return ErrAlreadyUnsealed
-	}
-	slot, err := s.slot(ctx, ModeKey)
+	p, err := s.PrepareUnsealWithKey(ctx, key)
 	if err != nil {
 		return err
 	}
+	return p.Commit()
+}
+
+// PrepareUnsealWithKey checks the key and unwraps the DEK without
+// installing it, like PrepareUnsealWithPassphrase. The caller must call
+// Commit or Discard on the result.
+func (s *Service) PrepareUnsealWithKey(ctx context.Context, key []byte) (*PendingUnseal, error) {
+	if s.unsealed() {
+		return nil, ErrAlreadyUnsealed
+	}
+	slot, err := s.slot(ctx, ModeKey)
+	if err != nil {
+		return nil, err
+	}
 	if len(key) != keySize {
-		return ErrUnsealFailed
+		return nil, ErrUnsealFailed
 	}
 	dek, err := unwrapDEK(key, slot.WrappedDEK, ModeKey)
 	if err != nil {
-		return ErrUnsealFailed
+		return nil, ErrUnsealFailed
 	}
-	return s.setDEKIfSealed(dek)
+	return &PendingUnseal{s: s, dek: dek}, nil
 }
 
 func (s *Service) unwrapPassphrase(ctx context.Context, slot keySlot, passphrase []byte) ([]byte, error) {
