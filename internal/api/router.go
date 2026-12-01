@@ -103,6 +103,7 @@ func (rt *router) notFound() {
 type (
 	sessionKey   struct{}
 	workspaceKey struct{}
+	csrfKey      struct{}
 )
 
 // sessionFrom returns the session the router authenticated. It is set for
@@ -118,6 +119,13 @@ func sessionFrom(ctx context.Context) (auth.Session, bool) {
 func workspaceFrom(ctx context.Context) (string, bool) {
 	ws, ok := ctx.Value(workspaceKey{}).(string)
 	return ws, ok
+}
+
+// csrfFrom returns the CSRF token of the session the router
+// authenticated. It is set for every route that is not public.
+func csrfFrom(ctx context.Context) string {
+	tok, _ := ctx.Value(csrfKey{}).(string)
+	return tok
 }
 
 // handle registers h for pattern ("METHOD /path") behind a. It panics on an
@@ -144,15 +152,27 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 	default:
 		panic(fmt.Sprintf("api: route %q has no access declaration", pattern))
 	}
+	if a.kind == accessPublic && !safeMethod(method) && !publicWrites[pattern] {
+		panic(fmt.Sprintf("api: public write %q gets no CSRF check; add it to publicWrites only after review", pattern))
+	}
 	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
 	if a.kind == accessPublic {
 		rt.mux.HandleFunc(pattern, h)
 		return
 	}
 	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		sess, ok := rt.authenticate(w, r)
+		sess, token, ok := rt.authenticate(w, r)
 		if !ok {
 			return
+		}
+		// Every write on an authenticated route needs the session's CSRF
+		// token (T19), checked here so that no handler can forget it.
+		if !safeMethod(r.Method) {
+			if reason := csrfCheck(r, token); reason != "" {
+				rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
+				writeError(w, http.StatusForbidden, csrfRejectedMsg)
+				return
+			}
 		}
 		// A reset password must be replaced before anything else (T1.6).
 		if sess.User.PasswordChangeRequired && !passwordChangeRoutes[pattern] {
@@ -164,11 +184,22 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 			return
 		}
 		ctx := context.WithValue(r.Context(), sessionKey{}, sess)
+		ctx = context.WithValue(ctx, csrfKey{}, csrfToken(token))
 		if a.kind == accessWorkspace {
 			ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		}
 		h(w, r.WithContext(ctx))
 	})
+}
+
+// publicWrites are the only state-changing routes without a session, so
+// without the router's CSRF check (T19): setup and login have no session
+// yet, and logout checks the token itself. Keep this list short and
+// reviewed.
+var publicWrites = map[string]bool{
+	"POST /api/setup":  true,
+	"POST /api/login":  true,
+	"POST /api/logout": true,
 }
 
 // passwordChangeRoutes are the only authenticated routes a session may call
@@ -181,24 +212,25 @@ var passwordChangeRoutes = map[string]bool{
 
 const passwordChangeRequiredMsg = "Change your password to continue."
 
-// authenticate checks the session cookie, or answers 401 or 500.
-func (rt *router) authenticate(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
+// authenticate checks the session cookie and returns the session and its
+// raw token, or answers 401 or 500.
+func (rt *router) authenticate(w http.ResponseWriter, r *http.Request) (auth.Session, string, bool) {
 	c, err := r.Cookie(SessionCookie)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "Log in to continue.")
-		return auth.Session{}, false
+		return auth.Session{}, "", false
 	}
 	sess, err := rt.auth.Authenticate(r.Context(), c.Value)
 	switch {
 	case err == nil:
-		return sess, true
+		return sess, c.Value, true
 	case errors.Is(err, auth.ErrSessionInvalid):
 		clearSessionCookie(w)
 		writeError(w, http.StatusUnauthorized, "Log in to continue.")
 	default:
 		rt.internalError(w, "checking session", err)
 	}
-	return auth.Session{}, false
+	return auth.Session{}, "", false
 }
 
 // authorize asks rbac, or answers 403, 404 or 500. Non-members get 404 so

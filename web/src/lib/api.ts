@@ -1,6 +1,7 @@
 // A small client for the Lumarack JSON API. The session lives only in the
-// HttpOnly cookie; nothing here stores a token, password or passphrase in
-// localStorage, sessionStorage or the URL.
+// HttpOnly cookie; its CSRF token (T19) lives only in this object's memory.
+// Nothing here stores a token, password or passphrase in localStorage,
+// sessionStorage or the URL.
 import { getContext, setContext } from 'svelte';
 
 export interface User {
@@ -79,13 +80,18 @@ function messageOf(body: unknown, status: number): string {
   return `The request failed (HTTP ${status}).`;
 }
 
+/** A session body as the server sends it, with the session's CSRF token. */
+type SessionBody = Session & { csrfToken: string };
+
 /**
  * A session body must say whether a password change is required; a body
- * without the flag is refused rather than read as "not required".
+ * without the flag is refused rather than read as "not required". It must
+ * also carry the CSRF token, without which no write would work.
  */
-function isSession(data: unknown): data is Session {
+function isSession(data: unknown): data is SessionBody {
   if (!data || typeof data !== 'object' || !('user' in data)) return false;
   if (!('passwordChangeRequired' in data) || typeof data.passwordChangeRequired !== 'boolean') return false;
+  if (!('csrfToken' in data) || typeof data.csrfToken !== 'string' || data.csrfToken === '') return false;
   const user = data.user;
   return (
     !!user &&
@@ -103,15 +109,11 @@ function isVaultState(data: unknown): data is { state: VaultState } {
   return !!data && typeof data === 'object' && 'state' in data && vaultStates.includes(String(data.state));
 }
 
-/** Turns a 2xx without a valid session body into an error. */
-function checkSession(res: ApiResult<unknown>): ApiResult<Session> {
-  if (!res.ok || isSession(res.data)) return res as ApiResult<Session>;
-  return { ok: false, kind: 'error', status: res.status, message: malformed };
-}
-
 export class Api {
   #fetch: Fetch;
   #onUnauthorized: () => void;
+  /** The current session's CSRF token, sent on every write; memory only. */
+  #csrfToken: string | null = null;
 
   /**
    * onUnauthorized runs when a call that needs a session gets 401, so the
@@ -138,7 +140,9 @@ export class Api {
       signal: AbortSignal.timeout(timeoutMs),
     };
     if (method !== 'GET') {
-      init.headers = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.#csrfToken !== null) headers['X-CSRF-Token'] = this.#csrfToken;
+      init.headers = headers;
       init.body = JSON.stringify(body ?? {});
     }
     let res: Response;
@@ -151,6 +155,7 @@ export class Api {
     if (res.ok) return { ok: true, status: res.status, data: data as T };
     const message = messageOf(data, res.status);
     if (res.status === 401) {
+      this.#csrfToken = null;
       if (needsSession) this.#onUnauthorized();
       return { ok: false, kind: 'unauthorized', status: 401, message };
     }
@@ -159,6 +164,18 @@ export class Api {
       return { ok: false, kind: 'throttled', status: 429, message, retryAfter };
     }
     return { ok: false, kind: 'error', status: res.status, message };
+  }
+
+  /**
+   * Turns a 2xx without a valid session body into an error. A valid body
+   * replaces the CSRF token, which the returned session does not carry.
+   */
+  #session(res: ApiResult<unknown>): ApiResult<Session> {
+    if (!res.ok) return res;
+    if (!isSession(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    const { csrfToken, ...session } = res.data;
+    this.#csrfToken = csrfToken;
+    return { ...res, data: session };
   }
 
   /** setupRequired is false once setup is complete (the server answers 404). */
@@ -170,20 +187,22 @@ export class Api {
 
   /** Completes first-run setup; the answer is the new admin's session. */
   async setup(input: SetupInput): Promise<ApiResult<Session>> {
-    return checkSession(await this.#request('POST', '/api/setup', input, false));
+    return this.#session(await this.#request('POST', '/api/setup', input, false));
   }
 
   /** The current session; 401 (no session) does not trigger onUnauthorized. */
   async session(): Promise<ApiResult<Session>> {
-    return checkSession(await this.#request('GET', '/api/session', undefined, false));
+    return this.#session(await this.#request('GET', '/api/session', undefined, false));
   }
 
   async login(username: string, password: string): Promise<ApiResult<Session>> {
-    return checkSession(await this.#request('POST', '/api/login', { username, password }, false));
+    return this.#session(await this.#request('POST', '/api/login', { username, password }, false));
   }
 
-  logout(): Promise<ApiResult<undefined>> {
-    return this.#request('POST', '/api/logout', {}, false);
+  async logout(): Promise<ApiResult<undefined>> {
+    const res = await this.#request<undefined>('POST', '/api/logout', {}, false);
+    if (res.ok) this.#csrfToken = null;
+    return res;
   }
 
   /**
@@ -191,7 +210,7 @@ export class Api {
    * has ended and the answer is the caller's new session.
    */
   async changePassword(currentPassword: string, newPassword: string): Promise<ApiResult<Session>> {
-    return checkSession(await this.#request('POST', '/api/password', { currentPassword, newPassword }, true));
+    return this.#session(await this.#request('POST', '/api/password', { currentPassword, newPassword }, true));
   }
 
   async vaultStatus(): Promise<ApiResult<{ state: VaultState }>> {

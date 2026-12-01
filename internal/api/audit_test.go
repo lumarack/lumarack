@@ -164,6 +164,7 @@ func TestDenialsAreAuditedAndGated(t *testing.T) {
 	call := func(method, path string) int {
 		r := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tok}) // #nosec G124 -- request side
+		r.Header.Set(CSRFHeader, csrfToken(tok))
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
 		return w.Code

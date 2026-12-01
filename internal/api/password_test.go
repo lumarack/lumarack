@@ -67,6 +67,7 @@ func TestRestrictedSessionRoutes(t *testing.T) {
 		r.Header.Set("Origin", "http://"+testHost)
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tok}) // #nosec G124 -- request side
+		r.Header.Set(CSRFHeader, csrfToken(tok))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
 		blocked := rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), passwordChangeRequiredMsg)

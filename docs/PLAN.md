@@ -300,7 +300,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.6c Password change screen and the forced-change flow in the frontend
 - [x] T1.7a Config file and TLS: YAML config with environment overrides, TLS from cert/key files, secure defaults, unseal key file permission check (T9) and key-file unseal at startup
 - [x] T1.7b Trusted proxies and exact origins: plain HTTP behind trusted proxies, forwarded client IP and scheme, exact Origin matching, web setup off loopback with TLS or a proxy, `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22)
-- [ ] T1.7c CSRF tokens: per-session tokens on state-changing requests (T19), sent by the web client (T1.7 must be done before T4.2)
+- [x] T1.7c CSRF tokens: per-session tokens on state-changing requests (T19), sent by the web client (T1.7 must be done before T4.2)
 
 ### 2. Organization
 

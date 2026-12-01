@@ -117,7 +117,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 
 | ID | Threat | Control | Task | Status |
 | --- | --- | --- | --- | --- |
-| T19 | CSRF (X3) | SameSite alone is not enough because BMC subdomains are same-site: add per-session CSRF tokens on state-changing requests and verify Origin | T1.2b, T1.7 | planned |
+| T19 | CSRF (X3) | SameSite alone is not enough because BMC subdomains are same-site: add per-session CSRF tokens on state-changing requests and verify Origin | T1.2b, T1.7 | done |
 | T20 | Cookie tossing from a BMC subdomain (X3, X4) | App cookies use the `__Host-` prefix (Secure, Path=/, no Domain), so a subdomain cannot set or overwrite them | T1.7 | done |
 | T21 | XSS in the app | Strict Content-Security-Policy (no inline script, no eval), Svelte escaping, no `{@html}` on untrusted data | T0.4 | done (verify CSP) |
 | T22 | DNS rebinding and Host header attacks | Allowlist of configured hostnames; reject other Host values | T1.7 | done |

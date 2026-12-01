@@ -41,6 +41,7 @@ func TestUnsealAfterRestart(t *testing.T) {
 	var logs bytes.Buffer
 	h := api.NewServer(api.Config{Addr: host, AllowedHosts: []string{host}, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
 		UI: fstest.MapFS{}, Auth: users, Vault: api.VaultService(vlt), RBAC: rbac.New(db.DB, auditLog), Audit: auditLog}).Handler()
+	csrfOf := map[string]string{} // session cookie -> CSRF token
 	do := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "http://"+host+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:5000"
@@ -48,11 +49,16 @@ func TestUnsealAfterRestart(t *testing.T) {
 			r.Header.Set("Origin", "http://"+host)
 			r.Header.Set("Content-Type", "application/json")
 		}
+		if method != http.MethodGet && cookie != nil {
+			// The CSRF token comes from the session body (T19).
+			r.Header.Set("X-CSRF-Token", csrfOf[cookie.Value])
+		}
 		if cookie != nil {
 			r.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value}) // #nosec G124 -- request side
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
+		recordCSRF(csrfOf, rec)
 		return rec
 	}
 

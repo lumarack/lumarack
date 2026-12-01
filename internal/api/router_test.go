@@ -236,6 +236,7 @@ func TestRouterRejectsBadDeclarations(t *testing.T) {
 		{name: "workspace with instance permission", pattern: "GET /api/w/{workspace}", access: workspace(rbac.PermManageUsers)},
 		{name: "instance with workspace permission", pattern: "GET /api/x", access: instance(rbac.PermView)},
 		{name: "unknown permission", pattern: "GET /api/x", access: instance("bogus")},
+		{name: "unreviewed public write", pattern: "POST /api/x", access: public()},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,6 +298,7 @@ func TestRouterAuthorization(t *testing.T) {
 		r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil)
 		if tc.cookie != "" {
 			r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tc.cookie}) // #nosec G124 -- request side
+			r.Header.Set(CSRFHeader, csrfToken(tc.cookie))
 		}
 		rec := httptest.NewRecorder()
 		rt.mux.ServeHTTP(rec, r)
