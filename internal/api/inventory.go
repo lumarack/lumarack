@@ -1,0 +1,429 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+// Inventory is what the HTTP layer needs from the inventory service.
+type Inventory interface {
+	CreateHost(ctx context.Context, actorID, workspaceID string, in inventory.NewHost) (inventory.Host, error)
+	UpdateHost(ctx context.Context, actorID, workspaceID, hostID string, u inventory.HostUpdate) (inventory.Host, error)
+	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
+	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
+	Host(ctx context.Context, workspaceID, hostID string) (inventory.Host, []inventory.Endpoint, error)
+	Hosts(ctx context.Context, workspaceID, folderID string) ([]inventory.Host, error)
+	SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error
+	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
+	CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in inventory.NewEndpoint) (inventory.Endpoint, error)
+	UpdateEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string, u inventory.EndpointUpdate) (inventory.Endpoint, error)
+	DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
+	Endpoints(ctx context.Context, workspaceID, hostID string) ([]inventory.Endpoint, error)
+}
+
+// inventoryHandlers serves hosts and their endpoints.
+type inventoryHandlers struct {
+	inv    Inventory
+	logger *slog.Logger
+}
+
+func newInventoryHandlers(inv Inventory, logger *slog.Logger) *inventoryHandlers {
+	return &inventoryHandlers{inv: inv, logger: logger}
+}
+
+func (h *inventoryHandlers) register(rt *router) {
+	const base = "/api/workspaces/{workspace}/hosts"
+	view, edit := workspace(rbac.PermView), workspace(rbac.PermEdit)
+	rt.handle("GET "+base, view, h.with(h.hosts))
+	rt.handle("POST "+base, edit, h.with(h.createHost))
+	rt.handle("GET "+base+"/{host}", view, h.with(h.host))
+	rt.handle("PATCH "+base+"/{host}", edit, h.with(h.updateHost))
+	rt.handle("DELETE "+base+"/{host}", edit, h.with(h.deleteHost))
+	rt.handle("POST "+base+"/{host}/move", edit, h.with(h.moveHost))
+	rt.handle("GET "+base+"/{host}/settings", view, h.with(h.hostSettings))
+	rt.handle("PUT "+base+"/{host}/settings", edit, h.with(h.setHostSettings))
+	rt.handle("GET "+base+"/{host}/endpoints", view, h.with(h.endpoints))
+	rt.handle("POST "+base+"/{host}/endpoints", edit, h.with(h.createEndpoint))
+	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.updateEndpoint))
+	rt.handle("DELETE "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.deleteEndpoint))
+}
+
+// with answers 500 when the server was built without an inventory service
+// (tests).
+func (h *inventoryHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.inv == nil {
+			h.internalError(w, "serving inventory", errors.New("no inventory service configured"))
+			return
+		}
+		fn(w, r)
+	}
+}
+
+const msgNoHost = "No such host, endpoint or folder."
+
+type hostJSON struct {
+	ID       string  `json:"id"`
+	FolderID *string `json:"folderId"`
+	Name     string  `json:"name"`
+	Notes    *string `json:"notes,omitempty"`
+}
+
+type endpointJSON struct {
+	ID             string `json:"id"`
+	HostID         string `json:"hostId"`
+	Kind           string `json:"kind"`
+	Address        string `json:"address"`
+	Port           int    `json:"port"`
+	Driver         string `json:"driver"`
+	TLSFingerprint string `json:"tlsFingerprint"`
+}
+
+// toHostJSON returns a host with its notes; the host list leaves them out
+// (listHostJSON) to keep the response small.
+func toHostJSON(x inventory.Host) hostJSON {
+	out := listHostJSON(x)
+	notes := x.Notes
+	out.Notes = &notes
+	return out
+}
+
+func listHostJSON(x inventory.Host) hostJSON {
+	out := hostJSON{ID: x.ID, Name: x.Name}
+	if x.FolderID != "" {
+		f := x.FolderID
+		out.FolderID = &f
+	}
+	return out
+}
+
+func toEndpointJSON(e inventory.Endpoint) endpointJSON {
+	return endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
+		Driver: e.Driver, TLSFingerprint: e.TLSFingerprint}
+}
+
+func toEndpointsJSON(eps []inventory.Endpoint) []endpointJSON {
+	out := make([]endpointJSON, 0, len(eps))
+	for _, e := range eps {
+		out = append(out, toEndpointJSON(e))
+	}
+	return out
+}
+
+// hostPath returns the workspace and host IDs of the request, or answers
+// 404 for a host ID too long to exist.
+func hostPath(w http.ResponseWriter, r *http.Request) (ws, hostID string, ok bool) {
+	ws, _ = workspaceFrom(r.Context())
+	hostID = r.PathValue("host")
+	if hostID == "" || len(hostID) > maxPathID {
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return "", "", false
+	}
+	return ws, hostID, true
+}
+
+// folderRef reads an optional folder ID from a body: nil or absent is
+// none. It answers 404 for a value that cannot be an ID.
+func folderRef(w http.ResponseWriter, v *string) (string, bool) {
+	if v == nil {
+		return "", true
+	}
+	if *v == "" || len(*v) > maxPathID {
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return "", false
+	}
+	return *v, true
+}
+
+func (h *inventoryHandlers) hosts(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	folder := r.URL.Query().Get("folder")
+	if len(folder) > maxPathID {
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return
+	}
+	list, err := h.inv.Hosts(r.Context(), ws, folder)
+	if err != nil {
+		h.internalError(w, "listing hosts", err)
+		return
+	}
+	out := make([]hostJSON, 0, len(list))
+	for _, x := range list {
+		out = append(out, listHostJSON(x))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hosts": out})
+}
+
+func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var body struct {
+		FolderID *string `json:"folderId"`
+		Name     string  `json:"name"`
+		Notes    string  `json:"notes"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	folder, ok := folderRef(w, body.FolderID)
+	if !ok {
+		return
+	}
+	x, err := h.inv.CreateHost(r.Context(), actor(r), ws, inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes})
+	if err != nil {
+		h.inventoryError(w, "creating host", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toHostJSON(x))
+}
+
+func (h *inventoryHandlers) host(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	x, eps, err := h.inv.Host(r.Context(), ws, id)
+	if err != nil {
+		h.inventoryError(w, "reading host", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": toHostJSON(x), "endpoints": toEndpointsJSON(eps)})
+}
+
+func (h *inventoryHandlers) updateHost(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name  *string `json:"name"`
+		Notes *string `json:"notes"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	x, err := h.inv.UpdateHost(r.Context(), actor(r), ws, id, inventory.HostUpdate{Name: body.Name, Notes: body.Notes})
+	if err != nil {
+		h.inventoryError(w, "updating host", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toHostJSON(x))
+}
+
+func (h *inventoryHandlers) moveHost(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	// folderId is required, null for outside any folder, so that a body
+	// without it cannot move a host out of its folder by accident.
+	var body struct {
+		FolderID json.RawMessage `json:"folderId"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	var folder *string
+	if len(body.FolderID) == 0 || json.Unmarshal(body.FolderID, &folder) != nil {
+		writeError(w, http.StatusBadRequest, "Give folderId: a folder ID, or null for outside any folder.")
+		return
+	}
+	folderID, ok := folderRef(w, folder)
+	if !ok {
+		return
+	}
+	x, err := h.inv.MoveHost(r.Context(), actor(r), ws, id, folderID)
+	if err != nil {
+		h.inventoryError(w, "moving host", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toHostJSON(x))
+}
+
+func (h *inventoryHandlers) deleteHost(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	if err := h.inv.DeleteHost(r.Context(), actor(r), ws, id); err != nil {
+		h.inventoryError(w, "deleting host", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// hostSettings answers the host's own overrides and its resolved settings
+// with their sources. Referenced profiles and the jump host are IDs only.
+func (h *inventoryHandlers) hostSettings(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	own, resolved, err := h.inv.HostSettings(r.Context(), ws, id)
+	if err != nil {
+		h.inventoryError(w, "reading host settings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": own, "resolved": resolvedSettingsJSON(resolved)})
+}
+
+// setHostSettings replaces the host's overrides with the body, a settings
+// object; an absent key inherits.
+func (h *inventoryHandlers) setHostSettings(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	var raw json.RawMessage
+	if !decodeJSON(w, r, &raw) {
+		return
+	}
+	st, err := org.DecodeSettings(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Send a settings object with known keys only.")
+		return
+	}
+	if err := h.inv.SetHostSettings(r.Context(), actor(r), ws, id, st); err != nil {
+		h.inventoryError(w, "setting host settings", err)
+		return
+	}
+	h.hostSettings(w, r)
+}
+
+func (h *inventoryHandlers) endpoints(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	eps, err := h.inv.Endpoints(r.Context(), ws, id)
+	if err != nil {
+		h.inventoryError(w, "listing endpoints", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"endpoints": toEndpointsJSON(eps)})
+}
+
+func (h *inventoryHandlers) createEndpoint(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Kind    string `json:"kind"`
+		Address string `json:"address"`
+		Port    int    `json:"port"`
+		Driver  string `json:"driver"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	e, err := h.inv.CreateEndpoint(r.Context(), actor(r), ws, id,
+		inventory.NewEndpoint{Kind: body.Kind, Address: body.Address, Port: body.Port, Driver: body.Driver})
+	if err != nil {
+		h.inventoryError(w, "creating endpoint", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toEndpointJSON(e))
+}
+
+// endpointPath returns the endpoint ID of the request, or answers 404 for
+// one too long to exist.
+func endpointPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	v := r.PathValue("endpoint")
+	if v == "" || len(v) > maxPathID {
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return "", false
+	}
+	return v, true
+}
+
+func (h *inventoryHandlers) updateEndpoint(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	eid, ok := endpointPath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Address *string `json:"address"`
+		Port    *int    `json:"port"`
+		Driver  *string `json:"driver"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	e, err := h.inv.UpdateEndpoint(r.Context(), actor(r), ws, id, eid,
+		inventory.EndpointUpdate{Address: body.Address, Port: body.Port, Driver: body.Driver})
+	if err != nil {
+		h.inventoryError(w, "updating endpoint", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toEndpointJSON(e))
+}
+
+func (h *inventoryHandlers) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	eid, ok := endpointPath(w, r)
+	if !ok {
+		return
+	}
+	if err := h.inv.DeleteEndpoint(r.Context(), actor(r), ws, id, eid); err != nil {
+		h.inventoryError(w, "deleting endpoint", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// inventoryError answers a refused change with its status and message, and
+// anything else with 500.
+func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, err error) {
+	if errors.Is(err, inventory.ErrNotAudited) {
+		h.logger.Error("writing audit event", "doing", doing, "err", err)
+	}
+	switch {
+	case errors.Is(err, inventory.ErrNotFound):
+		writeError(w, http.StatusNotFound, msgNoHost)
+	case errors.Is(err, inventory.ErrInvalidName):
+		writeError(w, http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
+	case errors.Is(err, inventory.ErrInvalidNotes):
+		writeError(w, http.StatusBadRequest, "Notes are at most 4096 bytes of text.")
+	case errors.Is(err, inventory.ErrNameTaken):
+		writeError(w, http.StatusConflict, "A host with that name already exists in this workspace.")
+	case errors.Is(err, inventory.ErrTooManyHosts):
+		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of hosts.")
+	case errors.Is(err, inventory.ErrTooManyEndpoints):
+		writeError(w, http.StatusConflict, "This host already has the maximum number of endpoints.")
+	case errors.Is(err, inventory.ErrInUse):
+		writeError(w, http.StatusConflict, "This host is the jump host of folders or other hosts. Change those settings first.")
+	case errors.Is(err, inventory.ErrInvalidKind):
+		writeError(w, http.StatusBadRequest, "The endpoint kind must be ssh, bmc or https.")
+	case errors.Is(err, inventory.ErrInvalidAddress):
+		writeError(w, http.StatusBadRequest, "The address must be an IP address or DNS name, not loopback, link-local or multicast.")
+	case errors.Is(err, inventory.ErrInvalidPort):
+		writeError(w, http.StatusBadRequest, "The port must be between 1 and 65535.")
+	case errors.Is(err, inventory.ErrInvalidDriver):
+		writeError(w, http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
+	case errors.Is(err, org.ErrInvalidSettings):
+		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
+	case errors.Is(err, org.ErrUnknownRef):
+		writeError(w, http.StatusBadRequest, "No such credential profile or jump host in this workspace: "+settingKey(err)+".")
+	default:
+		h.internalError(w, doing, err)
+	}
+}
+
+func (h *inventoryHandlers) internalError(w http.ResponseWriter, doing string, err error) {
+	h.logger.Error(doing, "err", err)
+	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -228,21 +229,11 @@ func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, f
 		if err != nil && !corrupt {
 			return err
 		}
-		if err := checkRefs(ctx, tx, workspaceID, st); err != nil {
+		if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
 			return err
 		}
-		changed := []string{"*"}
-		if corrupt {
-			ev.Details["previous"] = "corrupt"
-		} else if changed, err = changedKeys(old, st); err != nil {
+		if err := SettingsChangeDetails(old, corrupt, st, ev.Details); err != nil {
 			return err
-		}
-		ev.Details["changed"] = changed
-		for key, v := range map[string]*string{"environment": st.Environment, "ssh_credential_profile": st.SSHCredentialProfile,
-			"bmc_credential_profile": st.BMCCredentialProfile, "jump_host": st.JumpHost} {
-			if v != nil && (corrupt || slices.Contains(changed, key)) {
-				ev.Details[key] = *v
-			}
 		}
 		data, err := json.Marshal(st)
 		if err != nil {
@@ -256,9 +247,16 @@ func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, f
 	})
 }
 
-// checkRefs refuses credential profile and jump host IDs that are not in
-// the workspace (T12, T34).
-func checkRefs(ctx context.Context, tx *sql.Tx, workspaceID string, st Settings) error {
+// Querier reads through a *sql.DB or, inside a write, a *sql.Tx.
+type Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// CheckRefs refuses credential profile and jump host IDs that are not in
+// the workspace (T12, T34). Writers of host overrides call it in their
+// own transaction.
+func CheckRefs(ctx context.Context, tx Querier, workspaceID string, st Settings) error {
 	refs := []struct {
 		key, table string
 		id         *string
@@ -279,6 +277,30 @@ func checkRefs(ctx context.Context, tx *sql.Tx, workspaceID string, st Settings)
 		}
 		if !ok {
 			return &SettingError{Key: ref.key, Err: ErrUnknownRef}
+		}
+	}
+	return nil
+}
+
+// SettingsChangeDetails records in details which keys change from old to
+// st ("changed"), with values only for IDs and the environment. corrupt
+// means old could not be read: every key counts as changed and
+// "previous" is "corrupt".
+func SettingsChangeDetails(old Settings, corrupt bool, st Settings, details map[string]any) error {
+	changed := []string{"*"}
+	if corrupt {
+		details["previous"] = "corrupt"
+	} else {
+		var err error
+		if changed, err = changedKeys(old, st); err != nil {
+			return err
+		}
+	}
+	details["changed"] = changed
+	for key, v := range map[string]*string{"environment": st.Environment, "ssh_credential_profile": st.SSHCredentialProfile,
+		"bmc_credential_profile": st.BMCCredentialProfile, "jump_host": st.JumpHost} {
+		if v != nil && (corrupt || slices.Contains(changed, key)) {
+			details[key] = *v
 		}
 	}
 	return nil
@@ -365,17 +387,75 @@ func (s *Service) FolderSettings(ctx context.Context, workspaceID, folderID stri
 // then the nearest folder that sets a setting, up to the top level. The
 // folder walk filters on workspaceID and has the bounds of the tree.
 func (s *Service) Resolve(ctx context.Context, workspaceID, folderID string, overrides Settings) (ResolvedSettings, error) {
+	return ResolveIn(ctx, s.db, workspaceID, folderID, overrides)
+}
+
+// ResolveIn is Resolve read through q, so that a write can resolve inside
+// its own transaction.
+func ResolveIn(ctx context.Context, q Querier, workspaceID, folderID string, overrides Settings) (ResolvedSettings, error) {
 	if err := overrides.Validate(); err != nil {
 		return ResolvedSettings{}, err
 	}
 	var chain []node
 	if folderID != "" {
 		var err error
-		if chain, err = ancestorChain(ctx, s.db, workspaceID, folderID); err != nil {
+		if chain, err = ancestorChain(ctx, q, workspaceID, folderID); err != nil {
 			return ResolvedSettings{}, err
 		}
 	}
 	return resolve(chain, overrides)
+}
+
+// InheritedChanges compares the resolved settings of a folder or host
+// before and after a move. It returns the keys whose value changed, in key
+// order, and the new values of the changed keys that hold IDs or the
+// environment ("" when no level sets them any more); other values are left
+// out of audit events.
+func InheritedChanges(before, after ResolvedSettings) ([]string, map[string]string) {
+	a, b := before.values(), after.values()
+	changed := []string{}
+	values := map[string]string{}
+	for key, v := range b {
+		if reflect.DeepEqual(a[key], v) {
+			continue
+		}
+		changed = append(changed, key)
+		if s, ok := v.(*string); ok && key != "ssh_user" {
+			values[key] = ""
+			if s != nil {
+				values[key] = *s
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed, values
+}
+
+// InheritedChangesDetails resolves folderID with overrides after a move
+// and records in details what changed against before, which was resolved
+// before the move with error beforeErr. Corrupt stored settings on either
+// side record "inherited_changed": "unknown" instead of refusing the move.
+func InheritedChangesDetails(ctx context.Context, q Querier, workspaceID, folderID string, overrides Settings,
+	before ResolvedSettings, beforeErr error, details map[string]any) error {
+	after, err := ResolveIn(ctx, q, workspaceID, folderID, overrides)
+	if err != nil && !errors.Is(err, ErrCorruptSettings) {
+		return err
+	}
+	if err != nil || beforeErr != nil {
+		details["inherited_changed"] = "unknown"
+		return nil
+	}
+	details["inherited_changed"], details["inherited"] = InheritedChanges(before, after)
+	return nil
+}
+
+// values maps each setting's key to its resolved value pointer.
+func (r ResolvedSettings) values() map[string]any {
+	return map[string]any{
+		"environment": r.Environment.Value, "ssh_credential_profile": r.SSHCredentialProfile.Value,
+		"bmc_credential_profile": r.BMCCredentialProfile.Value, "jump_host": r.JumpHost.Value,
+		"ssh_user": r.SSHUser.Value, "ssh_port": r.SSHPort.Value, "default_tags": r.DefaultTags.Value,
+	}
 }
 
 // resolve applies overrides, then chain (nearest folder first).

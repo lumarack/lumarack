@@ -23,6 +23,7 @@ import (
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -165,6 +166,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Vault:          api.VaultService(vlt),
 		RBAC:           authz,
 		Org:            org.New(db.DB, auditLog),
+		Inventory:      inventory.New(db.DB, auditLog),
 		Users:          users,
 		Members:        authz,
 		Audit:          auditLog,

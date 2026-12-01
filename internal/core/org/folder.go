@@ -174,12 +174,19 @@ func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID
 		if err := folderNameFree(ctx, tx, workspaceID, parentID, f.ID, f.Name); err != nil {
 			return err
 		}
+		before, beforeErr := ResolveIn(ctx, tx, workspaceID, f.ID, Settings{})
+		if beforeErr != nil && !errors.Is(beforeErr, ErrCorruptSettings) {
+			return beforeErr
+		}
 		f.ParentID = parentID
 		if _, err := tx.ExecContext(ctx, `UPDATE folders SET parent_id = ?, sort_order = ? WHERE workspace_id = ? AND id = ?`,
 			nullable(f.ParentID), f.SortOrder, workspaceID, f.ID); err != nil {
 			return fmt.Errorf("moving folder: %w", err)
 		}
-		return nil
+		// Record what the subtree now inherits differently (T2.1b review).
+		// Corrupt stored settings must not block a move; the change is then
+		// recorded as unknown.
+		return InheritedChangesDetails(ctx, tx, workspaceID, f.ID, Settings{}, before, beforeErr, ev.Details)
 	})
 	if err != nil {
 		return Folder{}, err
