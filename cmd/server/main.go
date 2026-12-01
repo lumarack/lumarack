@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -109,6 +111,16 @@ func main() {
 		code := auditCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		stop()
 		os.Exit(code)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		// Secrets pass through memory; keep them out of core dumps.
+		if err := disableCoreDumps(); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: could not disable core dumps:", err)
+		}
+		// No signal handling: Ctrl+C at a prompt ends the command at once.
+		os.Exit(adminCommand(context.Background(), os.Args[2:],
+			adminIO{console: ttyConsole{in: os.Stdin, prompt: os.Stderr}, stdout: os.Stdout, stderr: os.Stderr,
+				stdoutTTY: term.IsTerminal(int(os.Stdout.Fd()))})) // #nosec G115 -- a file descriptor fits in int
 	}
 	cfg, err := parseConfig(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
@@ -219,19 +231,36 @@ func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger
 // hashes. On Windows the directory's ACL applies
 // instead and must be restricted by the operator.
 func warnWidePermissions(dataDir string, logger *slog.Logger) {
-	if runtime.GOOS == "windows" {
-		return
+	for _, w := range widePermissions(dataDir) {
+		logger.Warn("data is accessible to other users; restrict it to the server's user (chmod go-rwx)",
+			"path", w.path, "mode", fmt.Sprintf("%04o", w.perm))
 	}
+}
+
+// widePath is a data path that other local users can access.
+type widePath struct {
+	path string
+	perm os.FileMode
+}
+
+// widePermissions returns the data directory and database if group or
+// others have any access to them. Missing paths are skipped. Always empty on
+// Windows, where the ACL applies.
+func widePermissions(dataDir string) []widePath {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	var wide []widePath
 	for _, path := range []string{dataDir, filepath.Join(dataDir, dbFileName)} {
 		info, err := os.Stat(path)
 		if err != nil {
 			continue
 		}
 		if perm := info.Mode().Perm(); perm&0o077 != 0 {
-			logger.Warn("data is accessible to other users; restrict it to the server's user (chmod go-rwx)",
-				"path", path, "mode", fmt.Sprintf("%04o", perm))
+			wide = append(wide, widePath{path: path, perm: perm})
 		}
 	}
+	return wide
 }
 
 // legacySetupTokenFile is where T1.2a wrote the setup token. The token is

@@ -706,7 +706,7 @@ func TestFirstAdminIsAudited(t *testing.T) {
 		t.Fatalf("retried setup: %v", err)
 	}
 	got := auditRows(t, e)
-	want := "user.create_first_admin success - user:" + u.ID + ` {"instance_admin":true}`
+	want := "user.create_first_admin success - user:" + u.ID + ` {"actor":"cli","instance_admin":true}`
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("events %q, want %q", got, want)
 	}

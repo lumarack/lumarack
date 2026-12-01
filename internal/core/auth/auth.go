@@ -159,7 +159,7 @@ type NewUser struct {
 
 // CreateUser creates an account.
 func (s *Service) CreateUser(ctx context.Context, u NewUser) (User, error) {
-	return s.createUser(ctx, u, false)
+	return s.createUser(ctx, u, false, "")
 }
 
 // ActionFirstAdmin is the audit action for creating the first admin during
@@ -168,8 +168,9 @@ const ActionFirstAdmin = "user.create_first_admin"
 
 // createUser inserts the user. With onlyFirst, it fails with ErrSetupDone if
 // any user exists or setup is recorded as complete, and otherwise records
-// setup as complete; the check and both inserts are one transaction.
-func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (User, error) {
+// setup as complete; the check and both inserts are one transaction. A
+// non-empty actor is added to the first-admin audit event.
+func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool, actor string) (User, error) {
 	if !usernamePattern.MatchString(u.Username) {
 		return User{}, ErrInvalidUsername
 	}
@@ -221,8 +222,12 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (Us
 		}
 		// The first admin and its audit event commit together; if the
 		// event cannot be written, setup rolls back and can be retried.
+		details := map[string]any{"instance_admin": user.InstanceAdmin}
+		if actor != "" {
+			details["actor"] = actor
+		}
 		if err := s.audit.AppendTx(ctx, tx, audit.Event{Target: "user:" + user.ID, Action: ActionFirstAdmin,
-			Result: "success", Details: map[string]any{"instance_admin": user.InstanceAdmin}}); err != nil {
+			Result: "success", Details: details}); err != nil {
 			return User{}, err
 		}
 	}
@@ -566,11 +571,12 @@ type SetupRequest struct {
 
 // Setup initializes the vault and creates the first instance admin, without
 // a setup token. It is for local callers that the operator runs directly
-// (lumarack admin setup). It works once.
+// (lumarack admin setup, boundary B6); the first-admin event records the
+// actor "cli". It works once.
 func (s *Service) Setup(ctx context.Context, in SetupInput) (User, error) {
 	s.setupRun.Lock()
 	defer s.setupRun.Unlock()
-	return s.setup(ctx, in)
+	return s.setup(ctx, in, "cli")
 }
 
 // CompleteSetup checks the setup token, then runs Setup and starts a
@@ -588,15 +594,16 @@ func (s *Service) CompleteSetup(ctx context.Context, req SetupRequest) (string, 
 	if !s.checkSetupToken(req.Token) {
 		return "", Session{}, ErrInvalidSetupCode
 	}
-	user, err := s.setup(ctx, req.SetupInput)
+	user, err := s.setup(ctx, req.SetupInput, "")
 	if err != nil {
 		return "", Session{}, err
 	}
 	return s.startSession(ctx, user, req.IP)
 }
 
-// setup runs with setupRun held.
-func (s *Service) setup(ctx context.Context, in SetupInput) (User, error) {
+// setup runs with setupRun held. A non-empty actor goes into the
+// first-admin event.
+func (s *Service) setup(ctx context.Context, in SetupInput, actor string) (User, error) {
 	if done, err := s.SetupComplete(ctx); err != nil {
 		return User{}, err
 	} else if done {
@@ -613,7 +620,7 @@ func (s *Service) setup(ctx context.Context, in SetupInput) (User, error) {
 	if err := s.vaultSetup(ctx, in.VaultPassphrase); err != nil {
 		return User{}, fmt.Errorf("initializing vault: %w", err)
 	}
-	user, err := s.createUser(ctx, NewUser{Username: in.Username, Password: in.Password, InstanceAdmin: true}, true)
+	user, err := s.createUser(ctx, NewUser{Username: in.Username, Password: in.Password, InstanceAdmin: true}, true, actor)
 	if err != nil {
 		return User{}, err
 	}
