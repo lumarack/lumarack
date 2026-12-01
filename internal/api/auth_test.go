@@ -37,6 +37,7 @@ type fakeAuth struct {
 	actor     string // last SetSessionPolicy actor
 	logoutIP  string
 	revoked   int
+	changeErr error // when set, ChangePassword returns it
 }
 
 func (f *fakeAuth) SessionPolicy(context.Context) (auth.SessionPolicy, error) {

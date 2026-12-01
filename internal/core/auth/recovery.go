@@ -1,0 +1,186 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base32"
+	"errors"
+	"fmt"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+)
+
+// Audit actions for password recovery and change.
+const (
+	// ActionPasswordReset: `lumarack admin reset-password` (T1.6).
+	ActionPasswordReset = "user.password_reset"
+	// ActionPasswordChange: a user changed their own password. The HTTP
+	// layer reports refused and failed attempts under the same action.
+	ActionPasswordChange = "auth.password_change"
+)
+
+// ErrSamePassword is returned when the new password equals the current one.
+var ErrSamePassword = errors.New("new password must differ from the current one")
+
+// ErrPasswordChanged is returned when the password was reset or changed
+// while ChangePassword ran; nothing was changed.
+var ErrPasswordChanged = errors.New("password was changed by someone else meanwhile")
+
+// oneTimePasswordBytes is the entropy of a reset password: 192 bits.
+const oneTimePasswordBytes = 24
+
+// oneTimeEncoding has no 0, 1, 8 or 9 to mistype, and no padding.
+var oneTimeEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// ResetPassword gives username a new random password and returns it, for
+// the operator to hand over once. The caller must not log or store it. In
+// one transaction it replaces the hash, requires a password change, ends
+// every session of the user and writes the audit event. It is for the local
+// admin CLI (boundary B6): it does no authorization, and the event has no
+// acting user. Invalid and unknown usernames are audited as failures.
+func (s *Service) ResetPassword(ctx context.Context, username string) (string, User, error) {
+	if !usernamePattern.MatchString(username) {
+		return "", User{}, s.resetFailed(ctx, "invalid_username", ErrInvalidUsername)
+	}
+	raw := make([]byte, oneTimePasswordBytes)
+	_, _ = rand.Read(raw)
+	otp := oneTimeEncoding.EncodeToString(raw)
+	hash, err := s.hash(ctx, []byte(otp))
+	if err != nil {
+		return "", User{}, err
+	}
+	user, err := s.applyReset(ctx, username, hash)
+	if errors.Is(err, ErrNotFound) {
+		return "", User{}, s.resetFailed(ctx, "not_found", err)
+	}
+	if err != nil {
+		return "", User{}, err
+	}
+	return otp, user, nil
+}
+
+// applyReset runs the reset transaction. It returns ErrNotFound, after
+// rolling back, for an unknown username.
+func (s *Service) applyReset(ctx context.Context, username, hash string) (User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("resetting password: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var (
+		u     User
+		admin int
+	)
+	err = tx.QueryRowContext(ctx,
+		`UPDATE users SET password_hash = ?, password_change_required = 1 WHERE username = ?
+		RETURNING id, username, instance_admin`, hash, username).Scan(&u.ID, &u.Username, &admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("resetting password: %w", err)
+	}
+	u.InstanceAdmin, u.PasswordChangeRequired = admin == 1, true
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, u.ID); err != nil {
+		return User{}, fmt.Errorf("ending sessions: %w", err)
+	}
+	if err := s.audit.AppendTx(ctx, tx, audit.Event{Target: "user:" + u.ID, Action: ActionPasswordReset,
+		Result: "success", Details: map[string]any{"actor": "cli"}}); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("resetting password: %w", err)
+	}
+	return u, nil
+}
+
+// resetFailed audits a refused reset and returns cause, joined with
+// ErrNotAudited if the event could not be written. The username is not
+// recorded: it may be anything the operator typed.
+func (s *Service) resetFailed(ctx context.Context, reason string, cause error) error {
+	if err := s.audit.Append(ctx, audit.Event{Target: "user", Action: ActionPasswordReset, Result: "failure",
+		Details: map[string]any{"actor": "cli", "reason": reason}}); err != nil {
+		return fmt.Errorf("%w (%w: %w)", cause, ErrNotAudited, err)
+	}
+	return cause
+}
+
+// ChangePassword replaces userID's password after checking the current one,
+// for the user themself. In one transaction it sets the new hash, clears
+// "password change required", ends every session of the user, starts a new
+// one and writes the success event; it returns the new session's token. A
+// wrong current password returns ErrInvalidCredentials and is not audited
+// here: the HTTP layer throttles and reports failed attempts.
+func (s *Service) ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, Session, error) {
+	if err := checkPassword(next); err != nil {
+		return "", Session{}, err
+	}
+	if len(current) > MaxPasswordLen {
+		return "", Session{}, ErrInvalidCredentials
+	}
+	user, oldHash, err := s.userWhere(ctx, `id = ?`, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", Session{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return "", Session{}, err
+	}
+	ok, err := s.verifyPassword(ctx, oldHash, current)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if !ok {
+		return "", Session{}, ErrInvalidCredentials
+	}
+	if bytes.Equal(current, next) {
+		return "", Session{}, ErrSamePassword
+	}
+	if s.afterVerify != nil {
+		s.afterVerify()
+	}
+	newHash, err := s.hash(ctx, next)
+	if err != nil {
+		return "", Session{}, err
+	}
+	policy, err := s.SessionPolicy(ctx)
+	if err != nil {
+		return "", Session{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", Session{}, fmt.Errorf("changing password: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Only if the hash is still the one verified above: a reset or another
+	// change in between wins, and this attempt fails.
+	res, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, password_change_required = 0 WHERE id = ? AND password_hash = ?`,
+		newHash, userID, oldHash)
+	if err != nil {
+		return "", Session{}, fmt.Errorf("changing password: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", Session{}, fmt.Errorf("changing password: %w", err)
+	} else if n == 0 {
+		return "", Session{}, ErrPasswordChanged
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return "", Session{}, fmt.Errorf("ending sessions: %w", err)
+	}
+	user.PasswordChangeRequired = false
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if err := s.audit.AppendTx(ctx, tx, audit.Event{UserID: userID, Target: "user:" + userID,
+		Action: ActionPasswordChange, Result: "success", Details: map[string]any{"ip": truncate(ip, 64)}}); err != nil {
+		return "", Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", Session{}, fmt.Errorf("changing password: %w", err)
+	}
+	return token, sess, nil
+}

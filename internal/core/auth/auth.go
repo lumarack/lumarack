@@ -24,6 +24,9 @@ type User struct {
 	ID            string
 	Username      string
 	InstanceAdmin bool
+	// PasswordChangeRequired is set after an admin reset: the user's
+	// sessions may only change the password until it is changed.
+	PasswordChangeRequired bool
 }
 
 // Session is an authenticated login, as seen by callers. The token itself is
@@ -64,6 +67,10 @@ type Service struct {
 	hashSem    chan struct{}
 
 	dummy parsedHash // verified for unknown users, so timing is uniform
+
+	// afterVerify, if set, runs in ChangePassword between checking the
+	// current password and storing the new one. Tests use it to race a reset.
+	afterVerify func()
 
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
@@ -270,13 +277,14 @@ func (s *Service) User(ctx context.Context, userID string) (User, error) {
 // userWhere loads a user and its password hash.
 func (s *Service) userWhere(ctx context.Context, cond string, arg any) (User, string, error) {
 	var (
-		u     User
-		hash  string
-		admin int
+		u      User
+		hash   string
+		admin  int
+		change int
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, instance_admin FROM users WHERE `+cond, arg, // #nosec G202 -- cond is a constant from this file
-	).Scan(&u.ID, &u.Username, &hash, &admin)
+		`SELECT id, username, password_hash, instance_admin, password_change_required FROM users WHERE `+cond, arg, // #nosec G202 -- cond is a constant from this file
+	).Scan(&u.ID, &u.Username, &hash, &admin, &change)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
@@ -284,6 +292,7 @@ func (s *Service) userWhere(ctx context.Context, cond string, arg any) (User, st
 		return User{}, "", fmt.Errorf("reading user: %w", err)
 	}
 	u.InstanceAdmin = admin == 1
+	u.PasswordChangeRequired = change == 1
 	return u, hash, nil
 }
 
@@ -330,13 +339,23 @@ func (s *Service) startSession(ctx context.Context, user User, ip string) (strin
 	if err != nil {
 		return "", Session{}, err
 	}
+	return s.insertSession(ctx, s.db, policy, user, ip)
+}
+
+// execer is a *sql.DB or a *sql.Tx.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertSession creates a session for user under policy through q.
+func (s *Service) insertSession(ctx context.Context, q execer, policy SessionPolicy, user User, ip string) (string, Session, error) {
 	raw := make([]byte, tokenSize)
 	_, _ = rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
 	now := s.now().UTC()
 	sess := Session{User: user, CreatedAt: now, ExpiresAt: now.Add(policy.Max)}
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := q.ExecContext(ctx,
 		`INSERT INTO sessions (id, user_id, created_at, last_seen, expires_at, ip) VALUES (?, ?, ?, ?, ?, ?)`,
 		tokenHash(token), user.ID, formatTime(now), formatTime(now), formatTime(sess.ExpiresAt), truncate(ip, 64)); err != nil {
 		return "", Session{}, fmt.Errorf("starting session: %w", err)
@@ -353,13 +372,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 	key := tokenHash(token)
 	var (
 		created, lastSeen, expires string
-		admin                      int
+		admin, change              int
 		sess                       Session
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.username, u.instance_admin, s.created_at, s.last_seen, s.expires_at
+		SELECT u.id, u.username, u.instance_admin, u.password_change_required, s.created_at, s.last_seen, s.expires_at
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`, key,
-	).Scan(&sess.User.ID, &sess.User.Username, &admin, &created, &lastSeen, &expires)
+	).Scan(&sess.User.ID, &sess.User.Username, &admin, &change, &created, &lastSeen, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrSessionInvalid
 	}
@@ -367,6 +386,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 		return Session{}, fmt.Errorf("reading session: %w", err)
 	}
 	sess.User.InstanceAdmin = admin == 1
+	sess.User.PasswordChangeRequired = change == 1
 
 	policy, err := s.SessionPolicy(ctx)
 	if err != nil {
