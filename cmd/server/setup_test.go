@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 )
 
@@ -74,13 +75,13 @@ func TestPrepareSetup(t *testing.T) {
 		return token
 	}
 
-	first := start(auth.New(db.DB, noVault))
+	first := start(auth.New(db.DB, noVault, audit.New(db.DB)))
 	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("leftover token file: %v", err)
 	}
 
 	// A restart issues a new token; the old one dies with the old process.
-	users := auth.New(db.DB, noVault)
+	users := auth.New(db.DB, noVault, audit.New(db.DB))
 	second := start(users)
 	if first == second {
 		t.Fatal("restart reused the token")
@@ -98,7 +99,7 @@ func TestPrepareSetup(t *testing.T) {
 	// Once setup is complete: no token, and any listen address is allowed.
 	var console, logs bytes.Buffer
 	cfg.listen = "0.0.0.0:8443"
-	if err := prepareSetup(ctx, auth.New(db.DB, noVault), cfg, slog.New(slog.NewTextHandler(&logs, nil)), &console); err != nil {
+	if err := prepareSetup(ctx, auth.New(db.DB, noVault, audit.New(db.DB)), cfg, slog.New(slog.NewTextHandler(&logs, nil)), &console); err != nil {
 		t.Fatalf("prepare after setup: %v", err)
 	}
 	if console.Len() != 0 || strings.Contains(logs.String(), "setup token") {

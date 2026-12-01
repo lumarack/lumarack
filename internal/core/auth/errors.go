@@ -18,6 +18,9 @@ var (
 	ErrInvalidPolicy    = errors.New("session policy is out of bounds")
 	ErrSetupDone        = errors.New("setup is already complete")
 	ErrInvalidSetupCode = errors.New("setup token is invalid")
+	// ErrNotAudited: the action took effect but its audit event could not
+	// be written. Logout returns it: a session always ends.
+	ErrNotAudited = errors.New("audit event not written")
 )
 
 // errInvalidHash marks a stored password hash that is malformed or outside

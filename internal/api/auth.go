@@ -25,9 +25,12 @@ type Auth interface {
 	CompleteSetup(ctx context.Context, req auth.SetupRequest) (string, auth.Session, error)
 	Login(ctx context.Context, username string, password []byte, ip string) (string, auth.Session, error)
 	Authenticate(ctx context.Context, token string) (auth.Session, error)
-	Logout(ctx context.Context, token string) error
+	Logout(ctx context.Context, token, ip string) error
+	// Revoke ends a session without an audit event. It undoes a login or
+	// setup whose audit event could not be written.
+	Revoke(ctx context.Context, token string) error
 	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
-	SetSessionPolicy(ctx context.Context, p auth.SessionPolicy) error
+	SetSessionPolicy(ctx context.Context, actorID string, p auth.SessionPolicy) error
 }
 
 const (
@@ -48,6 +51,11 @@ const (
 	// refusalEventWindow: at most one throttled, locked or busy event per
 	// client, username and result in this time.
 	refusalEventWindow = time.Minute
+	// failureEventKeys caps the clients and usernames whose failures are
+	// reported one by one each window; beyond it, all failures share one
+	// overflow key. Unauthenticated failures therefore add at most about
+	// failureEventKeys * pairPolicy.lockAfter audit rows per window.
+	failureEventKeys = 64
 )
 
 var (
@@ -77,6 +85,7 @@ type authHandlers struct {
 	logger   interface{ Error(string, ...any) }
 	events   AuthEvents
 	gate     *refusalGate // limits refusal events per client and username
+	failGate *refusalGate // limits failure events per client and username
 	users    userHasher
 	byPair   *backoff // failed logins per IP and username
 	byUser   *backoff // failed logins per username, all IPs
@@ -88,13 +97,14 @@ type authHandlers struct {
 	inFlight chan struct{}
 }
 
-func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, events AuthEvents, now func() time.Time) *authHandlers {
+func newAuthHandlers(a Auth, logger interface{ Error(string, ...any) }, events AuthEvents, userKey []byte, now func() time.Time) *authHandlers {
 	return &authHandlers{
 		auth:     a,
 		logger:   logger,
 		events:   events,
 		gate:     newRefusalGate(refusalEventWindow, limiterKeys, now),
-		users:    newUserHasher(),
+		failGate: newBurstGate(refusalEventWindow, failureEventKeys, pairPolicy.lockAfter, now),
+		users:    newUserHasher(userKey),
 		byPair:   newBackoff(pairPolicy, limiterKeys, now),
 		byUser:   newBackoff(userPolicy, limiterKeys, now),
 		byIP:     newLimiter(loginPerIP, loginWindow, limiterKeys, now),
@@ -273,7 +283,12 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	default:
 		ev.Result = ResultError
 	}
-	h.events.AuthEvent(ctx, ev)
+	if aerr := h.events.AuthEvent(ctx, ev); aerr != nil && err == nil {
+		// Setup itself has committed; only the session is undone, so
+		// the admin logs in once auditing works again.
+		h.revoke(ctx, w, token, "completing setup", aerr)
+		return
+	}
 
 	switch {
 	case err == nil:
@@ -317,11 +332,10 @@ func (h *authHandlers) wrongSetupToken(ctx context.Context, w http.ResponseWrite
 		h.refuse(ctx, w, ev, verdictResult(allTry.verdict), allTry.wait)
 		return
 	}
-	ev.Result = ResultFailure
-	h.events.AuthEvent(ctx, ev)
+	h.reportFailure(ctx, ev)
 	if ipTry.lockedNow || allTry.lockedNow {
 		ev.Result = ResultLockout
-		h.events.AuthEvent(ctx, ev)
+		h.emit(ctx, ev)
 	}
 	writeError(w, http.StatusForbidden, invalidSetupTokenMsg)
 }
@@ -388,22 +402,24 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		h.byPair.reset(pair)
 		h.byUser.refund(userTry)
 		ev.Result, ev.UserID = ResultSuccess, sess.User.ID
-		h.events.AuthEvent(ctx, ev)
+		if err := h.events.AuthEvent(ctx, ev); err != nil {
+			h.revoke(ctx, w, token, "logging in", err)
+			return
+		}
 		setSessionCookie(w, token)
 		writeJSON(w, http.StatusOK, toSessionJSON(sess))
 	case errors.Is(err, auth.ErrInvalidCredentials):
-		ev.Result = ResultFailure
-		h.events.AuthEvent(ctx, ev)
+		h.reportFailure(ctx, ev)
 		// Exactly the attempt that reached the threshold reports the lockout.
 		if userTry.lockedNow || pairTry.lockedNow {
 			ev.Result = ResultLockout
-			h.events.AuthEvent(ctx, ev)
+			h.emit(ctx, ev)
 		}
 		writeError(w, http.StatusUnauthorized, "The username or password is wrong.")
 	default:
 		giveBack()
 		ev.Result = ResultError
-		h.events.AuthEvent(ctx, ev)
+		h.emit(ctx, ev)
 		h.internalError(w, "logging in", err)
 	}
 }
@@ -425,7 +441,39 @@ func (h *authHandlers) report(ctx context.Context, ev AuthEvent, result string) 
 		return
 	}
 	ev.Suppressed = suppressed
-	h.events.AuthEvent(ctx, ev)
+	h.emit(ctx, ev)
+}
+
+// reportFailure emits a failed attempt through the failure gate: up to
+// pairPolicy.lockAfter per client and username each window (one client
+// cannot fail more often before it is locked), and a bounded number
+// overall, so an unauthenticated flood cannot grow the audit log without
+// bound. The next event after a suppressed run carries the count.
+func (h *authHandlers) reportFailure(ctx context.Context, ev AuthEvent) {
+	ev.Result = ResultFailure
+	ok, suppressed := h.failGate.pass(ev.Action + "\x00" + ev.IP + "\x00" + ev.UserHash)
+	if !ok {
+		return
+	}
+	ev.Suppressed = suppressed
+	h.emit(ctx, ev)
+}
+
+// emit reports a refusal or failure. Recording it is best-effort: the
+// event sink logs a failed audit write, and the response does not change.
+func (h *authHandlers) emit(ctx context.Context, ev AuthEvent) {
+	_ = h.events.AuthEvent(ctx, ev)
+}
+
+// revoke ends a new session whose success event could not be recorded and
+// answers 500: an unrecorded login must not be usable (G4).
+func (h *authHandlers) revoke(ctx context.Context, w http.ResponseWriter, token, doing string, err error) {
+	rctx, cancel := detach(ctx)
+	defer cancel()
+	if rerr := h.auth.Revoke(rctx, token); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("revoking unaudited session: %w", rerr))
+	}
+	h.internalError(w, doing+": audit event not written", err)
 }
 
 func verdictResult(v verdict) string {
@@ -437,7 +485,12 @@ func verdictResult(v verdict) string {
 
 func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookie); err == nil {
-		if err := h.auth.Logout(r.Context(), c.Value); err != nil {
+		err := h.auth.Logout(r.Context(), c.Value, clientIP(r))
+		switch {
+		case errors.Is(err, auth.ErrNotAudited):
+			// The session has ended; only its event is missing.
+			h.logger.Error("logging out", "err", err)
+		case err != nil:
 			h.internalError(w, "logging out", err)
 			return
 		}

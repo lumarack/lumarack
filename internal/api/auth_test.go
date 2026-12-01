@@ -34,6 +34,9 @@ type fakeAuth struct {
 	waiting   int           // logins waiting on block
 	policy    auth.SessionPolicy
 	policyErr error
+	actor     string // last SetSessionPolicy actor
+	logoutIP  string
+	revoked   int
 }
 
 func (f *fakeAuth) SessionPolicy(context.Context) (auth.SessionPolicy, error) {
@@ -45,12 +48,13 @@ func (f *fakeAuth) SessionPolicy(context.Context) (auth.SessionPolicy, error) {
 	return f.policy, f.policyErr
 }
 
-func (f *fakeAuth) SetSessionPolicy(_ context.Context, p auth.SessionPolicy) error {
+func (f *fakeAuth) SetSessionPolicy(_ context.Context, actorID string, p auth.SessionPolicy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actor = actorID
 	if err := p.Validate(); err != nil {
 		return err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.policyErr != nil {
 		return f.policyErr
 	}
@@ -123,10 +127,19 @@ func (f *fakeAuth) Authenticate(_ context.Context, token string) (auth.Session, 
 	return s, nil
 }
 
-func (f *fakeAuth) Logout(_ context.Context, token string) error {
+func (f *fakeAuth) Logout(_ context.Context, token, ip string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sessions, token)
+	f.logoutIP = ip
+	return nil
+}
+
+func (f *fakeAuth) Revoke(_ context.Context, token string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sessions, token)
+	f.revoked++
 	return nil
 }
 

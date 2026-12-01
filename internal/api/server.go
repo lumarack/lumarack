@@ -42,8 +42,14 @@ type Config struct {
 	Auth Auth
 	// RBAC decides every permission; nil denies every non-public route.
 	RBAC Authorizer
+	// Audit receives auth events and authorization denials; nil writes
+	// them to Logger only, which is for tests.
+	Audit AuditLog
+	// UsernameKey keys the hash of submitted usernames in auth events and
+	// throttling; nil uses a random per-process key.
+	UsernameKey []byte
 	// AuthEvents receives every login and setup attempt; nil writes them
-	// to Logger.
+	// to Audit.
 	AuthEvents AuthEvents
 	// Now is the clock for rate limiting; nil means time.Now.
 	Now func() time.Time
@@ -67,8 +73,11 @@ func NewServer(cfg Config) *Server {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Audit == nil {
+		cfg.Audit = logOnlyAudit{logger: cfg.Logger}
+	}
 	if cfg.AuthEvents == nil {
-		cfg.AuthEvents = slogAuthEvents{logger: cfg.Logger}
+		cfg.AuthEvents = auditAuthEvents{audit: cfg.Audit, logger: cfg.Logger}
 	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = apiTimeout
@@ -96,8 +105,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) routes() http.Handler {
-	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.logger)
-	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.Now).register(rt)
+	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.cfg.Audit, s.logger, s.cfg.Now)
+	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes

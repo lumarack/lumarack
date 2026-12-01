@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
+	"unicode/utf8"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
@@ -74,14 +77,17 @@ type router struct {
 	mux    *http.ServeMux
 	auth   Auth
 	rbac   Authorizer
+	audit  AuditLog
+	denied *refusalGate // limits denial events per user, route and reason
 	logger *slog.Logger
 	routes []route
 }
 
 // newRouter returns a router on its own mux. The mux is reachable only
 // through the router's methods.
-func newRouter(a Auth, authz Authorizer, logger *slog.Logger) *router {
-	return &router{mux: http.NewServeMux(), auth: a, rbac: authz, logger: logger}
+func newRouter(a Auth, authz Authorizer, log AuditLog, logger *slog.Logger, now func() time.Time) *router {
+	return &router{mux: http.NewServeMux(), auth: a, rbac: authz, audit: log,
+		denied: newRefusalGate(refusalEventWindow, limiterKeys, now), logger: logger}
 }
 
 // ServeHTTP serves the registered routes.
@@ -194,17 +200,50 @@ func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Se
 	case err == nil:
 		return true
 	case errors.Is(err, rbac.ErrNotMember):
-		rt.logger.Info("authorization denied", "user_id", sess.User.ID, "permission", string(a.perm),
-			"route", r.Pattern, "reason", "not a member")
+		rt.deny(r, sess, a, ws, "not_member")
 		writeError(w, http.StatusNotFound, "No such workspace.")
 	case errors.Is(err, rbac.ErrForbidden):
-		rt.logger.Info("authorization denied", "user_id", sess.User.ID, "permission", string(a.perm),
-			"route", r.Pattern, "reason", "forbidden")
+		rt.deny(r, sess, a, ws, "forbidden")
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
 	default:
 		rt.internalError(w, "checking permission", err)
 	}
 	return false
+}
+
+// ActionAccessDenied is the audit action for a refused authorization.
+const ActionAccessDenied = "access.denied"
+
+// deny logs and audits a refused authorization: at most one audit event per
+// user, route and reason each refusalEventWindow, the next carrying the
+// number suppressed in between. For a member without the permission, ws is
+// the event's workspace; for a non-member it is unverified, so it is only
+// recorded as the requested_workspace detail.
+func (rt *router) deny(r *http.Request, sess auth.Session, a access, ws, reason string) {
+	rt.logger.Info("authorization denied", "user_id", sess.User.ID, "permission", string(a.perm),
+		"route", r.Pattern, "reason", reason)
+	ok, suppressed := rt.denied.pass(sess.User.ID + "\x00" + r.Pattern + "\x00" + reason)
+	if !ok {
+		return
+	}
+	details := map[string]any{"permission": string(a.perm), "reason": reason}
+	var eventWS string
+	if ws != "" && len(ws) <= 64 && utf8.ValidString(ws) {
+		if reason == "forbidden" {
+			eventWS = ws // membership verified by rbac
+		} else {
+			details["requested_workspace"] = ws
+		}
+	}
+	if suppressed > 0 {
+		details["suppressed"] = suppressed
+	}
+	ctx, cancel := detach(r.Context())
+	defer cancel()
+	if err := rt.audit.Append(ctx, audit.Event{UserID: sess.User.ID, WorkspaceID: eventWS, Target: "route:" + r.Pattern,
+		Action: ActionAccessDenied, Result: "denied", Details: details}); err != nil {
+		rt.logger.Error("writing audit event", "action", ActionAccessDenied, "err", err)
+	}
 }
 
 func (rt *router) internalError(w http.ResponseWriter, doing string, err error) {

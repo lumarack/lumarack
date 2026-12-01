@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -74,7 +75,7 @@ func newEnv(t *testing.T) env {
 	}
 	c := &clock{t: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 	v := &fakeVault{}
-	s := New(db.DB, v.setup)
+	s := New(db.DB, v.setup, audit.New(db.DB))
 	s.cost, s.floor, s.now = testCost, testCost, c.now
 	return env{s: s, db: db, clock: c, vault: v, dir: dir}
 }
@@ -248,13 +249,13 @@ func TestLogoutAndPasswordChange(t *testing.T) {
 	a2, _, _ := e.s.Login(ctx, "alice", pw, "")
 	b1, _, _ := e.s.Login(ctx, "bob", pw, "")
 
-	if err := e.s.Logout(ctx, a1); err != nil {
+	if err := e.s.Logout(ctx, a1, "192.0.2.1"); err != nil {
 		t.Fatalf("logout: %v", err)
 	}
 	if _, err := e.s.Authenticate(ctx, a1); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("after logout: %v", err)
 	}
-	if err := e.s.Logout(ctx, "garbage"); err != nil {
+	if err := e.s.Logout(ctx, "garbage", "192.0.2.1"); err != nil {
 		t.Fatalf("logout of garbage token: %v", err)
 	}
 
@@ -294,7 +295,7 @@ func TestSessionPolicy(t *testing.T) {
 		t.Fatalf("default policy = %+v, %v", p, err)
 	}
 	for _, p := range SessionPolicyPresets {
-		if err := e.s.SetSessionPolicy(ctx, p); err != nil {
+		if err := e.s.SetSessionPolicy(ctx, "admin", p); err != nil {
 			t.Fatalf("preset %+v: %v", p, err)
 		}
 		if got, _ := e.s.SessionPolicy(ctx); got != p {
@@ -308,7 +309,7 @@ func TestSessionPolicy(t *testing.T) {
 		{Idle: 2 * time.Hour, Max: time.Hour},
 		{},
 	} {
-		if err := e.s.SetSessionPolicy(ctx, bad); !errors.Is(err, ErrInvalidPolicy) {
+		if err := e.s.SetSessionPolicy(ctx, "admin", bad); !errors.Is(err, ErrInvalidPolicy) {
 			t.Errorf("policy %+v: err = %v, want ErrInvalidPolicy", bad, err)
 		}
 	}
@@ -322,12 +323,12 @@ func TestSessionPolicy(t *testing.T) {
 	}
 
 	// A stricter policy applies to existing sessions.
-	if err := e.s.SetSessionPolicy(ctx, DefaultSessionPolicy); err != nil {
+	if err := e.s.SetSessionPolicy(ctx, "admin", DefaultSessionPolicy); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	mustUser(t, e, "alice", false)
 	token, _, _ := e.s.Login(ctx, "alice", pw, "")
-	if err := e.s.SetSessionPolicy(ctx, SessionPolicy{Idle: 30 * time.Minute, Max: 1 * time.Hour}); err != nil {
+	if err := e.s.SetSessionPolicy(ctx, "admin", SessionPolicy{Idle: 30 * time.Minute, Max: 1 * time.Hour}); err != nil {
 		t.Fatalf("tighten: %v", err)
 	}
 	e.clock.advance(20 * time.Minute)
@@ -429,7 +430,7 @@ func TestSetup(t *testing.T) {
 	}
 
 	// A fresh service on the same database (a restart) sees setup as done.
-	fresh := New(e.db.DB, e.vault.setup)
+	fresh := New(e.db.DB, e.vault.setup, audit.New(e.db.DB))
 	if done, err := fresh.SetupComplete(ctx); err != nil || !done {
 		t.Fatalf("after restart: done = %v, %v", done, err)
 	}
@@ -547,7 +548,7 @@ func TestConcurrentSetup(t *testing.T) {
 func TestConcurrentSetupAcrossServices(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	other := New(e.db.DB, e.vault.setup)
+	other := New(e.db.DB, e.vault.setup, audit.New(e.db.DB))
 	other.cost, other.floor, other.now = testCost, testCost, e.clock.now
 
 	errs := make([]error, 2)
@@ -599,5 +600,133 @@ func TestStoredPolicyOverflow(t *testing.T) {
 		if err != nil || p != DefaultSessionPolicy {
 			t.Errorf("%s: policy %+v, err %v; want default", raw, p, err)
 		}
+	}
+}
+
+func auditRows(t *testing.T, e env) []string {
+	t.Helper()
+	rows, err := e.db.QueryContext(t.Context(), `SELECT action || ' ' || result || ' ' || coalesce(user_id, '-') || ' ' ||
+		target || ' ' || details FROM audit_events ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestLogoutAndPolicyAreAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u := mustUser(t, e, "alice", true)
+	token, _, err := e.s.Login(ctx, "alice", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Logout(ctx, token, "192.0.2.7"); err != nil {
+		t.Fatal(err)
+	}
+	// A second logout of the same token ends nothing and is not audited.
+	if err := e.s.Logout(ctx, token, "192.0.2.7"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetSessionPolicy(ctx, u.ID, SessionPolicy{Idle: 30 * time.Minute, Max: 8 * time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetSessionPolicy(ctx, u.ID, SessionPolicy{}); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("invalid policy: %v", err)
+	}
+	want := []string{
+		"auth.logout success " + u.ID + " user:" + u.ID + ` {"ip":"192.0.2.7"}`,
+		"instance.session_policy success " + u.ID + ` instance {"idle_seconds":1800,"max_seconds":28800}`,
+		"instance.session_policy failure " + u.ID + ` instance {"idle_seconds":0,"max_seconds":0}`,
+	}
+	got := auditRows(t, e)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("audit events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if rep, err := audit.New(e.db.DB).Verify(ctx); err != nil || !rep.OK() {
+		t.Fatalf("verify: %+v, %v", rep, err)
+	}
+}
+
+// If the audit event cannot be written, the policy change rolls back.
+func TestPolicyChangeRollsBackWithoutAudit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	if _, err := e.db.ExecContext(ctx, `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+		BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetSessionPolicy(ctx, "admin", SessionPolicy{Idle: 30 * time.Minute, Max: 8 * time.Hour}); err == nil {
+		t.Fatal("policy stored without an audit event")
+	}
+	if p, _ := e.s.SessionPolicy(ctx); p != DefaultSessionPolicy {
+		t.Fatalf("policy changed to %+v", p)
+	}
+}
+
+func failAudit(t *testing.T, e env) {
+	t.Helper()
+	if _, err := e.db.ExecContext(t.Context(), `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+		BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first admin and its audit event commit together.
+func TestFirstAdminIsAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	failAudit(t, e)
+	if _, err := e.s.Setup(ctx, setupReq("", "root").SetupInput); err == nil {
+		t.Fatal("setup completed without an audit event")
+	}
+	if done, _ := e.s.SetupComplete(ctx); done {
+		t.Fatal("setup recorded as complete after the audit write failed")
+	}
+	if _, err := e.db.ExecContext(ctx, `DROP TRIGGER fail_audit`); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.s.Setup(ctx, setupReq("", "root").SetupInput)
+	if err != nil {
+		t.Fatalf("retried setup: %v", err)
+	}
+	got := auditRows(t, e)
+	want := "user.create_first_admin success - user:" + u.ID + ` {"instance_admin":true}`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("events %q, want %q", got, want)
+	}
+}
+
+// A logout always ends the session, even when its event cannot be written.
+func TestLogoutEndsSessionWithoutAudit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mustUser(t, e, "alice", false)
+	token, _, err := e.s.Login(ctx, "alice", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failAudit(t, e)
+	if err := e.s.Logout(ctx, token, strings.Repeat("9", 5000)); !errors.Is(err, ErrNotAudited) {
+		t.Fatalf("logout: err = %v, want ErrNotAudited", err)
+	}
+	if _, err := e.s.Authenticate(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("session survived a logout: %v", err)
 	}
 }

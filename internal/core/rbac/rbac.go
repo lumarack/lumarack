@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"unicode/utf8"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
 )
 
 // Role is a workspace role.
@@ -81,11 +84,12 @@ var (
 
 // Service decides permissions and stores memberships.
 type Service struct {
-	db *sql.DB
+	db    *sql.DB
+	audit *audit.Log
 }
 
-// New returns a service on db.
-func New(db *sql.DB) *Service { return &Service{db: db} }
+// New returns a service on db that writes membership changes to log.
+func New(db *sql.DB, log *audit.Log) *Service { return &Service{db: db, audit: log} }
 
 // Authorize is the single permission check. It returns nil if the user may
 // use perm: in workspaceID for a workspace permission, or instance-wide (with
@@ -146,11 +150,25 @@ type Membership struct {
 	Role        Role
 }
 
+// Audit actions for membership changes.
+const (
+	ActionMembershipSet    = "membership.set"
+	ActionMembershipRemove = "membership.remove"
+)
+
 // SetMembership gives the user role in the workspace, replacing an existing
-// role. The user and the workspace must exist.
-func (s *Service) SetMembership(ctx context.Context, userID, workspaceID string, role Role) error {
+// role. The user and the workspace must exist. actorID is the user making
+// the change; the change and its audit event commit together, and a refused
+// change is audited as a failure.
+func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceID string, role Role) error {
+	ev := membershipEvent(ActionMembershipSet, actorID, userID, workspaceID)
+	ev.Details["role"] = auditValue(string(role), 32)
+	if actorID != "" && actorID == userID {
+		// T1.3: instance admins may add themselves to a workspace.
+		ev.Details["self"] = true
+	}
 	if !role.Valid() {
-		return ErrInvalidRole
+		return s.auditFailure(ctx, ev, ErrInvalidRole)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -165,7 +183,8 @@ func (s *Service) SetMembership(ctx context.Context, userID, workspaceID string,
 		return fmt.Errorf("checking user and workspace: %w", err)
 	}
 	if n != 2 {
-		return ErrNotFound
+		_ = tx.Rollback()
+		return s.auditFailure(ctx, ev, ErrNotFound)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO memberships (user_id, workspace_id, role) VALUES (?, ?, ?)
@@ -173,15 +192,25 @@ func (s *Service) SetMembership(ctx context.Context, userID, workspaceID string,
 		userID, workspaceID, string(role)); err != nil {
 		return fmt.Errorf("storing membership: %w", err)
 	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("storing membership: %w", err)
 	}
 	return nil
 }
 
-// RemoveMembership removes the user from the workspace.
-func (s *Service) RemoveMembership(ctx context.Context, userID, workspaceID string) error {
-	res, err := s.db.ExecContext(ctx,
+// RemoveMembership removes the user from the workspace. actorID is the user
+// making the change; it is audited like SetMembership.
+func (s *Service) RemoveMembership(ctx context.Context, actorID, userID, workspaceID string) error {
+	ev := membershipEvent(ActionMembershipRemove, actorID, userID, workspaceID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`DELETE FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID)
 	if err != nil {
 		return fmt.Errorf("removing membership: %w", err)
@@ -191,9 +220,60 @@ func (s *Service) RemoveMembership(ctx context.Context, userID, workspaceID stri
 		return fmt.Errorf("removing membership: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		_ = tx.Rollback()
+		return s.auditFailure(ctx, ev, ErrNotFound)
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("removing membership: %w", err)
 	}
 	return nil
+}
+
+// maxAuditID is the longest ID the audit log accepts.
+const maxAuditID = 64
+
+// membershipEvent builds the event for a membership change. Values the
+// audit log would reject (too long, not UTF-8) are replaced by "invalid",
+// so that even a refused change with bad input is recorded.
+func membershipEvent(action, actorID, userID, workspaceID string) audit.Event {
+	return audit.Event{
+		UserID:      auditID(actorID),
+		WorkspaceID: auditID(workspaceID),
+		Target:      "user:" + auditID(userID),
+		Action:      action,
+		Result:      "success",
+		Details:     map[string]any{},
+	}
+}
+
+func auditID(v string) string {
+	if len(v) > maxAuditID || !utf8.ValidString(v) {
+		return "invalid"
+	}
+	return v
+}
+
+// auditValue returns v, or "invalid" if it is longer than n bytes or not
+// UTF-8.
+func auditValue(v string, n int) string {
+	if len(v) > n || !utf8.ValidString(v) {
+		return "invalid"
+	}
+	return v
+}
+
+// auditFailure records a refused change and returns cause, joined with the
+// audit error if the event could not be written.
+func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error) error {
+	ev.Result = "failure"
+	ev.Details["error"] = cause.Error()
+	if err := s.audit.Append(ctx, ev); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // Memberships returns the user's memberships, ordered by workspace ID.

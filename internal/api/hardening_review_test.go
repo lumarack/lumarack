@@ -21,10 +21,10 @@ type handlerHarness struct {
 func newHandlerHarness(fa *fakeAuth) handlerHarness {
 	c := &testClock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	ev := &eventRecorder{}
-	h := newAuthHandlers(fa, discardLogger(), ev, c.now)
-	mux := http.NewServeMux()
-	h.register(&router{mux: mux, auth: fa, rbac: denyAll{}, logger: discardLogger()})
-	return handlerHarness{h: h, mux: mux, clock: c, events: ev}
+	h := newAuthHandlers(fa, discardLogger(), ev, nil, c.now)
+	rt := testRouter(fa, denyAll{}, nil)
+	h.register(rt)
+	return handlerHarness{h: h, mux: rt.mux, clock: c, events: ev}
 }
 
 func (hh handlerHarness) login(t *testing.T, user, password string, ip int) int {
@@ -151,7 +151,7 @@ func TestRefusalGateBounded(t *testing.T) {
 
 func TestUserHashIsKeyed(t *testing.T) {
 	t.Parallel()
-	a, b := newUserHasher(), newUserHasher()
+	a, b := newUserHasher(nil), newUserHasher(nil)
 	if a.hash("Admin") != a.hash("admin") {
 		t.Fatal("hash is case-sensitive")
 	}

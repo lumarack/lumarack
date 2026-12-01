@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -103,6 +104,12 @@ func newLogger(format string, w io.Writer) *slog.Logger {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "audit" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := auditCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	cfg, err := parseConfig(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
@@ -146,12 +153,33 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 
 	warnWidePermissions(cfg.dataDir, logger)
 
+	auditLog := audit.New(db.DB)
+	userKey, err := auditLog.UsernameKey(ctx)
+	if err != nil {
+		return err
+	}
 	vlt := vault.New(db.DB)
-	users := auth.New(db.DB, vlt.SetupWithPassphrase)
+	users := auth.New(db.DB, vlt.SetupWithPassphrase, auditLog)
 	if err := prepareSetup(ctx, users, cfg, logger, console); err != nil {
 		return err
 	}
 	go purgeSessions(ctx, users, logger)
+	heads := &headPublisher{log: auditLog, logger: logger}
+	headCtx, stopHeads := context.WithCancel(ctx)
+	headsDone := make(chan struct{})
+	go func() {
+		defer close(headsDone)
+		publishAuditHead(headCtx, heads, auditHeadInterval)
+	}()
+	// Publish the final head on shutdown, before the database closes, so
+	// the newest events are covered by an anchor too (T17).
+	defer func() {
+		stopHeads()
+		<-headsDone
+		final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		heads.publish(final)
+	}()
 
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
@@ -160,7 +188,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Logger:       logger,
 		UI:           web.UI(),
 		Auth:         users,
-		RBAC:         rbac.New(db.DB),
+		RBAC:         rbac.New(db.DB, auditLog),
+		Audit:        auditLog,
+		UsernameKey:  userKey,
 	}).Run(ctx)
 }
 
