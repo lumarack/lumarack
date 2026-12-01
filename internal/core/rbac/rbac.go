@@ -45,6 +45,10 @@ const (
 	PermViewCredentials Permission = "view_credentials"
 	// PermManageWorkspace: manage the workspace's members and roles.
 	PermManageWorkspace Permission = "manage_workspace"
+	// PermManageCredentials: create, change and delete credential profiles,
+	// and choose which profile hosts resolve (T45). Part of the plan's
+	// "manage ... vault" row.
+	PermManageCredentials Permission = "manage_credentials" //nolint:gosec // a permission name, not a credential
 )
 
 // Instance permissions, granted only to instance admins.
@@ -58,7 +62,7 @@ const (
 // rolePermissions is the roles table of docs/PLAN.md.
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
-		PermViewCredentials: true, PermManageWorkspace: true},
+		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
 	RoleViewer:   {PermView: true},
 }

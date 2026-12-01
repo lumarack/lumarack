@@ -133,9 +133,9 @@ func TestSettingsReferencesStayInWorkspace(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.workspace(t, "A"), e.workspace(t, "B")
 	fa := e.folder(t, a.ID, "", "F")
-	profA, profB, hostA, hostB := id.New(), id.New(), id.New(), id.New()
-	for _, p := range []struct{ id, ws string }{{profA, a.ID}, {profB, b.ID}} {
-		e.exec(t, `INSERT INTO credential_profiles (id, workspace_id, name, kind) VALUES (?, ?, ?, 'ssh')`, p.id, p.ws, p.id)
+	profA, profB, bmcA, hostA, hostB := id.New(), id.New(), id.New(), id.New(), id.New()
+	for _, p := range []struct{ id, ws, kind string }{{profA, a.ID, "ssh"}, {profB, b.ID, "ssh"}, {bmcA, a.ID, "bmc"}} {
+		e.exec(t, `INSERT INTO credential_profiles (id, workspace_id, name, kind) VALUES (?, ?, ?, ?)`, p.id, p.ws, p.id, p.kind)
 	}
 	for _, h := range []struct{ id, ws string }{{hostA, a.ID}, {hostB, b.ID}} {
 		e.exec(t, `INSERT INTO hosts (id, workspace_id, name) VALUES (?, ?, 'h')`, h.id, h.ws)
@@ -145,13 +145,17 @@ func TestSettingsReferencesStayInWorkspace(t *testing.T) {
 		"bmc_credential_profile": {BMCCredentialProfile: &profB},
 		"jump_host":              {JumpHost: &hostB},
 		"missing jump host":      {JumpHost: ptr(id.New())},
+		"BMC profile as SSH":     {SSHCredentialProfile: &bmcA},
+		"SSH profile as BMC":     {BMCCredentialProfile: &profA},
+		"host as profile":        {SSHCredentialProfile: &hostA},
+		"profile as jump host":   {JumpHost: &profA},
 	} {
 		if err := e.s.SetFolderSettings(t.Context(), "actor", a.ID, fa.ID, st); !errors.Is(err, ErrUnknownRef) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 
-	e.setSettings(t, a.ID, fa.ID, Settings{SSHCredentialProfile: &profA, BMCCredentialProfile: &profA, JumpHost: &hostA,
+	e.setSettings(t, a.ID, fa.ID, Settings{SSHCredentialProfile: &profA, BMCCredentialProfile: &bmcA, JumpHost: &hostA,
 		Environment: ptr("prod"), SSHUser: ptr("secretish"), SSHPort: ptr(22)})
 	ev := e.lastEvent(t)
 	want := []any{"bmc_credential_profile", "environment", "jump_host", "ssh_credential_profile", "ssh_port", "ssh_user"}
@@ -164,7 +168,7 @@ func TestSettingsReferencesStayInWorkspace(t *testing.T) {
 	}
 
 	// Only the changed keys are listed; a removed key counts as changed.
-	e.setSettings(t, a.ID, fa.ID, Settings{SSHCredentialProfile: &profA, BMCCredentialProfile: &profA, JumpHost: &hostA,
+	e.setSettings(t, a.ID, fa.ID, Settings{SSHCredentialProfile: &profA, BMCCredentialProfile: &bmcA, JumpHost: &hostA,
 		Environment: ptr("lab"), SSHPort: ptr(22)})
 	if ev := e.lastEvent(t); fmt.Sprint(ev.details["changed"]) != "[environment ssh_user]" || ev.details["jump_host"] != nil {
 		t.Fatalf("second event %+v", ev.details)

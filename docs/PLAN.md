@@ -311,7 +311,9 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T2.2b Tags and host listing: host tags, effective tags with inherited defaults, tag list, resolved environment in the host list, paged host list (T12, T18)
 - [x] T2.2c1 Filter engine: bounded filter language compiled to parameterized, workspace-scoped SQL, `POST /hosts/filter` preview, injection, fuzz and cross-workspace tests (T12, T13)
 - [x] T2.2c2 Smart folders: smart folder CRUD and audit, `/smart-folders` routes (T12, T18)
-- [ ] T2.3 Credential profiles and assignment
+- [x] T2.3a Credential profiles: vault writes in the caller's transaction, profile CRUD for workspace admins (`manage_credentials`) with secrets encrypted in the same audited transaction, key and password checks, matching-kind references, delete refused while referenced (T12, T15, T18)
+- [ ] T2.3b Reveal, use and usage: audited admin reveal, `Use` for T3.1 and T4.1, profile names in resolved settings, profile usage (T15)
+- [ ] T2.3c Assignment control: changing which profile a host resolves needs `manage_credentials` (T45)
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette
 
 ### 3. SSH

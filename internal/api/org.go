@@ -330,7 +330,7 @@ func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
 	case errors.Is(err, org.ErrInvalidSettings):
 		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):
-		writeError(w, http.StatusBadRequest, "No such credential profile or jump host in this workspace: "+settingKey(err)+".")
+		writeError(w, http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
 	default:
 		h.internalError(w, doing, err)
 	}

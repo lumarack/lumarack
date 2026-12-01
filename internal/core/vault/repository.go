@@ -33,14 +33,36 @@ type repository interface {
 	// if any slot exists. The check and the insert are one transaction.
 	initialize(ctx context.Context, slots []keySlot) error
 	updateSlot(ctx context.Context, slot keySlot) error
+	secretRepository
+}
+
+// secretRepository stores secrets rows, through the database or a
+// caller's transaction (the ...Tx methods of Service).
+type secretRepository interface {
 	insertSecret(ctx context.Context, s secretRow) error
 	secret(ctx context.Context, id string) (secretRow, error)
 	updateSecret(ctx context.Context, s secretRow) error
 	deleteSecret(ctx context.Context, id string) error
 }
 
+// dbtx is a *sql.DB or a *sql.Tx.
+type dbtx interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// secretStore implements secretRepository on q.
+type secretStore struct {
+	q dbtx
+}
+
 type sqlRepository struct {
+	secretStore
 	db *sql.DB
+}
+
+func newSQLRepository(db *sql.DB) sqlRepository {
+	return sqlRepository{secretStore: secretStore{q: db}, db: db}
 }
 
 const timeFormat = time.RFC3339Nano
@@ -108,8 +130,8 @@ func (r sqlRepository) updateSlot(ctx context.Context, s keySlot) error {
 	return requireOneRow(res, ErrModeNotEnabled)
 }
 
-func (r sqlRepository) insertSecret(ctx context.Context, s secretRow) error {
-	if _, err := r.db.ExecContext(ctx,
+func (r secretStore) insertSecret(ctx context.Context, s secretRow) error {
+	if _, err := r.q.ExecContext(ctx,
 		`INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES (?, ?, ?, ?)`,
 		s.ID, s.Ciphertext, s.Nonce, s.CreatedAt.UTC().Format(timeFormat)); err != nil {
 		return fmt.Errorf("storing secret: %w", err)
@@ -117,11 +139,11 @@ func (r sqlRepository) insertSecret(ctx context.Context, s secretRow) error {
 	return nil
 }
 
-func (r sqlRepository) secret(ctx context.Context, id string) (secretRow, error) {
+func (r secretStore) secret(ctx context.Context, id string) (secretRow, error) {
 	s := secretRow{ID: id}
 	var created string
 	var rotated sql.NullString
-	err := r.db.QueryRowContext(ctx,
+	err := r.q.QueryRowContext(ctx,
 		`SELECT ciphertext, nonce, created_at, rotated_at FROM secrets WHERE id = ?`, id,
 	).Scan(&s.Ciphertext, &s.Nonce, &created, &rotated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -143,12 +165,12 @@ func (r sqlRepository) secret(ctx context.Context, id string) (secretRow, error)
 	return s, nil
 }
 
-func (r sqlRepository) updateSecret(ctx context.Context, s secretRow) error {
+func (r secretStore) updateSecret(ctx context.Context, s secretRow) error {
 	var rotated any
 	if s.RotatedAt != nil {
 		rotated = s.RotatedAt.UTC().Format(timeFormat)
 	}
-	res, err := r.db.ExecContext(ctx,
+	res, err := r.q.ExecContext(ctx,
 		`UPDATE secrets SET ciphertext = ?, nonce = ?, rotated_at = ? WHERE id = ?`,
 		s.Ciphertext, s.Nonce, rotated, s.ID)
 	if err != nil {
@@ -157,8 +179,8 @@ func (r sqlRepository) updateSecret(ctx context.Context, s secretRow) error {
 	return requireOneRow(res, ErrNotFound)
 }
 
-func (r sqlRepository) deleteSecret(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM secrets WHERE id = ?`, id)
+func (r secretStore) deleteSecret(ctx context.Context, id string) error {
+	res, err := r.q.ExecContext(ctx, `DELETE FROM secrets WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting secret: %w", err)
 	}

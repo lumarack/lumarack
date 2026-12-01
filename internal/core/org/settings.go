@@ -54,7 +54,7 @@ var (
 // value.
 var (
 	ErrInvalidSettings = errors.New("settings are not valid")
-	ErrUnknownRef      = errors.New("referenced credential profile or jump host is not in this workspace")
+	ErrUnknownRef      = errors.New("referenced credential profile or jump host is not in this workspace or is of the wrong kind")
 )
 
 // SettingError is a refused setting: Err is ErrInvalidSettings or
@@ -253,30 +253,45 @@ type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// Credential profile kinds. The credential package defines its kinds from
+// these, so that the settings that reference profiles check the same
+// values.
+const (
+	ProfileKindSSH = "ssh"
+	ProfileKindBMC = "bmc"
+)
+
+// ValidSSHUser reports whether u is a valid SSH username: the username
+// pattern of user accounts, without a leading "-".
+func ValidSSHUser(u string) bool { return sshUserPattern.MatchString(u) }
+
 // CheckRefs refuses credential profile and jump host IDs that are not in
-// the workspace (T12, T34). Writers of host overrides call it in their
-// own transaction.
+// the workspace (T12, T34), and profiles of the wrong kind: an SSH profile
+// as ssh_credential_profile, a BMC profile as bmc_credential_profile.
+// Writers of host overrides call it in their own transaction.
 func CheckRefs(ctx context.Context, tx Querier, workspaceID string, st Settings) error {
 	refs := []struct {
-		key, table string
+		key, query string
 		id         *string
+		kind       string // "" for any row
 	}{
-		{"ssh_credential_profile", "credential_profiles", st.SSHCredentialProfile},
-		{"bmc_credential_profile", "credential_profiles", st.BMCCredentialProfile},
-		{"jump_host", "hosts", st.JumpHost},
+		{"ssh_credential_profile", `SELECT kind FROM credential_profiles WHERE workspace_id = ? AND id = ?`,
+			st.SSHCredentialProfile, ProfileKindSSH},
+		{"bmc_credential_profile", `SELECT kind FROM credential_profiles WHERE workspace_id = ? AND id = ?`,
+			st.BMCCredentialProfile, ProfileKindBMC},
+		{"jump_host", `SELECT '' FROM hosts WHERE workspace_id = ? AND id = ?`, st.JumpHost, ""},
 	}
 	for _, ref := range refs {
 		if ref.id == nil {
 			continue
 		}
-		var ok bool
-		// The table name is one of the constants above, never input.
-		q := `SELECT EXISTS (SELECT 1 FROM ` + ref.table + ` WHERE workspace_id = ? AND id = ?)` // #nosec G202
-		if err := tx.QueryRowContext(ctx, q, workspaceID, *ref.id).Scan(&ok); err != nil {
-			return fmt.Errorf("checking %s: %w", ref.key, err)
-		}
-		if !ok {
+		var kind string
+		err := tx.QueryRowContext(ctx, ref.query, workspaceID, *ref.id).Scan(&kind)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != ref.kind) {
 			return &SettingError{Key: ref.key, Err: ErrUnknownRef}
+		}
+		if err != nil {
+			return fmt.Errorf("checking %s: %w", ref.key, err)
 		}
 	}
 	return nil
