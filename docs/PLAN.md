@@ -308,7 +308,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T2.1b Folder settings and inheritance resolution, each setting with its source
 - [x] T2.1c Users and memberships: user management, instance admin changes with session revocation (T4), membership endpoints for instance admins and workspace admins
 - [x] T2.2a Hosts and endpoints: host CRUD and move, host setting overrides with reference checks, endpoint CRUD with address checks and fingerprint clearing, jump host delete refusal, inherited changes in move events (T12, T18, T26, T44)
-- [ ] T2.2b Tags and host listing: host tags, effective tags with inherited defaults, tag list, resolved environment in the host list
+- [x] T2.2b Tags and host listing: host tags, effective tags with inherited defaults, tag list, resolved environment in the host list, paged host list (T12, T18)
 - [ ] T2.2c Smart folders and the filter engine: bounded filter language compiled to parameterized, workspace-scoped SQL
 - [ ] T2.3 Credential profiles and assignment
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette

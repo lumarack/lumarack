@@ -133,7 +133,7 @@ func TestAcceptance(t *testing.T) {
 		t.Fatalf("resolved %+v %v", r.Environment, err)
 	}
 	got, eps, err := e.s.Host(t.Context(), ws, h.ID)
-	if err != nil || got != h || len(eps) != 1 || eps[0] != ep {
+	if err != nil || got.Host != h || len(eps) != 1 || eps[0] != ep {
 		t.Fatalf("host %+v %+v %v", got, eps, err)
 	}
 }
@@ -464,13 +464,13 @@ func TestCrossWorkspace(t *testing.T) {
 			t.Errorf("%s: %v, want ErrNotFound", name, err)
 		}
 	}
-	if list, _ := e.s.Hosts(ctx, a, fb); len(list) != 0 {
-		t.Fatalf("A lists B's folder: %+v", list)
+	if p, _ := e.s.Hosts(ctx, a, HostQuery{FolderID: fb}); len(p.Hosts) != 0 {
+		t.Fatalf("A lists B's folder: %+v", p)
 	}
-	if list, _ := e.s.Hosts(ctx, a, ""); len(list) != 1 || list[0].ID != ha.ID {
-		t.Fatalf("A lists %+v", list)
+	if p, _ := e.s.Hosts(ctx, a, HostQuery{}); len(p.Hosts) != 1 || p.Hosts[0].ID != ha.ID {
+		t.Fatalf("A lists %+v", p)
 	}
-	if got, _, err := e.s.Host(ctx, b, hb.ID); err != nil || got != hb {
+	if got, _, err := e.s.Host(ctx, b, hb.ID); err != nil || got.Host != hb {
 		t.Fatalf("B's host changed: %+v %v", got, err)
 	}
 	// A failed refusal is recorded in the workspace of the request.

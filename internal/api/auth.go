@@ -603,12 +603,17 @@ func clientIP(r *http.Request) string {
 // decodeJSON reads one JSON object of at most maxBodyBytes into dst. It
 // answers the error itself and returns false when the request is not valid.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeJSONMax(w, r, dst, maxBodyBytes)
+}
+
+// decodeJSONMax is decodeJSON with a body limit of limit bytes.
+func decodeJSONMax(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "Send the request as application/json.")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		var tooLarge *http.MaxBytesError

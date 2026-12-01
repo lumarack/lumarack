@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -190,12 +193,14 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 	routes := []struct{ method, suffix, body string }{
 		{"GET", "/hosts", ""},
 		{"POST", "/hosts", `{"name":"x"}`},
+		{"GET", "/tags", ""},
 		{"GET", hp, ""},
 		{"PATCH", hp, `{"name":"x"}`},
 		{"DELETE", hp, ""},
 		{"POST", hp + "/move", `{"folderId":null}`},
 		{"GET", hp + "/settings", ""},
 		{"PUT", hp + "/settings", `{}`},
+		{"PUT", hp + "/tags", `{"tags":["a:b"]}`},
 		{"GET", hp + "/endpoints", ""},
 		{"POST", hp + "/endpoints", `{"kind":"ssh","address":"10.0.0.2"}`},
 		{"PATCH", epp, `{"port":2}`},
@@ -212,7 +217,7 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 			t.Errorf("%s %s without session: %d", r.method, r.suffix, rec.Code)
 		}
 	}
-	for _, r := range routes[2:] {
+	for _, r := range routes[3:] {
 		rec := oh.do(t, req{method: r.method, path: "/api/workspaces/" + oh.b.ID + r.suffix, cookie: oh.otherTeam, body: r.body})
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s under B: %d %s", r.method, r.suffix, rec.Code, rec.Body)
@@ -262,5 +267,114 @@ func TestInventoryWritesAreAudited(t *testing.T) {
 	if len(got) != 2 || got[0] != [5]string{"u-ops", oh.a.ID, "host:" + h.ID, "host.create", "success"} ||
 		got[1][0] != "u-ops" || got[1][4] != "failure" {
 		t.Fatalf("events %v", got)
+	}
+}
+
+// TestTagsAcceptance: tags set on a host appear in GET /tags, removing the
+// last use deletes the tag, and inherited default tags show with their
+// source in the host and the list.
+func TestTagsAcceptance(t *testing.T) {
+	t.Parallel()
+	oh := newInventoryHarness(t)
+	ws := "/api/workspaces/" + oh.a.ID
+	fra := oh.mkFolder(t, oh.a.ID, `{"name":"Frankfurt"}`)
+	if rec := oh.do(t, req{method: "PUT", path: ws + "/folders/" + fra.ID + "/settings", cookie: oh.ops,
+		body: `{"environment":"prod","default_tags":["site:fra"]}`}); rec.Code != http.StatusOK {
+		t.Fatalf("folder settings: %d %s", rec.Code, rec.Body)
+	}
+	h := oh.mkHost(t, oh.a.ID, `{"name":"db-01","folderId":"`+fra.ID+`"}`)
+	hp := ws + "/hosts/" + h.ID
+
+	rec := oh.do(t, req{method: "PUT", path: hp + "/tags", cookie: oh.ops, body: `{"tags":["role:db","rack:r1"]}`})
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"tags":["rack:r1","role:db"]}`+"\n" {
+		t.Fatalf("set tags: %d %s", rec.Code, rec.Body)
+	}
+	tags := func() []tagJSON {
+		rec := oh.do(t, req{method: "GET", path: ws + "/tags", cookie: oh.viewer})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tags: %d %s", rec.Code, rec.Body)
+		}
+		return decodeInto[struct {
+			Tags []tagJSON `json:"tags"`
+		}](t, rec.Body.Bytes()).Tags
+	}
+	if got := tags(); len(got) != 2 || got[0] != (tagJSON{Key: "rack", Value: "r1", Hosts: 1}) || got[1].Key != "role" {
+		t.Fatalf("tags %+v", got)
+	}
+
+	rec = oh.do(t, req{method: "GET", path: hp, cookie: oh.viewer})
+	detail := decodeInto[struct {
+		Host hostJSON `json:"host"`
+	}](t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || detail.Host.Tags == nil || len(detail.Host.Tags.Own) != 2 ||
+		detail.Host.Tags.Inherited.Source != "folder" || detail.Host.Tags.Inherited.FolderID != fra.ID ||
+		len(detail.Host.Tags.Inherited.Path) != 1 || detail.Host.Environment.Value != "prod" {
+		t.Fatalf("host: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = oh.do(t, req{method: "GET", path: ws + "/hosts", cookie: oh.viewer})
+	list := decodeInto[struct {
+		Hosts []hostJSON `json:"hosts"`
+		Next  *string    `json:"next"`
+	}](t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || len(list.Hosts) != 1 || list.Next != nil || list.Hosts[0].Notes != nil ||
+		list.Hosts[0].Environment.Value != "prod" || list.Hosts[0].Tags.Inherited.FolderID != fra.ID ||
+		fmt.Sprint(list.Hosts[0].Tags.Inherited.Value) != "[site:fra]" {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec := oh.do(t, req{method: "PUT", path: hp + "/tags", cookie: oh.ops, body: `{"tags":["role:db"]}`}); rec.Code != http.StatusOK {
+		t.Fatalf("remove tag: %d %s", rec.Code, rec.Body)
+	}
+	if got := tags(); len(got) != 1 || got[0].Key != "role" {
+		t.Fatalf("tags after removal %+v", got)
+	}
+
+	for _, c := range []struct {
+		method, path, cookie, body string
+		code                       int
+	}{
+		{"PUT", hp + "/tags", oh.viewer, `{"tags":[]}`, http.StatusForbidden},
+		{"PUT", hp + "/tags", oh.ops, `{}`, http.StatusBadRequest},
+		{"PUT", hp + "/tags", oh.ops, `{"tags":["nocolon"]}`, http.StatusBadRequest},
+		{"PUT", hp + "/tags", oh.ops, `{"tags":["a:b","a:b"]}`, http.StatusBadRequest},
+		{"PUT", hp + "/tags", oh.ops, `{"tags":["a:` + strings.Repeat("x", 70<<10) + `"]}`, http.StatusRequestEntityTooLarge},
+		{"GET", ws + "/hosts?limit=0", oh.viewer, "", http.StatusBadRequest},
+		{"GET", ws + "/hosts?limit=1001", oh.viewer, "", http.StatusBadRequest},
+		{"GET", ws + "/hosts?limit=x", oh.viewer, "", http.StatusBadRequest},
+		{"GET", ws + "/hosts?cursor=bad!", oh.viewer, "", http.StatusBadRequest},
+	} {
+		if rec := oh.do(t, req{method: c.method, path: c.path, cookie: c.cookie, body: c.body}); rec.Code != c.code {
+			t.Errorf("%s %s %.40s: %d %s, want %d", c.method, c.path, c.body, rec.Code, rec.Body, c.code)
+		}
+	}
+}
+
+// TestHostListPaging: GET /hosts pages with limit and next.
+func TestHostListPaging(t *testing.T) {
+	t.Parallel()
+	oh := newInventoryHarness(t)
+	ws := "/api/workspaces/" + oh.a.ID
+	for _, name := range []string{"c", "a", "b"} {
+		oh.mkHost(t, oh.a.ID, `{"name":"`+name+`"}`)
+	}
+	var names []string
+	path := ws + "/hosts?limit=2"
+	for range 3 {
+		rec := oh.do(t, req{method: "GET", path: path, cookie: oh.viewer})
+		page := decodeInto[struct {
+			Hosts []hostJSON `json:"hosts"`
+			Next  *string    `json:"next"`
+		}](t, rec.Body.Bytes())
+		for _, h := range page.Hosts {
+			names = append(names, h.Name)
+		}
+		if page.Next == nil {
+			break
+		}
+		path = ws + "/hosts?limit=2&cursor=" + url.QueryEscape(*page.Next)
+	}
+	if strings.Join(names, ",") != "a,b,c" {
+		t.Fatalf("names %v", names)
 	}
 }

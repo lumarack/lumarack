@@ -132,7 +132,7 @@ func (st Settings) Validate() error {
 		}
 		seen := map[string]bool{}
 		for _, t := range tags {
-			if !validTag(t) || seen[t] {
+			if !ValidTag(t) || seen[t] {
 				return bad("default_tags")
 			}
 			seen[t] = true
@@ -141,10 +141,10 @@ func (st Settings) Validate() error {
 	return nil
 }
 
-// validTag checks a "key:value" tag: a key of 1 to 64 letters, digits, ".",
+// ValidTag checks a "key:value" tag: a key of 1 to 64 letters, digits, ".",
 // "_" or "-", and a value of 1 to 128 bytes of text without control or
 // format characters and without surrounding space.
-func validTag(t string) bool {
+func ValidTag(t string) bool {
 	key, value, ok := strings.Cut(t, ":")
 	if !ok || !tagKeyPattern.MatchString(key) || value == "" || len(value) > maxTagValueLen ||
 		!utf8.ValidString(value) || strings.TrimSpace(value) != value {
