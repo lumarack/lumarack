@@ -327,3 +327,53 @@ func (s *Service) FilterHosts(ctx context.Context, workspaceID string, f Filter,
 	where, args := f.compile(hostsQueryParams + 1)
 	return s.hostPage(ctx, workspaceID, q, hostsQuery(where), args)
 }
+
+// Canonical returns the filter's canonical JSON: no whitespace, keys in
+// order, one key per object, and a list value only for "in". A filter is
+// stored in this form, never as the client sent it, so that the stored text
+// says exactly what runs: the decoder matches keys ignoring case and keeps
+// the last of a repeated key. Canonical refuses a filter whose canonical
+// form is not itself a valid filter of at most MaxFilterBytes.
+func (f Filter) Canonical() ([]byte, error) {
+	if f.root == nil {
+		return nil, invalidFilter("empty filter")
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(f.root.canonical()); err != nil {
+		return nil, fmt.Errorf("encoding filter: %w", err)
+	}
+	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if _, err := ParseFilter(data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// MarshalJSON encodes the filter in canonical form, or null for the zero
+// Filter.
+func (f Filter) MarshalJSON() ([]byte, error) {
+	if f.root == nil {
+		return []byte("null"), nil
+	}
+	return f.Canonical()
+}
+
+func (n node) canonical() map[string]any {
+	switch n.group {
+	case "not":
+		return map[string]any{"not": n.children[0].canonical()}
+	case "all", "any":
+		list := make([]any, 0, len(n.children))
+		for _, c := range n.children {
+			list = append(list, c.canonical())
+		}
+		return map[string]any{n.group: list}
+	}
+	var value any = n.values[0]
+	if n.op == "in" {
+		value = n.values
+	}
+	return map[string]any{"field": n.field, "op": n.op, "value": value}
+}

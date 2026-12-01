@@ -30,6 +30,11 @@ type Inventory interface {
 	UpdateEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string, u inventory.EndpointUpdate) (inventory.Endpoint, error)
 	DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 	Endpoints(ctx context.Context, workspaceID, hostID string) ([]inventory.Endpoint, error)
+	CreateSmartFolder(ctx context.Context, actorID, workspaceID, name string, f inventory.Filter) (inventory.SmartFolder, error)
+	UpdateSmartFolder(ctx context.Context, actorID, workspaceID, smartID string, u inventory.SmartFolderUpdate) (inventory.SmartFolder, error)
+	DeleteSmartFolder(ctx context.Context, actorID, workspaceID, smartID string) error
+	SmartFolders(ctx context.Context, workspaceID string) ([]inventory.SmartFolder, error)
+	SmartFolderHosts(ctx context.Context, workspaceID, smartID string, q inventory.HostQuery) (inventory.HostPage, error)
 }
 
 // inventoryHandlers serves hosts and their endpoints.
@@ -60,6 +65,12 @@ func (h *inventoryHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/{host}/endpoints", edit, h.with(h.createEndpoint))
 	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.updateEndpoint))
 	rt.handle("DELETE "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.deleteEndpoint))
+	const smart = "/api/workspaces/{workspace}/smart-folders"
+	rt.handle("GET "+smart, view, h.with(h.smartFolders))
+	rt.handle("POST "+smart, edit, h.with(h.createSmartFolder))
+	rt.handle("PATCH "+smart+"/{smart}", edit, h.with(h.updateSmartFolder))
+	rt.handle("DELETE "+smart+"/{smart}", edit, h.with(h.deleteSmartFolder))
+	rt.handle("GET "+smart+"/{smart}/hosts", view, h.with(h.smartFolderHosts))
 }
 
 // with answers 500 when the server was built without an inventory service
@@ -229,10 +240,8 @@ func (h *inventoryHandlers) filterHosts(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "Give filter: a filter object.")
 		return
 	}
-	f, err := inventory.ParseFilter(body.Filter)
-	if err != nil {
-		// The error text is constant and never quotes the filter.
-		writeError(w, http.StatusBadRequest, "The "+err.Error()+".")
+	f, ok := parseFilter(w, body.Filter)
+	if !ok {
 		return
 	}
 	page, err := h.inv.FilterHosts(r.Context(), ws, f, q)
@@ -560,6 +569,14 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of tags.")
 	case errors.Is(err, inventory.ErrInvalidDriver):
 		writeError(w, http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
+	case errors.Is(err, inventory.ErrSmartFolderNotFound):
+		writeError(w, http.StatusNotFound, msgNoSmartFolder)
+	case errors.Is(err, inventory.ErrSmartFolderNameTaken):
+		writeError(w, http.StatusConflict, "A smart folder with that name already exists in this workspace.")
+	case errors.Is(err, inventory.ErrTooManySmartFolders):
+		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of smart folders.")
+	case errors.Is(err, inventory.ErrInvalidFilter):
+		writeError(w, http.StatusBadRequest, "The filter is not valid.")
 	case errors.Is(err, org.ErrInvalidSettings):
 		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):
