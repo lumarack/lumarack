@@ -235,7 +235,10 @@ func TestHostListPages(t *testing.T) {
 	if page, err := e.s.Hosts(t.Context(), ws, HostQuery{FolderID: f}); err != nil || len(page.Hosts) != 1 || page.Hosts[0].Name != "in-f" {
 		t.Fatalf("folder %+v %v", page, err)
 	}
-	for _, q := range []HostQuery{{Cursor: "%%"}, {Cursor: "e30"}, {Cursor: strings.Repeat("A", 600)}, {Limit: -1}, {Limit: MaxPage + 1}} {
+	if page, err := e.s.Hosts(t.Context(), ws, HostQuery{Unfiled: true}); err != nil || len(page.Hosts) != 5 || slices.ContainsFunc(page.Hosts, func(v HostView) bool { return v.FolderID != "" }) {
+		t.Fatalf("unfiled %+v %v", page, err)
+	}
+	for _, q := range []HostQuery{{Cursor: "%%"}, {Cursor: "e30"}, {Cursor: strings.Repeat("A", 600)}, {Limit: -1}, {Limit: MaxPage + 1}, {FolderID: f, Unfiled: true}} {
 		if _, err := e.s.Hosts(t.Context(), ws, q); !errors.Is(err, ErrInvalidPage) {
 			t.Errorf("%+v: %v", q, err)
 		}

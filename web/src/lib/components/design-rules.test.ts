@@ -21,3 +21,17 @@ describe('design rules', () => {
     expect(source).not.toMatch(/\b\d+(\.\d+)?px\b/);
   });
 });
+
+// Screens may lay out their panes in a <style> block, but colours come from
+// tokens and nothing sets an inline style, which the page CSP would block.
+const screensDir = join(process.cwd(), 'src', 'lib', 'workspace');
+const screens = readdirSync(screensDir).filter((f) => f.endsWith('.svelte'));
+
+describe('design rules for screens', () => {
+  it.each(screens)('%s has no inline style or hex colour', (file) => {
+    const source = readFileSync(join(screensDir, file), 'utf8');
+    expect(source).not.toMatch(/style=/);
+    expect(source).not.toMatch(/style:/);
+    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+  });
+});

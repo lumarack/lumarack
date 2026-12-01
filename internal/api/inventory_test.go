@@ -387,6 +387,68 @@ func TestHostListPaging(t *testing.T) {
 	}
 }
 
+// TestHostListUnfiled: GET /hosts?unfiled=true lists only the hosts
+// outside any folder, of the caller's workspace only, and refuses a folder
+// together with it or any value but "true".
+func TestHostListUnfiled(t *testing.T) {
+	t.Parallel()
+	oh := newInventoryHarness(t)
+	ws := "/api/workspaces/" + oh.a.ID
+	rec := oh.do(t, req{method: "POST", path: ws + "/folders", cookie: oh.ops, body: `{"name":"DC1"}`})
+	f := decodeInto[folderJSON](t, rec.Body.Bytes())
+	oh.mkHost(t, oh.a.ID, `{"name":"loose-b"}`)
+	oh.mkHost(t, oh.a.ID, `{"name":"filed","folderId":"`+f.ID+`"}`)
+	oh.mkHost(t, oh.a.ID, `{"name":"loose-a"}`)
+	oh.mkHost(t, oh.a.ID, `{"name":"loose-a2","folderId":"`+f.ID+`"}`)
+	if rec := oh.do(t, req{method: "POST", path: "/api/workspaces/" + oh.b.ID + "/hosts", cookie: oh.otherTeam,
+		body: `{"name":"loose-a-other"}`}); rec.Code != http.StatusCreated {
+		t.Fatalf("other workspace host: %d %s", rec.Code, rec.Body)
+	}
+	var names []string
+	path := ws + "/hosts?unfiled=true&limit=1"
+	for range 4 {
+		rec := oh.do(t, req{method: "GET", path: path, cookie: oh.viewer})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unfiled: %d %s", rec.Code, rec.Body)
+		}
+		page := decodeInto[struct {
+			Hosts []hostJSON `json:"hosts"`
+			Next  *string    `json:"next"`
+		}](t, rec.Body.Bytes())
+		for _, h := range page.Hosts {
+			names = append(names, h.Name)
+		}
+		if page.Next == nil {
+			break
+		}
+		path = ws + "/hosts?unfiled=true&limit=1&cursor=" + url.QueryEscape(*page.Next)
+	}
+	if strings.Join(names, ",") != "loose-a,loose-b" {
+		t.Fatalf("names %v", names)
+	}
+	// With a filter, whose parameters are numbered after unfiled's.
+	rec = oh.do(t, req{method: "POST", path: ws + "/hosts/filter?unfiled=true&limit=1", cookie: oh.viewer,
+		body: `{"filter":{"field":"name","op":"contains","value":"loose-a"}}`})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"loose-a"`) ||
+		strings.Contains(rec.Body.String(), "loose-b") || strings.Contains(rec.Body.String(), `"next":"`) {
+		t.Fatalf("filter unfiled: %d %s", rec.Code, rec.Body)
+	}
+	rec = oh.do(t, req{method: "POST", path: ws + "/hosts/filter?unfiled=true", cookie: oh.viewer,
+		body: `{"filter":{"field":"name","op":"contains","value":"filed"}}`})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"filed"`) {
+		t.Fatalf("filter unfiled excludes filed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "POST", path: ws + "/hosts/filter?unfiled=true&folder=" + f.ID, cookie: oh.viewer,
+		body: `{"filter":{"field":"name","op":"contains","value":"a"}}`}); rec.Code != http.StatusBadRequest {
+		t.Errorf("filter unfiled+folder: %d, want 400", rec.Code)
+	}
+	for _, q := range []string{"unfiled=1", "unfiled=", "unfiled=true&folder=" + f.ID} {
+		if rec := oh.do(t, req{method: "GET", path: ws + "/hosts?" + q, cookie: oh.viewer}); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", q, rec.Code)
+		}
+	}
+}
+
 // TestFilterHostsAcceptance: the brief's smart folder filter lists exactly
 // the prod iDRAC hosts of its own workspace, for a viewer.
 func TestFilterHostsAcceptance(t *testing.T) {
