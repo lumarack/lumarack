@@ -23,7 +23,7 @@ func newHandlerHarness(fa *fakeAuth) handlerHarness {
 	ev := &eventRecorder{}
 	h := newAuthHandlers(fa, discardLogger(), ev, c.now)
 	mux := http.NewServeMux()
-	h.register(mux)
+	h.register(&router{mux: mux, auth: fa, rbac: denyAll{}, logger: discardLogger()})
 	return handlerHarness{h: h, mux: mux, clock: c, events: ev}
 }
 

@@ -32,6 +32,30 @@ type fakeAuth struct {
 	nextToken int
 	block     chan struct{} // when set, Login waits on it
 	waiting   int           // logins waiting on block
+	policy    auth.SessionPolicy
+	policyErr error
+}
+
+func (f *fakeAuth) SessionPolicy(context.Context) (auth.SessionPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.policy == (auth.SessionPolicy{}) {
+		return auth.DefaultSessionPolicy, f.policyErr
+	}
+	return f.policy, f.policyErr
+}
+
+func (f *fakeAuth) SetSessionPolicy(_ context.Context, p auth.SessionPolicy) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.policyErr != nil {
+		return f.policyErr
+	}
+	f.policy = p
+	return nil
 }
 
 func (f *fakeAuth) SetupComplete(context.Context) (bool, error) {

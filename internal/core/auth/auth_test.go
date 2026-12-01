@@ -577,3 +577,27 @@ func TestNoSecretsInFormattedOutput(t *testing.T) {
 		}
 	}
 }
+
+// TestStoredPolicyOverflow: a stored value that would wrap a Duration into
+// the valid range falls back to the default.
+func TestStoredPolicyOverflow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	// 9223372037 s * 1e9 wraps to a small negative number; 18446744074 s
+	// wraps to about 0.3 s. Neither may be read as a valid policy.
+	for _, raw := range []string{
+		`{"idle_seconds":9223372037,"max_seconds":9223372037}`,
+		`{"idle_seconds":18446744074,"max_seconds":18446744074}`,
+		`{"idle_seconds":-1,"max_seconds":3600}`,
+	} {
+		if _, err := e.db.ExecContext(t.Context(),
+			`INSERT INTO instance_settings (key, value) VALUES ('session_policy', ?)
+			 ON CONFLICT (key) DO UPDATE SET value = excluded.value`, raw); err != nil {
+			t.Fatal(err)
+		}
+		p, err := e.s.SessionPolicy(t.Context())
+		if err != nil || p != DefaultSessionPolicy {
+			t.Errorf("%s: policy %+v, err %v; want default", raw, p, err)
+		}
+	}
+}

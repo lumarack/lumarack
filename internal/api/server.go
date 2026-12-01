@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 const (
@@ -38,6 +40,8 @@ type Config struct {
 	// UI is the root of the frontend build.
 	UI   fs.FS
 	Auth Auth
+	// RBAC decides every permission; nil denies every non-public route.
+	RBAC Authorizer
 	// AuthEvents receives every login and setup attempt; nil writes them
 	// to Logger.
 	AuthEvents AuthEvents
@@ -54,6 +58,8 @@ type Server struct {
 	allowed map[string]bool
 	logger  *slog.Logger
 	srv     *http.Server
+	// apiRoutes lists every API route and its access declaration.
+	apiRoutes []route
 }
 
 // NewServer returns a server for cfg.
@@ -66,6 +72,9 @@ func NewServer(cfg Config) *Server {
 	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = apiTimeout
+	}
+	if cfg.RBAC == nil {
+		cfg.RBAC = denyAll{}
 	}
 	allowed := map[string]bool{}
 	for _, h := range cfg.AllowedHosts {
@@ -87,19 +96,25 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) routes() http.Handler {
-	apiMux := http.NewServeMux()
-	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.Now).register(apiMux)
-	// Unknown API paths answer 404 instead of falling back to the UI.
-	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotFound, "No such API endpoint.")
-	})
+	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.logger)
+	newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.Now).register(rt)
+	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
+	rt.notFound()
+	s.apiRoutes = rt.routes
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
-		http.TimeoutHandler(apiMux, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
+		http.TimeoutHandler(rt, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
 	mux.Handle("/", staticHandler(s.cfg.UI))
 	return securityHeaders(hostGuard(s.allowed, originGuard(s.allowed, mux)))
+}
+
+// denyAll is the Authorizer used when none is configured.
+type denyAll struct{}
+
+func (denyAll) Authorize(context.Context, string, rbac.Permission, string) error {
+	return rbac.ErrForbidden
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {

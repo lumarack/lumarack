@@ -290,7 +290,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.2b `auth` HTTP: setup, login and logout endpoints, session cookies, Host and Origin checks, login throttling
 - [x] T1.2c Login hardening: per-username limits, progressive backoff, temporary lockout, every attempt reported (audited from T1.4), session defaults 1 h idle / 12 h absolute
 - [x] T1.2d Setup hardening: setup token on stderr with 1 h expiry, web setup only on loopback, atomic completion; core dumps off and secret types redacted
-- [ ] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
+- [x] T1.3 `rbac`: single permission function, role table, workspace memberships, admin endpoint for the session policy, a test that enumerates registered routes and fails if any route lacks an authorization declaration (T13)
 - [ ] T1.4 `audit`: hash-chained append, chain verification command; wire the auth events from T1.2c; log the latest chain hash periodically and document truncation by someone with database write access as an accepted v1.0 risk (T17)
 - [ ] T1.5 Unseal and login screens; the unseal endpoint uses the T1.2c backoff and lockout
 - [ ] T1.6 Admin recovery CLI: `lumarack admin setup` (local first-run setup, no token), `lumarack admin reset-password <user>` with a one-time password and an audit event; document that a lost unseal passphrase cannot be recovered
@@ -298,7 +298,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 2. Organization
 
-- [ ] T2.1 `org`: workspaces, folder tree CRUD, move, inheritance resolution (with sources)
+- [ ] T2.1 `org`: workspaces, folder tree CRUD, move, inheritance resolution (with sources); membership endpoints (instance admins and workspace admins manage roles)
 - [ ] T2.2 `inventory`: host and endpoint CRUD, tags, smart folder filter engine
 - [ ] T2.3 Credential profiles and assignment
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette

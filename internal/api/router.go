@@ -1,0 +1,213 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+// Authorizer is what the HTTP layer needs from the rbac service.
+type Authorizer interface {
+	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
+}
+
+type accessKind int
+
+const (
+	accessUndeclared accessKind = iota
+	accessPublic
+	accessAuthenticated
+	accessInstance
+	accessWorkspace
+)
+
+// access declares who may call a route. Every route has one (T13).
+type access struct {
+	kind accessKind
+	perm rbac.Permission
+}
+
+// public: anyone, without a session.
+func public() access { return access{kind: accessPublic} }
+
+// authenticated: any user with a valid session.
+func authenticated() access { return access{kind: accessAuthenticated} }
+
+// instance: users holding the instance permission p.
+func instance(p rbac.Permission) access { return access{kind: accessInstance, perm: p} }
+
+// workspace: members of the {workspace} in the path whose role grants p.
+func workspace(p rbac.Permission) access { return access{kind: accessWorkspace, perm: p} }
+
+func (a access) String() string {
+	switch a.kind {
+	case accessPublic:
+		return "public"
+	case accessAuthenticated:
+		return "authenticated"
+	case accessInstance:
+		return "instance(" + string(a.perm) + ")"
+	case accessWorkspace:
+		return "workspace(" + string(a.perm) + ")"
+	default:
+		return "undeclared"
+	}
+}
+
+// workspacePathValue is the path wildcard that names the workspace.
+const workspacePathValue = "workspace"
+
+type route struct {
+	pattern string
+	access  access
+}
+
+// router is the only way handlers are added to the API mux. It authenticates
+// and authorizes each request before the handler runs.
+type router struct {
+	mux    *http.ServeMux
+	auth   Auth
+	rbac   Authorizer
+	logger *slog.Logger
+	routes []route
+}
+
+// newRouter returns a router on its own mux. The mux is reachable only
+// through the router's methods.
+func newRouter(a Auth, authz Authorizer, logger *slog.Logger) *router {
+	return &router{mux: http.NewServeMux(), auth: a, rbac: authz, logger: logger}
+}
+
+// ServeHTTP serves the registered routes.
+func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) { rt.mux.ServeHTTP(w, r) }
+
+// notFound answers 404 for unknown API paths instead of falling back to the UI.
+func (rt *router) notFound() {
+	rt.mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "No such API endpoint.")
+	})
+}
+
+type (
+	sessionKey   struct{}
+	workspaceKey struct{}
+)
+
+// sessionFrom returns the session the router authenticated. It is set for
+// every route that is not public.
+func sessionFrom(ctx context.Context) (auth.Session, bool) {
+	s, ok := ctx.Value(sessionKey{}).(auth.Session)
+	return s, ok
+}
+
+// workspaceFrom returns the workspace ID the router authorized. It is set
+// only for workspace routes and is the only source of workspace_id that
+// their handlers may use (T12): never a query parameter or body field.
+func workspaceFrom(ctx context.Context) (string, bool) {
+	ws, ok := ctx.Value(workspaceKey{}).(string)
+	return ws, ok
+}
+
+// handle registers h for pattern ("METHOD /path") behind a. It panics on an
+// undeclared access, a pattern without a method, or a workspace route
+// without a {workspace} wildcard: these are programming errors.
+func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
+	method, path, ok := strings.Cut(pattern, " ")
+	if !ok || method == "" || !strings.HasPrefix(path, "/api/") {
+		panic(fmt.Sprintf("api: route %q needs a method and an /api/ path", pattern))
+	}
+	switch a.kind {
+	case accessPublic, accessAuthenticated:
+	case accessInstance:
+		if !a.perm.IsInstance() {
+			panic(fmt.Sprintf("api: route %q: %q is not an instance permission", pattern, a.perm))
+		}
+	case accessWorkspace:
+		if !a.perm.IsWorkspace() {
+			panic(fmt.Sprintf("api: route %q: %q is not a workspace permission", pattern, a.perm))
+		}
+		if !strings.Contains(path, "{"+workspacePathValue+"}") {
+			panic(fmt.Sprintf("api: workspace route %q needs a {%s} wildcard", pattern, workspacePathValue))
+		}
+	default:
+		panic(fmt.Sprintf("api: route %q has no access declaration", pattern))
+	}
+	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
+	if a.kind == accessPublic {
+		rt.mux.HandleFunc(pattern, h)
+		return
+	}
+	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := rt.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if !rt.authorize(w, r, sess, a) {
+			return
+		}
+		ctx := context.WithValue(r.Context(), sessionKey{}, sess)
+		if a.kind == accessWorkspace {
+			ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
+		}
+		h(w, r.WithContext(ctx))
+	})
+}
+
+// authenticate checks the session cookie, or answers 401 or 500.
+func (rt *router) authenticate(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
+	c, err := r.Cookie(SessionCookie)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "Log in to continue.")
+		return auth.Session{}, false
+	}
+	sess, err := rt.auth.Authenticate(r.Context(), c.Value)
+	switch {
+	case err == nil:
+		return sess, true
+	case errors.Is(err, auth.ErrSessionInvalid):
+		clearSessionCookie(w)
+		writeError(w, http.StatusUnauthorized, "Log in to continue.")
+	default:
+		rt.internalError(w, "checking session", err)
+	}
+	return auth.Session{}, false
+}
+
+// authorize asks rbac, or answers 403, 404 or 500. Non-members get 404 so
+// that workspace IDs cannot be probed.
+func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Session, a access) bool {
+	var ws string
+	switch a.kind {
+	case accessAuthenticated:
+		return true
+	case accessWorkspace:
+		ws = r.PathValue(workspacePathValue)
+	}
+	err := rt.rbac.Authorize(r.Context(), sess.User.ID, a.perm, ws)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, rbac.ErrNotMember):
+		rt.logger.Info("authorization denied", "user_id", sess.User.ID, "permission", string(a.perm),
+			"route", r.Pattern, "reason", "not a member")
+		writeError(w, http.StatusNotFound, "No such workspace.")
+	case errors.Is(err, rbac.ErrForbidden):
+		rt.logger.Info("authorization denied", "user_id", sess.User.ID, "permission", string(a.perm),
+			"route", r.Pattern, "reason", "forbidden")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	default:
+		rt.internalError(w, "checking permission", err)
+	}
+	return false
+}
+
+func (rt *router) internalError(w http.ResponseWriter, doing string, err error) {
+	rt.logger.Error(doing, "err", err)
+	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
+}
