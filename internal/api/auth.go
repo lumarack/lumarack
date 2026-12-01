@@ -26,6 +26,8 @@ type Auth interface {
 	Login(ctx context.Context, username string, password []byte, ip string) (string, auth.Session, error)
 	Authenticate(ctx context.Context, token string) (auth.Session, error)
 	Logout(ctx context.Context, token string) error
+	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
+	SetSessionPolicy(ctx context.Context, p auth.SessionPolicy) error
 }
 
 const (
@@ -120,12 +122,12 @@ func (h *authHandlers) enter(ctx context.Context, w http.ResponseWriter, ev Auth
 
 func (h *authHandlers) leave() { <-h.inFlight }
 
-func (h *authHandlers) register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/setup", h.setupStatus)
-	mux.HandleFunc("POST /api/setup", h.setup)
-	mux.HandleFunc("POST /api/login", h.login)
-	mux.HandleFunc("POST /api/logout", h.logout)
-	mux.HandleFunc("GET /api/session", h.session)
+func (h *authHandlers) register(rt *router) {
+	rt.handle("GET /api/setup", public(), h.setupStatus)
+	rt.handle("POST /api/setup", public(), h.setup)
+	rt.handle("POST /api/login", public(), h.login)
+	rt.handle("POST /api/logout", public(), h.logout)
+	rt.handle("GET /api/session", authenticated(), h.session)
 }
 
 type userJSON struct {
@@ -445,21 +447,8 @@ func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
-	c, err := r.Cookie(SessionCookie)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "Log in to continue.")
-		return
-	}
-	sess, err := h.auth.Authenticate(r.Context(), c.Value)
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, toSessionJSON(sess))
-	case errors.Is(err, auth.ErrSessionInvalid):
-		clearSessionCookie(w)
-		writeError(w, http.StatusUnauthorized, "Log in to continue.")
-	default:
-		h.internalError(w, "checking session", err)
-	}
+	sess, _ := sessionFrom(r.Context())
+	writeJSON(w, http.StatusOK, toSessionJSON(sess))
 }
 
 // internalError logs err (which never carries secrets) and answers 500.

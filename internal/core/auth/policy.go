@@ -62,6 +62,12 @@ func (s *Service) SessionPolicy(ctx context.Context) (SessionPolicy, error) {
 	if err := json.Unmarshal([]byte(raw), &j); err != nil {
 		return DefaultSessionPolicy, nil
 	}
+	// Bound the seconds before converting, so a huge stored value cannot
+	// overflow into the valid range.
+	maxSeconds := int64(maxMax / time.Second)
+	if j.IdleSeconds <= 0 || j.IdleSeconds > maxSeconds || j.MaxSeconds <= 0 || j.MaxSeconds > maxSeconds {
+		return DefaultSessionPolicy, nil
+	}
 	p := SessionPolicy{Idle: time.Duration(j.IdleSeconds) * time.Second, Max: time.Duration(j.MaxSeconds) * time.Second}
 	if p.Validate() != nil {
 		return DefaultSessionPolicy, nil

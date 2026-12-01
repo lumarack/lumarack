@@ -19,6 +19,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
@@ -159,6 +160,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Logger:       logger,
 		UI:           web.UI(),
 		Auth:         users,
+		RBAC:         rbac.New(db.DB),
 	}).Run(ctx)
 }
 
