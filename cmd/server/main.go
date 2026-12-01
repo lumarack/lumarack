@@ -152,6 +152,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		heads.publish(final)
 	}()
 
+	authz := rbac.New(db.DB, auditLog)
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
@@ -162,8 +163,10 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		RBAC:           rbac.New(db.DB, auditLog),
+		RBAC:           authz,
 		Org:            org.New(db.DB, auditLog),
+		Users:          users,
+		Members:        authz,
 		Audit:          auditLog,
 		UsernameKey:    userKey,
 	}).Run(ctx)

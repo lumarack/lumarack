@@ -1,0 +1,300 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+// newUserHarness is the org harness with the real user and membership
+// services. Sessions are fakeAuth's; see TestUserManagementAcceptance for
+// real ones.
+func newUserHarness(t *testing.T) orgHarness {
+	t.Helper()
+	return newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
+	})
+}
+
+// auditTail returns "action result user target workspace details" for the
+// audit events whose action starts with prefix.
+func (oh orgHarness) auditTail(t *testing.T, prefix string) []string {
+	t.Helper()
+	rows, err := oh.db.QueryContext(t.Context(), `SELECT action || ' ' || result || ' ' || coalesce(user_id, '-') || ' ' ||
+		target || ' ' || coalesce(workspace_id, '-') || ' ' || details FROM audit_events WHERE action LIKE ? || '%' ORDER BY seq`, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Every new route answers 401 without a session, 403 without the
+// permission and 404 to non-members, as declared.
+func TestUserRoutesAccess(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	a, b := oh.a.ID, oh.b.ID
+	routes := []struct {
+		method, path, body string
+		// codes for: no session, ops (operator of A), other (admin of B), root
+		// (instance admin, no membership)
+		want [4]int
+	}{
+		{"GET", "/api/admin/users", "", [4]int{401, 403, 403, 200}},
+		{"POST", "/api/admin/users", `{"username":"new1"}`, [4]int{401, 403, 403, 201}},
+		{"POST", "/api/admin/users/u-ops/reset-password", "", [4]int{401, 403, 403, 200}},
+		{"PUT", "/api/admin/users/u-ops/instance-admin", `{"instanceAdmin":false}`, [4]int{401, 403, 403, 204}},
+		{"GET", "/api/admin/workspaces/" + a + "/members", "", [4]int{401, 403, 403, 200}},
+		{"PUT", "/api/admin/workspaces/" + a + "/members/u-viewer", `{"role":"viewer"}`, [4]int{401, 403, 403, 204}},
+		{"DELETE", "/api/admin/workspaces/" + b + "/members/u-ops", "", [4]int{401, 403, 403, 404}},
+		{"GET", "/api/workspaces/" + a + "/members", "", [4]int{401, 403, 404, 404}},
+		{"PUT", "/api/workspaces/" + a + "/members/u-viewer", `{"role":"viewer"}`, [4]int{401, 403, 404, 404}},
+		{"DELETE", "/api/workspaces/" + a + "/members/u-viewer", "", [4]int{401, 403, 404, 404}},
+		{"GET", "/api/workspaces/" + b + "/members", "", [4]int{401, 404, 200, 404}},
+	}
+	for _, rt := range routes {
+		for i, tok := range []string{"", oh.ops, oh.otherTeam, oh.root} {
+			rec := oh.do(t, req{method: rt.method, path: rt.path, body: rt.body, cookie: tok})
+			if rec.Code != rt.want[i] {
+				t.Errorf("%s %s as #%d: %d %s, want %d", rt.method, rt.path, i, rec.Code, rec.Body, rt.want[i])
+			}
+		}
+	}
+}
+
+func TestUserEndpoints(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+
+	rec := oh.do(t, req{method: "POST", path: "/api/admin/users", cookie: oh.root, body: `{"username":"carol"}`})
+	if rec.Code != http.StatusCreated || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("create: %d %q %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body)
+	}
+	created := decodeInto[oneTimeJSON](t, rec.Body.Bytes())
+	if created.User.Username != "carol" || !created.User.PasswordChangeRequired || created.User.InstanceAdmin || len(created.Password) != 39 {
+		t.Fatalf("created %+v", created)
+	}
+	for _, c := range []struct {
+		body string
+		want int
+	}{{`{"username":"CAROL"}`, 409}, {`{"username":"a b"}`, 400}, {`{"username":"x","admin":true}`, 400}} {
+		if rec := oh.do(t, req{method: "POST", path: "/api/admin/users", cookie: oh.root, body: c.body}); rec.Code != c.want {
+			t.Errorf("create %s: %d, want %d", c.body, rec.Code, c.want)
+		}
+	}
+
+	rec = oh.do(t, req{method: "GET", path: "/api/admin/users", cookie: oh.root})
+	list := decodeInto[struct{ Users []adminUserJSON }](t, rec.Body.Bytes())
+	if len(list.Users) != 5 || list.Users[0].Username != "carol" {
+		t.Fatalf("users %+v", list.Users)
+	}
+
+	path := "/api/admin/users/" + created.User.ID + "/reset-password"
+	rec = oh.do(t, req{method: "POST", path: path, cookie: oh.root})
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reset: %d %s", rec.Code, rec.Body)
+	}
+	if reset := decodeInto[oneTimeJSON](t, rec.Body.Bytes()); reset.Password == created.Password || reset.User.ID != created.User.ID {
+		t.Fatalf("reset %+v", reset)
+	}
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "/api/admin/users/u-root/reset-password", "", 409},
+		{"POST", "/api/admin/users/ghost/reset-password", "", 404},
+		{"POST", "/api/admin/users/" + strings.Repeat("x", 65) + "/reset-password", "", 404},
+		{"PUT", "/api/admin/users/u-root/instance-admin", `{"instanceAdmin":false}`, 409},
+		{"PUT", "/api/admin/users/u-ops/instance-admin", `{}`, 400},
+		{"PUT", "/api/admin/users/ghost/instance-admin", `{"instanceAdmin":true}`, 404},
+	} {
+		if rec := oh.do(t, req{method: c.method, path: c.path, body: c.body, cookie: oh.root}); rec.Code != c.want {
+			t.Errorf("%s %s: %d %s, want %d", c.method, c.path, rec.Code, rec.Body, c.want)
+		}
+	}
+	rows := oh.auditTail(t, "user.")
+	if len(rows) != 8 { // malformed requests (400, overlong ID) are refused before the service
+		t.Fatalf("user events:\n%s", strings.Join(rows, "\n"))
+	}
+	for _, r := range rows {
+		if strings.Contains(r, created.Password) {
+			t.Fatal("one-time password in the audit log")
+		}
+	}
+}
+
+// A workspace admin manages their own workspace's members, by exact
+// username, and nothing outside it.
+func TestWorkspaceAdminMembers(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	base := "/api/workspaces/" + oh.b.ID + "/members"
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"PUT", base + "/U-OPS", `{"role":"viewer"}`, 204},
+		{"PUT", base + "/u-ops", `{"role":"operator"}`, 204},
+		{"PUT", base + "/u-ops", `{"role":"owner"}`, 400},
+		{"PUT", base + "/u-op", `{"role":"viewer"}`, 404},
+		// An invalid role is refused before the lookup: no answer tells
+		// whether a username exists without adding them.
+		{"PUT", base + "/u-op", `{"role":"x"}`, 400},
+		{"PUT", base + "/u-ops", `{"role":"viewer","workspace":"` + oh.a.ID + `"}`, 400},
+		{"DELETE", base + "/u-viewer", "", 404},
+		{"GET", "/api/admin/workspaces/" + oh.a.ID + "/members", "", 403},
+		{"PUT", "/api/admin/users/u-other/instance-admin", `{"instanceAdmin":true}`, 403},
+	} {
+		if rec := oh.do(t, req{method: c.method, path: c.path, body: c.body, cookie: oh.otherTeam}); rec.Code != c.want {
+			t.Errorf("%s %s %s: %d %s, want %d", c.method, c.path, c.body, rec.Code, rec.Body, c.want)
+		}
+	}
+	rec := oh.do(t, req{method: "GET", path: base, cookie: oh.otherTeam})
+	got := decodeInto[struct{ Members []memberJSON }](t, rec.Body.Bytes())
+	if len(got.Members) != 2 || got.Members[0] != (memberJSON{UserID: "u-ops", Username: "u-ops", Role: "operator"}) ||
+		got.Members[1].Username != "u-other" {
+		t.Fatalf("members %+v", got.Members)
+	}
+	// Workspace A is unchanged: u-ops is still its operator.
+	members, err := rbac.New(oh.db.DB, audit.New(oh.db.DB)).Members(t.Context(), oh.a.ID)
+	if err != nil || len(members) != 2 || members[0].Role != rbac.RoleOperator {
+		t.Fatalf("A members %+v, %v", members, err)
+	}
+	if rec := oh.do(t, req{method: "DELETE", path: base + "/u-ops", cookie: oh.otherTeam}); rec.Code != 204 {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	ws := oh.b.ID
+	want := []string{
+		"membership.set success u-other user:u-ops " + ws + ` {"role":"viewer"}`,
+		"membership.set success u-other user:u-ops " + ws + ` {"role":"operator"}`,
+		"membership.set failure u-other user " + ws + ` {"error":"role must be admin, operator or viewer","role":"owner","username":"u-ops"}`,
+		"membership.set failure u-other user " + ws + ` {"error":"user, workspace or membership not found","username":"u-op"}`,
+		"membership.set failure u-other user " + ws + ` {"error":"role must be admin, operator or viewer","role":"x","username":"u-op"}`,
+		"membership.remove failure u-other user:u-viewer " + ws + ` {"error":"user, workspace or membership not found"}`,
+		"membership.remove success u-other user:u-ops " + ws + " {}",
+	}
+	rows := oh.auditTail(t, "membership.")
+	rows = rows[len(rows)-len(want):] // after the harness's own setup
+	if strings.Join(rows, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// An instance admin manages any workspace's members without a membership;
+// adding themselves is audited as such and only then grants access.
+func TestInstanceAdminMembers(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	folders := "/api/workspaces/" + oh.a.ID + "/folders"
+	if rec := oh.do(t, req{method: "GET", path: folders, cookie: oh.root}); rec.Code != 404 {
+		t.Fatalf("implicit access: %d", rec.Code)
+	}
+	path := "/api/admin/workspaces/" + oh.a.ID + "/members/u-root"
+	if rec := oh.do(t, req{method: "PUT", path: path, cookie: oh.root, body: `{"role":"viewer"}`}); rec.Code != 204 {
+		t.Fatalf("add self: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "GET", path: folders, cookie: oh.root}); rec.Code != 200 {
+		t.Fatalf("after joining: %d", rec.Code)
+	}
+	if rows := oh.auditTail(t, "membership.set"); rows[len(rows)-1] !=
+		"membership.set success u-root user:u-root "+oh.a.ID+` {"role":"viewer","self":true}` {
+		t.Fatalf("event %q", rows[len(rows)-1])
+	}
+	if rec := oh.do(t, req{method: "DELETE", path: path, cookie: oh.root}); rec.Code != 204 {
+		t.Fatalf("leave: %d", rec.Code)
+	}
+	// Taking effect on the next request (T14), without ending sessions.
+	if rec := oh.do(t, req{method: "GET", path: folders, cookie: oh.root}); rec.Code != 404 {
+		t.Fatalf("after leaving: %d", rec.Code)
+	}
+	for _, p := range []string{"/api/admin/workspaces/nope/members", "/api/admin/workspaces/nope/members/u-ops"} {
+		for _, m := range []string{"GET", "PUT", "DELETE"} {
+			if m == "GET" && strings.HasSuffix(p, "u-ops") {
+				continue
+			}
+			if rec := oh.do(t, req{method: m, path: p, cookie: oh.root, body: `{"role":"viewer"}`}); rec.Code != 404 {
+				t.Errorf("%s %s: %d", m, p, rec.Code)
+			}
+		}
+	}
+}
+
+// The T2.1c acceptance check with real sessions: an instance admin creates
+// a user, adds them as operator and demotes another instance admin, whose
+// sessions end; every step is in the verified audit chain.
+func TestUserManagementAcceptance(t *testing.T) {
+	t.Parallel()
+	var users *auth.Service
+	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		users = auth.New(db.DB, nil, log)
+		cfg.Auth, cfg.Users, cfg.Members = users, users, authz
+	})
+	ctx := t.Context()
+	pw := []byte("a long enough password")
+	for _, n := range []string{"boss", "ann"} {
+		if _, err := users.CreateUser(ctx, auth.NewUser{Username: n, Password: pw, InstanceAdmin: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boss, _, err := users.Login(ctx, "boss", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ann, annSess, err := users.Login(ctx, "ann", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := oh.do(t, req{method: "POST", path: "/api/admin/users", cookie: boss, body: `{"username":"dave"}`})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	dave := decodeInto[oneTimeJSON](t, rec.Body.Bytes())
+	rec = oh.do(t, req{method: "PUT", path: "/api/admin/workspaces/" + oh.a.ID + "/members/dave", cookie: boss, body: `{"role":"operator"}`})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("add member: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "GET", path: "/api/admin/users", cookie: ann}); rec.Code != 200 {
+		t.Fatalf("ann before demotion: %d", rec.Code)
+	}
+	rec = oh.do(t, req{method: "PUT", path: "/api/admin/users/" + annSess.User.ID + "/instance-admin", cookie: boss, body: `{"instanceAdmin":false}`})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("demote: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "GET", path: "/api/session", cookie: ann}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("demoted admin's session: %d", rec.Code)
+	}
+	if rec := oh.do(t, req{method: "GET", path: "/api/session", cookie: boss}); rec.Code != http.StatusOK {
+		t.Fatalf("acting admin's session: %d", rec.Code)
+	}
+
+	rep, err := audit.New(oh.db.DB).Verify(ctx)
+	if err != nil || !rep.OK() {
+		t.Fatalf("verify: %+v, %v", rep, err)
+	}
+	var steps int
+	if err := oh.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE result = 'success' AND (
+		(action = 'user.create' AND target = 'user:' || ?) OR
+		(action = 'membership.set' AND target = 'user:' || ? AND workspace_id = ?) OR
+		(action = 'user.instance_admin' AND target = 'user:' || ?))`,
+		dave.User.ID, dave.User.ID, oh.a.ID, annSess.User.ID).Scan(&steps); err != nil || steps != 3 {
+		t.Fatalf("acceptance events: %d, %v", steps, err)
+	}
+}

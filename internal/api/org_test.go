@@ -31,6 +31,12 @@ type orgHarness struct {
 
 func newOrgHarness(t *testing.T) orgHarness {
 	t.Helper()
+	return newOrgHarnessWith(t, nil)
+}
+
+// newOrgHarnessWith is newOrgHarness with more services in the config.
+func newOrgHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *rbac.Service)) orgHarness {
+	t.Helper()
 	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -73,6 +79,9 @@ func newOrgHarness(t *testing.T) orgHarness {
 	cfg := testConfig(fstest.MapFS{})
 	cfg.Auth, cfg.RBAC, cfg.Org, cfg.Audit = fa, authz, o, log
 	cfg.Logger = slog.New(slog.NewTextHandler(oh.logs, nil))
+	if more != nil {
+		more(&cfg, db, log, authz)
+	}
 	oh.harness = harness{h: NewServer(cfg).Handler(), auth: fa}
 	return oh
 }

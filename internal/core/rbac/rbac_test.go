@@ -291,7 +291,7 @@ func TestMemberships(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != (Membership{UserID: "a", WorkspaceID: "w1", Role: RoleAdmin}) {
+	if len(got) != 1 || got[0] != (Membership{UserID: "a", Username: "a", WorkspaceID: "w1", Role: RoleAdmin}) {
 		t.Errorf("w1 members = %+v", got)
 	}
 	got, err = e.s.Members(ctx, "w2")
@@ -310,7 +310,7 @@ func TestMemberships(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != (Membership{UserID: "b", WorkspaceID: "w2", Role: RoleOperator}) {
+	if len(got) != 1 || got[0] != (Membership{UserID: "b", Username: "b", WorkspaceID: "w2", Role: RoleOperator}) {
 		t.Errorf("b memberships = %+v", got)
 	}
 
@@ -402,9 +402,49 @@ func TestInvalidMembershipInputIsAudited(t *testing.T) {
 	got := e.auditRows(t)
 	want := []string{
 		`membership.set failure root user:invalid w1 {"error":"role must be admin, operator or viewer","role":"invalid"}`,
-		`membership.remove failure root user:u invalid {"error":"user, workspace or membership not found"}`,
+		`membership.remove failure root user:u - {"error":"user, workspace or membership not found","requested_workspace":"invalid"}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// SetMember and RemoveMember find the user by exact username (ignoring
+// case); unknown and malformed usernames are refused and audited.
+func TestMembersByUsername(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w1")
+	e.user(t, "root", true)
+	e.user(t, "Bob", false)
+
+	if err := e.s.SetMember(ctx, "root", "w1", "bob", RoleOperator); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.s.Members(ctx, "w1")
+	if err != nil || len(got) != 1 || got[0] != (Membership{UserID: "Bob", Username: "Bob", WorkspaceID: "w1", Role: RoleOperator}) {
+		t.Fatalf("members = %+v, %v", got, err)
+	}
+	if _, err := e.s.Members(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing workspace: %v", err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "bo", RoleViewer); !errors.Is(err, ErrNotFound) {
+		t.Errorf("prefix: %v", err)
+	}
+	if err := e.s.RemoveMember(ctx, "root", "w1", "bob\n"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("malformed: %v", err)
+	}
+	if err := e.s.RemoveMember(ctx, "root", "w1", "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`membership.set success root user:Bob w1 {"role":"operator"}`,
+		`membership.set failure root user w1 {"error":"user, workspace or membership not found","username":"bo"}`,
+		`membership.remove failure root user w1 {"error":"user, workspace or membership not found","username":"invalid"}`,
+		`membership.remove success root user:Bob w1 {}`,
+	}
+	if got := e.auditRows(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

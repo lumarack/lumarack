@@ -58,6 +58,12 @@ type Config struct {
 	// Org manages workspaces and folders; nil answers 500 on its routes
 	// (tests).
 	Org Org
+	// Users manages accounts and instance admin rights; nil answers 500
+	// on its routes (tests).
+	Users Users
+	// Members manages workspace memberships; nil answers 500 on its
+	// routes (tests).
+	Members Members
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -157,6 +163,7 @@ func (s *Server) routes() http.Handler {
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	newOrgHandlers(s.cfg.Org, s.logger).register(rt)
+	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 

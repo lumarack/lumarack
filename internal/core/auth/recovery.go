@@ -3,7 +3,6 @@ package auth
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/base32"
 	"errors"
@@ -44,14 +43,14 @@ func (s *Service) ResetPassword(ctx context.Context, username string) (string, U
 	if !usernamePattern.MatchString(username) {
 		return "", User{}, s.resetFailed(ctx, "invalid_username", ErrInvalidUsername)
 	}
-	raw := make([]byte, oneTimePasswordBytes)
-	_, _ = rand.Read(raw)
-	otp := oneTimeEncoding.EncodeToString(raw)
+	otp := newOneTimePassword()
 	hash, err := s.hash(ctx, []byte(otp))
 	if err != nil {
 		return "", User{}, err
 	}
-	user, err := s.applyReset(ctx, username, hash)
+	ev := audit.Event{Target: "user", Action: ActionPasswordReset, Result: "success",
+		Details: map[string]any{"actor": "cli"}}
+	user, err := s.applyReset(ctx, `username = ?`, username, hash, ev)
 	if errors.Is(err, ErrNotFound) {
 		return "", User{}, s.resetFailed(ctx, "not_found", err)
 	}
@@ -61,9 +60,10 @@ func (s *Service) ResetPassword(ctx context.Context, username string) (string, U
 	return otp, user, nil
 }
 
-// applyReset runs the reset transaction. It returns ErrNotFound, after
-// rolling back, for an unknown username.
-func (s *Service) applyReset(ctx context.Context, username, hash string) (User, error) {
+// applyReset runs the reset transaction for the user matching cond (a
+// constant) and arg, writing ev with the user as target. It returns
+// ErrNotFound, after rolling back, for an unknown user.
+func (s *Service) applyReset(ctx context.Context, cond, arg, hash string, ev audit.Event) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, fmt.Errorf("resetting password: %w", err)
@@ -74,8 +74,8 @@ func (s *Service) applyReset(ctx context.Context, username, hash string) (User, 
 		admin int
 	)
 	err = tx.QueryRowContext(ctx,
-		`UPDATE users SET password_hash = ?, password_change_required = 1 WHERE username = ?
-		RETURNING id, username, instance_admin`, hash, username).Scan(&u.ID, &u.Username, &admin)
+		`UPDATE users SET password_hash = ?, password_change_required = 1 WHERE `+cond+ // #nosec G202 -- cond is a constant from this package
+			` RETURNING id, username, instance_admin`, hash, arg).Scan(&u.ID, &u.Username, &admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -86,8 +86,8 @@ func (s *Service) applyReset(ctx context.Context, username, hash string) (User, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, u.ID); err != nil {
 		return User{}, fmt.Errorf("ending sessions: %w", err)
 	}
-	if err := s.audit.AppendTx(ctx, tx, audit.Event{Target: "user:" + u.ID, Action: ActionPasswordReset,
-		Result: "success", Details: map[string]any{"actor": "cli"}}); err != nil {
+	ev.Target = "user:" + u.ID
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
