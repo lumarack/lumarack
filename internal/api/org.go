@@ -30,6 +30,7 @@ type Org interface {
 // orgHandlers serves workspaces and the folder tree.
 type orgHandlers struct {
 	org    Org
+	names  ProfileNamer // nil: settings show no profile names
 	logger *slog.Logger
 }
 

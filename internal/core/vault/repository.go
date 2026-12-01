@@ -140,10 +140,15 @@ func (r secretStore) insertSecret(ctx context.Context, s secretRow) error {
 }
 
 func (r secretStore) secret(ctx context.Context, id string) (secretRow, error) {
+	return readSecret(ctx, r.q, id)
+}
+
+// readSecret reads secret id through q.
+func readSecret(ctx context.Context, q Querier, id string) (secretRow, error) {
 	s := secretRow{ID: id}
 	var created string
 	var rotated sql.NullString
-	err := r.q.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT ciphertext, nonce, created_at, rotated_at FROM secrets WHERE id = ?`, id,
 	).Scan(&s.Ciphertext, &s.Nonce, &created, &rotated)
 	if errors.Is(err, sql.ErrNoRows) {

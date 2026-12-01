@@ -24,6 +24,9 @@ var (
 	// ErrCorrupt means a stored secret failed authentication: it was
 	// tampered with, moved to another record, or encrypted under another DEK.
 	ErrCorrupt = errors.New("secret failed integrity check")
+	// ErrNoBinding means a bound-secret method was called without a
+	// binding; it is a programming error.
+	ErrNoBinding = errors.New("bound secret needs a binding")
 )
 
 // errDecrypt is the internal result of any failed AES-GCM open.

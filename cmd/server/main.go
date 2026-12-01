@@ -168,7 +168,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		RBAC:           authz,
 		Org:            org.New(db.DB, auditLog),
 		Inventory:      inventory.New(db.DB, auditLog),
-		Credentials:    credential.New(db.DB, auditLog, vlt),
+		Credentials:    credential.New(db.DB, auditLog, vlt, authz),
 		Users:          users,
 		Members:        authz,
 		Audit:          auditLog,

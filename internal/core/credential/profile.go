@@ -153,7 +153,7 @@ func (s *Service) CreateProfile(ctx context.Context, actorID, workspaceID string
 		if err := nameFree(ctx, tx, workspaceID, p.ID, p.Name); err != nil {
 			return err
 		}
-		secretID, err := s.vault.PutSecretTx(ctx, tx, secret)
+		secretID, err := s.vault.PutBoundSecretTx(ctx, tx, binding(workspaceID, p.ID, p.Kind, p.SecretType), secret)
 		if err != nil {
 			return fmt.Errorf("storing secret: %w", err)
 		}
@@ -217,11 +217,13 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			if cur.SecretType == SecretPrivateKey {
 				defer clear(secret)
 			}
+			bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
 			if secretRef.Valid {
-				err = s.vault.ReplaceSecretTx(ctx, tx, secretRef.String, secret)
+				// Also binds a secret written before T2.3b.
+				err = s.vault.ReplaceBoundSecretTx(ctx, tx, secretRef.String, bind, secret)
 			} else {
 				// A profile written without a secret gets one now.
-				secretRef.String, err = s.vault.PutSecretTx(ctx, tx, secret)
+				secretRef.String, err = s.vault.PutBoundSecretTx(ctx, tx, bind, secret)
 				secretRef.Valid = err == nil
 			}
 			if err != nil {

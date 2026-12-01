@@ -8,6 +8,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -23,12 +24,13 @@ type credentialHarness struct {
 func newCredentialHarness(t *testing.T) credentialHarness {
 	t.Helper()
 	var v *vault.Service
-	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, _ *rbac.Service) {
+	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
 		v = vault.New(db.DB)
 		if err := v.Initialize(t.Context(), vault.InitOptions{Key: bytes.Repeat([]byte{9}, 32)}); err != nil {
 			t.Fatal(err)
 		}
-		cfg.Credentials = credential.New(db.DB, log, v)
+		cfg.Credentials = credential.New(db.DB, log, v, authz)
+		cfg.Inventory = inventory.New(db.DB, log)
 	})
 	if err := rbac.New(oh.db.DB, audit.New(oh.db.DB)).SetMembership(t.Context(), "u-root", "u-root", oh.a.ID, rbac.RoleAdmin); err != nil {
 		t.Fatal(err)
@@ -191,5 +193,164 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 	if rec := ch.do(t, req{method: "DELETE", path: ws + "/credential-profiles/" + p.ID, cookie: ch.root}); rec.Code != http.StatusNotFound {
 		t.Fatalf("delete again: %d", rec.Code)
+	}
+}
+
+func (ch credentialHarness) lastEvent(t *testing.T, action string) string {
+	t.Helper()
+	var ev string
+	if err := ch.db.QueryRowContext(t.Context(), `SELECT result || ' ' || coalesce(user_id, '-') || ' ' || target || ' ' || details
+		FROM audit_events WHERE action = ? ORDER BY seq DESC LIMIT 1`, action).Scan(&ev); err != nil {
+		t.Fatalf("no %s event: %v", action, err)
+	}
+	return ev
+}
+
+// TestCredentialReveal: an admin's reveal returns the password, uncached,
+// and writes credential.reveal; an operator's answers 403 and is audited;
+// other workspaces get 404; a sealed vault answers 503.
+func TestCredentialReveal(t *testing.T) {
+	t.Parallel()
+	ch := newCredentialHarness(t)
+	p := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"DC1 iDRAC root","kind":"bmc","username":"root","secret":"`+bmcPassword+`"}`)
+	other := ch.mkProfile(t, ch.otherTeam, ch.b.ID, `{"name":"x","kind":"bmc","username":"root","secret":"other-pass"}`)
+	reveal := "/api/workspaces/" + ch.a.ID + "/credential-profiles/" + p.ID + "/reveal"
+
+	rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root})
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	if got := decodeInto[map[string]string](t, rec.Body.Bytes()); got["secret"] != bmcPassword || len(got) != 1 {
+		t.Fatalf("reveal body %s", rec.Body)
+	}
+	if ev := ch.lastEvent(t, credential.ActionReveal); !strings.HasPrefix(ev, "success u-root ") || strings.Contains(ev, bmcPassword) {
+		t.Fatalf("event %s", ev)
+	}
+
+	// Every refused attempt is its own event naming the profile.
+	for i := range 2 {
+		for _, tok := range []string{ch.ops, ch.viewer} {
+			if rec := ch.do(t, req{method: "POST", path: reveal, cookie: tok}); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), bmcPassword) {
+				t.Fatalf("non-admin reveal: %d %s", rec.Code, rec.Body)
+			}
+			if ev := ch.lastEvent(t, credential.ActionReveal); !strings.HasPrefix(ev, "failure u-") || !strings.Contains(ev, " credential:"+p.ID+" ") ||
+				!strings.Contains(ev, "permission denied") {
+				t.Fatalf("denial event %d %s", i, ev)
+			}
+		}
+	}
+	var denials int
+	if err := ch.db.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_events WHERE action = ? AND result = 'failure'`,
+		credential.ActionReveal).Scan(&denials); err != nil || denials != 4 {
+		t.Fatalf("denial events = %d, %v", denials, err)
+	}
+	for _, r := range []req{
+		{method: "POST", path: reveal, cookie: ch.otherTeam},
+		{method: "POST", path: "/api/workspaces/" + ch.b.ID + "/credential-profiles/" + p.ID + "/reveal", cookie: ch.otherTeam},
+		{method: "POST", path: "/api/workspaces/" + ch.a.ID + "/credential-profiles/" + other.ID + "/reveal", cookie: ch.root},
+	} {
+		if rec := ch.do(t, r); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s", r.path, rec.Code, rec.Body)
+		}
+	}
+	if rec := ch.do(t, req{method: "GET", path: reveal, cookie: ch.root}); rec.Code == http.StatusOK {
+		t.Errorf("GET reveal: %d", rec.Code)
+	}
+
+	// A secret moved from another profile cannot be read (T8).
+	q := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"q","kind":"bmc","username":"root","secret":"q-pass-1234"}`)
+	var qRef string
+	if err := ch.db.QueryRowContext(t.Context(), `SELECT secret_ref FROM credential_profiles WHERE id = ?`, q.ID).Scan(&qRef); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []struct {
+		ref any
+		id  string
+	}{{nil, q.ID}, {nil, p.ID}, {qRef, p.ID}} {
+		if _, err := ch.db.ExecContext(t.Context(), `UPDATE credential_profiles SET secret_ref = ? WHERE id = ?`, stmt.ref, stmt.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root}); rec.Code != http.StatusConflict ||
+		strings.Contains(rec.Body.String(), "q-pass") {
+		t.Fatalf("moved secret: %d %s", rec.Code, rec.Body)
+	}
+
+	ch.vault.Seal()
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("sealed reveal: %d %s", rec.Code, rec.Body)
+	}
+	if ev := ch.lastEvent(t, credential.ActionReveal); !strings.HasPrefix(ev, "failure u-root ") || !strings.Contains(ev, "vault is sealed") {
+		t.Fatalf("sealed event %s", ev)
+	}
+	// Authorization comes before the vault: a non-admin learns nothing.
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.ops}); rec.Code != http.StatusForbidden {
+		t.Fatalf("sealed operator reveal: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(ch.logs.String(), bmcPassword) || strings.Contains(ch.logs.String(), "q-pass") {
+		t.Fatalf("server log has a secret: %s", ch.logs)
+	}
+}
+
+// TestCredentialUsageAndSettingsNames: resolved settings name their
+// profiles, null for a missing one; usage lists where a profile is set.
+func TestCredentialUsageAndSettingsNames(t *testing.T) {
+	t.Parallel()
+	ch := newCredentialHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID
+	p := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"DC1 iDRAC root","kind":"bmc","username":"root","secret":"`+bmcPassword+`"}`)
+	f := ch.mkFolder(t, ch.a.ID, `{"name":"DC1"}`)
+	if rec := ch.do(t, req{method: "PUT", path: ws + "/folders/" + f.ID + "/settings", cookie: ch.ops,
+		body: `{"bmc_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusOK {
+		t.Fatalf("set folder settings: %d %s", rec.Code, rec.Body)
+	}
+	h := ch.mkHost(t, ch.a.ID, `{"name":"db-01","folderId":"`+f.ID+`"}`)
+
+	type resolved struct {
+		Resolved map[string]struct {
+			Value  *string `json:"value"`
+			Source string  `json:"source"`
+			Name   *string `json:"name"`
+		} `json:"resolved"`
+	}
+	for _, path := range []string{ws + "/folders/" + f.ID + "/settings", ws + "/hosts/" + h.ID + "/settings"} {
+		rec := ch.do(t, req{method: "GET", path: path, cookie: ch.viewer})
+		got := decodeInto[resolved](t, rec.Body.Bytes())
+		bmc, ssh := got.Resolved["bmc_credential_profile"], got.Resolved["ssh_credential_profile"]
+		if rec.Code != http.StatusOK || bmc.Name == nil || *bmc.Name != "DC1 iDRAC root" || *bmc.Value != p.ID ||
+			ssh.Name != nil || !strings.Contains(rec.Body.String(), `"name":null`) {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+
+	rec := ch.do(t, req{method: "GET", path: ws + "/credential-profiles/" + p.ID + "/usage", cookie: ch.viewer})
+	type item struct{ ID, Name string }
+	u := decodeInto[struct {
+		Folders     []item `json:"folders"`
+		Hosts       []item `json:"hosts"`
+		FolderTotal int    `json:"folderTotal"`
+		HostTotal   int    `json:"hostTotal"`
+	}](t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || u.FolderTotal != 1 || len(u.Folders) != 1 || u.Folders[0] != (item{f.ID, "DC1"}) ||
+		u.HostTotal != 0 || u.Hosts == nil {
+		t.Fatalf("usage: %d %s", rec.Code, rec.Body)
+	}
+	for _, r := range []req{
+		{path: ws + "/credential-profiles/" + p.ID + "/usage", cookie: ch.otherTeam},
+		{path: "/api/workspaces/" + ch.b.ID + "/credential-profiles/" + p.ID + "/usage", cookie: ch.otherTeam},
+	} {
+		r.method = "GET"
+		if rec := ch.do(t, r); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", r.path, rec.Code)
+		}
+	}
+
+	// A profile that is gone names null rather than failing the read.
+	if _, err := ch.db.ExecContext(t.Context(), `DELETE FROM credential_profiles WHERE id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	rec = ch.do(t, req{method: "GET", path: ws + "/hosts/" + h.ID + "/settings", cookie: ch.viewer})
+	if got := decodeInto[resolved](t, rec.Body.Bytes()); rec.Code != http.StatusOK || got.Resolved["bmc_credential_profile"].Name != nil {
+		t.Fatalf("missing profile: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -168,8 +168,12 @@ func (s *Server) routes() http.Handler {
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
-	newOrgHandlers(s.cfg.Org, s.logger).register(rt)
-	newInventoryHandlers(s.cfg.Inventory, s.logger).register(rt)
+	oh := newOrgHandlers(s.cfg.Org, s.logger)
+	oh.names = s.cfg.Credentials
+	oh.register(rt)
+	ih := newInventoryHandlers(s.cfg.Inventory, s.logger)
+	ih.names = s.cfg.Credentials
+	ih.register(rt)
 	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
 	rt.notFound()
