@@ -194,6 +194,7 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 		{"GET", "/hosts", ""},
 		{"POST", "/hosts", `{"name":"x"}`},
 		{"GET", "/tags", ""},
+		{"POST", "/hosts/filter", `{"filter":{"field":"name","op":"eq","value":"in-a"}}`},
 		{"GET", hp, ""},
 		{"PATCH", hp, `{"name":"x"}`},
 		{"DELETE", hp, ""},
@@ -217,7 +218,7 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 			t.Errorf("%s %s without session: %d", r.method, r.suffix, rec.Code)
 		}
 	}
-	for _, r := range routes[3:] {
+	for _, r := range routes[4:] {
 		rec := oh.do(t, req{method: r.method, path: "/api/workspaces/" + oh.b.ID + r.suffix, cookie: oh.otherTeam, body: r.body})
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s under B: %d %s", r.method, r.suffix, rec.Code, rec.Body)
@@ -227,6 +228,13 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 		if rec := oh.do(t, req{method: "POST", path: "/api/workspaces/" + oh.b.ID + "/hosts", cookie: oh.otherTeam, body: body}); rec.Code != http.StatusNotFound {
 			t.Errorf("create in A's folder from B: %d", rec.Code)
 		}
+	}
+	rec = oh.do(t, req{method: "POST", path: "/api/workspaces/" + oh.b.ID + "/hosts/filter", cookie: oh.otherTeam,
+		body: `{"filter":{"field":"folder","op":"under","value":"` + fa.ID + `"}}`})
+	if list := decodeInto[struct {
+		Hosts []hostJSON `json:"hosts"`
+	}](t, rec.Body.Bytes()); rec.Code != http.StatusOK || len(list.Hosts) != 0 {
+		t.Fatalf("B filters A's folder: %d %s", rec.Code, rec.Body)
 	}
 	rec = oh.do(t, req{method: "GET", path: "/api/workspaces/" + oh.b.ID + "/hosts", cookie: oh.otherTeam})
 	if list := decodeInto[struct {
@@ -376,5 +384,67 @@ func TestHostListPaging(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "a,b,c" {
 		t.Fatalf("names %v", names)
+	}
+}
+
+// TestFilterHostsAcceptance: the brief's smart folder filter lists exactly
+// the prod iDRAC hosts of its own workspace, for a viewer.
+func TestFilterHostsAcceptance(t *testing.T) {
+	t.Parallel()
+	oh := newInventoryHarness(t)
+	for _, ws := range []string{oh.a.ID, oh.b.ID} {
+		cookie := oh.ops
+		if ws == oh.b.ID {
+			cookie = oh.otherTeam
+		}
+		base := "/api/workspaces/" + ws
+		rec := oh.do(t, req{method: "POST", path: base + "/folders", cookie: cookie, body: `{"name":"Frankfurt"}`})
+		fra := decodeInto[folderJSON](t, rec.Body.Bytes())
+		if rec := oh.do(t, req{method: "PUT", path: base + "/folders/" + fra.ID + "/settings", cookie: cookie,
+			body: `{"environment":"prod"}`}); rec.Code != http.StatusOK {
+			t.Fatalf("folder settings: %d %s", rec.Code, rec.Body)
+		}
+		for _, h := range []struct{ name, folder, driver string }{
+			{"db-01", fra.ID, "idrac"}, {"web-01", fra.ID, "ilo"}, {"lab-01", "", "idrac"},
+		} {
+			rec := oh.do(t, req{method: "POST", path: base + "/hosts", cookie: cookie,
+				body: `{"name":"` + h.name + `","folderId":` + map[bool]string{true: "null", false: `"` + h.folder + `"`}[h.folder == ""] + `}`})
+			x := decodeInto[hostJSON](t, rec.Body.Bytes())
+			if rec := oh.do(t, req{method: "POST", path: base + "/hosts/" + x.ID + "/endpoints", cookie: cookie,
+				body: `{"kind":"bmc","address":"10.0.0.5","driver":"` + h.driver + `"}`}); rec.Code != http.StatusCreated {
+				t.Fatalf("endpoint: %d %s", rec.Code, rec.Body)
+			}
+		}
+	}
+	path := "/api/workspaces/" + oh.a.ID + "/hosts/filter"
+	rec := oh.do(t, req{method: "POST", path: path, cookie: oh.viewer, body: `{"filter":{"all":[
+		{"field":"environment","op":"eq","value":"prod"},{"field":"driver","op":"eq","value":"idrac"}]}}`})
+	list := decodeInto[struct {
+		Hosts []hostJSON `json:"hosts"`
+	}](t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || len(list.Hosts) != 1 || list.Hosts[0].Name != "db-01" ||
+		list.Hosts[0].Environment == nil || list.Hosts[0].Environment.Value != "prod" {
+		t.Fatalf("acceptance: %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range []struct {
+		path, body string
+		want       int
+	}{
+		{path, `{}`, http.StatusBadRequest},
+		{path, `{"filter":{"field":"name","op":"eq","value":"x' OR 1=1"},"x":1}`, http.StatusBadRequest},
+		{path, `{"filter":{"field":"x' OR 1=1","op":"eq","value":"x"}}`, http.StatusBadRequest},
+		{path, `{"filter":{"field":"name","op":"eq","value":"x' OR 1=1"}}`, http.StatusOK},
+		{path + "?limit=0", `{"filter":{"field":"name","op":"eq","value":"x"}}`, http.StatusBadRequest},
+		{path + "?cursor=x", `{"filter":{"field":"name","op":"eq","value":"x"}}`, http.StatusBadRequest},
+		// The filter's own bounds hold behind the 8 KiB body limit.
+		{path, `{"filter":{"field":"name","op":"eq","value":"x' OR 1=1"` + strings.Repeat(" ", 4060) + `}}`, http.StatusBadRequest},
+		{path, `{"filter":` + strings.Repeat(`{"not":`, 6) + `{"field":"name","op":"eq","value":"x' OR 1=1"}` +
+			strings.Repeat("}", 6) + `}`, http.StatusBadRequest},
+		{path, `{"filter":{"field":"name","op":"eq","value":"x"}` + strings.Repeat(" ", 8<<10) + `}`, http.StatusRequestEntityTooLarge},
+	} {
+		rec := oh.do(t, req{method: "POST", path: c.path, cookie: oh.viewer, body: c.body})
+		if rec.Code != c.want || strings.Contains(rec.Body.String(), "OR 1=1") {
+			t.Errorf("%s %s: %d %s", c.path, c.body, rec.Code, rec.Body)
+		}
 	}
 }
