@@ -21,6 +21,7 @@ type Inventory interface {
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
 	Hosts(ctx context.Context, workspaceID string, q inventory.HostQuery) (inventory.HostPage, error)
+	FilterHosts(ctx context.Context, workspaceID string, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
 	SetHostTags(ctx context.Context, actorID, workspaceID, hostID string, tags []string) ([]string, error)
 	Tags(ctx context.Context, workspaceID string) ([]inventory.Tag, error)
 	SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error
@@ -46,6 +47,7 @@ func (h *inventoryHandlers) register(rt *router) {
 	view, edit := workspace(rbac.PermView), workspace(rbac.PermEdit)
 	rt.handle("GET "+base, view, h.with(h.hosts))
 	rt.handle("POST "+base, edit, h.with(h.createHost))
+	rt.handle("POST "+base+"/filter", view, h.with(h.filterHosts))
 	rt.handle("GET "+base+"/{host}", view, h.with(h.host))
 	rt.handle("PATCH "+base+"/{host}", edit, h.with(h.updateHost))
 	rt.handle("DELETE "+base+"/{host}", edit, h.with(h.deleteHost))
@@ -178,24 +180,66 @@ func folderRef(w http.ResponseWriter, v *string) (string, bool) {
 // maxHostLimit is the longest limit parameter accepted.
 const maxHostLimit = 4
 
-func (h *inventoryHandlers) hosts(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
+// hostQuery reads the folder, cursor and limit of a host list from the
+// query string, or answers 400 or 404.
+func hostQuery(w http.ResponseWriter, r *http.Request) (inventory.HostQuery, bool) {
 	query := r.URL.Query()
 	folder := query.Get("folder")
 	if len(folder) > maxPathID {
 		writeError(w, http.StatusNotFound, msgNoHost)
-		return
+		return inventory.HostQuery{}, false
 	}
 	q := inventory.HostQuery{FolderID: folder, Cursor: query.Get("cursor")}
 	if v := query.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || len(v) > maxHostLimit || n < 1 || n > inventory.MaxPage {
 			writeError(w, http.StatusBadRequest, "The limit must be between 1 and 1000.")
-			return
+			return inventory.HostQuery{}, false
 		}
 		q.Limit = n
 	}
+	return q, true
+}
+
+func (h *inventoryHandlers) hosts(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	q, ok := hostQuery(w, r)
+	if !ok {
+		return
+	}
 	page, err := h.inv.Hosts(r.Context(), ws, q)
+	h.writeHostPage(w, page, err)
+}
+
+// filterHosts answers the page of hosts that match an unsaved filter, for
+// a preview. It reads only, so it is not audited.
+func (h *inventoryHandlers) filterHosts(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	q, ok := hostQuery(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Filter json.RawMessage `json:"filter"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.Filter) == 0 {
+		writeError(w, http.StatusBadRequest, "Give filter: a filter object.")
+		return
+	}
+	f, err := inventory.ParseFilter(body.Filter)
+	if err != nil {
+		// The error text is constant and never quotes the filter.
+		writeError(w, http.StatusBadRequest, "The "+err.Error()+".")
+		return
+	}
+	page, err := h.inv.FilterHosts(r.Context(), ws, f, q)
+	h.writeHostPage(w, page, err)
+}
+
+func (h *inventoryHandlers) writeHostPage(w http.ResponseWriter, page inventory.HostPage, err error) {
 	if errors.Is(err, inventory.ErrInvalidPage) {
 		writeError(w, http.StatusBadRequest, "The cursor is not valid. Start again from the first page.")
 		return

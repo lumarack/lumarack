@@ -87,14 +87,24 @@ func inherited(key string) (top, child string) {
 	return top, child
 }
 
-// hostListQuery lists hosts with their resolved environment and default
-// tags from one recursive walk down the workspace's folder tree, bounded
-// by org.MaxDepth, and their own tags. Every table filters on the
-// workspace (?1). Folders the walk does not reach (a cycle, or deeper than
-// MaxDepth) leave their hosts without a tree row, reported as corrupt.
-var hostListQuery = func() string {
+// hostsQueryParams is how many parameters hostsQuery uses itself: the
+// workspace (?1), org.MaxDepth (?2), the folder (?3), the cursor's name and
+// ID (?4, ?5) and the limit (?6).
+const hostsQueryParams = 6
+
+// hostsQuery lists hosts with their resolved environment and default tags
+// from one recursive walk down the workspace's folder tree, bounded by
+// org.MaxDepth, and their own tags. Every table filters on the workspace
+// (?1). Folders the walk does not reach (a cycle, or deeper than MaxDepth)
+// leave their hosts without a tree row, reported as corrupt. extra, if not
+// empty, is a further condition on the hosts row h and its folder's tree
+// row t, built from constants only (Filter.compile).
+func hostsQuery(extra string) string {
 	envTop, envChild := inherited("environment")
 	tagsTop, tagsChild := inherited("default_tags")
+	if extra != "" {
+		extra = " AND " + extra
+	}
 	return `WITH RECURSIVE tree (id, depth, environment, environment_src, default_tags, default_tags_src) AS (
 			SELECT f.id, 1, ` + envTop + `, ` + tagsTop + `
 			FROM folders f WHERE f.workspace_id = ?1 AND f.parent_id IS NULL
@@ -110,15 +120,23 @@ var hostListQuery = func() string {
 				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value))
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
 		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3)
-			AND (?4 IS NULL OR h.name > ?4 COLLATE NOCASE OR (h.name = ?4 COLLATE NOCASE AND h.id > ?5))
+			AND (?4 IS NULL OR h.name > ?4 COLLATE NOCASE OR (h.name = ?4 COLLATE NOCASE AND h.id > ?5))` + extra + `
 		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?6`
-}()
+}
+
+var hostListQuery = hostsQuery("")
 
 // Hosts returns a page of the workspace's hosts, ordered by name ignoring
 // ASCII case, with their resolved environment and effective tags. The
 // sources of inherited values carry the folder ID but no path; Host gives
 // the path.
 func (s *Service) Hosts(ctx context.Context, workspaceID string, q HostQuery) (HostPage, error) {
+	return s.hostPage(ctx, workspaceID, q, hostListQuery, nil)
+}
+
+// hostPage runs query, a hostsQuery, for one page of q; extra are the
+// arguments of its further condition, numbered after hostsQueryParams.
+func (s *Service) hostPage(ctx context.Context, workspaceID string, q HostQuery, query string, extra []any) (HostPage, error) {
 	if q.Limit == 0 {
 		q.Limit = DefaultPage
 	}
@@ -135,7 +153,8 @@ func (s *Service) Hosts(ctx context.Context, workspaceID string, q HostQuery) (H
 		after, afterID = c.Name, c.ID
 	}
 	// One more than the page, to know whether a next page exists.
-	rows, err := s.db.QueryContext(ctx, hostListQuery, workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit+1)
+	args := append([]any{workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit + 1}, extra...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return HostPage{}, fmt.Errorf("listing hosts: %w", err)
 	}
