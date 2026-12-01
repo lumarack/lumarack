@@ -112,10 +112,13 @@ func main() {
 	}
 
 	logger := newLogger(cfg.logFormat, os.Stderr)
+	if err := disableCoreDumps(); err != nil {
+		logger.Warn("could not disable core dumps; a crash may write secrets to disk", "err", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, cfg, logger); err != nil {
+	if err := run(ctx, cfg, logger, os.Stderr); err != nil {
 		logger.Error("server failed", "err", err)
 		stop()
 		os.Exit(1)
@@ -125,7 +128,9 @@ func main() {
 // dbFileName is the database file inside --data-dir.
 const dbFileName = "lumarack.db"
 
-func run(ctx context.Context, cfg config, logger *slog.Logger) error {
+// run starts the server. console is the raw stderr, where the setup token
+// is printed outside the structured log.
+func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer) error {
 	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir)
 
 	db, err := openStore(ctx, cfg.dataDir)
@@ -142,7 +147,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 
 	vlt := vault.New(db.DB)
 	users := auth.New(db.DB, vlt.SetupWithPassphrase)
-	if err := prepareSetup(ctx, users, cfg.dataDir, logger); err != nil {
+	if err := prepareSetup(ctx, users, cfg, logger, console); err != nil {
 		return err
 	}
 	go purgeSessions(ctx, users, logger)
@@ -177,8 +182,8 @@ func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger
 }
 
 // warnWidePermissions warns when the data directory or the database can be
-// read by other local users. They hold the wrapped vault key, password
-// hashes and the setup token. On Windows the directory's ACL applies
+// read by other local users. They hold the wrapped vault key and password
+// hashes. On Windows the directory's ACL applies
 // instead and must be restricted by the operator.
 func warnWidePermissions(dataDir string, logger *slog.Logger) {
 	if runtime.GOOS == "windows" {
@@ -196,29 +201,79 @@ func warnWidePermissions(dataDir string, logger *slog.Logger) {
 	}
 }
 
-// setupTokenFile is the first-run setup token inside --data-dir.
-const setupTokenFile = "setup-token"
+// legacySetupTokenFile is where T1.2a wrote the setup token. The token is
+// no longer written to disk; a leftover file is deleted at start.
+const legacySetupTokenFile = "setup-token"
 
-// prepareSetup writes a fresh setup token while no user exists. Only the
-// file's path is logged, never the token.
-func prepareSetup(ctx context.Context, users *auth.Service, dataDir string, logger *slog.Logger) error {
-	has, err := users.HasUsers(ctx)
+// errSetupNeedsLoopback is returned when setup is incomplete and the server
+// would listen on a non-loopback address (G8, T39).
+var errSetupNeedsLoopback = errors.New("first-run setup is not complete, so the server only listens on a loopback address: " +
+	"run once with --listen 127.0.0.1:<port> to complete setup, or use `lumarack admin setup`")
+
+// prepareSetup removes a leftover token file and, while setup is incomplete,
+// refuses a non-loopback listen address and prints a fresh setup token to
+// console. The token never goes to the structured log.
+func prepareSetup(ctx context.Context, users *auth.Service, cfg config, logger *slog.Logger, console io.Writer) error {
+	path := filepath.Join(cfg.dataDir, legacySetupTokenFile)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing leftover setup token file: %w", err)
+	}
+	done, err := users.SetupComplete(ctx)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dataDir, setupTokenFile)
-	if has {
-		// A leftover file from an interrupted setup is useless; remove it.
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing setup token: %w", err)
-		}
+	if done {
 		return nil
 	}
-	if err := users.WriteSetupToken(ctx, path); err != nil {
+	if !loopbackListen(ctx, cfg.listen) {
+		return errSetupNeedsLoopback
+	}
+	token, expires, err := users.IssueSetupToken(ctx)
+	if err != nil {
 		return err
 	}
-	logger.Info("first-run setup required: open the web UI and enter the token from the file", "token_file", path)
+	if _, err := fmt.Fprintf(console, setupBanner, expires.Format(time.RFC3339), token); err != nil {
+		return fmt.Errorf("printing setup token: %w", err)
+	}
+	logger.Info("setup token issued", "expires_at", expires.Format(time.RFC3339))
 	return nil
+}
+
+// setupBanner is the marked block that carries the setup token on stderr.
+const setupBanner = `
+==================== LUMARACK FIRST-RUN SETUP ====================
+Open the web UI and enter this setup token. It works once and
+expires at %s. Restart the server for a new one.
+
+    %s
+==================================================================
+
+`
+
+// loopbackListen reports whether listen is a loopback address. A host name
+// counts only if every address it resolves to is loopback, so a tampered
+// hosts file cannot turn "localhost" into a network address.
+func loopbackListen(ctx context.Context, listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	if host != "localhost" {
+		return false
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		if !a.IP.IsLoopback() {
+			return false
+		}
+	}
+	return true
 }
 
 // openStore creates the data directory if needed, opens the database and

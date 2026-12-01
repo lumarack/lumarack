@@ -10,9 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/id"
@@ -65,10 +65,11 @@ type Service struct {
 
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
-	setupRun  sync.Mutex
-	setupMu   sync.Mutex
-	setupHash []byte // SHA-256 of the current setup token; nil if none
-	setupPath string // the token file written by WriteSetupToken
+	setupRun     sync.Mutex
+	setupDone    atomic.Bool // cached: setup never becomes incomplete again
+	setupMu      sync.Mutex
+	setupHash    []byte    // SHA-256 of the current setup token; nil if none
+	setupExpires time.Time // when setupHash stops being accepted
 }
 
 // New returns the auth service backed by db. It computes one Argon2id hash
@@ -152,7 +153,8 @@ func (s *Service) CreateUser(ctx context.Context, u NewUser) (User, error) {
 }
 
 // createUser inserts the user. With onlyFirst, it fails with ErrSetupDone if
-// any user exists; the check and the insert are one transaction.
+// any user exists or setup is recorded as complete, and otherwise records
+// setup as complete; the check and both inserts are one transaction.
 func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (User, error) {
 	if !usernamePattern.MatchString(u.Username) {
 		return User{}, ErrInvalidUsername
@@ -173,7 +175,8 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (Us
 
 	if onlyFirst {
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM users) +
+			(SELECT count(*) FROM instance_settings WHERE key = ?)`, setupCompleteKey).Scan(&n); err != nil {
 			return User{}, fmt.Errorf("creating user: %w", err)
 		}
 		if n > 0 {
@@ -193,6 +196,15 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool) (Us
 		`INSERT INTO users (id, username, password_hash, instance_admin) VALUES (?, ?, ?, ?)`,
 		user.ID, user.Username, hash, boolInt(user.InstanceAdmin)); err != nil {
 		return User{}, fmt.Errorf("creating user: %w", err)
+	}
+	if onlyFirst {
+		// Plain INSERT: the primary key makes a second completion fail, even
+		// from another process sharing the database.
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO instance_settings (key, value) VALUES (?, json_object('user_id', ?, 'at', ?))`,
+			setupCompleteKey, user.ID, formatTime(s.now())); err != nil {
+			return User{}, fmt.Errorf("recording setup completion: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("creating user: %w", err)
@@ -425,97 +437,153 @@ func tokenHash(token string) string {
 
 // --- First-run setup ---
 
-// WriteSetupToken creates a new setup token and writes it to path with mode
-// 0600, replacing any earlier token. It fails once setup is complete. Only
-// the path should be logged, never the token.
-func (s *Service) WriteSetupToken(ctx context.Context, path string) error {
-	if has, err := s.HasUsers(ctx); err != nil {
-		return err
-	} else if has {
-		return ErrSetupDone
+// SetupTokenLifetime is how long a setup token is valid after it is issued.
+const SetupTokenLifetime = time.Hour
+
+// setupCompleteKey in instance_settings marks setup as complete. It is
+// inserted in the same transaction as the first admin.
+const setupCompleteKey = "setup_complete"
+
+// SetupComplete reports whether first-run setup has finished. Once it has,
+// it stays finished, so the answer is cached.
+func (s *Service) SetupComplete(ctx context.Context) (bool, error) {
+	if s.setupDone.Load() {
+		return true, nil
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM instance_settings WHERE key = ?`, setupCompleteKey).Scan(&n); err != nil {
+		return false, fmt.Errorf("checking setup state: %w", err)
+	}
+	if n > 0 {
+		s.setupDone.Store(true)
+		s.clearSetupToken()
+	}
+	return n > 0, nil
+}
+
+// IssueSetupToken creates a new setup token, valid for SetupTokenLifetime,
+// and invalidates any earlier one. Only its hash is kept. The caller shows
+// the token to the operator once and must not log or store it. It fails
+// with ErrSetupDone once setup is complete.
+func (s *Service) IssueSetupToken(ctx context.Context) (token string, expires time.Time, err error) {
+	if done, err := s.SetupComplete(ctx); err != nil {
+		return "", time.Time{}, err
+	} else if done {
+		return "", time.Time{}, ErrSetupDone
 	}
 	raw := make([]byte, tokenSize)
 	_, _ = rand.Read(raw)
-	token := base64.RawURLEncoding.EncodeToString(raw)
-
-	// Remove first so an existing file with a wider mode is not reused.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("replacing setup token: %w", err)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path is inside the operator-configured data directory
-	if err != nil {
-		return fmt.Errorf("writing setup token: %w", err)
-	}
-	_, werr := f.WriteString(token + "\n")
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		return fmt.Errorf("writing setup token: %w", errors.Join(werr, cerr))
-	}
-
+	token = base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(token))
+	// Stored with its monotonic reading (see checkSetupToken); returned in
+	// UTC for display.
+	expires = s.now().Add(SetupTokenLifetime)
+
 	s.setupMu.Lock()
-	s.setupHash = sum[:]
-	s.setupPath = path
+	s.setupHash, s.setupExpires = sum[:], expires
 	s.setupMu.Unlock()
-	return nil
+	return token, expires.UTC(), nil
 }
 
-// SetupRequest is the first-run setup input.
-type SetupRequest struct {
-	Token           string
+// SetupInput describes the first admin and the vault passphrase.
+type SetupInput struct {
 	Username        string
 	Password        []byte
 	VaultPassphrase []byte
-	IP              string
 }
 
-// CompleteSetup checks the setup token, initializes the vault with the
-// passphrase, creates the first user as instance admin, and starts a
-// session. It works once.
+// SetupRequest is the web setup input: SetupInput plus the setup token.
+type SetupRequest struct {
+	Token string
+	SetupInput
+	IP string
+}
+
+// Setup initializes the vault and creates the first instance admin, without
+// a setup token. It is for local callers that the operator runs directly
+// (lumarack admin setup). It works once.
+func (s *Service) Setup(ctx context.Context, in SetupInput) (User, error) {
+	s.setupRun.Lock()
+	defer s.setupRun.Unlock()
+	return s.setup(ctx, in)
+}
+
+// CompleteSetup checks the setup token, then runs Setup and starts a
+// session for the new admin. A successful setup invalidates the token;
+// rejected input does not, so a typo does not need a server restart.
 func (s *Service) CompleteSetup(ctx context.Context, req SetupRequest) (string, Session, error) {
 	s.setupRun.Lock()
 	defer s.setupRun.Unlock()
 
-	if has, err := s.HasUsers(ctx); err != nil {
+	if done, err := s.SetupComplete(ctx); err != nil {
 		return "", Session{}, err
-	} else if has {
+	} else if done {
 		return "", Session{}, ErrSetupDone
 	}
 	if !s.checkSetupToken(req.Token) {
 		return "", Session{}, ErrInvalidSetupCode
 	}
-	if !usernamePattern.MatchString(req.Username) {
-		return "", Session{}, ErrInvalidUsername
-	}
-	if err := checkPassword(req.Password); err != nil {
-		return "", Session{}, err
-	}
-
-	if err := s.vaultSetup(ctx, req.VaultPassphrase); err != nil {
-		return "", Session{}, fmt.Errorf("initializing vault: %w", err)
-	}
-	user, err := s.createUser(ctx, NewUser{Username: req.Username, Password: req.Password, InstanceAdmin: true}, true)
+	user, err := s.setup(ctx, req.SetupInput)
 	if err != nil {
 		return "", Session{}, err
-	}
-
-	s.setupMu.Lock()
-	path := s.setupPath
-	s.setupHash, s.setupPath = nil, ""
-	s.setupMu.Unlock()
-	// Setup is complete either way: a file left behind is useless now that a
-	// user exists, and the server removes it at the next start.
-	if path != "" {
-		_ = os.Remove(path)
 	}
 	return s.startSession(ctx, user, req.IP)
 }
 
+// setup runs with setupRun held.
+func (s *Service) setup(ctx context.Context, in SetupInput) (User, error) {
+	if done, err := s.SetupComplete(ctx); err != nil {
+		return User{}, err
+	} else if done {
+		return User{}, ErrSetupDone
+	}
+	if !usernamePattern.MatchString(in.Username) {
+		return User{}, ErrInvalidUsername
+	}
+	if err := checkPassword(in.Password); err != nil {
+		return User{}, err
+	}
+	// The vault step is idempotent (see VaultSetup), so a setup that fails
+	// after it can be retried.
+	if err := s.vaultSetup(ctx, in.VaultPassphrase); err != nil {
+		return User{}, fmt.Errorf("initializing vault: %w", err)
+	}
+	user, err := s.createUser(ctx, NewUser{Username: in.Username, Password: in.Password, InstanceAdmin: true}, true)
+	if err != nil {
+		return User{}, err
+	}
+	s.setupDone.Store(true)
+	s.clearSetupToken()
+	return user, nil
+}
+
+// CheckSetupToken reports whether token is the current, unexpired setup
+// token. It is cheap (one hash, a constant-time compare), so callers can
+// check it before throttling.
+func (s *Service) CheckSetupToken(token string) bool { return s.checkSetupToken(token) }
+
 func (s *Service) checkSetupToken(token string) bool {
 	sum := sha256.Sum256([]byte(token))
+	// No UTC(): keep the monotonic reading, so a wall clock stepped back
+	// does not extend the token's life.
+	now := s.now()
 	s.setupMu.Lock()
 	defer s.setupMu.Unlock()
-	return s.setupHash != nil && subtle.ConstantTimeCompare(sum[:], s.setupHash) == 1
+	if s.setupHash == nil {
+		return false
+	}
+	if !now.Before(s.setupExpires) {
+		s.setupHash = nil
+		return false
+	}
+	return subtle.ConstantTimeCompare(sum[:], s.setupHash) == 1
+}
+
+func (s *Service) clearSetupToken() {
+	s.setupMu.Lock()
+	s.setupHash, s.setupExpires = nil, time.Time{}
+	s.setupMu.Unlock()
 }
 
 // --- helpers ---

@@ -3,7 +3,6 @@ package auth
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -85,20 +84,16 @@ func TestConcurrentSetupRealVault(t *testing.T) {
 	v := vault.New(e.db.DB)
 	e.s.vaultSetup = v.SetupWithPassphrase
 
-	path := filepath.Join(e.dir, "setup-token")
-	if err := e.s.WriteSetupToken(ctx, path); err != nil {
-		t.Fatalf("write token: %v", err)
-	}
-	token := readToken(t, path)
+	token := issueToken(t, e.s)
 
 	passphrases := [][]byte{[]byte("first vault passphrase"), []byte("second vault passphrase")}
 	errs := make([]error, len(passphrases))
 	var wg sync.WaitGroup
 	for i, p := range passphrases {
 		wg.Go(func() {
-			_, _, errs[i] = e.s.CompleteSetup(ctx, SetupRequest{
-				Token: token, Username: fmt.Sprintf("admin%d", i), Password: pw, VaultPassphrase: p,
-			})
+			req := setupReq(token, fmt.Sprintf("admin%d", i))
+			req.VaultPassphrase = p
+			_, _, errs[i] = e.s.CompleteSetup(ctx, req)
 		})
 	}
 	wg.Wait()

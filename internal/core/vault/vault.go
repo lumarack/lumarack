@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -72,6 +74,33 @@ type Status struct {
 type InitOptions struct {
 	Passphrase []byte
 	Key        []byte
+}
+
+// String keeps the passphrase and key out of formatted output (T10); it
+// shows only which methods are set.
+func (o InitOptions) String() string {
+	return fmt.Sprintf("vault.InitOptions{Passphrase:%s Key:%s}", setOrEmpty(o.Passphrase), setOrEmpty(o.Key))
+}
+
+// GoString implements fmt.GoStringer for %#v.
+func (o InitOptions) GoString() string { return o.String() }
+
+// LogValue implements slog.LogValuer.
+func (o InitOptions) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("passphrase", setOrEmpty(o.Passphrase)), slog.String("key", setOrEmpty(o.Key)))
+}
+
+// Format writes the redacted form for every verb (%d, %x and the rest).
+func (o InitOptions) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, o.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (o InitOptions) MarshalJSON() ([]byte, error) { return json.Marshal(o.String()) }
+
+func setOrEmpty(b []byte) string {
+	if len(b) == 0 {
+		return "[EMPTY]"
+	}
+	return "[REDACTED]"
 }
 
 // Service owns the DEK. It starts sealed; the DEK exists only in memory

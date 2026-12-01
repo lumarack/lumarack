@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -345,36 +344,36 @@ func TestSessionPolicy(t *testing.T) {
 	}
 }
 
-func readToken(t *testing.T, path string) string {
+func issueToken(t *testing.T, s *Service) string {
 	t.Helper()
-	b, err := os.ReadFile(path) // #nosec G304 -- test temp file
+	token, _, err := s.IssueSetupToken(t.Context())
 	if err != nil {
-		t.Fatalf("read token: %v", err)
+		t.Fatalf("issue token: %v", err)
 	}
-	return strings.TrimSpace(string(b))
+	return token
+}
+
+func setupReq(token, username string) SetupRequest {
+	return SetupRequest{Token: token, SetupInput: SetupInput{
+		Username: username, Password: pw, VaultPassphrase: []byte("vault passphrase!")}}
 }
 
 func TestSetup(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	path := filepath.Join(e.dir, "setup-token")
 
-	// A pre-existing world-readable file is replaced, not reused.
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil { // #nosec G306 -- deliberately too wide
-		t.Fatalf("seed file: %v", err)
+	token, expires, err := e.s.IssueSetupToken(ctx)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
 	}
-	if err := e.s.WriteSetupToken(ctx, path); err != nil {
-		t.Fatalf("write token: %v", err)
+	if want := e.clock.now().Add(time.Hour); !expires.Equal(want) {
+		t.Fatalf("expires = %v, want %v", expires, want)
 	}
-	if runtime.GOOS != "windows" {
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("token file mode = %v, %v; want 0600", info.Mode().Perm(), err)
-		}
+	if raw, err := base64.RawURLEncoding.DecodeString(token); err != nil || len(raw) != 32 {
+		t.Fatalf("token is not 256 random bits: %d bytes, %v", len(raw), err)
 	}
-	token := readToken(t, path)
-
-	req := SetupRequest{Token: token, Username: "admin", Password: pw, VaultPassphrase: []byte("vault passphrase!")}
+	req := setupReq(token, "admin")
 
 	bad := req
 	bad.Token = "wrong"
@@ -395,6 +394,7 @@ func TestSetup(t *testing.T) {
 		t.Fatal("vault initialized before input was valid")
 	}
 
+	// Rejected input did not use up the token.
 	sessToken, sess, err := e.s.CompleteSetup(ctx, req)
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -408,15 +408,85 @@ func TestSetup(t *testing.T) {
 	if _, err := e.s.Authenticate(ctx, sessToken); err != nil {
 		t.Fatalf("setup session: %v", err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("token file still exists: %v", err)
+	if e.s.setupHash != nil {
+		t.Fatal("setup token still held after completion")
+	}
+	var recorded string
+	if err := e.db.QueryRowContext(ctx, `SELECT json_extract(value, '$.user_id') FROM instance_settings WHERE key = ?`,
+		setupCompleteKey).Scan(&recorded); err != nil || recorded != sess.User.ID {
+		t.Fatalf("setup completion recorded for %q, %v; want %q", recorded, err, sess.User.ID)
 	}
 
+	// The same token, a second time.
 	if _, _, err := e.s.CompleteSetup(ctx, req); !errors.Is(err, ErrSetupDone) {
-		t.Fatalf("second setup: %v", err)
+		t.Fatalf("reused token: %v", err)
 	}
-	if err := e.s.WriteSetupToken(ctx, path); !errors.Is(err, ErrSetupDone) {
+	if _, _, err := e.s.IssueSetupToken(ctx); !errors.Is(err, ErrSetupDone) {
 		t.Fatalf("token after setup: %v", err)
+	}
+	if _, err := e.s.Setup(ctx, req.SetupInput); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("local setup after setup: %v", err)
+	}
+
+	// A fresh service on the same database (a restart) sees setup as done.
+	fresh := New(e.db.DB, e.vault.setup)
+	if done, err := fresh.SetupComplete(ctx); err != nil || !done {
+		t.Fatalf("after restart: done = %v, %v", done, err)
+	}
+}
+
+func TestSetupTokenExpires(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	req := setupReq(issueToken(t, e.s), "admin")
+
+	e.clock.advance(time.Hour)
+	if _, _, err := e.s.CompleteSetup(t.Context(), req); !errors.Is(err, ErrInvalidSetupCode) {
+		t.Fatalf("expired token: %v", err)
+	}
+	if has, _ := e.s.HasUsers(t.Context()); has {
+		t.Fatal("user created with an expired token")
+	}
+}
+
+func TestSetupTokenReplaced(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	old := issueToken(t, e.s)
+	current := issueToken(t, e.s)
+	if old == current {
+		t.Fatal("two tokens are equal")
+	}
+	if _, _, err := e.s.CompleteSetup(t.Context(), setupReq(old, "admin")); !errors.Is(err, ErrInvalidSetupCode) {
+		t.Fatalf("replaced token: %v", err)
+	}
+	if _, _, err := e.s.CompleteSetup(t.Context(), setupReq(current, "admin")); err != nil {
+		t.Fatalf("current token: %v", err)
+	}
+}
+
+func TestSetupWithoutToken(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if _, _, err := e.s.CompleteSetup(t.Context(), setupReq("", "admin")); !errors.Is(err, ErrInvalidSetupCode) {
+		t.Fatalf("no token issued: %v", err)
+	}
+	user, err := e.s.Setup(t.Context(), setupReq("", "admin").SetupInput)
+	if err != nil || !user.InstanceAdmin {
+		t.Fatalf("local setup = %+v, %v", user, err)
+	}
+}
+
+// An install from before T1.2d with a user but no completion record cannot
+// get a second admin through setup.
+func TestSetupDoneByExistingUser(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if _, err := e.s.CreateUser(t.Context(), NewUser{Username: "old", Password: pw}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := e.s.Setup(t.Context(), setupReq("", "admin").SetupInput); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("setup with a user present: %v", err)
 	}
 }
 
@@ -424,18 +494,14 @@ func TestSetupVaultFailure(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	path := filepath.Join(e.dir, "setup-token")
-	if err := e.s.WriteSetupToken(ctx, path); err != nil {
-		t.Fatalf("write token: %v", err)
-	}
 	e.vault.err = errors.New("boom")
 
-	req := SetupRequest{Token: readToken(t, path), Username: "admin", Password: pw, VaultPassphrase: []byte("vault passphrase!")}
+	req := setupReq(issueToken(t, e.s), "admin")
 	if _, _, err := e.s.CompleteSetup(ctx, req); err == nil {
 		t.Fatal("setup succeeded with a failing vault")
 	}
-	if has, _ := e.s.HasUsers(ctx); has {
-		t.Fatal("user created although the vault failed")
+	if done, _ := e.s.SetupComplete(ctx); done {
+		t.Fatal("setup complete although the vault failed")
 	}
 
 	// Retry works once the vault succeeds.
@@ -449,20 +515,14 @@ func TestConcurrentSetup(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	path := filepath.Join(e.dir, "setup-token")
-	if err := e.s.WriteSetupToken(ctx, path); err != nil {
-		t.Fatalf("write token: %v", err)
-	}
-	token := readToken(t, path)
+	token := issueToken(t, e.s)
 
 	const n = 4
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			_, _, errs[i] = e.s.CompleteSetup(ctx, SetupRequest{
-				Token: token, Username: fmt.Sprintf("admin%d", i), Password: pw, VaultPassphrase: []byte("vault passphrase!"),
-			})
+			_, _, errs[i] = e.s.CompleteSetup(ctx, setupReq(token, fmt.Sprintf("admin%d", i)))
 		})
 	}
 	wg.Wait()
@@ -479,6 +539,32 @@ func TestConcurrentSetup(t *testing.T) {
 	}
 	if ok != 1 || users != 1 {
 		t.Fatalf("%d setups succeeded, %d users exist (%v); want exactly 1", ok, users, errs)
+	}
+}
+
+// Two services on one database (the server and lumarack admin setup) do not
+// share the in-process lock; the database still lets only one setup win.
+func TestConcurrentSetupAcrossServices(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	other := New(e.db.DB, e.vault.setup)
+	other.cost, other.floor, other.now = testCost, testCost, e.clock.now
+
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, s := range []*Service{e.s, other} {
+		wg.Go(func() {
+			_, errs[i] = s.Setup(t.Context(), setupReq("", fmt.Sprintf("admin%d", i)).SetupInput)
+		})
+	}
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("want exactly one success: %v", errs)
+	}
+	for _, err := range errs {
+		if err != nil && !errors.Is(err, ErrSetupDone) {
+			t.Fatalf("loser: %v, want ErrSetupDone", err)
+		}
 	}
 }
 
