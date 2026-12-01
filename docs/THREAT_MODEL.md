@@ -92,7 +92,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T7 | Offline decryption of a stolen database or backup (X6) | Envelope encryption; DEK only stored wrapped; Argon2id for the passphrase wrap; backup DEK wrapped with a separate export passphrase | T1.1, T6.1 | done / planned |
 | T8 | Ciphertext swapped between records (X6 with write access) | Record ID as GCM associated data | T1.1 | verify |
-| T9 | Key file readable by other local users | Refuse to start if the key file is group- or world-readable | T1.7 | gap → T1.7 |
+| T9 | Key file readable by other local users | Refuse to start if the key file is group- or world-readable | T1.7a | done |
 | T10 | Secrets in core dumps or crash output | Disable core dumps at startup; never format secrets with %v; secret types implement String/GoString/LogValue as redacted | T1.2d | planned (review of T1.1 failed) |
 | T11 | Weakened KDF parameters written to the database | Enforce minimum Argon2id parameters when reading kdf_params | T1.1 | verify |
 

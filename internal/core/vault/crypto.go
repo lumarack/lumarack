@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -160,6 +161,23 @@ func ParseKey(encoded string) ([]byte, error) {
 		return nil, ErrInvalidKey
 	}
 	return key, nil
+}
+
+// ParseKeyBytes is ParseKey for key material read from a file: it decodes
+// without making string copies of the encoded key, so the caller can clear
+// encoded afterwards.
+func ParseKeyBytes(encoded []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(encoded)
+	if base64.StdEncoding.DecodedLen(len(trimmed)) > keySize+2 {
+		return nil, ErrInvalidKey
+	}
+	buf := make([]byte, base64.StdEncoding.DecodedLen(len(trimmed)))
+	n, err := base64.StdEncoding.Decode(buf, trimmed)
+	if err != nil || n != keySize {
+		zero(buf)
+		return nil, ErrInvalidKey
+	}
+	return buf[:n], nil
 }
 
 // NewKey returns a random key-mode unseal key, base64-encoded.

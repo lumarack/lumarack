@@ -155,9 +155,49 @@ func TestParseKey(t *testing.T) {
 	if err != nil || len(key) != keySize {
 		t.Fatalf("ParseKey(NewKey()) = %d bytes, %v", len(key), err)
 	}
+	enc := NewKey()
+	fromBytes, err := ParseKeyBytes([]byte("  " + enc + "\r\n"))
+	want, _ := ParseKey(enc)
+	if err != nil || !bytes.Equal(fromBytes, want) {
+		t.Fatalf("ParseKeyBytes = %x, %v; want %x", fromBytes, err, want)
+	}
 	for _, bad := range []string{"", "not base64!", "c2hvcnQ=", NewKey() + NewKey()} {
 		if _, err := ParseKey(bad); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("ParseKey(%q) err = %v, want ErrInvalidKey", bad, err)
 		}
+		if _, err := ParseKeyBytes([]byte(bad)); !errors.Is(err, ErrInvalidKey) {
+			t.Errorf("ParseKeyBytes(%q) err = %v, want ErrInvalidKey", bad, err)
+		}
+	}
+}
+
+// PrepareUnsealWithKey installs nothing until Commit; Discard leaves the
+// vault sealed.
+func TestPrepareUnsealWithKey(t *testing.T) {
+	t.Parallel()
+	enc := NewKey()
+	key, _ := ParseKey(enc)
+	v, _ := newTestVault(t)
+	if err := v.Initialize(t.Context(), InitOptions{Key: key}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	v.Seal()
+	p, err := v.PrepareUnsealWithKey(t.Context(), key)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if v.unsealed() {
+		t.Fatal("unsealed before Commit")
+	}
+	p.Discard()
+	if v.unsealed() || !errors.Is(p.Commit(), ErrSealed) {
+		t.Fatal("discarded unseal took effect")
+	}
+	if _, err := v.PrepareUnsealWithKey(t.Context(), make([]byte, keySize)); !errors.Is(err, ErrUnsealFailed) {
+		t.Fatalf("wrong key: %v", err)
+	}
+	p, err = v.PrepareUnsealWithKey(t.Context(), key)
+	if err != nil || p.Commit() != nil || !v.unsealed() {
+		t.Fatalf("prepare and commit: %v", err)
 	}
 }

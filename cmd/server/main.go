@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,76 +29,6 @@ import (
 	"github.com/lumarack/lumarack/web"
 )
 
-type config struct {
-	listen       string
-	dataDir      string
-	logFormat    string
-	allowedHosts []string
-}
-
-func parseConfig(args []string, output io.Writer) (config, error) {
-	var cfg config
-	fs := flag.NewFlagSet("lumarack", flag.ContinueOnError)
-	fs.SetOutput(output)
-	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8443", "address to listen on")
-	fs.StringVar(&cfg.dataDir, "data-dir", "./data", "directory for the database and other state")
-	fs.StringVar(&cfg.logFormat, "log-format", "text", "log format: text or json")
-	hosts := fs.String("allowed-hosts", "",
-		"comma-separated host:port names the server answers for (default for a loopback --listen: 127.0.0.1:<port>,localhost:<port>)")
-	if err := fs.Parse(args); err != nil {
-		return config{}, err
-	}
-	if fs.NArg() > 0 {
-		return config{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
-	}
-	if cfg.logFormat != "text" && cfg.logFormat != "json" {
-		return config{}, fmt.Errorf("invalid --log-format %q: want text or json", cfg.logFormat)
-	}
-	allowed, err := allowedHosts(cfg.listen, *hosts)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.allowedHosts = allowed
-	return cfg, nil
-}
-
-// allowedHosts returns the Host values the server answers for. An explicit
-// list wins; otherwise a loopback listen address gets the loopback names for
-// its port, and any other listen address is refused, so a server reachable
-// from the network never answers for arbitrary host names.
-func allowedHosts(listen, flagValue string) ([]string, error) {
-	if strings.TrimSpace(flagValue) != "" {
-		var hosts []string
-		for _, h := range strings.Split(flagValue, ",") {
-			h = strings.ToLower(strings.TrimSpace(h))
-			if h == "" {
-				continue
-			}
-			if strings.ContainsAny(h, "/@ ") {
-				return nil, fmt.Errorf("invalid --allowed-hosts entry %q: want host or host:port", h)
-			}
-			hosts = append(hosts, h)
-		}
-		return hosts, nil
-	}
-
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return nil, fmt.Errorf("invalid --listen %q: %w", listen, err)
-	}
-	ip := net.ParseIP(host)
-	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return nil, fmt.Errorf("--allowed-hosts is required when --listen is not a loopback address (%s)", listen)
-	}
-	hosts := []string{net.JoinHostPort("localhost", port)}
-	if host != "localhost" {
-		hosts = append(hosts, net.JoinHostPort(host, port))
-	} else {
-		hosts = append(hosts, net.JoinHostPort("127.0.0.1", port))
-	}
-	return hosts, nil
-}
-
 func newLogger(format string, w io.Writer) *slog.Logger {
 	if format == "json" {
 		return slog.New(slog.NewJSONHandler(w, nil))
@@ -122,7 +53,7 @@ func main() {
 			adminIO{console: ttyConsole{in: os.Stdin, prompt: os.Stderr}, stdout: os.Stdout, stderr: os.Stderr,
 				stdoutTTY: term.IsTerminal(int(os.Stdout.Fd()))})) // #nosec G115 -- a file descriptor fits in int
 	}
-	cfg, err := parseConfig(os.Args[1:], os.Stderr)
+	cfg, err := parseConfig(os.Args[1:], os.LookupEnv, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
@@ -134,6 +65,10 @@ func main() {
 	logger := newLogger(cfg.logFormat, os.Stderr)
 	if err := disableCoreDumps(); err != nil {
 		logger.Warn("could not disable core dumps; a crash may write secrets to disk", "err", err)
+	}
+	if runtime.GOOS == "windows" {
+		logger.Warn("Windows Error Reporting may write full crash dumps, which can hold the vault key; " +
+			"do not configure LocalDumps for it (see docs/CONFIGURATION.md)")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -151,7 +86,20 @@ const dbFileName = "lumarack.db"
 // run starts the server. console is the raw stderr, where the setup token
 // is printed outside the structured log.
 func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer) error {
-	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir)
+	logger.Info("starting lumarack", "listen", cfg.listen, "data_dir", cfg.dataDir, "tls", cfg.tlsEnabled())
+	for _, src := range cfg.sources {
+		logger.Info("setting", "key", src.key, "source", src.source, "value", src.value)
+	}
+	if !cfg.tlsEnabled() && !loopbackListen(ctx, cfg.listen) {
+		return errNeedsTLS
+	}
+	var cert *tls.Certificate
+	if cfg.tlsEnabled() {
+		var err error
+		if cert, err = loadCertificate(cfg.tlsCertFile, cfg.tlsKeyFile); err != nil {
+			return err
+		}
+	}
 
 	db, err := openStore(ctx, cfg.dataDir)
 	if err != nil {
@@ -175,6 +123,11 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	if err := prepareSetup(ctx, users, cfg, logger, console); err != nil {
 		return err
 	}
+	if cfg.vaultKeyFile != "" {
+		if err := unsealWithKeyFile(ctx, vlt, auditLog, cfg.vaultKeyFile, logger); err != nil {
+			return err
+		}
+	}
 	go purgeSessions(ctx, users, logger)
 	heads := &headPublisher{log: auditLog, logger: logger}
 	headCtx, stopHeads := context.WithCancel(ctx)
@@ -195,15 +148,16 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
-		Addr:         cfg.listen,
-		AllowedHosts: cfg.allowedHosts,
-		Logger:       logger,
-		UI:           web.UI(),
-		Auth:         users,
-		Vault:        api.VaultService(vlt),
-		RBAC:         rbac.New(db.DB, auditLog),
-		Audit:        auditLog,
-		UsernameKey:  userKey,
+		Addr:           cfg.listen,
+		TLSCertificate: cert,
+		AllowedHosts:   cfg.allowedHosts,
+		Logger:         logger,
+		UI:             web.UI(),
+		Auth:           users,
+		Vault:          api.VaultService(vlt),
+		RBAC:           rbac.New(db.DB, auditLog),
+		Audit:          auditLog,
+		UsernameKey:    userKey,
 	}).Run(ctx)
 }
 
@@ -266,6 +220,11 @@ func widePermissions(dataDir string) []widePath {
 // legacySetupTokenFile is where T1.2a wrote the setup token. The token is
 // no longer written to disk; a leftover file is deleted at start.
 const legacySetupTokenFile = "setup-token"
+
+// errNeedsTLS is returned when the server would serve plain HTTP on a
+// non-loopback address (T39, G8).
+var errNeedsTLS = errors.New("refusing to serve plain HTTP on a non-loopback address: " +
+	"set tls.cert_file and tls.key_file (--tls-cert-file, --tls-key-file), or listen on 127.0.0.1")
 
 // errSetupNeedsLoopback is returned when setup is incomplete and the server
 // would listen on a non-loopback address (G8, T39).

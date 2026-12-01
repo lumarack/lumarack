@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -111,8 +112,10 @@ func TestPrepareSetup(t *testing.T) {
 // the setup message before serving anything.
 func TestRunRefusesNetworkListenBeforeSetup(t *testing.T) {
 	t.Parallel()
+	certFile, keyFile := writeCertPair(t, t.TempDir())
 	for _, listen := range []string{"0.0.0.0:0", "[::]:0", "192.0.2.10:8443", "lumarack.example.com:8443"} {
-		cfg := config{listen: listen, dataDir: t.TempDir(), allowedHosts: []string{"lumarack.example.com"}}
+		cfg := config{listen: listen, dataDir: t.TempDir(), allowedHosts: []string{"lumarack.example.com"},
+			tlsCertFile: certFile, tlsKeyFile: keyFile}
 		var console bytes.Buffer
 		err := run(t.Context(), cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), &console)
 		if !errors.Is(err, errSetupNeedsLoopback) {
@@ -125,6 +128,46 @@ func TestRunRefusesNetworkListenBeforeSetup(t *testing.T) {
 	if !strings.Contains(errSetupNeedsLoopback.Error(), "--listen 127.0.0.1:<port>") ||
 		!strings.Contains(errSetupNeedsLoopback.Error(), "lumarack admin setup") {
 		t.Errorf("message = %q", errSetupNeedsLoopback)
+	}
+}
+
+// Acceptance (T39): plain HTTP on a non-loopback address is refused before
+// anything is opened, with a message naming the TLS settings.
+func TestRunRefusesPlainHTTPOffLoopback(t *testing.T) {
+	t.Parallel()
+	for _, listen := range []string{"0.0.0.0:8443", "[::]:8443", "192.0.2.10:8443", ":8443"} {
+		dir := filepath.Join(t.TempDir(), "data")
+		cfg := config{listen: listen, dataDir: dir, allowedHosts: []string{"lumarack.example.com"}}
+		err := run(t.Context(), cfg, slog.New(slog.DiscardHandler), &bytes.Buffer{})
+		if !errors.Is(err, errNeedsTLS) {
+			t.Errorf("%s: err = %v, want errNeedsTLS", listen, err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: data directory created before the refusal", listen)
+		}
+	}
+	for _, want := range []string{"tls.cert_file", "tls.key_file", "--tls-cert-file"} {
+		if !strings.Contains(errNeedsTLS.Error(), want) {
+			t.Errorf("message %q does not name %s", errNeedsTLS, want)
+		}
+	}
+}
+
+// A TLS key that other users can read stops the server before it opens the
+// database.
+func TestRunRefusesWideTLSKey(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not apply on Windows")
+	}
+	certFile, keyFile := writeCertPair(t, t.TempDir())
+	if err := os.Chmod(keyFile, 0o640); err != nil { // #nosec G302 -- the test needs a readable key
+		t.Fatalf("chmod: %v", err)
+	}
+	cfg := config{listen: "127.0.0.1:0", dataDir: t.TempDir(), tlsCertFile: certFile, tlsKeyFile: keyFile}
+	err := run(t.Context(), cfg, slog.New(slog.DiscardHandler), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
