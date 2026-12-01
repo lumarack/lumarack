@@ -30,7 +30,7 @@ func newCredentialHarness(t *testing.T) credentialHarness {
 			t.Fatal(err)
 		}
 		cfg.Credentials = credential.New(db.DB, log, v, authz)
-		cfg.Inventory = inventory.New(db.DB, log)
+		cfg.Inventory = inventory.New(db.DB, log, authz)
 	})
 	if err := rbac.New(oh.db.DB, audit.New(oh.db.DB)).SetMembership(t.Context(), "u-root", "u-root", oh.a.ID, rbac.RoleAdmin); err != nil {
 		t.Fatal(err)
@@ -81,17 +81,17 @@ func TestCredentialAcceptance(t *testing.T) {
 
 	f := ch.mkFolder(t, ch.a.ID, `{"name":"DC1"}`)
 	settings := ws + "/folders/" + f.ID + "/settings"
-	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.ops, body: `{"ssh_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusBadRequest {
+	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.root, body: `{"ssh_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("BMC profile as SSH profile: %d %s", rec.Code, rec.Body)
 	}
-	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.ops, body: `{"bmc_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusOK {
+	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.root, body: `{"bmc_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusOK {
 		t.Fatalf("BMC profile: %d %s", rec.Code, rec.Body)
 	}
 	if rec := ch.do(t, req{method: "DELETE", path: ws + "/credential-profiles/" + p.ID, cookie: ch.root}); rec.Code != http.StatusConflict {
 		t.Fatalf("delete in use: %d %s", rec.Code, rec.Body)
 	}
 
-	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.ops, body: `{}`}); rec.Code != http.StatusOK {
+	if rec := ch.do(t, req{method: "PUT", path: settings, cookie: ch.root, body: `{}`}); rec.Code != http.StatusOK {
 		t.Fatalf("clear settings: %d %s", rec.Code, rec.Body)
 	}
 	ch.vault.Seal()
@@ -300,7 +300,7 @@ func TestCredentialUsageAndSettingsNames(t *testing.T) {
 	ws := "/api/workspaces/" + ch.a.ID
 	p := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"DC1 iDRAC root","kind":"bmc","username":"root","secret":"`+bmcPassword+`"}`)
 	f := ch.mkFolder(t, ch.a.ID, `{"name":"DC1"}`)
-	if rec := ch.do(t, req{method: "PUT", path: ws + "/folders/" + f.ID + "/settings", cookie: ch.ops,
+	if rec := ch.do(t, req{method: "PUT", path: ws + "/folders/" + f.ID + "/settings", cookie: ch.root,
 		body: `{"bmc_credential_profile":"` + p.ID + `"}`}); rec.Code != http.StatusOK {
 		t.Fatalf("set folder settings: %d %s", rec.Code, rec.Body)
 	}
@@ -353,4 +353,58 @@ func TestCredentialUsageAndSettingsNames(t *testing.T) {
 	if got := decodeInto[resolved](t, rec.Body.Bytes()); rec.Code != http.StatusOK || got.Resolved["bmc_credential_profile"].Name != nil {
 		t.Fatalf("missing profile: %d %s", rec.Code, rec.Body)
 	}
+}
+
+// TestProfileAssignmentAcceptance (T45): an operator setting or clearing a
+// folder's BMC profile, or moving a host or folder so that it resolves
+// another profile, gets 403 with a failure event; an admin can do all of
+// it, and an operator's move between folders with the same profile works.
+func TestProfileAssignmentAcceptance(t *testing.T) {
+	t.Parallel()
+	ch := newCredentialHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID
+	x := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"X","kind":"bmc","username":"root","secret":"x-pass"}`)
+	y := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"Y","kind":"bmc","username":"root","secret":"y-pass"}`)
+	fx1, fx2 := ch.mkFolder(t, ch.a.ID, `{"name":"X1"}`), ch.mkFolder(t, ch.a.ID, `{"name":"X2"}`)
+	fy := ch.mkFolder(t, ch.a.ID, `{"name":"Y"}`)
+	settings := func(f string) string { return ws + "/folders/" + f + "/settings" }
+	setX, setY := `{"bmc_credential_profile":"`+x.ID+`"}`, `{"bmc_credential_profile":"`+y.ID+`"}`
+
+	refused := func(name, method, path, body, action string) {
+		t.Helper()
+		rec := ch.do(t, req{method: method, path: path, cookie: ch.ops, body: body})
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Only workspace admins") {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+		if ev := ch.lastEvent(t, action); !strings.HasPrefix(ev, "failure u-ops ") ||
+			!strings.Contains(ev, `"profile_keys":["bmc_credential_profile"]`) {
+			t.Fatalf("%s event %s", name, ev)
+		}
+	}
+	ok := func(name, cookie, method, path, body string) {
+		t.Helper()
+		if rec := ch.do(t, req{method: method, path: path, cookie: cookie, body: body}); rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+
+	refused("operator sets", "PUT", settings(fx1.ID), setX, "folder.settings")
+	ok("admin sets X1", ch.root, "PUT", settings(fx1.ID), setX)
+	ok("admin sets X2", ch.root, "PUT", settings(fx2.ID), setX)
+	ok("admin sets Y", ch.root, "PUT", settings(fy.ID), setY)
+	refused("operator clears", "PUT", settings(fx1.ID), `{}`, "folder.settings")
+	ok("operator changes another setting", ch.ops, "PUT", settings(fx1.ID), `{"bmc_credential_profile":"`+x.ID+`","environment":"lab"}`)
+
+	h := ch.mkHost(t, ch.a.ID, `{"name":"db-01","folderId":"`+fx1.ID+`"}`)
+	move := ws + "/hosts/" + h.ID + "/move"
+	ok("operator moves host, same profile", ch.ops, "POST", move, `{"folderId":"`+fx2.ID+`"}`)
+	refused("operator moves host", "POST", move, `{"folderId":"`+fy.ID+`"}`, "host.move")
+	ok("admin moves host", ch.root, "POST", move, `{"folderId":"`+fy.ID+`"}`)
+
+	sub := ch.mkFolder(t, ch.a.ID, `{"name":"Sub","parentId":"`+fx1.ID+`"}`)
+	ch.mkHost(t, ch.a.ID, `{"name":"db-02","folderId":"`+sub.ID+`"}`)
+	moveSub := ws + "/folders/" + sub.ID + "/move"
+	ok("operator moves folder, same profile", ch.ops, "POST", moveSub, `{"parentId":"`+fx2.ID+`"}`)
+	refused("operator moves folder", "POST", moveSub, `{"parentId":"`+fy.ID+`"}`, "folder.move")
+	ok("admin moves folder", ch.root, "POST", moveSub, `{"parentId":"`+fy.ID+`"}`)
 }

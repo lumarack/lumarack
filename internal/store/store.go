@@ -50,6 +50,9 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	q.Set("_txlock", "immediate")
 	dsn := "file:" + filepath.ToSlash(path) + "?" + q.Encode()
 
+	// The pool must allow at least two connections: services authorize
+	// (rbac.Authorize, a read through *sql.DB) inside open write
+	// transactions, so SetMaxOpenConns(1) would block every such write.
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)

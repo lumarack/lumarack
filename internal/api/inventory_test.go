@@ -15,8 +15,8 @@ import (
 
 func newInventoryHarness(t *testing.T) orgHarness {
 	t.Helper()
-	return newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, _ *rbac.Service) {
-		cfg.Inventory = inventory.New(db.DB, log)
+	return newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		cfg.Inventory = inventory.New(db.DB, log, authz)
 	})
 }
 
@@ -248,7 +248,7 @@ func TestHostRoutesAreWorkspaceScoped(t *testing.T) {
 }
 
 func (oh orgHarness) inventory(_ *testing.T) *inventory.Service {
-	return inventory.New(oh.db.DB, audit.New(oh.db.DB))
+	return inventory.New(oh.db.DB, audit.New(oh.db.DB), rbac.New(oh.db.DB, audit.New(oh.db.DB)))
 }
 
 // TestInventoryWritesAreAudited (T18): writes and refusals leave events

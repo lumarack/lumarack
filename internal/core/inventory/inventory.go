@@ -47,7 +47,7 @@ var ErrNotAudited = errors.New("failure event not written")
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrTooManyHosts,
 	ErrTooManyEndpoints, ErrInUse, ErrInvalidKind, ErrInvalidAddress, ErrInvalidPort, ErrInvalidDriver,
 	ErrInvalidTags, ErrTooManyTags, ErrInvalidFilter, ErrSmartFolderNotFound, ErrSmartFolderNameTaken,
-	ErrTooManySmartFolders, org.ErrInvalidSettings, org.ErrUnknownRef}
+	ErrTooManySmartFolders, org.ErrInvalidSettings, org.ErrUnknownRef, org.ErrProfileAssignment}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -63,10 +63,14 @@ func refused(err error) bool {
 type Service struct {
 	db    *sql.DB
 	audit *audit.Log
+	authz org.Authorizer
 }
 
-// New returns a service on db that writes its audit events to log.
-func New(db *sql.DB, log *audit.Log) *Service { return &Service{db: db, audit: log} }
+// New returns a service on db that writes its audit events to log and
+// checks profile assignment (T45) with authz.
+func New(db *sql.DB, log *audit.Log, authz org.Authorizer) *Service {
+	return &Service{db: db, audit: log, authz: authz}
+}
 
 // write runs fn in a transaction and appends ev in it. If fn fails, the
 // transaction rolls back and ev is audited as a failure.

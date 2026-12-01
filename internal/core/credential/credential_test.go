@@ -2,6 +2,7 @@ package credential
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -52,10 +53,16 @@ func newEnv(t *testing.T) env {
 	}
 	log := audit.New(db.DB)
 	authz := rbac.New(db.DB, log)
-	return env{s: New(db.DB, log, v, authz), org: org.New(db.DB, log), rbac: authz, vault: v, db: db}
+	return env{s: New(db.DB, log, v, authz), org: org.New(db.DB, log, allowAll{}), rbac: authz, vault: v, db: db}
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// allowAll lets every user assign profiles in org; these tests cover the
+// credential service, and org tests cover assignment (T45).
+type allowAll struct{}
+
+func (allowAll) Authorize(context.Context, string, rbac.Permission, string) error { return nil }
 
 func (e env) workspace(t *testing.T, name string) string {
 	t.Helper()

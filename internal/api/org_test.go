@@ -46,7 +46,8 @@ func newOrgHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *
 		t.Fatalf("migrate: %v", err)
 	}
 	log := audit.New(db.DB)
-	o, authz := org.New(db.DB, log), rbac.New(db.DB, log)
+	authz := rbac.New(db.DB, log)
+	o := org.New(db.DB, log, authz)
 	fa := &fakeAuth{}
 	oh := orgHarness{org: o, db: db, logs: &bytes.Buffer{}}
 	oh.root, _ = fa.newSession("root", true)

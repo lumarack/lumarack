@@ -30,7 +30,8 @@ func newEnv(t testing.TB) env {
 		t.Fatalf("migrate: %v", err)
 	}
 	log := audit.New(db.DB)
-	return env{s: New(db.DB, log), org: org.New(db.DB, log), db: db}
+	authz := admins{"actor": true, "u": true}
+	return env{s: New(db.DB, log, authz), org: org.New(db.DB, log, authz), db: db}
 }
 
 func ptr[T any](v T) *T { return &v }

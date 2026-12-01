@@ -214,6 +214,7 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 
 // SetFolderSettings replaces a folder's own settings. Referenced
 // credential profiles and the jump host must exist in the same workspace.
+// Changing or clearing a profile needs manage_credentials (T45).
 // The audit event names the changed keys, with values only for IDs and the
 // environment.
 func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st Settings) error {
@@ -229,10 +230,16 @@ func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, f
 		if err != nil && !corrupt {
 			return err
 		}
-		if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
+		changed, err := SettingsChangeDetails(old, corrupt, st, ev.Details)
+		if err != nil {
 			return err
 		}
-		if err := SettingsChangeDetails(old, corrupt, st, ev.Details); err != nil {
+		// Before CheckRefs, so that a refused user learns nothing about
+		// the IDs they named (T45).
+		if err := AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, ProfileKeys(changed), ev.Details); err != nil {
+			return err
+		}
+		if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
 			return err
 		}
 		data, err := json.Marshal(st)
@@ -300,15 +307,15 @@ func CheckRefs(ctx context.Context, tx Querier, workspaceID string, st Settings)
 // SettingsChangeDetails records in details which keys change from old to
 // st ("changed"), with values only for IDs and the environment. corrupt
 // means old could not be read: every key counts as changed and
-// "previous" is "corrupt".
-func SettingsChangeDetails(old Settings, corrupt bool, st Settings, details map[string]any) error {
+// "previous" is "corrupt". It returns the changed keys.
+func SettingsChangeDetails(old Settings, corrupt bool, st Settings, details map[string]any) ([]string, error) {
 	changed := []string{"*"}
 	if corrupt {
 		details["previous"] = "corrupt"
 	} else {
 		var err error
 		if changed, err = changedKeys(old, st); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	details["changed"] = changed
@@ -318,7 +325,7 @@ func SettingsChangeDetails(old Settings, corrupt bool, st Settings, details map[
 			details[key] = *v
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 // changedKeys lists the keys whose value differs between old and st, in
@@ -450,18 +457,21 @@ func InheritedChanges(before, after ResolvedSettings) ([]string, map[string]stri
 // and records in details what changed against before, which was resolved
 // before the move with error beforeErr. Corrupt stored settings on either
 // side record "inherited_changed": "unknown" instead of refusing the move.
+// It returns the profile settings that changed (see ProfileKeys); an
+// unknown change counts as changing both.
 func InheritedChangesDetails(ctx context.Context, q Querier, workspaceID, folderID string, overrides Settings,
-	before ResolvedSettings, beforeErr error, details map[string]any) error {
+	before ResolvedSettings, beforeErr error, details map[string]any) ([]string, error) {
 	after, err := ResolveIn(ctx, q, workspaceID, folderID, overrides)
 	if err != nil && !errors.Is(err, ErrCorruptSettings) {
-		return err
+		return nil, err
 	}
 	if err != nil || beforeErr != nil {
 		details["inherited_changed"] = "unknown"
-		return nil
+		return ProfileKeys([]string{"*"}), nil
 	}
-	details["inherited_changed"], details["inherited"] = InheritedChanges(before, after)
-	return nil
+	changed, values := InheritedChanges(before, after)
+	details["inherited_changed"], details["inherited"] = changed, values
+	return ProfileKeys(changed), nil
 }
 
 // values maps each setting's key to its resolved value pointer.
