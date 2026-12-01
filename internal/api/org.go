@@ -303,6 +303,9 @@ func (h *orgHandlers) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// msgProfileAssignment answers a refused profile assignment (T45).
+const msgProfileAssignment = "Only workspace admins can change which credential profile a host uses."
+
 // orgError answers a refused change with its status and message, and
 // anything else with 500.
 func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
@@ -332,6 +335,8 @@ func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):
 		writeError(w, http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
+	case errors.Is(err, org.ErrProfileAssignment):
+		writeError(w, http.StatusForbidden, msgProfileAssignment)
 	default:
 		h.internalError(w, doing, err)
 	}

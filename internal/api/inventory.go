@@ -587,6 +587,8 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):
 		writeError(w, http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
+	case errors.Is(err, org.ErrProfileAssignment):
+		writeError(w, http.StatusForbidden, msgProfileAssignment)
 	default:
 		h.internalError(w, doing, err)
 	}

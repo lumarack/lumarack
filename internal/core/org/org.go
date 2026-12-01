@@ -45,7 +45,7 @@ var (
 var ErrCorrupt = errors.New("folder tree is corrupt")
 
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidColor, ErrInvalidSortOrder,
-	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrInvalidSettings, ErrUnknownRef}
+	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrInvalidSettings, ErrUnknownRef, ErrProfileAssignment}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -96,10 +96,14 @@ func validSortOrder(n int) bool { return n >= 0 && n <= MaxSortOrder }
 type Service struct {
 	db    *sql.DB
 	audit *audit.Log
+	authz Authorizer
 }
 
-// New returns a service on db that writes its audit events to log.
-func New(db *sql.DB, log *audit.Log) *Service { return &Service{db: db, audit: log} }
+// New returns a service on db that writes its audit events to log and
+// checks profile assignment (T45) with authz.
+func New(db *sql.DB, log *audit.Log, authz Authorizer) *Service {
+	return &Service{db: db, audit: log, authz: authz}
+}
 
 // write runs fn in a transaction and appends ev in it. If fn returns a
 // refusal, the transaction rolls back and ev is audited as a failure.

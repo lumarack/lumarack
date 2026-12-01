@@ -313,7 +313,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T2.2c2 Smart folders: smart folder CRUD and audit, `/smart-folders` routes (T12, T18)
 - [x] T2.3a Credential profiles: vault writes in the caller's transaction, profile CRUD for workspace admins (`manage_credentials`) with secrets encrypted in the same audited transaction, key and password checks, matching-kind references, delete refused while referenced (T12, T15, T18)
 - [x] T2.3b Reveal, use and usage: audited admin reveal, `Use` for T3.1 and T4.1, profile names in resolved settings, profile usage (T15)
-- [ ] T2.3c Assignment control: changing which profile a host resolves needs `manage_credentials` (T45)
+- [x] T2.3c Assignment control: changing which profile a host resolves needs `manage_credentials` (T45)
 - [ ] T2.4 UI: tree (drag and drop, environment colors), host detail panel, Ctrl+K command palette
 
 ### 3. SSH

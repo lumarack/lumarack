@@ -27,7 +27,7 @@ func newEnv(t *testing.T) env {
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	return env{s: New(db.DB, audit.New(db.DB)), db: db}
+	return env{s: New(db.DB, audit.New(db.DB), admins{"actor": true, "u": true}), db: db}
 }
 
 func (e env) exec(t *testing.T, query string, args ...any) {

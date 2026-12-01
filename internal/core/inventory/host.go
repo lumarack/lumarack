@@ -157,7 +157,9 @@ func (s *Service) UpdateHost(ctx context.Context, actorID, workspaceID, hostID s
 }
 
 // MoveHost moves a host into folderID (empty for outside any folder) in the
-// same workspace. The event records which resolved settings change.
+// same workspace. The event records which resolved settings change. A move
+// that changes which credential profile the host resolves needs
+// manage_credentials (T45).
 func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (Host, error) {
 	var h Host
 	ev := newEvent(ActionHostMove, actorID, workspaceID, "host:"+auditID(hostID))
@@ -187,7 +189,11 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 			nullable(h.FolderID), workspaceID, h.ID); err != nil {
 			return fmt.Errorf("moving host: %w", err)
 		}
-		return org.InheritedChangesDetails(ctx, tx, workspaceID, h.FolderID, overrides, before, beforeErr, ev.Details)
+		keys, err := org.InheritedChangesDetails(ctx, tx, workspaceID, h.FolderID, overrides, before, beforeErr, ev.Details)
+		if err != nil {
+			return err
+		}
+		return org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, keys, ev.Details)
 	})
 	if err != nil {
 		return Host{}, err
@@ -244,7 +250,8 @@ func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID s
 // the same checks as folder settings: referenced credential profiles and
 // the jump host must be in the workspace, and a host is never its own jump
 // host. The audit event names the changed keys, with values only for IDs
-// and the environment.
+// and the environment. Changing or clearing a profile override needs
+// manage_credentials (T45).
 func (s *Service) SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error {
 	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
@@ -258,9 +265,6 @@ func (s *Service) SetHostSettings(ctx context.Context, actorID, workspaceID, hos
 		if st.JumpHost != nil && *st.JumpHost == h.ID {
 			return &org.SettingError{Key: "jump_host", Err: org.ErrInvalidSettings}
 		}
-		if err := org.CheckRefs(ctx, tx, workspaceID, st); err != nil {
-			return err
-		}
 		// Corrupt stored overrides may be replaced, so they can be repaired
 		// through the audited API.
 		old, err := storedOverrides(raw)
@@ -268,7 +272,16 @@ func (s *Service) SetHostSettings(ctx context.Context, actorID, workspaceID, hos
 		if err != nil && !corrupt {
 			return err
 		}
-		if err := org.SettingsChangeDetails(old, corrupt, st, ev.Details); err != nil {
+		changed, err := org.SettingsChangeDetails(old, corrupt, st, ev.Details)
+		if err != nil {
+			return err
+		}
+		// Before CheckRefs, so that a refused user learns nothing about
+		// the IDs they named (T45).
+		if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, org.ProfileKeys(changed), ev.Details); err != nil {
+			return err
+		}
+		if err := org.CheckRefs(ctx, tx, workspaceID, st); err != nil {
 			return err
 		}
 		data, err := json.Marshal(st)

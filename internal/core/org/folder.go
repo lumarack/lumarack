@@ -133,7 +133,9 @@ func (s *Service) UpdateFolder(ctx context.Context, actorID, workspaceID, folder
 // MoveFolder moves a folder, with its subtree, under parentID (empty for
 // the top level) in the same workspace. Moving a folder into itself or one
 // of its subfolders is refused, as is a move that would nest the subtree
-// deeper than MaxDepth. A nil sortOrder keeps the folder's sort order.
+// deeper than MaxDepth. A nil sortOrder keeps the folder's sort order. A
+// move that changes which credential profile the folder resolves needs
+// manage_credentials (T45).
 func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (Folder, error) {
 	var f Folder
 	ev := newEvent(ActionFolderMove, actorID, workspaceID, "folder:"+auditID(folderID))
@@ -184,9 +186,15 @@ func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID
 			return fmt.Errorf("moving folder: %w", err)
 		}
 		// Record what the subtree now inherits differently (T2.1b review).
-		// Corrupt stored settings must not block a move; the change is then
-		// recorded as unknown.
-		return InheritedChangesDetails(ctx, tx, workspaceID, f.ID, Settings{}, before, beforeErr, ev.Details)
+		// Corrupt stored settings do not block a move by itself; the change
+		// is then recorded as unknown, and counts as a profile change.
+		keys, err := InheritedChangesDetails(ctx, tx, workspaceID, f.ID, Settings{}, before, beforeErr, ev.Details)
+		if err != nil {
+			return err
+		}
+		// Every host in the subtree that does not set a profile itself
+		// resolves the folder's, so comparing the folder covers them (T45).
+		return AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, keys, ev.Details)
 	})
 	if err != nil {
 		return Folder{}, err
