@@ -40,6 +40,7 @@ type Inventory interface {
 // inventoryHandlers serves hosts and their endpoints.
 type inventoryHandlers struct {
 	inv    Inventory
+	names  ProfileNamer // nil: settings show no profile names
 	logger *slog.Logger
 }
 
@@ -410,7 +411,7 @@ func (h *inventoryHandlers) deleteHost(w http.ResponseWriter, r *http.Request) {
 }
 
 // hostSettings answers the host's own overrides and its resolved settings
-// with their sources. Referenced profiles and the jump host are IDs only.
+// with their sources, and the names of the referenced profiles.
 func (h *inventoryHandlers) hostSettings(w http.ResponseWriter, r *http.Request) {
 	ws, id, ok := hostPath(w, r)
 	if !ok {
@@ -421,7 +422,12 @@ func (h *inventoryHandlers) hostSettings(w http.ResponseWriter, r *http.Request)
 		h.inventoryError(w, "reading host settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": own, "resolved": resolvedSettingsJSON(resolved)})
+	out, err := settingsBody(r.Context(), h.names, ws, own, resolved)
+	if err != nil {
+		h.inventoryError(w, "reading host settings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // setHostSettings replaces the host's overrides with the body, a settings

@@ -22,6 +22,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/id"
 	"github.com/lumarack/lumarack/internal/store"
@@ -30,6 +31,7 @@ import (
 type env struct {
 	s     *Service
 	org   *org.Service
+	rbac  *rbac.Service
 	vault *vault.Service
 	db    *store.DB
 }
@@ -49,7 +51,8 @@ func newEnv(t *testing.T) env {
 		t.Fatalf("vault: %v", err)
 	}
 	log := audit.New(db.DB)
-	return env{s: New(db.DB, log, v), org: org.New(db.DB, log), vault: v, db: db}
+	authz := rbac.New(db.DB, log)
+	return env{s: New(db.DB, log, v, authz), org: org.New(db.DB, log), rbac: authz, vault: v, db: db}
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -210,7 +213,7 @@ func TestCreateProfileEncryptsSecret(t *testing.T) {
 		if err := e.db.QueryRowContext(t.Context(), `SELECT secret_ref FROM credential_profiles WHERE id = ?`, p.ID).Scan(&ref); err != nil {
 			t.Fatal(err)
 		}
-		got, err := e.vault.GetSecret(t.Context(), ref)
+		got, err := e.vault.BoundSecret(t.Context(), e.db, ref, binding(p.WorkspaceID, p.ID, p.Kind, p.SecretType))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,7 +374,7 @@ func TestUpdateProfile(t *testing.T) {
 	if err := e.db.QueryRowContext(t.Context(), `SELECT secret_ref FROM credential_profiles WHERE id = ?`, p.ID).Scan(&ref); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := e.vault.GetSecret(t.Context(), ref); string(got) != "new-password" {
+	if got, _ := e.vault.BoundSecret(t.Context(), e.db, ref, binding(p.WorkspaceID, p.ID, p.Kind, p.SecretType)); string(got) != "new-password" {
 		t.Fatal("secret not replaced")
 	}
 	if n := e.count(t, `SELECT count(*) FROM secrets`); n != 2 {

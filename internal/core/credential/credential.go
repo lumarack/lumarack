@@ -15,6 +15,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -42,6 +43,8 @@ var (
 	ErrInvalidPrivateKey = errors.New("private key must be an unencrypted Ed25519 key or an RSA key of 2048 to 8192 bits in PEM form")
 	ErrTooMany           = errors.New("the workspace already holds the maximum number of credential profiles")
 	ErrInUse             = errors.New("the credential profile is used by folders or hosts")
+	ErrWrongKind         = errors.New("the credential profile is of another kind")
+	ErrUnreadable        = errors.New("the stored secret cannot be read; replace it")
 )
 
 // ErrNotAudited is joined to a returned error when its failure event could
@@ -51,7 +54,8 @@ var ErrNotAudited = errors.New("failure event not written")
 // refusals are the errors audited with their text. vault.ErrSealed is one:
 // a write while sealed is a refusal, not a fault.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrNameTaken, ErrInvalidKind, ErrInvalidUsername,
-	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, vault.ErrSealed}
+	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable,
+	vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -92,11 +96,18 @@ func validKind(k Kind, t SecretType) bool {
 }
 
 // Vault is what the service needs from the vault: secret writes inside the
-// service's own transaction.
+// service's own transaction, and reads, each bound to the owning profile
+// (see binding).
 type Vault interface {
-	PutSecretTx(ctx context.Context, tx *sql.Tx, plaintext []byte) (string, error)
-	ReplaceSecretTx(ctx context.Context, tx *sql.Tx, secretID string, plaintext []byte) error
+	PutBoundSecretTx(ctx context.Context, tx *sql.Tx, binding, plaintext []byte) (string, error)
+	ReplaceBoundSecretTx(ctx context.Context, tx *sql.Tx, secretID string, binding, plaintext []byte) error
 	DeleteSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error
+	BoundSecret(ctx context.Context, q vault.Querier, secretID string, binding []byte) ([]byte, error)
+}
+
+// Authorizer is the rbac.Authorize check.
+type Authorizer interface {
+	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
 }
 
 // Service manages credential profiles. Every write, its secret and its
@@ -106,12 +117,21 @@ type Service struct {
 	db    *sql.DB
 	audit *audit.Log
 	vault Vault
+	authz Authorizer
 }
 
-// New returns a service on db that encrypts secrets with v and writes its
-// audit events to log.
-func New(db *sql.DB, log *audit.Log, v Vault) *Service {
-	return &Service{db: db, audit: log, vault: v}
+// New returns a service on db that encrypts secrets with v, checks reveal
+// and use with authz, and writes its audit events to log.
+func New(db *sql.DB, log *audit.Log, v Vault, authz Authorizer) *Service {
+	return &Service{db: db, audit: log, vault: v, authz: authz}
+}
+
+// binding is the associated data that ties a profile's secret to the
+// workspace, profile, kind and secret type it was written for, none of
+// which change after create. A secret_ref moved to another profile or
+// workspace, or a changed kind, then fails to decrypt (T8).
+func binding(workspaceID, profileID string, k Kind, t SecretType) []byte {
+	return []byte("credential:" + workspaceID + ":" + profileID + ":" + string(k) + ":" + string(t))
 }
 
 // write runs fn in a transaction and appends ev in it. If fn fails, the

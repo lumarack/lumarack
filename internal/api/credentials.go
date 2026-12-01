@@ -12,13 +12,18 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
-// Credentials is what the HTTP layer needs from the credential service. No
-// method returns a secret.
+// Credentials is what the HTTP layer needs from the credential service.
+// Only Reveal returns a secret; Use is for core callers and never here.
 type Credentials interface {
 	CreateProfile(ctx context.Context, actorID, workspaceID string, in credential.NewProfile) (credential.Profile, error)
 	UpdateProfile(ctx context.Context, actorID, workspaceID, profileID string, u credential.ProfileUpdate) (credential.Profile, error)
 	DeleteProfile(ctx context.Context, actorID, workspaceID, profileID string) error
 	Profiles(ctx context.Context, workspaceID string) ([]credential.Profile, error)
+	ProfileNames(ctx context.Context, workspaceID string, ids ...string) (map[string]string, error)
+	Usage(ctx context.Context, workspaceID, profileID string) (credential.Usage, error)
+	// Reveal is the one method that returns a secret: to an admin, checked
+	// and audited by the service.
+	Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error)
 }
 
 // maxCredentialBody bounds a profile request: a private key of at most
@@ -46,6 +51,12 @@ func (h *credentialHandlers) register(rt *router) {
 	rt.handle("POST "+base, manage, h.with(h.createProfile))
 	rt.handle("PATCH "+base+"/{profile}", manage, h.with(h.updateProfile))
 	rt.handle("DELETE "+base+"/{profile}", manage, h.with(h.deleteProfile))
+	rt.handle("GET "+base+"/{profile}/usage", view, h.with(h.usage))
+	// A POST, so that it carries the CSRF check and is never prefetched or
+	// cached. The router admits members only; the service checks
+	// view_credentials itself, so that every refused attempt is audited as
+	// credential.reveal naming the profile, never collapsed with others.
+	rt.handle("POST "+base+"/{profile}/reveal", view, h.with(h.reveal))
 }
 
 // with answers 500 when the server was built without a credential service
@@ -181,6 +192,51 @@ func (h *credentialHandlers) deleteProfile(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// usageItemJSON is a folder or host that sets a profile.
+type usageItemJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func toUsageItemsJSON(items []credential.UsageItem) []usageItemJSON {
+	out := make([]usageItemJSON, 0, len(items))
+	for _, it := range items {
+		out = append(out, usageItemJSON(it))
+	}
+	return out
+}
+
+// usage lists the folders and hosts that set the profile directly.
+func (h *credentialHandlers) usage(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := profilePath(w, r)
+	if !ok {
+		return
+	}
+	u, err := h.creds.Usage(r.Context(), ws, id)
+	if err != nil {
+		h.credentialError(w, "reading credential profile usage", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": toUsageItemsJSON(u.Folders), "hosts": toUsageItemsJSON(u.Hosts),
+		"folderTotal": u.FolderTotal, "hostTotal": u.HostTotal})
+}
+
+// reveal answers the profile's secret to an admin; no cache may keep it.
+func (h *credentialHandlers) reveal(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := profilePath(w, r)
+	if !ok {
+		return
+	}
+	secret, err := h.creds.Reveal(r.Context(), actor(r), ws, id)
+	if err != nil {
+		h.credentialError(w, "revealing credential", err)
+		return
+	}
+	defer clear(secret)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"secret": string(secret)})
+}
+
 // credentialError answers a refused change with its status and a constant
 // message, and anything else with 500. No message quotes submitted values.
 func (h *credentialHandlers) credentialError(w http.ResponseWriter, doing string, err error) {
@@ -206,6 +262,12 @@ func (h *credentialHandlers) credentialError(w http.ResponseWriter, doing string
 		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of credential profiles.")
 	case errors.Is(err, credential.ErrInUse):
 		writeError(w, http.StatusConflict, "This credential profile is used by folders or hosts. Change those settings first.")
+	case errors.Is(err, credential.ErrUnreadable):
+		writeError(w, http.StatusConflict, "The stored secret cannot be read. Replace it.")
+	case errors.Is(err, rbac.ErrForbidden):
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	case errors.Is(err, rbac.ErrNotMember):
+		writeError(w, http.StatusNotFound, msgNoProfile)
 	case errors.Is(err, vault.ErrSealed):
 		writeError(w, http.StatusServiceUnavailable, "The vault is sealed.")
 	default:

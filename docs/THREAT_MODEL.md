@@ -91,7 +91,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | ID | Threat | Control | Task | Status |
 | --- | --- | --- | --- | --- |
 | T7 | Offline decryption of a stolen database or backup (X6) | Envelope encryption; DEK only stored wrapped; Argon2id for the passphrase wrap; backup DEK wrapped with a separate export passphrase | T1.1, T6.1 | done / planned |
-| T8 | Ciphertext swapped between records (X6 with write access) | Record ID as GCM associated data | T1.1 | verify |
+| T8 | Ciphertext swapped between records (X6 with write access) | Record ID as GCM associated data; credential secrets also bind their workspace, profile, kind and secret type, so a moved `secret_ref` or changed kind fails to decrypt | T1.1, T2.3b | verify |
 | T9 | Key file readable by other local users | Refuse to start if the key file is group- or world-readable | T1.7a | done |
 | T10 | Secrets in core dumps or crash output | Disable core dumps at startup; never format secrets with %v; secret types implement String/GoString/LogValue as redacted | T1.2d | planned (review of T1.1 failed) |
 | T11 | Weakened KDF parameters written to the database | Enforce minimum Argon2id parameters when reading kdf_params | T1.1 | verify |
@@ -103,7 +103,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T12 | IDOR: accessing another workspace's object by ID (X2) | Every query filters on workspace_id taken from the session's membership; tests for cross-workspace access on every endpoint | T1.3, T2.x | planned |
 | T13 | Missing authorization on a new endpoint | Single `rbac.Authorize` entry point; a test that enumerates registered routes and fails if any route lacks an authorization declaration | T1.3 | planned |
 | T14 | Stale permissions after role change | Authorization evaluated per request, not cached in the session | T1.3 | planned |
-| T15 | Operator reads a credential through a side channel (API field, export, error message) | Credential profile API never returns secret fields to non-admins; export is admin-only and audited | T2.3, T6.1 | planned |
+| T15 | Operator reads a credential through a side channel (API field, export, error message) | Credential profile API never returns secret fields to non-admins; the only route that does is an admin's reveal, which the router opens to members only and the service checks for `view_credentials`, audited on success and on every failure, `no-store`; `Use` returns credentials to core callers only; export is admin-only and audited | T2.3, T6.1 | done for T2.3; planned for T6.1 |
 
 ### 6.4 Audit (G4)
 
@@ -111,7 +111,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | done |
 | T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | accepted for v1.0 (§4); head logging and `--anchor` done in T1.4 |
-| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a); planned for later actions |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a), credential reveal (T2.3b); planned for later actions |
 
 ### 6.5 Web application (B1)
 

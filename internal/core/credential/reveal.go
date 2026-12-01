@@ -1,0 +1,128 @@
+package credential
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
+)
+
+// ActionReveal is the audit action for showing a profile's secret.
+const ActionReveal = "credential.reveal"
+
+// Reveal returns a profile's secret to a workspace admin. It checks
+// view_credentials through rbac.Authorize itself, whatever the caller
+// checked, and writes credential.reveal on success and on every failure
+// (denied, sealed, not found), never with the secret. The success event
+// commits in the transaction that reads the secret, and the secret is
+// returned only after that commit. The caller clears the returned slice.
+func (s *Service) Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error) {
+	var secret []byte
+	ev := newEvent(ActionReveal, actorID, workspaceID, target(profileID))
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := s.authorize(ctx, actorID, rbac.PermViewCredentials, workspaceID); err != nil {
+			return err
+		}
+		p, secretRef, err := profileRow(ctx, tx, workspaceID, profileID)
+		if err != nil {
+			return err
+		}
+		ev.Details["name"], ev.Details["kind"] = p.Name, string(p.Kind)
+		ev.Details["secret_type"], ev.Details["username"] = string(p.SecretType), p.Username
+		secret, err = s.open(ctx, tx, p, secretRef)
+		return err
+	})
+	if err != nil {
+		clear(secret)
+		return nil, err
+	}
+	return secret, nil
+}
+
+// Credential is a profile's username and secret, for sending to a device.
+// It formats, logs and marshals with the secret redacted (T10); the holder
+// calls Clear when done.
+type Credential struct {
+	ProfileID  string
+	Username   string
+	SecretType SecretType
+	Secret     []byte
+}
+
+// Clear overwrites the secret.
+func (c *Credential) Clear() { clear(c.Secret) }
+
+func (c Credential) String() string {
+	return fmt.Sprintf("credential.Credential{ProfileID:%s Username:%q SecretType:%s Secret:%s}",
+		c.ProfileID, c.Username, c.SecretType, redacted(c.Secret))
+}
+
+// GoString implements fmt.GoStringer for %#v.
+func (c Credential) GoString() string { return c.String() }
+
+// Format writes the redacted form for every verb.
+func (c Credential) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue implements slog.LogValuer.
+func (c Credential) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("profile_id", c.ProfileID), slog.String("username", c.Username),
+		slog.String("secret", redacted(c.Secret)))
+}
+
+// MarshalJSON encodes the redacted form.
+func (c Credential) MarshalJSON() ([]byte, error) { return json.Marshal(c.String()) }
+
+// Use returns a profile's credential for a connection that actorID makes
+// (T3.1, T4.1). It checks connect through rbac.Authorize and that the
+// profile is of kind k. It writes no audit event: the connection's event
+// records the profile. It never reaches an HTTP response.
+func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID string, k Kind) (Credential, error) {
+	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+		return Credential{}, err
+	}
+	p, secretRef, err := profileRow(ctx, s.db, workspaceID, profileID)
+	if err != nil {
+		return Credential{}, err
+	}
+	if p.Kind != k {
+		return Credential{}, ErrWrongKind
+	}
+	secret, err := s.open(ctx, s.db, p, secretRef)
+	if err != nil {
+		return Credential{}, err
+	}
+	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
+}
+
+// authorize wraps a refusal so that it is audited with its constant text;
+// other errors stay internal.
+func (s *Service) authorize(ctx context.Context, actorID string, perm rbac.Permission, workspaceID string) error {
+	err := s.authz.Authorize(ctx, actorID, perm, workspaceID)
+	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
+		return fmt.Errorf("authorizing: %w", err)
+	}
+	return err
+}
+
+// open decrypts p's secret through q. A secret that fails its integrity
+// check, including one written before secrets were bound to their profile
+// (T2.3b), is ErrUnreadable; replacing it binds it.
+func (s *Service) open(ctx context.Context, q vault.Querier, p Profile, secretRef sql.NullString) ([]byte, error) {
+	if !secretRef.Valid {
+		return nil, ErrUnreadable
+	}
+	secret, err := s.vault.BoundSecret(ctx, q, secretRef.String, binding(p.WorkspaceID, p.ID, p.Kind, p.SecretType))
+	switch {
+	case errors.Is(err, vault.ErrCorrupt), errors.Is(err, vault.ErrNotFound):
+		return nil, ErrUnreadable
+	case err != nil:
+		return nil, fmt.Errorf("reading secret: %w", err)
+	}
+	return secret, nil
+}

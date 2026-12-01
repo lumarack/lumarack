@@ -513,23 +513,34 @@ func (s *Service) withDEK(fn func(dek []byte) error) error {
 
 // PutSecret encrypts plaintext and stores it as a new secret.
 func (s *Service) PutSecret(ctx context.Context, plaintext []byte) (string, error) {
-	return s.putSecret(ctx, s.repo, plaintext)
+	return s.putSecret(ctx, s.repo, nil, plaintext)
 }
 
 // PutSecretTx is PutSecret inside the caller's transaction, so that the
 // secret commits or rolls back with the record that owns it.
 func (s *Service) PutSecretTx(ctx context.Context, tx *sql.Tx, plaintext []byte) (string, error) {
-	return s.putSecret(ctx, secretStore{q: tx}, plaintext)
+	return s.putSecret(ctx, secretStore{q: tx}, nil, plaintext)
 }
 
-func (s *Service) putSecret(ctx context.Context, repo secretRepository, plaintext []byte) (string, error) {
+// PutBoundSecretTx is PutSecretTx for a secret bound to its owner: binding
+// (for example the owning record's workspace, ID and kind) is authenticated
+// with the ciphertext, so the secret opens only through BoundSecret with
+// the same binding (T8). binding must not be empty.
+func (s *Service) PutBoundSecretTx(ctx context.Context, tx *sql.Tx, binding, plaintext []byte) (string, error) {
+	if len(binding) == 0 {
+		return "", ErrNoBinding
+	}
+	return s.putSecret(ctx, secretStore{q: tx}, binding, plaintext)
+}
+
+func (s *Service) putSecret(ctx context.Context, repo secretRepository, binding, plaintext []byte) (string, error) {
 	if len(plaintext) > MaxSecretSize {
 		return "", ErrSecretTooLarge
 	}
 	row := secretRow{ID: id.New(), CreatedAt: s.now()}
 	err := s.withDEK(func(dek []byte) error {
 		var err error
-		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, []byte(row.ID))
+		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, secretAAD(row.ID, binding))
 		return err
 	})
 	if err != nil {
@@ -564,24 +575,82 @@ func (s *Service) GetSecret(ctx context.Context, secretID string) ([]byte, error
 	return plaintext, err
 }
 
+// BoundSecret returns the plaintext of a secret written with
+// PutBoundSecretTx or ReplaceBoundSecretTx, reading it through q (the
+// database or the caller's transaction). A secret written with another
+// binding, or without one, returns ErrCorrupt. Like GetSecret it is for
+// core packages only; the caller clears the plaintext after use.
+func (s *Service) BoundSecret(ctx context.Context, q Querier, secretID string, binding []byte) ([]byte, error) {
+	if len(binding) == 0 {
+		return nil, ErrNoBinding
+	}
+	if !s.unsealed() {
+		return nil, ErrSealed
+	}
+	row, err := readSecret(ctx, q, secretID)
+	if err != nil {
+		return nil, err
+	}
+	var plaintext []byte
+	err = s.withDEK(func(dek []byte) error {
+		var err error
+		if plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, secretAAD(row.ID, binding)); err != nil {
+			return ErrCorrupt
+		}
+		return nil
+	})
+	return plaintext, err
+}
+
+// Querier reads through a *sql.DB or a *sql.Tx.
+type Querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// secretAAD is the associated data of a secret: its record ID alone for an
+// unbound secret, as written before T2.3b, or a versioned prefix, the ID
+// and the owner's binding for a bound one. The prefix keeps the two forms
+// apart, and IDs never contain NUL.
+func secretAAD(secretID string, binding []byte) []byte {
+	if binding == nil {
+		return []byte(secretID)
+	}
+	aad := make([]byte, 0, len(boundAADPrefix)+len(secretID)+1+len(binding))
+	aad = append(aad, boundAADPrefix...)
+	aad = append(aad, secretID...)
+	aad = append(aad, 0)
+	return append(aad, binding...)
+}
+
+const boundAADPrefix = "lumarack/vault/secret/v1/"
+
 // ReplaceSecret re-encrypts secret id with new plaintext and a new nonce.
 func (s *Service) ReplaceSecret(ctx context.Context, secretID string, plaintext []byte) error {
-	return s.replaceSecret(ctx, s.repo, secretID, plaintext)
+	return s.replaceSecret(ctx, s.repo, secretID, nil, plaintext)
 }
 
 // ReplaceSecretTx is ReplaceSecret inside the caller's transaction.
 func (s *Service) ReplaceSecretTx(ctx context.Context, tx *sql.Tx, secretID string, plaintext []byte) error {
-	return s.replaceSecret(ctx, secretStore{q: tx}, secretID, plaintext)
+	return s.replaceSecret(ctx, secretStore{q: tx}, secretID, nil, plaintext)
 }
 
-func (s *Service) replaceSecret(ctx context.Context, repo secretRepository, secretID string, plaintext []byte) error {
+// ReplaceBoundSecretTx is ReplaceSecretTx for a bound secret (see
+// PutBoundSecretTx). It also binds a secret written without one.
+func (s *Service) ReplaceBoundSecretTx(ctx context.Context, tx *sql.Tx, secretID string, binding, plaintext []byte) error {
+	if len(binding) == 0 {
+		return ErrNoBinding
+	}
+	return s.replaceSecret(ctx, secretStore{q: tx}, secretID, binding, plaintext)
+}
+
+func (s *Service) replaceSecret(ctx context.Context, repo secretRepository, secretID string, binding, plaintext []byte) error {
 	if len(plaintext) > MaxSecretSize {
 		return ErrSecretTooLarge
 	}
 	row := secretRow{ID: secretID}
 	err := s.withDEK(func(dek []byte) error {
 		var err error
-		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, []byte(row.ID))
+		row.Nonce, row.Ciphertext, err = encrypt(dek, plaintext, secretAAD(row.ID, binding))
 		return err
 	})
 	if err != nil {
