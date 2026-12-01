@@ -106,6 +106,10 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		{"user moved to a profile's secret", `UPDATE users SET totp_secret_ref = 's-1' WHERE id = 'u-1'`, owned},
 		{"username differs only in case", `INSERT INTO users (id, username) VALUES ('u-x', 'ALICE')`, unique},
 		{"workspace name differs only in case", `INSERT INTO workspaces (id, name) VALUES ('ws-x', 'client a')`, unique},
+		{"unknown profile kind", `INSERT INTO credential_profiles (id, workspace_id, name, kind) VALUES ('p-x', 'ws-a', 'x', 'telnet')`, "kind or secret type"},
+		{"BMC profile with a private key", `INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_type) VALUES ('p-x', 'ws-a', 'x', 'bmc', 'private_key')`, "kind or secret type"},
+		{"profile kind changed to unknown", `UPDATE credential_profiles SET kind = 'api' WHERE id = 'p-a'`, "kind or secret type"},
+		{"unknown secret type", `INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_type) VALUES ('p-x', 'ws-a', 'x', 'ssh', 'token')`, check},
 		{"nonce not 12 bytes", `INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES ('s-x', x'00', zeroblob(8), '2026-11-30T00:00:00Z')`, check},
 		{"passphrase key without KDF params", `INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-x', 'passphrase', x'00')`, check},
 	}

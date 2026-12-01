@@ -61,6 +61,9 @@ type Config struct {
 	// Inventory manages hosts and endpoints; nil answers 500 on its
 	// routes (tests).
 	Inventory Inventory
+	// Credentials manages credential profiles; nil answers 500 on its
+	// routes (tests).
+	Credentials Credentials
 	// Users manages accounts and instance admin rights; nil answers 500
 	// on its routes (tests).
 	Users Users
@@ -167,6 +170,7 @@ func (s *Server) routes() http.Handler {
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	newOrgHandlers(s.cfg.Org, s.logger).register(rt)
 	newInventoryHandlers(s.cfg.Inventory, s.logger).register(rt)
+	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes

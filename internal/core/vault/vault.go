@@ -122,7 +122,7 @@ type Service struct {
 // New returns a sealed vault backed by db.
 func New(db *sql.DB) *Service {
 	return &Service{
-		repo:  sqlRepository{db: db},
+		repo:  newSQLRepository(db),
 		cost:  defaultCost,
 		floor: minCost,
 		now:   time.Now,
@@ -513,6 +513,16 @@ func (s *Service) withDEK(fn func(dek []byte) error) error {
 
 // PutSecret encrypts plaintext and stores it as a new secret.
 func (s *Service) PutSecret(ctx context.Context, plaintext []byte) (string, error) {
+	return s.putSecret(ctx, s.repo, plaintext)
+}
+
+// PutSecretTx is PutSecret inside the caller's transaction, so that the
+// secret commits or rolls back with the record that owns it.
+func (s *Service) PutSecretTx(ctx context.Context, tx *sql.Tx, plaintext []byte) (string, error) {
+	return s.putSecret(ctx, secretStore{q: tx}, plaintext)
+}
+
+func (s *Service) putSecret(ctx context.Context, repo secretRepository, plaintext []byte) (string, error) {
 	if len(plaintext) > MaxSecretSize {
 		return "", ErrSecretTooLarge
 	}
@@ -525,7 +535,7 @@ func (s *Service) PutSecret(ctx context.Context, plaintext []byte) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if err := s.repo.insertSecret(ctx, row); err != nil {
+	if err := repo.insertSecret(ctx, row); err != nil {
 		return "", err
 	}
 	return row.ID, nil
@@ -556,6 +566,15 @@ func (s *Service) GetSecret(ctx context.Context, secretID string) ([]byte, error
 
 // ReplaceSecret re-encrypts secret id with new plaintext and a new nonce.
 func (s *Service) ReplaceSecret(ctx context.Context, secretID string, plaintext []byte) error {
+	return s.replaceSecret(ctx, s.repo, secretID, plaintext)
+}
+
+// ReplaceSecretTx is ReplaceSecret inside the caller's transaction.
+func (s *Service) ReplaceSecretTx(ctx context.Context, tx *sql.Tx, secretID string, plaintext []byte) error {
+	return s.replaceSecret(ctx, secretStore{q: tx}, secretID, plaintext)
+}
+
+func (s *Service) replaceSecret(ctx context.Context, repo secretRepository, secretID string, plaintext []byte) error {
 	if len(plaintext) > MaxSecretSize {
 		return ErrSecretTooLarge
 	}
@@ -570,7 +589,7 @@ func (s *Service) ReplaceSecret(ctx context.Context, secretID string, plaintext 
 	}
 	now := s.now()
 	row.RotatedAt = &now
-	return s.repo.updateSecret(ctx, row)
+	return repo.updateSecret(ctx, row)
 }
 
 // DeleteSecret removes secret id.
@@ -579,4 +598,12 @@ func (s *Service) DeleteSecret(ctx context.Context, secretID string) error {
 		return ErrSealed
 	}
 	return s.repo.deleteSecret(ctx, secretID)
+}
+
+// DeleteSecretTx is DeleteSecret inside the caller's transaction.
+func (s *Service) DeleteSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error {
+	if !s.unsealed() {
+		return ErrSealed
+	}
+	return secretStore{q: tx}.deleteSecret(ctx, secretID)
 }
