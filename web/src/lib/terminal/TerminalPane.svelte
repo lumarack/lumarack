@@ -1,10 +1,14 @@
 <!--
   One terminal: the host and its environment above the screen (so every
-  pane shows them), the connection state, and xterm. Output is written to
+  pane shows them), the connection state, split and close buttons, and
+  xterm. Output is written to
   xterm as bytes and never rendered as HTML (T21); error texts are shown as
   text. A paste with a line break into a prod host asks first.
 -->
 <script lang="ts">
+  import Columns2 from '@lucide/svelte/icons/columns-2';
+  import Rows2 from '@lucide/svelte/icons/rows-2';
+  import X from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
   import { getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -12,19 +16,25 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { terminalPath } from '../workspace/api';
   import { hostKeyCodes, TerminalSession } from './session.svelte';
-  import type { TerminalTab } from './tabs.svelte';
+  import type { Edge, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
 
   interface Props {
-    tab: TerminalTab;
+    pane: Pane;
     visible: boolean;
+    /** The focused pane of a split tab: marked, and it takes the keyboard. */
+    focused?: boolean;
+    /** Opens a terminal on the same host beside this one; absent at the pane limit. */
+    onSplit?: (edge: Edge) => void;
+    /** Closes this pane; absent when it is the tab's only pane. */
+    onClose?: () => void;
     /** Keys the workspace handles (tab shortcuts); xterm leaves them alone. */
     isShortcut: (e: KeyboardEvent) => boolean;
     onReconnect: () => void;
     onShowHostKey: () => void;
   }
 
-  let { tab, visible, isShortcut, onReconnect, onShowHostKey }: Props = $props();
+  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onReconnect, onShowHostKey }: Props = $props();
 
   const api = getApi();
   let screen = $state<HTMLDivElement>();
@@ -131,18 +141,20 @@
     };
   });
 
-  // A tab that comes to the front fits its pane and takes the focus.
+  // A tab that comes to the front fits its pane; its focused pane (or its
+  // only one) takes the focus.
   $effect(() => {
     if (!visible || !ready) return;
+    const take = focused || !onClose;
     void tick().then(() => {
       term?.fit();
-      term?.focus();
+      if (take) term?.focus();
     });
   });
 </script>
 
 <section class="pane" class:hidden={!visible} aria-label="Terminal on {tab.hostName}">
-  <header class="head edge-{env}">
+  <header class="head edge-{env}" class:focused>
     <span class="label name">{tab.hostName}</span>
     <EnvironmentTag environment={tab.environment} />
     <span class="mono-small muted">{tab.endpoint}</span>
@@ -157,6 +169,19 @@
         <span role="status">Connected</span>
       {/if}
     </span>
+    {#if onSplit}
+      <button type="button" class="act" aria-label="Split right: terminal on {tab.hostName}" title="Split right (Alt+Shift+=)" onclick={() => onSplit('right')}>
+        <Columns2 size={16} aria-hidden="true" />
+      </button>
+      <button type="button" class="act" aria-label="Split down: terminal on {tab.hostName}" title="Split down (Alt+Shift+-)" onclick={() => onSplit('bottom')}>
+        <Rows2 size={16} aria-hidden="true" />
+      </button>
+    {/if}
+    {#if onClose}
+      <button type="button" class="act" aria-label="Close pane on {tab.hostName}" title="Close pane (Alt+Shift+W)" onclick={onClose}>
+        <X size={16} aria-hidden="true" />
+      </button>
+    {/if}
   </header>
   {#if session?.phase === 'closed' && session.ended}
     {@const ended = session.ended}
@@ -190,6 +215,7 @@
     display: flex;
     flex-direction: column;
     flex: 1;
+    min-width: 0;
     min-height: 0;
     background: var(--terminal-bg);
   }
@@ -219,6 +245,31 @@
 
   .edge-lab {
     box-shadow: inset 0 3px 0 var(--env-lab);
+  }
+
+  /* The focused pane of a split tab: the amber marker, as on the active tab. */
+  .head.focused {
+    border-bottom: 2px solid var(--accent);
+  }
+
+  .act {
+    display: inline-flex;
+    padding: var(--space-1);
+    border: none;
+    background: none;
+    color: var(--ink-200);
+    cursor: pointer;
+    border-radius: var(--radius-md);
+  }
+
+  .act:hover {
+    background: var(--bg-200);
+    color: var(--ink-100);
+  }
+
+  .act:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 
   .name {

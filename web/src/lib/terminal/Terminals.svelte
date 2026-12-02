@@ -1,56 +1,257 @@
 <!--
-  The middle pane's terminal tabs. Every tab shows its host, the
-  environment word and the environment's top edge; each tab and its close
-  control are real buttons. Hidden tabs keep their terminals running.
+  The middle pane's terminal tabs and the panes they are split into. Every
+  tab shows its hosts, the environment words and the top edge of its most
+  critical environment; every pane repeats its own host, word and edge.
+  Each tab, close control and divider is a real button. Hidden tabs keep
+  their terminals running. A one-pane tab dragged onto a pane edge moves
+  there still connected; a host dragged from the tree opens there.
 -->
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import type { TerminalTab, TerminalTabs } from './tabs.svelte';
+  import type { Environment } from '../types';
+  import { boxVars } from './box';
+  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import TerminalPane from './TerminalPane.svelte';
 
   interface Props {
     tabs: TerminalTabs;
     isShortcut: (e: KeyboardEvent) => boolean;
-    onShowHostKey: (tab: TerminalTab) => void;
+    onShowHostKey: (pane: Pane) => void;
+    /** Opens a terminal on the pane's host at its edge. */
+    onSplit: (pane: Pane, edge: Edge) => void;
+    /** A host being dragged from the tree, if any. */
+    dragHost?: { id: string; name: string } | null;
+    /** Opens the dragged host at the edge of a pane. */
+    onDropHost?: (host: { id: string; name: string }, at: number, edge: Edge) => void;
   }
 
-  let { tabs, isShortcut, onShowHostKey }: Props = $props();
+  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost }: Props = $props();
+
+  let area = $state<HTMLDivElement>();
+  /** The one-pane tab being dragged, and the pane edge under the pointer. */
+  let dragTab = $state<number | null>(null);
+  let dropAt = $state<{ pane: number; edge: Edge } | null>(null);
+
+  const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
+  /** A tab's distinct environments, most critical first. */
+  const envsOf = (t: TerminalTab) => {
+    const present = new Set(tabs.panesOf(t).map((p) => p.environment));
+    return order.filter((e) => present.has(e));
+  };
+  const namesOf = (t: TerminalTab) => [...new Set(tabs.panesOf(t).map((p) => p.hostName))].join(', ');
+
+  const front = $derived(tabs.tab(tabs.active));
+  const layouts = $derived(new Map(tabs.tabs.map((t) => [t.id, place(t.layout).panes])));
+  const dividers = $derived(front ? place(front.layout).dividers : []);
+
+  /** The divider's own box: a line across its split at the ratio. */
+  const lineOf = (d: Divider): Box =>
+    d.dir === 'row'
+      ? { x: d.box.x + d.box.w * d.ratio, y: d.box.y, w: 0, h: d.box.h }
+      : { x: d.box.x, y: d.box.y + d.box.h * d.ratio, w: d.box.w, h: 0 };
+
+  function dragTabStart(e: DragEvent, t: TerminalTab) {
+    dragTab = t.id;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      // A private type with no value: nothing about the tab leaves the app.
+      e.dataTransfer.setData(tabType, '');
+    }
+  }
+
+  function dragEnd() {
+    dragTab = null;
+    dropAt = null;
+  }
+
+  const hostType = 'application/x-lumarack-row';
+  const tabType = 'application/x-lumarack-tab';
+
+  /**
+   * What the current drag would do next to pane id: open the dragged host,
+   * move the dragged tab, or nothing. Both the app's own drag state and the
+   * drag's private type must agree, so a drag from elsewhere never counts.
+   */
+  function dropKind(e: DragEvent, id: number): 'host' | 'tab' | null {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    const dst = tabs.tabOf(id);
+    if (!tabs.canSplit(dst)) return null;
+    if (types.includes(tabType)) {
+      const src = tabs.tab(dragTab);
+      return src && src !== dst && paneIds(src.layout).length === 1 ? 'tab' : null;
+    }
+    return types.includes(hostType) && dragHost && onDropHost ? 'host' : null;
+  }
+
+  /** The edge of el nearest to the pointer; right when it cannot tell. */
+  function edgeAt(e: DragEvent, el: HTMLElement): Edge {
+    const r = el.getBoundingClientRect();
+    const frac = (v: number) => (Number.isFinite(v) ? v : 0.5);
+    const fx = frac((e.clientX - r.left) / r.width);
+    const fy = frac((e.clientY - r.top) / r.height);
+    const d: Record<Edge, number> = { right: 1 - fx, bottom: 1 - fy, left: fx, top: fy };
+    return (Object.keys(d) as Edge[]).reduce((a, b) => (d[b] < d[a] ? b : a));
+  }
+
+  function dragOver(e: DragEvent, id: number) {
+    const kind = dropKind(e, id);
+    if (!kind) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = kind === 'host' ? 'copy' : 'move';
+    dropAt = { pane: id, edge: edgeAt(e, e.currentTarget as HTMLElement) };
+  }
+
+  function dragLeave(e: DragEvent, id: number) {
+    if (dropAt?.pane === id && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) dropAt = null;
+  }
+
+  function drop(e: DragEvent, id: number) {
+    const kind = dropKind(e, id);
+    dropAt = null;
+    if (!kind) return;
+    e.preventDefault();
+    const edge = edgeAt(e, e.currentTarget as HTMLElement);
+    const host = dragHost;
+    const from = dragTab;
+    dragEnd();
+    if (kind === 'host' && host) onDropHost?.(host, id, edge);
+    else if (kind === 'tab' && from !== null) tabs.moveTab(from, id, edge);
+  }
+
+  /** Pointer drag on a divider: the ratio follows the pointer inside its split. */
+  let resizing: { tab: number; d: Divider } | null = null;
+
+  function resizeStart(e: PointerEvent, d: Divider) {
+    if (!front) return;
+    // The divider follows the pointer, not the range's own thumb.
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.focus();
+    resizing = { tab: front.id, d };
+    el.setPointerCapture?.(e.pointerId);
+  }
+
+  function resizeMove(e: PointerEvent) {
+    if (!resizing || !area) return;
+    const r = area.getBoundingClientRect();
+    const { box, dir } = resizing.d;
+    const ratio =
+      dir === 'row'
+        ? (e.clientX - r.left - box.x * r.width) / (box.w * r.width)
+        : (e.clientY - r.top - box.y * r.height) / (box.h * r.height);
+    if (Number.isFinite(ratio)) tabs.resize(resizing.tab, resizing.d.path, ratio);
+  }
+
+  /** Arrows move a divider by 5%, Home and End to its limits. */
+  function resizeKey(e: KeyboardEvent, d: Divider) {
+    if (!front || e.altKey || e.ctrlKey || e.metaKey) return;
+    const [less, more] = d.dir === 'row' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+    const next =
+      e.key === less ? d.ratio - 0.05 : e.key === more ? d.ratio + 0.05 : e.key === 'Home' ? minRatio : e.key === 'End' ? maxRatio : null;
+    if (next === null) return;
+    e.preventDefault();
+    tabs.resize(front.id, d.path, next);
+  }
 </script>
 
 <div class="terminals">
   <ul class="bar" aria-label="Terminals">
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
-      <li class="lr-tab lr-tab--{t.environment ?? 'none'}" class:current>
+      {@const envs = envsOf(t)}
+      {@const names = namesOf(t)}
+      {@const single = paneIds(t.layout).length === 1}
+      <li class="lr-tab lr-tab--{envs[0] ?? 'none'}" class:current>
         <button
           type="button"
           class="pick"
           data-tab={t.id}
           aria-current={current ? 'true' : undefined}
-          title="{t.hostName} ({t.endpoint})"
+          title={single ? `${names} (${tabs.panesOf(t)[0]?.endpoint})` : names}
+          draggable={single ? 'true' : undefined}
           onclick={() => (tabs.active = t.id)}
+          ondragstart={(e) => dragTabStart(e, t)}
+          ondragend={dragEnd}
         >
-          <span class="name">{t.hostName}</span>
-          <EnvironmentTag environment={t.environment} />
+          <span class="name">{names}</span>
+          {#each envs as env (env)}
+            <EnvironmentTag environment={env} />
+          {/each}
         </button>
-        <button type="button" class="close" aria-label="Close terminal on {t.hostName}" title="Close" onclick={() => tabs.close(t.id)}>
+        <button
+          type="button"
+          class="close"
+          aria-label="Close {single ? 'terminal' : 'terminals'} on {names}"
+          title="Close"
+          onclick={() => tabs.close(t.id)}
+        >
           <X size={16} aria-hidden="true" />
         </button>
       </li>
     {/each}
   </ul>
-  {#each tabs.tabs as t (t.id)}
-    {#key t.generation}
-      <TerminalPane
-        tab={t}
-        visible={t.id === tabs.active}
-        {isShortcut}
-        onReconnect={() => tabs.reconnect(t.id)}
-        onShowHostKey={() => onShowHostKey(t)}
+  {#if tabs.notice}
+    <p class="notice small" role="alert">{tabs.notice}</p>
+  {/if}
+  <div class="area" bind:this={area}>
+    <!-- Panes render from one flat list, so a split or a move never remounts a terminal. -->
+    {#each tabs.panes as p (p.id)}
+      {@const tab = tabs.tabOf(p.id)}
+      {@const box = layouts.get(tab?.id ?? -1)?.get(p.id)}
+      {#if tab && box}
+        {@const visible = tab.id === tabs.active}
+        {@const multi = paneIds(tab.layout).length > 1}
+        <div
+          class="slot"
+          class:hidden={!visible}
+          role="presentation"
+          {@attach boxVars(box)}
+          onfocusin={() => (tab.focused = p.id)}
+          ondragover={(e) => dragOver(e, p.id)}
+          ondragleave={(e) => dragLeave(e, p.id)}
+          ondrop={(e) => drop(e, p.id)}
+        >
+          {#key p.generation}
+            <TerminalPane
+              pane={p}
+              {visible}
+              focused={multi && tab.focused === p.id}
+              {isShortcut}
+              onSplit={tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              onReconnect={() => tabs.reconnect(p.id)}
+              onShowHostKey={() => onShowHostKey(p)}
+            />
+          {/key}
+          {#if dropAt?.pane === p.id}
+            <div class="drop drop--{dropAt.edge}" aria-hidden="true"></div>
+          {/if}
+        </div>
+      {/if}
+    {/each}
+    {#each dividers as d (`${front?.id}:${d.path}`)}
+      <!-- A range input: a real control that assistive technology reads as a slider. -->
+      <input
+        type="range"
+        class="divider divider--{d.dir}"
+        aria-label={d.dir === 'row' ? 'Resize panes side by side' : 'Resize panes above and below'}
+        aria-orientation={d.dir === 'row' ? 'horizontal' : 'vertical'}
+        min={minRatio * 100}
+        max={maxRatio * 100}
+        step="5"
+        value={Math.round(d.ratio * 100)}
+        {@attach boxVars(lineOf(d))}
+        oninput={(e) => front && tabs.resize(front.id, d.path, Number(e.currentTarget.value) / 100)}
+        onkeydown={(e) => resizeKey(e, d)}
+        onpointerdown={(e) => resizeStart(e, d)}
+        onmousedown={(e) => e.preventDefault()}
+        onpointermove={resizeMove}
+        onpointerup={() => (resizing = null)}
+        onpointercancel={() => (resizing = null)}
       />
-    {/key}
-  {/each}
+    {/each}
+  </div>
 </div>
 
 <style>
@@ -124,5 +325,122 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .notice {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    background: var(--bg-200);
+    color: var(--ink-100);
+  }
+
+  .area {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* Boxes are fractions of the area, set by boxVars through the CSSOM. */
+  .slot {
+    position: absolute;
+    left: calc(var(--x) * 100%);
+    top: calc(var(--y) * 100%);
+    width: calc(var(--w) * 100%);
+    height: calc(var(--h) * 100%);
+    display: flex;
+    min-width: 0;
+    box-shadow: inset 0 0 0 1px var(--border-100);
+  }
+
+  .slot.hidden {
+    display: none;
+  }
+
+  /* Where a dropped terminal goes: the half of the pane at that edge. */
+  .drop {
+    position: absolute;
+    pointer-events: none;
+    background: var(--accent-subtle);
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+  }
+
+  .drop--left,
+  .drop--right {
+    top: 0;
+    bottom: 0;
+    width: 50%;
+  }
+
+  .drop--top,
+  .drop--bottom {
+    left: 0;
+    right: 0;
+    height: 50%;
+  }
+
+  .drop--left,
+  .drop--top {
+    left: 0;
+    top: 0;
+  }
+
+  .drop--right {
+    right: 0;
+  }
+
+  .drop--bottom {
+    bottom: 0;
+  }
+
+  /* A divider: a thin hit area centred on the line between two panes. */
+  .divider {
+    position: absolute;
+    z-index: 1;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    appearance: none;
+    --hit: var(--space-2);
+  }
+
+  /* No thumb or track: the whole hit area is the divider. */
+  .divider::-webkit-slider-thumb {
+    appearance: none;
+    width: 0;
+    height: 0;
+  }
+
+  .divider::-moz-range-thumb {
+    width: 0;
+    height: 0;
+    border: none;
+  }
+
+  .divider--row {
+    left: calc(var(--x) * 100% - var(--hit) / 2);
+    top: calc(var(--y) * 100%);
+    width: var(--hit);
+    height: calc(var(--h) * 100%);
+    cursor: col-resize;
+  }
+
+  .divider--column {
+    left: calc(var(--x) * 100%);
+    top: calc(var(--y) * 100% - var(--hit) / 2);
+    width: calc(var(--w) * 100%);
+    height: var(--hit);
+    cursor: row-resize;
+  }
+
+  .divider:hover,
+  .divider:focus-visible {
+    background: var(--border-200);
+  }
+
+  .divider:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 </style>
