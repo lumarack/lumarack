@@ -54,7 +54,7 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 // refusalText is the constant text of the refusal err wraps, or "" if err
 // is not a refusal.
@@ -91,6 +91,8 @@ type Inventory interface {
 // Credentials is what sshx reads from the credential service.
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
+	Use(ctx context.Context, actorID, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
+	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
 }
 
 // VaultStatus reports whether the vault is unsealed.

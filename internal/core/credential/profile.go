@@ -25,6 +25,9 @@ type Profile struct {
 	Username    string
 	CreatedAt   time.Time
 	RotatedAt   *time.Time
+	// LastUsedAt is when the profile last authenticated a connection, or
+	// nil if it never did.
+	LastUsedAt *time.Time
 }
 
 // NewProfile describes a profile to create. Secret stays owned by the
@@ -328,7 +331,7 @@ type queryRower interface {
 // is joined for created_at and rotated_at only; ciphertext and nonce stay
 // with the vault.
 const profileSelect = `SELECT p.id, p.name, p.kind, p.secret_type, p.username, p.secret_ref,
-	coalesce(s.created_at, ''), s.rotated_at
+	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at
 	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -337,9 +340,10 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 	p := Profile{WorkspaceID: workspaceID}
 	var (
 		kind, secretType, created string
-		secretRef, rotated        sql.NullString
+		secretRef, rotated, used  sql.NullString
 	)
-	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated,
+		&used); err != nil {
 		return Profile{}, sql.NullString{}, err
 	}
 	p.Kind, p.SecretType = Kind(kind), SecretType(secretType)
@@ -356,6 +360,13 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 			return Profile{}, sql.NullString{}, fmt.Errorf("reading profile: %w", err)
 		}
 		p.RotatedAt = &t
+	}
+	if used.Valid {
+		t, err := time.Parse(time.RFC3339Nano, used.String)
+		if err != nil {
+			return Profile{}, sql.NullString{}, fmt.Errorf("reading profile: %w", err)
+		}
+		p.LastUsedAt = &t
 	}
 	return p, secretRef, nil
 }

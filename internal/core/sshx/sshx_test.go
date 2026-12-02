@@ -176,6 +176,7 @@ type env struct {
 	org    *org.Service
 	inv    *inventory.Service
 	creds  *credential.Service
+	cc     *countingCreds
 	rbac   *rbac.Service
 	vault  *vault.Service
 	db     *store.DB
@@ -216,7 +217,8 @@ func newEnv(t *testing.T) *env {
 	e := &env{org: org.New(db.DB, log, allowAll{}), inv: inventory.New(db.DB, log, allowAll{}),
 		creds: credential.New(db.DB, log, v, authz), rbac: authz, vault: v, db: db,
 		net: &fakeNet{names: map[string][]netip.Addr{}, servers: map[string]func(net.Conn){}}}
-	e.s = New(Config{DB: db.DB, Audit: log, Authz: authz, Inventory: e.inv, Credentials: e.creds, Vault: v,
+	e.cc = &countingCreds{Service: e.creds}
+	e.s = New(Config{DB: db.DB, Audit: log, Authz: authz, Inventory: e.inv, Credentials: e.cc, Vault: v,
 		Resolver: e.net, Dialer: e.net, Now: func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC) }})
 	e.ws = e.workspace(t, "w1")
 	e.admin, e.oper, e.viewer = e.member(t, e.ws, rbac.RoleAdmin), e.member(t, e.ws, rbac.RoleOperator),

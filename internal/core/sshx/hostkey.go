@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -134,19 +135,29 @@ func checkKey(k ssh.PublicKey) error {
 	return ErrHostKeyType
 }
 
-// hostKeyAlgorithms are the algorithms offered for the server's host key.
-// With a pin, only the pinned key's type, so a server holding several keys
-// presents the pinned one. RSA uses SHA-2 signatures only.
+// hostKeyAlgorithms are the algorithms offered for the server's host key,
+// in order of preference. With a pin, the pinned key's type comes first, so
+// a server holding several keys presents the pinned one (the client's order
+// decides), and a server that no longer holds a key of that type presents
+// another, which is then a changed key rather than a failed handshake. RSA
+// uses SHA-2 signatures only.
 func hostKeyAlgorithms(pinned *keySlot) []string {
-	rsaAlgos := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	all := []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+		ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 	if pinned == nil {
-		return append([]string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
-			rsaAlgos...)
+		return all
 	}
+	first := []string{pinned.Type}
 	if pinned.Type == ssh.KeyAlgoRSA {
-		return rsaAlgos
+		first = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 	}
-	return []string{pinned.Type}
+	out := append([]string{}, first...)
+	for _, a := range all {
+		if !slices.Contains(first, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // recordPending stores k as the endpoint's pending key, unless it is the
@@ -193,8 +204,11 @@ type HostKeyView struct {
 	SSHProfile *ProfileRef
 	// SSHUser is the resolved ssh_user setting, or "".
 	SSHUser string
-	// JumpHost is the host's resolved jump host, or nil.
-	JumpHost *HostRef
+	// JumpChain are the jump hosts in front of the host, nearest first.
+	JumpChain []HostRef
+	// JumpChainRefused is true if Connect refuses the chain
+	// (ErrJumpChain); JumpChain then ends with the offending host.
+	JumpChainRefused bool
 }
 
 // HostKey returns an endpoint's keys and the resolved settings that decide
@@ -236,16 +250,13 @@ func (s *Service) HostKey(ctx context.Context, actorID, workspaceID, hostID, end
 	if r.SSHUser.Value != nil {
 		v.SSHUser = *r.SSHUser.Value
 	}
-	if r.JumpHost.Value != nil {
-		ref := &HostRef{ID: *r.JumpHost.Value}
-		jh, _, err := s.inv.Host(ctx, workspaceID, ref.ID)
-		switch {
-		case err == nil:
-			ref.Name = jh.Name
-		case !errors.Is(err, inventory.ErrNotFound):
-			return HostKeyView{}, fmt.Errorf("reading jump host: %w", err)
-		}
-		v.JumpHost = ref
+	jumps, err := s.jumpChain(ctx, workspaceID, t, r.JumpHost.Value)
+	if err != nil && !errors.Is(err, ErrJumpChain) {
+		return HostKeyView{}, err
+	}
+	v.JumpChainRefused = err != nil
+	for _, j := range jumps {
+		v.JumpChain = append(v.JumpChain, HostRef{ID: j.host.ID, Name: j.host.Name})
 	}
 	return v, nil
 }

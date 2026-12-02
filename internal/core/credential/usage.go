@@ -5,7 +5,25 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
+
+// MarkUsed records that the workspace's profile authenticated a connection
+// at the given time (T3.1b). It writes no audit event: the connection's
+// event names the profile. A profile not in the workspace is ErrNotFound.
+func (s *Service) MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE credential_profiles SET last_used_at = ? WHERE workspace_id = ? AND id = ?`,
+		at.UTC().Format(time.RFC3339Nano), workspaceID, profileID)
+	if err != nil {
+		return fmt.Errorf("marking profile used: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("marking profile used: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
 // ProfileNames returns the names of the workspace's profiles among ids. An
 // ID with no profile in the workspace is absent from the map.
