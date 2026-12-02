@@ -60,6 +60,8 @@ export class TreeModel {
   expanded = $state<Record<string, boolean>>({});
 
   #api: Api;
+  /** Each host list's latest first-page load, so a caller can wait for it. */
+  #first = new Map<string, Promise<void>>();
   readonly workspace: string;
 
   rows = $derived.by(() => this.#flatten());
@@ -164,8 +166,20 @@ export class TreeModel {
     if (open && key !== smartRootKey && !this.lists[key]) void this.loadHosts(key);
   }
 
+  /** Opens a host list and waits until its first page has been read. */
+  async showHosts(group: string): Promise<void> {
+    this.setExpanded(group, true);
+    await this.#first.get(group);
+  }
+
   /** Loads the first page of a host list, or with more the next one. */
-  async loadHosts(group: string, more = false): Promise<void> {
+  loadHosts(group: string, more = false): Promise<void> {
+    const p = this.#load(group, more);
+    if (!more) this.#first.set(group, p);
+    return p;
+  }
+
+  async #load(group: string, more: boolean): Promise<void> {
     const list = this.lists[group];
     if (more && (!list || !list.next || list.state === 'loading')) return;
     const cursor = more ? list!.next : null;

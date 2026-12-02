@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
   import { pushState, replaceState } from '$app/navigation';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import FolderInput from '@lucide/svelte/icons/folder-input';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -16,6 +16,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
+  import { getShell, toggleTheme } from '../shell';
   import {
     canEdit,
     createFolder,
@@ -29,13 +30,18 @@
     renameFolder,
     resolvedSettings,
     renameHost,
+    type Folder,
+    type Host,
+    type SmartFolder,
     type Workspace,
   } from './api';
   import Detail from './Detail.svelte';
   import { inheritedChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
+  import Palette from './Palette.svelte';
+  import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
-  import { folderKey, hostKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
+  import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
   type Edit =
     | { mode: 'new-folder'; parent: string | null }
@@ -44,6 +50,7 @@
     | { mode: 'delete'; row: Row };
 
   const api = getApi();
+  const shell = getShell();
 
   let workspaces = $state<Workspace[]>([]);
   let current = $state<Workspace | null>(null);
@@ -183,6 +190,7 @@
     edit = null;
     moving = null;
     moveError = '';
+    paletteOpen = false;
     if (!keep) writeURL(ws.id, null);
     model = null;
     const m = new TreeModel(api, ws.id);
@@ -372,10 +380,85 @@
     if (!moveBusy) moving = null;
   }
 
+  let paletteOpen = $state(false);
+
+  /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
+  function globalKey(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
+    if (!model || edit || moving) return;
+    event.preventDefault();
+    paletteOpen = true;
+  }
+
+  /** The palette's actions: only those the caller's role can take. */
+  const actions = $derived.by((): Action[] => {
+    const out: Action[] = [];
+    if (editable) {
+      out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
+      out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
+      const r = selected;
+      if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
+    }
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
+    if (shell) out.push({ id: 'logout', label: 'Log out', run: shell.logout });
+    for (const w of workspaces) {
+      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${w.role})`, run: () => void open(w) });
+    }
+    return out;
+  });
+
+  /** Closes the palette, then runs what was chosen once it has returned focus. */
+  async function fromPalette(run: () => void | Promise<void>) {
+    paletteOpen = false;
+    await tick();
+    await run();
+  }
+
+  function focusRow(key: string) {
+    document.querySelector<HTMLElement>(`.lr-tree [data-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  /** Selects a row of the tree (opened down to it) and moves focus there. */
+  async function selectInTree(m: TreeModel, key: string, fallback?: Row) {
+    const row = m.rows.find((r) => r.key === key) ?? fallback;
+    if (!row) return;
+    choose(row);
+    await tick();
+    focusRow(key);
+  }
+
+  /** A palette host: open its folder (or Unfiled) and select it there. */
+  async function goToHost(h: Host) {
+    if (!model) return;
+    const m = model;
+    const gen = ++selectGen;
+    reveal(m, h.folderId);
+    const group = h.folderId ? folderKey(h.folderId) : unfiledKey;
+    await m.showHosts(group);
+    if (model !== m || gen !== selectGen) return;
+    // A host beyond the folder's first page is not in the tree; its detail still opens.
+    const row: Row = { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
+    await selectInTree(m, row.key, row);
+  }
+
+  function goToFolder(f: Folder) {
+    if (!model) return;
+    reveal(model, f.parentId);
+    void selectInTree(model, folderKey(f.id));
+  }
+
+  function goToSmart(s: SmartFolder) {
+    if (!model) return;
+    model.setExpanded(smartRootKey, true);
+    void selectInTree(model, smartKey(s.id));
+  }
+
   const kindWord = (r: Row) => (r.kind === 'folder' ? 'folder' : 'host');
 
   void start();
 </script>
+
+<svelte:window onkeydown={globalKey} />
 
 <main class="workspace">
   <nav class="pane tree" aria-label="Organization">
@@ -497,6 +580,17 @@
     {/if}
   </aside>
 </main>
+
+{#if paletteOpen && model}
+  <Palette
+    {model}
+    actions={actions.map((a) => ({ ...a, run: () => void fromPalette(a.run) }))}
+    onHost={(h) => fromPalette(() => goToHost(h))}
+    onFolder={(f) => fromPalette(() => goToFolder(f))}
+    onSmart={(s) => fromPalette(() => goToSmart(s))}
+    onClose={() => (paletteOpen = false)}
+  />
+{/if}
 
 {#if moving && model && current}
   {@const mv = moving}

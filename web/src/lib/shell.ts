@@ -1,0 +1,53 @@
+// What the app shell offers the screens inside it (the command palette's
+// sign-out), and the light or dark theme. The theme choice is the only
+// thing kept in localStorage; it holds no workspace data.
+import { getContext, setContext } from 'svelte';
+
+export interface Shell {
+  logout: () => void;
+}
+
+const key = Symbol('shell');
+
+export function setShell(shell: Shell): Shell {
+  return setContext(key, shell);
+}
+
+/** The shell, or undefined when a screen is rendered on its own (tests). */
+export function getShell(): Shell | undefined {
+  return getContext<Shell | undefined>(key);
+}
+
+export type Theme = 'light' | 'dark';
+
+export const themeKey = 'lumarack-theme';
+
+/** The theme on screen: the one chosen, else the system's. */
+export function currentTheme(): Theme {
+  const set = document.documentElement.dataset.theme;
+  if (set === 'light' || set === 'dark') return set;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+/** Applies the stored choice, if any; storage may be unavailable. */
+export function applyStoredTheme() {
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(themeKey);
+  } catch {
+    // Storage blocked: follow the system.
+  }
+  if (stored === 'light' || stored === 'dark') document.documentElement.dataset.theme = stored;
+}
+
+/** Switches between light and dark and remembers the choice. */
+export function toggleTheme(): Theme {
+  const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem(themeKey, next);
+  } catch {
+    // Kept for this page only.
+  }
+  return next;
+}

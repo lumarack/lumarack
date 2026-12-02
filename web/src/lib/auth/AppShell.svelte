@@ -12,6 +12,7 @@
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Button from '../components/Button.svelte';
+  import { applyStoredTheme, setShell } from '../shell';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
   import SetupForm from './SetupForm.svelte';
@@ -58,6 +59,8 @@
   }
 
   const api = setApi(new Api(() => signedOut()));
+  setShell({ logout: () => void logout() });
+  applyStoredTheme();
 
   /**
    * A session that must change its password gets only the password form:
@@ -182,10 +185,9 @@
 
 <div class="shell">
   <header class="topbar">
-    <picture>
-      <source srcset={lockupDark} media="(prefers-color-scheme: dark)" />
-      <img class="lockup" src={lockupLight} alt="Lumarack" />
-    </picture>
+    <!-- Both lockups load; CSS shows the one for the theme on screen (chosen or system). -->
+    <img class="lockup lockup--light" src={lockupLight} alt="Lumarack" />
+    <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session}
       <div class="account">
         <span class="small">{session.user.username}</span>
@@ -256,6 +258,25 @@
     display: block;
     height: 1.5rem;
     width: auto;
+  }
+
+  .lockup--dark,
+  :global([data-theme='dark']) .lockup--light {
+    display: none;
+  }
+
+  :global([data-theme='dark']) .lockup--dark {
+    display: block;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .lockup--light {
+      display: none;
+    }
+
+    :global(:root:not([data-theme='light'])) .lockup--dark {
+      display: block;
+    }
   }
 
   .account {
