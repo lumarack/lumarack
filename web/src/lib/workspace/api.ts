@@ -217,6 +217,8 @@ export interface ResolvedSetting {
   value: unknown;
   source: 'default' | 'folder' | 'host';
   folderId: string | null;
+  /** For source folder: the folder's names from the top level down. */
+  path: string[];
   /** For profile keys: the profile's name, null when unset or unknown. */
   name: string | null;
 }
@@ -229,10 +231,12 @@ function resolvedOf(v: unknown): ResolvedSetting | null {
   if (!isObj(v) || !isStr(v.source) || !sources.includes(v.source) || !('value' in v)) return null;
   if (v.folderId !== undefined && !isStr(v.folderId)) return null;
   if (v.name !== undefined && !isNullableStr(v.name)) return null;
+  if (v.path !== undefined && !(Array.isArray(v.path) && v.path.every(isStr))) return null;
   return {
     value: v.value,
     source: v.source as ResolvedSetting['source'],
     folderId: isStr(v.folderId) ? v.folderId : null,
+    path: Array.isArray(v.path) ? (v.path as string[]) : [],
     name: isStr(v.name) ? v.name : null,
   };
 }
@@ -253,6 +257,139 @@ export async function resolvedSettings(api: Api, ws: string, item: { folder: str
   const path = 'folder' in item ? `folders/${enc(item.folder)}` : `hosts/${enc(item.host)}`;
   const res = await api.send('GET', `${base(ws)}/${path}/settings`, undefined, single(resolvedSettingsOf));
   return mapped(res, (d) => resolvedSettingsOf(d)!);
+}
+
+/** A folder's or host's own settings: only the keys it sets itself. */
+export type OwnSettings = Partial<Record<SettingKey, unknown>>;
+
+function ownSettingsOf(v: unknown): OwnSettings | null {
+  if (!isObj(v)) return null;
+  const out: OwnSettings = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (!(settingKeys as readonly string[]).includes(k)) return null;
+    if (val !== null && val !== undefined) out[k as SettingKey] = val;
+  }
+  return out;
+}
+
+export interface Settings {
+  own: OwnSettings;
+  resolved: ResolvedSettings;
+}
+
+function settingsOf(data: unknown): Settings | null {
+  const resolved = resolvedSettingsOf(data);
+  const own = isObj(data) ? ownSettingsOf(data.settings) : null;
+  return resolved && own ? { own, resolved } : null;
+}
+
+type Item = { folder: string } | { host: string };
+const itemPath = (ws: string, item: Item) =>
+  `${base(ws)}/${'folder' in item ? `folders/${enc(item.folder)}` : `hosts/${enc(item.host)}`}/settings`;
+
+/** A folder's or host's own and resolved settings. */
+export async function getSettings(api: Api, ws: string, item: Item) {
+  return mapped(await api.send('GET', itemPath(ws, item), undefined, single(settingsOf)), (d) => settingsOf(d)!);
+}
+
+/** Replaces a folder's or host's own settings; an absent key inherits. */
+export async function putSettings(api: Api, ws: string, item: Item, own: OwnSettings) {
+  return mapped(await api.send('PUT', itemPath(ws, item), own, single(settingsOf)), (d) => settingsOf(d)!);
+}
+
+export type EndpointKind = 'ssh' | 'bmc' | 'https';
+export const endpointKinds: readonly EndpointKind[] = ['ssh', 'bmc', 'https'];
+/** BMC drivers; '' lets discovery choose. Other kinds have no driver. */
+export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const;
+
+export interface Endpoint {
+  id: string;
+  kind: EndpointKind;
+  address: string;
+  port: number;
+  driver: string;
+  /** '' until the first connection pins it. */
+  tlsFingerprint: string;
+}
+
+function endpointOf(v: unknown): Endpoint | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.kind) || !(endpointKinds as readonly string[]).includes(v.kind)) return null;
+  if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(v.driver) || !isStr(v.tlsFingerprint)) return null;
+  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver: v.driver, tlsFingerprint: v.tlsFingerprint };
+}
+
+export interface HostDetail {
+  host: Host & { notes: string; ownTags: string[]; inheritedTags: ResolvedSetting };
+  endpoints: Endpoint[];
+}
+
+function hostDetailOf(data: unknown): HostDetail | null {
+  if (!isObj(data) || !isObj(data.host) || !Array.isArray(data.endpoints)) return null;
+  const h = data.host;
+  const core = hostOf(h);
+  if (!core || !isStr(h.notes) || !isObj(h.tags) || !Array.isArray(h.tags.own) || !h.tags.own.every(isStr)) return null;
+  const inherited = resolvedOf(h.tags.inherited);
+  const endpoints = data.endpoints.map(endpointOf);
+  if (!inherited || endpoints.some((e) => e === null)) return null;
+  return {
+    host: { ...core, notes: h.notes, ownTags: h.tags.own as string[], inheritedTags: inherited },
+    endpoints: endpoints as Endpoint[],
+  };
+}
+
+/** A host with its notes, tags and endpoints. */
+export async function getHost(api: Api, ws: string, id: string) {
+  const res = await api.send('GET', `${base(ws)}/hosts/${enc(id)}`, undefined, single(hostDetailOf));
+  return mapped(res, (d) => hostDetailOf(d)!);
+}
+
+export async function setHostNotes(api: Api, ws: string, id: string, notes: string) {
+  const res = await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { notes }, single(hostOf));
+  return mapped(res, (d) => hostOf(d)!);
+}
+
+/** Replaces a host's own tags, each key:value. */
+export async function setHostTags(api: Api, ws: string, id: string, tags: string[]) {
+  const ok = (d: unknown): d is { tags: string[] } => isObj(d) && Array.isArray(d.tags) && d.tags.every(isStr);
+  return mapped(await api.send('PUT', `${base(ws)}/hosts/${enc(id)}/tags`, { tags }, ok), (d) => d.tags);
+}
+
+export interface EndpointInput {
+  address: string;
+  port: number;
+  driver: string;
+}
+
+export async function createEndpoint(api: Api, ws: string, host: string, kind: EndpointKind, input: EndpointInput) {
+  const path = `${base(ws)}/hosts/${enc(host)}/endpoints`;
+  return mapped(await api.send('POST', path, { kind, ...input }, single(endpointOf)), (d) => endpointOf(d)!);
+}
+
+export async function updateEndpoint(api: Api, ws: string, host: string, id: string, input: EndpointInput) {
+  const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`;
+  return mapped(await api.send('PATCH', path, input, single(endpointOf)), (d) => endpointOf(d)!);
+}
+
+export function deleteEndpoint(api: Api, ws: string, host: string, id: string) {
+  return api.send<undefined>('DELETE', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`);
+}
+
+/** A credential profile as the detail panel needs it: never a secret. */
+export interface ProfileName {
+  id: string;
+  name: string;
+  kind: 'ssh' | 'bmc';
+}
+
+function profileNameOf(v: unknown): ProfileName | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || (v.kind !== 'ssh' && v.kind !== 'bmc')) return null;
+  return { id: v.id, name: v.name, kind: v.kind };
+}
+
+/** The workspace's credential profiles, keeping only ID, name and kind. */
+export async function listProfileNames(api: Api, ws: string): Promise<ApiResult<ProfileName[]>> {
+  const res = await api.send('GET', `${base(ws)}/credential-profiles`, undefined, listOf('profiles', profileNameOf));
+  return mapped(res, (d) => (d.profiles as unknown[]).map((v) => profileNameOf(v)!));
 }
 
 /** Whether a role may create, rename, delete and move. The server decides; this only hides controls. */
