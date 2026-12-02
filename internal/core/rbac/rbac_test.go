@@ -66,7 +66,7 @@ var planRows = map[string][]Permission{
 	"Power actions, virtual media":           {PermPower},
 	"Edit hosts and folders, run discovery":  {PermEdit},
 	"View or export credential contents":     {PermViewCredentials},
-	"Manage users, roles, vault, workspaces": {PermManageWorkspace, PermManageCredentials},
+	"Manage users, roles, vault, workspaces": {PermManageWorkspace, PermManageCredentials, PermTrustHostKeys},
 }
 
 // TestRoleTableMatchesPlan reads the roles table from docs/PLAN.md and checks
@@ -164,7 +164,7 @@ func TestAuthorizeWorkspace(t *testing.T) {
 		e.member(t, string(r), "w1", r)
 	}
 	all := []Permission{PermView, PermConnect, PermPower, PermEdit, PermViewCredentials, PermManageWorkspace,
-		PermManageCredentials}
+		PermManageCredentials, PermTrustHostKeys}
 	for _, r := range []Role{RoleAdmin, RoleOperator, RoleViewer} {
 		for _, p := range all {
 			err := e.s.Authorize(t.Context(), string(r), p, "w1")

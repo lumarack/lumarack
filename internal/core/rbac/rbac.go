@@ -49,6 +49,10 @@ const (
 	// and choose which profile hosts resolve (T45). Part of the plan's
 	// "manage ... vault" row.
 	PermManageCredentials Permission = "manage_credentials" //nolint:gosec // a permission name, not a credential
+	// PermTrustHostKeys: confirm, replace and reset the pinned SSH host
+	// keys of endpoints, before which no credential is sent to them (T44).
+	// Part of the plan's "manage ... vault" row.
+	PermTrustHostKeys Permission = "trust_host_keys"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -62,7 +66,8 @@ const (
 // rolePermissions is the roles table of docs/PLAN.md.
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
-		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true},
+		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
+		PermTrustHostKeys: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
 	RoleViewer:   {PermView: true},
 }
