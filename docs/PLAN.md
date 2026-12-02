@@ -322,7 +322,9 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 3. SSH
 
-- [ ] T3.1 `sshx`: connection, host key verification, jump host chains
+- [x] T3.1a Host keys: pinned and pending SSH host keys per endpoint, cleared on address or port changes, admin-only confirmation (`trust_host_keys`) showing the resolved profile, host key scan with resolved-address checks and bounded dial and handshake (G7, G9, T26, T32, T44, T45)
+- [ ] T3.1b Connect: authentication with `credential.Use` after the host key check, "last used", jump host chains without loops, `Connect` for T3.2 and T3.3, `ssh.connect` audit (T34)
+- [ ] T3.1c Host key confirmation API and UI
 - [ ] T3.2 WebSocket terminal endpoint + xterm.js tabs and splits
 - [ ] T3.3 SFTP: list, upload, download, UI pane
 

@@ -111,7 +111,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | done |
 | T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | accepted for v1.0 (§4); head logging and `--anchor` done in T1.4 |
-| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a), credential reveal (T2.3b), refused profile assignments (T2.3c); planned for later actions |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a), credential reveal (T2.3b), refused profile assignments (T2.3c), SSH host key scans, confirmations and resets (T3.1a); planned for later actions |
 
 ### 6.5 Web application (B1)
 
