@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -89,6 +90,9 @@ type router struct {
 	// wsRoutes are the WebSocket routes, served outside the API's
 	// request timeout.
 	wsRoutes []string
+	// streamRoutes are the streaming download and upload routes, also
+	// served outside the API's request timeout.
+	streamRoutes []string
 }
 
 // newRouter returns a router on its own mux. The mux is reachable only
@@ -112,7 +116,15 @@ type (
 	sessionKey   struct{}
 	workspaceKey struct{}
 	csrfKey      struct{}
+	liveKey      struct{}
 )
+
+// liveFrom returns the live session of the request, for handlers whose
+// work outlives it. It is set for every route that is not public.
+func liveFrom(ctx context.Context) (liveSession, bool) {
+	l, ok := ctx.Value(liveKey{}).(liveSession)
+	return l, ok
+}
 
 // sessionFrom returns the session the router authenticated. It is set for
 // every route that is not public.
@@ -140,6 +152,16 @@ func csrfFrom(ctx context.Context) string {
 // undeclared access, a pattern without a method, or a workspace route
 // without a {workspace} wildcard: these are programming errors.
 func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
+	rt.declare(pattern, a)
+	if a.kind == accessPublic {
+		rt.mux.HandleFunc(pattern, h)
+		return
+	}
+	rt.mux.HandleFunc(pattern, rt.guarded(pattern, a, h))
+}
+
+// declare checks and records a route's declaration.
+func (rt *router) declare(pattern string, a access) {
 	method, path, ok := strings.Cut(pattern, " ")
 	if !ok || method == "" || !strings.HasPrefix(path, "/api/") {
 		panic(fmt.Sprintf("api: route %q needs a method and an /api/ path", pattern))
@@ -164,11 +186,12 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		panic(fmt.Sprintf("api: public write %q gets no CSRF check; add it to publicWrites only after review", pattern))
 	}
 	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
-	if a.kind == accessPublic {
-		rt.mux.HandleFunc(pattern, h)
-		return
-	}
-	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+}
+
+// guarded wraps h in the checks of every authenticated route: the session
+// cookie, CSRF on writes, the password-change gate and rbac.
+func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		sess, token, ok := rt.authenticate(w, r)
 		if !ok {
 			return
@@ -193,10 +216,74 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		}
 		ctx := context.WithValue(r.Context(), sessionKey{}, sess)
 		ctx = context.WithValue(ctx, csrfKey{}, csrfToken(token))
+		ctx = context.WithValue(ctx, liveKey{}, rt.live(token))
 		if a.kind == accessWorkspace {
 			ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		}
 		h(w, r.WithContext(ctx))
+	}
+}
+
+// live returns the live session of token.
+func (rt *router) live(token string) liveSession {
+	a := rt.auth
+	return liveSession{key: sessionRef(token), check: func(ctx context.Context, active bool) (auth.Session, error) {
+		if active {
+			return a.Authenticate(ctx, token)
+		}
+		return a.Check(ctx, token)
+	}}
+}
+
+// streamIdle is the first read and write deadline of a streaming route;
+// its handler extends them while data moves.
+const streamIdle = 60 * time.Second
+
+// stream registers h for a streaming download (GET) or upload (PUT) on a
+// workspace route, served outside the API's request timeout with its own
+// deadlines. Before the session is touched, a download must be a
+// same-origin request by Sec-Fetch-Site, since a GET gets no Origin or
+// CSRF check and BMC subdomains are same-site (T25); an upload must be
+// application/octet-stream with a declared length of at most
+// maxStreamUpload. Then the checks of every route apply, CSRF included for
+// uploads (T13, T19); originGuard checks an upload's Origin.
+func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
+	method, _, _ := strings.Cut(pattern, " ")
+	if (method != http.MethodGet && method != http.MethodPut) || a.kind != accessWorkspace {
+		panic(fmt.Sprintf("api: stream route %q must be a GET or PUT workspace route", pattern))
+	}
+	rt.declare(pattern, a)
+	rt.streamRoutes = append(rt.streamRoutes, pattern)
+	next := rt.guarded(pattern, a, h)
+	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(streamIdle))
+		_ = rc.SetWriteDeadline(time.Now().Add(streamIdle))
+		switch r.Method {
+		case http.MethodGet:
+			if v := r.Header.Values("Sec-Fetch-Site"); len(v) != 1 || v[0] != "same-origin" {
+				writeError(w, http.StatusForbidden, "The request did not come from this site.")
+				return
+			}
+		case http.MethodPut:
+			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			switch {
+			case err != nil || mediaType != "application/octet-stream":
+				writeError(w, http.StatusUnsupportedMediaType, "Send the file as application/octet-stream.")
+				return
+			case r.ContentLength < 0:
+				writeError(w, http.StatusLengthRequired, "The upload needs a Content-Length.")
+				return
+			case r.ContentLength > maxStreamUpload:
+				writeError(w, http.StatusRequestEntityTooLarge, msgUploadTooLarge)
+				return
+			}
+		default:
+			w.Header().Set("Allow", method)
+			writeError(w, http.StatusMethodNotAllowed, "Method not allowed.")
+			return
+		}
+		next(w, r)
 	})
 }
 
@@ -263,14 +350,7 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		}
 		ctx = context.WithValue(ctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
-		a := rt.auth
-		live := liveSession{key: sessionRef(token), check: func(ctx context.Context, active bool) (auth.Session, error) {
-			if active {
-				return a.Authenticate(ctx, token)
-			}
-			return a.Check(ctx, token)
-		}}
-		h(w, r.WithContext(ctx), live)
+		h(w, r.WithContext(ctx), rt.live(token))
 	})
 }
 

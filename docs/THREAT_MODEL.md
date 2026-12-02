@@ -111,7 +111,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T16 | Deleting or editing an event in the middle of the log | Hash chain; verification command | T1.4 | done |
 | T17 | Truncating the end of the log, or rewriting the whole chain, by someone with database write access | The chain alone cannot detect this. Periodically publish the latest hash outside the database (log line, syslog); full fix with audit export | T1.4, v1.1 | accepted for v1.0 (§4); head logging and `--anchor` done in T1.4 |
-| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a), credential reveal (T2.3b), refused profile assignments (T2.3c), SSH host key scans, confirmations and resets (T3.1a); planned for later actions |
+| T18 | Actions that are not audited | Audit write is part of the action's service method, not the handler; tests assert an event for each auditable action, including failures | T1.4 onward | done for auth, session policy, memberships and denials (T1.4), workspaces and folders (T2.1a/b), user management and instance admin (T2.1c), hosts and endpoints (T2.2a), host tags (T2.2b), smart folders (T2.2c2), credential profiles (T2.3a), credential reveal (T2.3b), refused profile assignments (T2.3c), SSH host key scans, confirmations and resets (T3.1a), SFTP connections, listings, downloads and uploads (T3.3a); planned for later actions |
 
 ### 6.5 Web application (B1)
 
@@ -152,7 +152,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | --- | --- | --- | --- | --- |
 | T35 | Spreadsheet formula injection in CSV export | Prefix cells starting with =, +, -, @ | T6.1 | planned |
 | T36 | Malicious ssh_config (Include, ProxyCommand, LocalCommand) | Parser reads only Host, HostName, User, Port, IdentityFile path (as a reference, not the key itself); ignores directives that execute commands | T6.1 | planned |
-| T37 | Path traversal in SFTP or file handling | Paths cleaned and confined; no following of symlinks out of an allowed root on the server side | T3.3 | planned |
+| T37 | Path traversal in SFTP or file handling | SFTP paths must be absolute and are refused, never cleaned, with `..`, `.`, empty components, control or invisible format characters; the check is in `sshx`, so no caller skips it. Lumarack never reads or writes its own disk for transfers (streamed both ways), so nothing can escape a root on the server side. On the remote host the allowed root is the SSH account's own access, the same as its terminal: links are listed as links and followed as the host resolves them, the resolved path is shown, and only regular files download or are replaced (never through a link). Untrusted remote names are flagged and never acted on | T3.3a | done for SFTP; T6.1 for imports |
 | T38 | Oversized imports | Size and row limits; streaming parse | T6.1 | planned |
 
 ### 6.9 Deployment and supply chain (A9, B7)

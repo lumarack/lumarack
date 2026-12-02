@@ -2,7 +2,6 @@ package sshx
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +11,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-
-	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ActionSession is the audit action for a terminal session's start and
@@ -64,8 +61,7 @@ const (
 func (r EndReason) valid() bool {
 	switch r {
 	case EndClientClosed, EndRemoteExit, EndSessionEnded, EndExpired, EndAccessRevoked, EndPinRevoked, EndSealed,
-		EndKeepalive,
-		EndShutdown, EndError:
+		EndKeepalive, EndShutdown, EndError, EndIdle:
 		return true
 	}
 	return false
@@ -226,42 +222,9 @@ func (t *Terminal) setExit(code *int) {
 }
 
 // keepalive probes the connection every interval; keepaliveMisses probes in
-// a row without an answer end the terminal. Any answer counts, a refusal
-// included.
+// a row without an answer end the terminal.
 func (t *Terminal) keepalive(interval time.Duration) {
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
-	var pending chan error
-	misses := 0
-	for {
-		select {
-		case <-t.ended:
-			return
-		case <-tick.C:
-		}
-		if pending != nil {
-			select {
-			case err := <-pending:
-				misses = 0
-				if err != nil {
-					t.end(EndKeepalive)
-					return
-				}
-			default:
-				if misses++; misses >= keepaliveMisses {
-					t.end(EndKeepalive)
-					_ = t.client.Close()
-					return
-				}
-				continue
-			}
-		}
-		pending = make(chan error, 1)
-		go func(ch chan<- error) {
-			_, _, err := t.client.client.SendRequest("keepalive@openssh.com", true, nil)
-			ch <- err
-		}(pending)
-	}
+	keepalive(t.client, interval, t.ended, t.end)
 }
 
 // end marks the terminal ended for reason, if it has not ended yet.
@@ -320,22 +283,7 @@ func (t *Terminal) Resize(size TerminalSize) error {
 // rbac.ErrForbidden, rbac.ErrNotMember, ErrSealed or ErrPinRevoked when
 // not.
 func (t *Terminal) Recheck(ctx context.Context) error {
-	if err := t.s.authorize(ctx, t.actorID, rbac.PermConnect, t.workspaceID); err != nil {
-		return err
-	}
-	if err := t.s.unsealed(ctx); err != nil {
-		return err
-	}
-	for _, h := range t.client.Hops {
-		p, err := loadPins(ctx, t.s.db, t.workspaceID, h.EndpointID)
-		if err != nil {
-			return err
-		}
-		if p.pinned == nil || subtle.ConstantTimeCompare([]byte(p.pinned.Fingerprint), []byte(h.Fingerprint)) != 1 {
-			return ErrPinRevoked
-		}
-	}
-	return nil
+	return t.s.recheck(ctx, t.actorID, t.workspaceID, t.client)
 }
 
 // Close ends the terminal and its whole connection chain, and writes the

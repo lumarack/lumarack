@@ -176,6 +176,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Credentials:    creds,
 		HostKeys:       ssh,
 		Terminals:      ssh,
+		Files:          ssh,
 		Users:          users,
 		Members:        authz,
 		Audit:          auditLog,

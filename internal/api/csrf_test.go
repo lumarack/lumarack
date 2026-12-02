@@ -64,6 +64,7 @@ func TestEveryWriteNeedsCSRF(t *testing.T) {
 		}
 		for name, c := range cases {
 			c.method, c.path, c.body, c.cookie = method, path, "{}", tok
+			c.ctype = routeCType(method, path)
 			rec := h.do(t, c)
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "CSRF") {
 				t.Errorf("%s with %s token: status %d %s, want 403", rt.pattern, name, rec.Code, rec.Body)

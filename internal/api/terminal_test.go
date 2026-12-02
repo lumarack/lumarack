@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -34,6 +36,8 @@ import (
 type shellServer struct {
 	ln  net.Listener
 	key ssh.Signer
+	// files serves the "sftp" subsystem, starting in /home/root.
+	files sftp.Handlers
 
 	mu          sync.Mutex
 	conns, open int
@@ -55,7 +59,10 @@ func newShellServer(t *testing.T) *shellServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	s := &shellServer{ln: ln, key: sg}
+	files := sftp.InMemHandler()
+	files.FileList = hostileLister{files.FileList}
+	files.FileGet = hostileReader{files.FileGet}
+	s := &shellServer{ln: ln, key: sg, files: files}
 	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if m.User() == "root" && string(p) == "right-pw" {
 			return nil, nil
@@ -95,6 +102,16 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 		}
 		go func() {
 			for r := range creqs {
+				var sub struct{ Name string }
+				if r.Type == "subsystem" && ssh.Unmarshal(r.Payload, &sub) == nil && sub.Name == "sftp" {
+					_ = r.Reply(true, nil)
+					go func() {
+						srv := sftp.NewRequestServer(ch, s.files, sftp.WithStartDirectory("/home/root"))
+						_ = srv.Serve()
+						_ = srv.Close()
+					}()
+					continue
+				}
 				_ = r.Reply(r.Type == "pty-req" || r.Type == "shell", nil)
 				if r.Type == "shell" {
 					go func() {
@@ -113,6 +130,50 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 		}()
 	}
 	_ = sc.Wait()
+}
+
+// hostileLister reports a size of 2^64-1 for /hostile/huge, as a hostile
+// device could (X4).
+type hostileLister struct{ sftp.FileLister }
+
+func (h hostileLister) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	if r.Filepath == "/hostile/huge" && r.Method == "Stat" {
+		return fileInfos{hugeInfo{}}, nil
+	}
+	return h.FileLister.Filelist(r)
+}
+
+type fileInfos []os.FileInfo
+
+func (f fileInfos) ListAt(out []os.FileInfo, off int64) (int, error) {
+	if off >= int64(len(f)) {
+		return 0, io.EOF
+	}
+	n := copy(out, f[off:])
+	if n < len(out) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+type hugeInfo struct{}
+
+func (hugeInfo) Name() string       { return "huge" }
+func (hugeInfo) Size() int64        { return -1 }
+func (hugeInfo) Mode() os.FileMode  { return 0o644 }
+func (hugeInfo) ModTime() time.Time { return time.Time{} }
+func (hugeInfo) IsDir() bool        { return false }
+func (hugeInfo) Sys() any           { return nil }
+
+// hostileReader never answers opening /hostile/hang for reading.
+type hostileReader struct{ sftp.FileReader }
+
+func (h hostileReader) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	if r.Filepath == "/hostile/hang" {
+		<-r.Context().Done()
+		return nil, os.ErrClosed
+	}
+	return h.FileReader.Fileread(r)
 }
 
 func (s *shellServer) count(d int) {
@@ -153,6 +214,12 @@ type terminalHarness struct {
 
 func newTerminalHarness(t *testing.T) terminalHarness {
 	t.Helper()
+	return newTerminalHarnessWith(t, nil)
+}
+
+// newTerminalHarnessWith is newTerminalHarness with more configuration.
+func newTerminalHarnessWith(t *testing.T, more func(*Config)) terminalHarness {
+	t.Helper()
 	shell := newShellServer(t)
 	now := time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC) // an hour before the fake sessions expire
 	var inv *inventory.Service
@@ -165,8 +232,12 @@ func newTerminalHarness(t *testing.T) terminalHarness {
 		cfg.Inventory, cfg.Members, cfg.Now = inv, a, func() time.Time { return now }
 		svc = sshx.New(sshx.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv,
 			Credentials: cfg.Credentials.(sshx.Credentials), Vault: v, Dialer: shell})
-		cfg.HostKeys, cfg.Terminals = svc, svc
+		cfg.HostKeys, cfg.Terminals, cfg.Files = svc, svc, svc
 		cfg.terminalCheckInterval, cfg.terminalPingInterval = 20*time.Millisecond, 50*time.Millisecond
+		cfg.filesCheckInterval = 20 * time.Millisecond
+		if more != nil {
+			more(cfg)
+		}
 	})
 	th := terminalHarness{credentialHarness: ch, inv: inv, rbac: authz, shell: shell, ssh: svc, now: now, cfg: saved}
 	var err error
@@ -654,7 +725,27 @@ func TestRouterRejectsBadWebSocketDeclarations(t *testing.T) {
 
 // upgradeHeader marks a request as a WebSocket upgrade.
 func upgradeHeader() http.Header {
-	return http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}
+	// Sec-Fetch-Site passes the download route's check before the
+	// session.
+	return http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Fetch-Site": {"same-origin"}}
+}
+
+// routeHeader is upgradeHeader, plus the content type of an upload on the
+// upload route, so that a request reaches the session check of any route.
+func routeHeader(method, path string) http.Header {
+	h := upgradeHeader()
+	if ct := routeCType(method, path); ct != "" {
+		h.Set("Content-Type", ct)
+	}
+	return h
+}
+
+// routeCType is the content type of an upload on the upload route, or "".
+func routeCType(method, path string) string {
+	if method == http.MethodPut && strings.HasSuffix(path, "/sftp/file") {
+		return "application/octet-stream"
+	}
+	return ""
 }
 
 // An idle login ends its terminal, even while the remote makes xterm.js

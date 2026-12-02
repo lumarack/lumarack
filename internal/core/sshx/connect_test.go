@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -62,6 +63,10 @@ type device struct {
 	// noPTY refuses PTY requests; deaf leaves global requests such as
 	// keepalives unanswered.
 	noPTY, deaf bool
+	// files, when set, serves the "sftp" subsystem from it, starting in
+	// home.
+	files *sftp.Handlers
+	home  string
 
 	mu       sync.Mutex
 	tries    int
@@ -176,6 +181,17 @@ func (d *device) session(nc ssh.NewChannel) {
 				d.echo(ch)
 				_ = ch.Close()
 			}()
+		case "subsystem":
+			var p struct{ Name string }
+			ok := d.files != nil && ssh.Unmarshal(r.Payload, &p) == nil && p.Name == "sftp"
+			_ = r.Reply(ok, nil)
+			if ok {
+				go func() {
+					srv := sftp.NewRequestServer(ch, *d.files, sftp.WithStartDirectory(d.home))
+					_ = srv.Serve()
+					_ = srv.Close()
+				}()
+			}
 		default:
 			_ = r.Reply(false, nil)
 		}
