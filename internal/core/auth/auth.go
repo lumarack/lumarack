@@ -369,8 +369,20 @@ func (s *Service) insertSession(ctx context.Context, q execer, policy SessionPol
 }
 
 // Authenticate returns the session for token, or ErrSessionInvalid. Expired
-// sessions are deleted.
+// sessions are deleted. The session counts as active: its idle time starts
+// again.
 func (s *Service) Authenticate(ctx context.Context, token string) (Session, error) {
+	return s.authenticate(ctx, token, true)
+}
+
+// Check is Authenticate without marking the session active, for a
+// long-lived connection that rechecks its session while the user is idle
+// (T4). Expired sessions are deleted.
+func (s *Service) Check(ctx context.Context, token string) (Session, error) {
+	return s.authenticate(ctx, token, false)
+}
+
+func (s *Service) authenticate(ctx context.Context, token string, active bool) (Session, error) {
 	if !validTokenFormat(token) {
 		return Session{}, ErrSessionInvalid
 	}
@@ -419,7 +431,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, key)
 		return Session{}, ErrSessionInvalid
 	}
-	if now.Sub(seen) >= lastSeenInterval {
+	if active && now.Sub(seen) >= lastSeenInterval {
 		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE id = ?`, formatTime(now), key); err != nil {
 			return Session{}, fmt.Errorf("updating session: %w", err)
 		}

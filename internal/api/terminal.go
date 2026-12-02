@@ -1,0 +1,508 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/sshx"
+)
+
+// Terminals is what the HTTP layer needs from the sshx service for
+// terminals. The service checks connect again and audits every terminal.
+type Terminals interface {
+	OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
+		size sshx.TerminalSize) (*sshx.Terminal, error)
+}
+
+// Terminal bounds.
+const (
+	// maxTerminalMessage is the largest message a browser may send; the
+	// client splits larger pastes.
+	maxTerminalMessage = 64 << 10
+	// maxControlMessage is the largest control (text) message.
+	maxControlMessage = 1 << 10
+	// terminalChunk is the largest output message.
+	terminalChunk = 32 << 10
+	// terminalWriteTimeout bounds sending one message; a browser that does
+	// not read stalls the SSH channel instead of growing a buffer.
+	terminalWriteTimeout = 10 * time.Second
+	// terminalCheckInterval is how often a terminal checks its session,
+	// permission and the vault again.
+	terminalCheckInterval = 15 * time.Second
+	terminalPingInterval  = 30 * time.Second
+	terminalPongTimeout   = 15 * time.Second
+	maxTerminalsPerUser   = 16
+	maxTerminals          = 256
+	terminalOpensPerUser  = 20
+	terminalOpenWindow    = time.Minute
+)
+
+// Close codes besides the standard ones: an open that was refused, after
+// an error message.
+const closeRefused websocket.StatusCode = 4001
+
+// terminalError is the message sent before a refused terminal closes. Its
+// text is constant: never server output, a key or a secret.
+type terminalError struct {
+	Type    string `json:"type"` // "error"
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+var errTerminalLimit = errors.New("terminal limit")
+
+// terminalHandlers serves browser terminals over WebSockets.
+type terminalHandlers struct {
+	terms   Terminals
+	logger  *slog.Logger
+	now     func() time.Time
+	opens   *limiter
+	reg     *terminalRegistry
+	checkIn time.Duration // terminalCheckInterval; shorter in tests
+	pingIn  time.Duration
+}
+
+func newTerminalHandlers(t Terminals, reg *terminalRegistry, logger *slog.Logger, now func() time.Time) *terminalHandlers {
+	return &terminalHandlers{terms: t, logger: logger, now: now, reg: reg,
+		opens:   newLimiter(terminalOpensPerUser, terminalOpenWindow, limiterKeys, now),
+		checkIn: terminalCheckInterval, pingIn: terminalPingInterval}
+}
+
+func (h *terminalHandlers) register(rt *router) {
+	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal",
+		workspace(rbac.PermConnect), h.serve)
+}
+
+// serve upgrades the request and runs one terminal until either side ends
+// it. The size comes from the cols and rows query parameters.
+func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live liveSession) {
+	if h.terms == nil {
+		writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
+		h.logger.Error("serving terminal", "err", "no sshx service configured")
+		return
+	}
+	ws, hostID, endpointID, ok := keyPath(w, r)
+	if !ok {
+		return
+	}
+	size, ok := querySize(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "The terminal size is out of range.")
+		return
+	}
+	sess, _ := sessionFrom(r.Context())
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol},
+		CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		h.logger.Info("terminal upgrade failed", "user_id", sess.User.ID, "err", err)
+		return
+	}
+	defer func() { _ = conn.CloseNow() }()
+	conn.SetReadLimit(maxTerminalMessage)
+	if conn.Subprotocol() != terminalProtocol {
+		_ = conn.Close(websocket.StatusPolicyViolation, "unsupported protocol")
+		return
+	}
+	// The request's context ends when the handler returns; the terminal
+	// lives on its own, ended by the registry or by either side.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+	lt := &liveTerminal{cancel: cancel}
+	if err := h.reg.add(sess.User.ID, live.key, lt); err != nil {
+		h.logger.Info("terminal refused", "user_id", sess.User.ID, "reason", "limit")
+		h.refuse(ctx, conn, "limit", "Too many open terminals. Close some and try again.")
+		return
+	}
+	defer h.reg.remove(sess.User.ID, live.key, lt)
+	if ok, _ := h.opens.take(sess.User.ID); !ok {
+		h.logger.Info("terminal refused", "user_id", sess.User.ID, "reason", "rate")
+		h.refuse(ctx, conn, "rate", "Too many terminals opened. Wait and try again.")
+		return
+	}
+	// A logout between the router's checks and the registry is caught
+	// here; one while connecting, by the check right after.
+	if _, err := live.check(ctx, false); err != nil {
+		h.refuse(ctx, conn, string(sshx.EndSessionEnded), "Your session ended. Log in again.")
+		return
+	}
+
+	term, err := h.terms.OpenTerminal(ctx, sess.User.ID, ws, hostID, endpointID, size)
+	if err != nil {
+		if errors.Is(err, sshx.ErrNotAudited) {
+			h.logger.Error("opening terminal", "err", err)
+		}
+		code, msg := terminalRefusal(err)
+		if code == "internal" && ctx.Err() == nil {
+			h.logger.Error("opening terminal", "err", err)
+		}
+		if reason := lt.stopReason(); reason != "" {
+			code, msg = string(reason), "The terminal was closed before it connected."
+		}
+		h.refuse(ctx, conn, code, msg)
+		return
+	}
+	reason := h.recheck(ctx, term, live, false)
+	switch {
+	case lt.stopReason() != "":
+		reason = lt.stopReason()
+	case reason == "":
+		reason = h.run(ctx, conn, term, lt, live, sess)
+	}
+	if err := term.Close(reason); err != nil {
+		h.logger.Error("closing terminal", "terminal", term, "err", err)
+	}
+	// The close frame carries the end reason; an error closes with 1011.
+	code := websocket.StatusNormalClosure
+	if reason == sshx.EndError {
+		code = websocket.StatusInternalError
+	}
+	_ = conn.Close(code, string(reason))
+}
+
+// refuse sends an error message and closes with closeRefused.
+func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, code, msg string) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+	defer cancel()
+	if b, err := json.Marshal(terminalError{Type: "error", Code: code, Message: msg}); err == nil {
+		_ = conn.Write(wctx, websocket.MessageText, b)
+	}
+	_ = conn.Close(closeRefused, code)
+}
+
+// run relays the terminal until it ends and returns why.
+func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal, lt *liveTerminal,
+	live liveSession, sess auth.Session) sshx.EndReason {
+	// Reads and writes on conn must not use a context that ends with the
+	// terminal: coder/websocket closes the connection when one does, and
+	// the close frame with the reason would be lost. Reads end when conn
+	// closes, writes with their own timeout.
+	connCtx := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wctx, wcancel := context.WithTimeout(connCtx, terminalWriteTimeout)
+	err := conn.Write(wctx, websocket.MessageText, []byte(`{"type":"connected"}`))
+	wcancel()
+	if err != nil {
+		return sshx.EndClientClosed
+	}
+
+	var active atomic.Bool
+	ended := make(chan sshx.EndReason, 3)
+	go func() { ended <- h.input(connCtx, conn, term, &active) }()
+	go func() { ended <- h.output(connCtx, conn, term) }()
+	go func() { ended <- h.ping(ctx, connCtx, conn) }()
+
+	check := time.NewTicker(h.checkIn)
+	defer check.Stop()
+	expiry := time.NewTimer(sess.ExpiresAt.Sub(h.now()))
+	defer expiry.Stop()
+	for {
+		select {
+		case r := <-ended:
+			return r
+		case <-ctx.Done():
+			if r := lt.stopReason(); r != "" {
+				return r
+			}
+			return sshx.EndShutdown
+		case <-expiry.C:
+			return sshx.EndExpired
+		case <-check.C:
+			if r := h.recheck(ctx, term, live, active.Swap(false)); r != "" {
+				return r
+			}
+		}
+	}
+}
+
+// recheck checks the session, permission, vault and pins, and returns why
+// the terminal must end, or "". The session counts as active only if the
+// browser reported user activity since the last check. Input bytes do not
+// count: xterm.js answers the remote's queries by itself, so they would
+// let the remote keep an idle login alive (T4). If ctx ended meanwhile, it
+// returns "" and the caller reads the registry's reason.
+func (h *terminalHandlers) recheck(ctx context.Context, term *sshx.Terminal, live liveSession, active bool) sshx.EndReason {
+	cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
+	defer cancel()
+	s, err := live.check(cctx, active)
+	switch {
+	case ctx.Err() != nil:
+		return ""
+	case errors.Is(err, auth.ErrSessionInvalid):
+		return sshx.EndSessionEnded
+	case err != nil:
+		h.logger.Error("checking terminal session", "terminal", term, "err", err)
+		return sshx.EndError
+	case s.User.PasswordChangeRequired:
+		return sshx.EndSessionEnded
+	}
+	err = term.Recheck(cctx)
+	switch {
+	case err == nil, ctx.Err() != nil:
+		return ""
+	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
+		return sshx.EndAccessRevoked
+	case errors.Is(err, sshx.ErrSealed):
+		return sshx.EndSealed
+	case errors.Is(err, sshx.ErrPinRevoked):
+		return sshx.EndPinRevoked
+	default:
+		h.logger.Error("checking terminal access", "terminal", term, "err", err)
+		return sshx.EndError
+	}
+}
+
+// controlMessage is a resize, {"type":"resize","cols":…,"rows":…}, or an
+// activity report, {"type":"active"}, which the browser sends from key,
+// paste and mouse events, at most once per check interval.
+type controlMessage struct {
+	Type string `json:"type"`
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
+}
+
+// input relays the browser's messages: binary is input, text is a control
+// message. Anything else closes the socket.
+func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal,
+	active *atomic.Bool) sshx.EndReason {
+	for {
+		kind, b, err := conn.Read(ctx)
+		if err != nil {
+			return sshx.EndClientClosed
+		}
+		if kind == websocket.MessageBinary {
+			if _, err := term.Write(b); err != nil {
+				return sshx.EndError
+			}
+			continue
+		}
+		var m controlMessage
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		ok := len(b) <= maxControlMessage && dec.Decode(&m) == nil && !dec.More()
+		if ok && m.Type == "active" && m.Cols == 0 && m.Rows == 0 {
+			active.Store(true)
+			continue
+		}
+		size := sshx.TerminalSize{}
+		if ok && m.Type == "resize" {
+			size = sshx.TerminalSize{Cols: m.Cols, Rows: m.Rows}
+		}
+		if !size.Valid() {
+			_ = conn.Close(websocket.StatusPolicyViolation, "invalid control message")
+			return sshx.EndClientClosed
+		}
+		if err := term.Resize(size); err != nil {
+			return sshx.EndError
+		}
+	}
+}
+
+// output relays the terminal's output in chunks of at most terminalChunk.
+// It returns when the shell ended or the browser stopped reading.
+func (h *terminalHandlers) output(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal) sshx.EndReason {
+	buf := make([]byte, terminalChunk)
+	for {
+		n, err := term.Read(buf)
+		if n > 0 {
+			wctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
+			werr := conn.Write(wctx, websocket.MessageBinary, buf[:n])
+			cancel()
+			if werr != nil {
+				return sshx.EndClientClosed
+			}
+		}
+		if err != nil {
+			if r := term.EndReason(); r != "" {
+				return r
+			}
+			return sshx.EndError
+		}
+	}
+}
+
+// ping ends the terminal when the browser stops answering pings. It stops
+// when ctx ends; each ping uses connCtx, so that ending the terminal
+// during a ping does not cut the connection before its close frame.
+func (h *terminalHandlers) ping(ctx, connCtx context.Context, conn *websocket.Conn) sshx.EndReason {
+	t := time.NewTicker(h.pingIn)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return sshx.EndShutdown
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(connCtx, terminalPongTimeout)
+		err := conn.Ping(pctx)
+		cancel()
+		if err != nil {
+			return sshx.EndClientClosed
+		}
+	}
+}
+
+// querySize reads the initial size from the cols and rows parameters.
+func querySize(r *http.Request) (sshx.TerminalSize, bool) {
+	q := r.URL.Query()
+	cols, err1 := strconv.Atoi(q.Get("cols"))
+	rows, err2 := strconv.Atoi(q.Get("rows"))
+	size := sshx.TerminalSize{Cols: cols, Rows: rows}
+	return size, err1 == nil && err2 == nil && size.Valid()
+}
+
+// terminalRefusal maps an OpenTerminal error to a code and a constant
+// message for the browser.
+func terminalRefusal(err error) (code, msg string) {
+	switch {
+	case errors.Is(err, sshx.ErrHostKeyUnconfirmed):
+		return "host_key_unconfirmed", "The host key is not confirmed. A workspace admin must confirm it in the host's detail panel, for this host or a jump host."
+	case errors.Is(err, sshx.ErrHostKeyChanged):
+		return "host_key_changed", "The host key changed. A workspace admin must check and confirm the new key, for this host or a jump host."
+	case errors.Is(err, sshx.ErrHostKeyType):
+		return "host_key_type", msgKeyType
+	case errors.Is(err, sshx.ErrDeniedAddress):
+		return "denied_address", msgDenied
+	case errors.Is(err, sshx.ErrUnreachable):
+		return "unreachable", "The host or a jump host cannot be reached."
+	case errors.Is(err, sshx.ErrHandshake):
+		return "handshake", msgHandshake
+	case errors.Is(err, sshx.ErrAuthFailed):
+		return "auth_failed", "The host or a jump host refused its credential."
+	case errors.Is(err, sshx.ErrJumpChain):
+		return "jump_chain", msgJumpChain
+	case errors.Is(err, sshx.ErrNoCredential):
+		return "no_credential", "The host or a jump host has no usable SSH credential profile."
+	case errors.Is(err, sshx.ErrSealed):
+		return "sealed", "The vault is sealed. An admin must unseal it first."
+	case errors.Is(err, sshx.ErrSessionRefused):
+		return "session_refused", "The host refused to open a terminal."
+	case errors.Is(err, sshx.ErrNotFound):
+		return "not_found", msgNoHost
+	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
+		return "forbidden", "You do not have permission to do this."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", "Connecting took too long."
+	}
+	return "internal", "Something went wrong on the server. Check the server log."
+}
+
+// liveTerminal is one open terminal in the registry.
+type liveTerminal struct {
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	reason sshx.EndReason
+}
+
+// stop ends the terminal for reason, unless it was stopped already.
+func (lt *liveTerminal) stop(reason sshx.EndReason) {
+	lt.mu.Lock()
+	if lt.reason == "" {
+		lt.reason = reason
+	}
+	lt.mu.Unlock()
+	lt.cancel()
+}
+
+func (lt *liveTerminal) stopReason() sshx.EndReason {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	return lt.reason
+}
+
+// terminalRegistry counts open terminals per user and in all, and finds
+// them by session, so logout and shutdown can end them.
+type terminalRegistry struct {
+	mu        sync.Mutex
+	byUser    map[string]int
+	bySession map[string]map[*liveTerminal]bool
+	total     int
+	closing   bool
+	wg        sync.WaitGroup
+}
+
+func newTerminalRegistry() *terminalRegistry {
+	return &terminalRegistry{byUser: map[string]int{}, bySession: map[string]map[*liveTerminal]bool{}}
+}
+
+// add registers lt, or returns errTerminalLimit over a limit or during
+// shutdown.
+func (g *terminalRegistry) add(user, session string, lt *liveTerminal) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closing || g.total >= maxTerminals || g.byUser[user] >= maxTerminalsPerUser {
+		return errTerminalLimit
+	}
+	g.total++
+	g.byUser[user]++
+	if g.bySession[session] == nil {
+		g.bySession[session] = map[*liveTerminal]bool{}
+	}
+	g.bySession[session][lt] = true
+	g.wg.Add(1)
+	return nil
+}
+
+func (g *terminalRegistry) remove(user, session string, lt *liveTerminal) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.bySession[session][lt] {
+		return
+	}
+	delete(g.bySession[session], lt)
+	if len(g.bySession[session]) == 0 {
+		delete(g.bySession, session)
+	}
+	g.total--
+	if g.byUser[user]--; g.byUser[user] == 0 {
+		delete(g.byUser, user)
+	}
+	g.wg.Done()
+}
+
+// closeSession ends every terminal of the session named by ref.
+func (g *terminalRegistry) closeSession(ref string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for lt := range g.bySession[ref] {
+		lt.stop(sshx.EndSessionEnded)
+	}
+}
+
+// closeAll ends every terminal and refuses new ones.
+func (g *terminalRegistry) closeAll() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closing = true
+	for _, s := range g.bySession {
+		for lt := range s {
+			lt.stop(sshx.EndShutdown)
+		}
+	}
+}
+
+// wait returns once every terminal ended and wrote its end event, or when
+// ctx ends.
+func (g *terminalRegistry) wait(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}

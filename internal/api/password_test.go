@@ -66,6 +66,9 @@ func TestRestrictedSessionRoutes(t *testing.T) {
 		r := httptest.NewRequestWithContext(t.Context(), method, "http://"+testHost+path, strings.NewReader("{}"))
 		r.Header.Set("Origin", "http://"+testHost)
 		r.Header.Set("Content-Type", "application/json")
+		for k, v := range upgradeHeader() { // reaches WebSocket routes' session check
+			r.Header[k] = v
+		}
 		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tok}) // #nosec G124 -- request side
 		r.Header.Set(CSRFHeader, csrfToken(tok))
 		rec := httptest.NewRecorder()

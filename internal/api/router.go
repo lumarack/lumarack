@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -81,6 +83,12 @@ type router struct {
 	denied *refusalGate // limits denial events per user, route and reason
 	logger *slog.Logger
 	routes []route
+	// origins are checked on WebSocket upgrades, which are GET requests
+	// that originGuard lets through.
+	origins origins
+	// wsRoutes are the WebSocket routes, served outside the API's
+	// request timeout.
+	wsRoutes []string
 }
 
 // newRouter returns a router on its own mux. The mux is reachable only
@@ -190,6 +198,102 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		}
 		h(w, r.WithContext(ctx))
 	})
+}
+
+// liveSession lets a long-lived handler check its session again.
+type liveSession struct {
+	// key names the session in the terminal registry: a hash of its token.
+	key string
+	// check returns the session if it is still valid. active marks it
+	// used, which restarts its idle time; otherwise it is only read.
+	check func(ctx context.Context, active bool) (auth.Session, error)
+}
+
+// wsHandler serves an upgraded WebSocket route.
+type wsHandler func(w http.ResponseWriter, r *http.Request, live liveSession)
+
+// upgradeTimeout bounds the checks before a WebSocket upgrade.
+const upgradeTimeout = 10 * time.Second
+
+// websocket registers h for a WebSocket route: a GET on a workspace route.
+// Before h runs, the request must be a WebSocket upgrade from exactly one
+// allowed origin (T19, T25), carry the session cookie and the session's
+// CSRF token as a subprotocol (browsers send no custom headers on an
+// upgrade), and pass the same password-change and rbac checks as any route
+// (T13). The route is served without the API's request timeout; h bounds
+// its own connection.
+func (rt *router) websocket(pattern string, a access, h wsHandler) {
+	method, path, _ := strings.Cut(pattern, " ")
+	if method != http.MethodGet || a.kind != accessWorkspace || !a.perm.IsWorkspace() ||
+		!strings.HasPrefix(path, "/api/") || !strings.Contains(path, "{"+workspacePathValue+"}") {
+		panic(fmt.Sprintf("api: WebSocket route %q must be a GET workspace route", pattern))
+	}
+	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
+	rt.wsRoutes = append(rt.wsRoutes, pattern)
+	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), upgradeTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
+		// Upgrade and Origin come first, so that a foreign page or a BMC
+		// subdomain never touches the session (last_seen) or its audit.
+		if !isWebSocketUpgrade(r) {
+			writeError(w, http.StatusBadRequest, "This endpoint expects a WebSocket connection.")
+			return
+		}
+		if o := r.Header.Values("Origin"); len(o) != 1 || !rt.origins.allowedOrigin(o[0]) {
+			writeError(w, http.StatusForbidden, "The request did not come from this site.")
+			return
+		}
+		sess, token, ok := rt.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if sess.User.PasswordChangeRequired {
+			rt.deny(r, sess, a, "", "password_change_required")
+			writeError(w, http.StatusForbidden, passwordChangeRequiredMsg)
+			return
+		}
+		if reason := csrfProtocolCheck(r, token); reason != "" {
+			rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
+			writeError(w, http.StatusForbidden, csrfRejectedMsg)
+			return
+		}
+		if !rt.authorize(w, r, sess, a) {
+			return
+		}
+		ctx = context.WithValue(ctx, sessionKey{}, sess)
+		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
+		a := rt.auth
+		live := liveSession{key: sessionRef(token), check: func(ctx context.Context, active bool) (auth.Session, error) {
+			if active {
+				return a.Authenticate(ctx, token)
+			}
+			return a.Check(ctx, token)
+		}}
+		h(w, r.WithContext(ctx), live)
+	})
+}
+
+// isWebSocketUpgrade reports whether r asks for a WebSocket upgrade.
+func isWebSocketUpgrade(r *http.Request) bool {
+	return headerHasToken(r.Header, "Connection", "upgrade") && headerHasToken(r.Header, "Upgrade", "websocket")
+}
+
+func headerHasToken(h http.Header, name, token string) bool {
+	for _, v := range h.Values(name) {
+		for _, t := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sessionRef names a session without its token: the token's SHA-256.
+func sessionRef(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // publicWrites are the only state-changing routes without a session, so

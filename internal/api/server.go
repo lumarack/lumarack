@@ -67,6 +67,8 @@ type Config struct {
 	// HostKeys manages SSH host keys; nil answers 500 on its routes
 	// (tests).
 	HostKeys HostKeys
+	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
+	Terminals Terminals
 	// Users manages accounts and instance admin rights; nil answers 500
 	// on its routes (tests).
 	Users Users
@@ -87,6 +89,10 @@ type Config struct {
 	// RequestTimeout bounds one API request, including reading its body
 	// and waiting for a password hashing slot; zero means 30 seconds.
 	RequestTimeout time.Duration
+
+	// terminalCheckInterval and terminalPingInterval shorten the
+	// terminals' rechecks and pings in tests.
+	terminalCheckInterval, terminalPingInterval time.Duration
 }
 
 // Server is the Lumarack HTTP server.
@@ -97,6 +103,8 @@ type Server struct {
 	srv     *http.Server
 	// apiRoutes lists every API route and its access declaration.
 	apiRoutes []route
+	// terminals are the open browser terminals, ended on shutdown.
+	terminals *terminalRegistry
 }
 
 // NewServer returns a server for cfg.
@@ -119,7 +127,8 @@ func NewServer(cfg Config) *Server {
 	if cfg.RBAC == nil {
 		cfg.RBAC = denyAll{}
 	}
-	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger}
+	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
+		terminals: newTerminalRegistry()}
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -167,7 +176,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() http.Handler {
 	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.cfg.Audit, s.logger, s.cfg.Now)
+	rt.origins = s.origins
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
+	ah.onLogout = s.terminals.closeSession
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
@@ -180,6 +191,14 @@ func (s *Server) routes() http.Handler {
 	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
+	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
+	if s.cfg.terminalCheckInterval > 0 {
+		th.checkIn = s.cfg.terminalCheckInterval
+	}
+	if s.cfg.terminalPingInterval > 0 {
+		th.pingIn = s.cfg.terminalPingInterval
+	}
+	th.register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 
@@ -187,6 +206,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
 		http.TimeoutHandler(rt, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
+	// WebSocket routes cannot run inside TimeoutHandler, which does not
+	// hand over the connection; router.websocket bounds the upgrade and
+	// each handler its connection.
+	for _, p := range rt.wsRoutes {
+		mux.Handle(p, rt)
+	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
 	h := forwardedClient(s.cfg.TrustedProxies,
 		securityHeaders(hsts(hostGuard(s.origins, originGuard(s.origins, mux)))))
@@ -246,6 +271,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ShutdownTimeout)
 	defer cancel()
+	// Shutdown does not wait for hijacked connections: end the terminals
+	// and wait for their end events.
+	s.terminals.closeAll()
+	defer s.terminals.wait(shutdownCtx)
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()
 		return fmt.Errorf("shutting down: %w", err)

@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -58,10 +59,16 @@ type device struct {
 	net      *fakeNet
 	stall    bool
 	hole     *holeConn
+	// noPTY refuses PTY requests; deaf leaves global requests such as
+	// keepalives unanswered.
+	noPTY, deaf bool
 
 	mu       sync.Mutex
 	tries    int
 	forwards []string
+	sizes    []string
+	sessions int
+	closed   int
 }
 
 func (d *device) tried() {
@@ -111,7 +118,9 @@ func (d *device) serve(raw net.Conn) {
 		return
 	}
 	defer func() { _ = sc.Close() }()
-	go ssh.DiscardRequests(reqs)
+	if !d.deaf {
+		go ssh.DiscardRequests(reqs)
+	}
 	for nc := range chans {
 		switch nc.ChannelType() {
 		case "session":
@@ -129,16 +138,73 @@ func (d *device) session(nc ssh.NewChannel) {
 	if err != nil {
 		return
 	}
-	defer func() { _ = ch.Close() }()
+	d.mu.Lock()
+	d.sessions++
+	d.mu.Unlock()
+	defer func() {
+		_ = ch.Close()
+		d.mu.Lock()
+		d.closed++
+		d.mu.Unlock()
+	}()
 	for r := range reqs {
-		if r.Type != "exec" {
+		switch r.Type {
+		case "exec":
+			_ = r.Reply(true, nil)
+			_, _ = io.WriteString(ch, "hello from "+d.user)
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+			return
+		case "pty-req":
+			var p struct {
+				Term                      string
+				Cols, Rows, Width, Height uint32
+				Modes                     string
+			}
+			ok := !d.noPTY && ssh.Unmarshal(r.Payload, &p) == nil && p.Term == "xterm-256color"
+			if ok {
+				d.size(p.Cols, p.Rows)
+			}
+			_ = r.Reply(ok, nil)
+		case "window-change":
+			var p struct{ Cols, Rows, Width, Height uint32 }
+			if ssh.Unmarshal(r.Payload, &p) == nil {
+				d.size(p.Cols, p.Rows)
+			}
+		case "shell":
+			_ = r.Reply(true, nil)
+			go func() {
+				d.echo(ch)
+				_ = ch.Close()
+			}()
+		default:
 			_ = r.Reply(false, nil)
-			continue
 		}
-		_ = r.Reply(true, nil)
-		_, _ = io.WriteString(ch, "hello from "+d.user)
-		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
-		return
+	}
+}
+
+func (d *device) size(cols, rows uint32) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sizes = append(d.sizes, fmt.Sprintf("%dx%d", cols, rows))
+}
+
+func (d *device) state() (sizes []string, sessions, closed int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.sizes), d.sessions, d.closed
+}
+
+// echo is a shell that echoes each line and exits with status 3 on "exit".
+func (d *device) echo(ch ssh.Channel) {
+	sc := bufio.NewScanner(ch)
+	for sc.Scan() {
+		if sc.Text() == "exit" {
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{3}))
+			return
+		}
+		if _, err := io.WriteString(ch, "echo: "+sc.Text()+"\r\n"); err != nil {
+			return
+		}
 	}
 }
 

@@ -25,6 +25,8 @@ type Auth interface {
 	CompleteSetup(ctx context.Context, req auth.SetupRequest) (string, auth.Session, error)
 	Login(ctx context.Context, username string, password []byte, ip string) (string, auth.Session, error)
 	Authenticate(ctx context.Context, token string) (auth.Session, error)
+	// Check is Authenticate without marking the session active.
+	Check(ctx context.Context, token string) (auth.Session, error)
 	Logout(ctx context.Context, token, ip string) error
 	// Revoke ends a session without an audit event. It undoes a login or
 	// setup whose audit event could not be written.
@@ -84,7 +86,10 @@ const setupAllKey = "all"
 
 // authHandlers serves the setup, login, logout and session endpoints.
 type authHandlers struct {
-	auth     Auth
+	auth Auth
+	// onLogout, when set, ends what belongs to the session named by its
+	// token's hash (its terminals).
+	onLogout func(sessionRef string)
 	logger   authLogger
 	events   AuthEvents
 	gate     *refusalGate // limits refusal events per client and username
@@ -532,6 +537,9 @@ func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = h.auth.Logout(r.Context(), c.Value, clientIP(r))
+		if h.onLogout != nil {
+			h.onLogout(sessionRef(c.Value))
+		}
 		switch {
 		case errors.Is(err, auth.ErrNotAudited):
 			// The session has ended; only its event is missing.
