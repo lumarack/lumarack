@@ -180,6 +180,16 @@
 
   onDestroy(() => clearTimeout(expiryTimer));
 
+  /** Keeps the open workspace (?w=, an ID only) when following a top-bar link. */
+  function keepWorkspace(event: Event) {
+    const a = event.currentTarget as HTMLAnchorElement;
+    const w = new URL(location.href).searchParams.get('w');
+    const to = new URL(a.getAttribute('href') ?? '/', location.origin);
+    if (w) to.searchParams.set('w', w);
+    else to.searchParams.delete('w');
+    a.href = `${to.pathname}${to.search}`;
+  }
+
   void start();
 </script>
 
@@ -188,6 +198,13 @@
     <!-- Both lockups load; CSS shows the one for the theme on screen (chosen or system). -->
     <img class="lockup lockup--light" src={lockupLight} alt="Lumarack" />
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
+    {#if session && view === 'workspace'}
+      <nav class="sections" aria-label="Sections">
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles']] as [href, text] (href)}
+          <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
+        {/each}
+      </nav>
+    {/if}
     {#if session}
       <div class="account">
         <span class="small">{session.user.username}</span>
@@ -277,6 +294,16 @@
     :global(:root:not([data-theme='light'])) .lockup--dark {
       display: block;
     }
+  }
+
+  .sections {
+    flex: 1;
+    display: flex;
+    gap: var(--space-1);
+  }
+
+  .sections a {
+    text-decoration: none;
   }
 
   .account {

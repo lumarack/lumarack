@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { admin, fakeServer, operator, resetAdmin, type Reply } from '../fake-server.test-util';
@@ -65,6 +65,17 @@ describe('start routing', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/vault/status', expect.anything()));
     expect(screen.queryByText('The vault is sealed')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('links to the sections, keeping the open workspace', async () => {
+    fakeServer({ 'GET /api/setup': setupDone, 'GET /api/session': { status: 200, body: operator }, 'GET /api/vault/status': unsealed });
+    history.replaceState(null, '', '/?w=w1&host=h1');
+    start();
+    const nav = await screen.findByRole('navigation', { name: 'Sections' });
+    const link = within(nav).getByRole('link', { name: 'Credential profiles' });
+    await fireEvent.focus(link);
+    expect(link).toHaveAttribute('href', '/credentials?w=w1');
+    history.replaceState(null, '', '/');
   });
 
   it('reports a server that cannot answer and retries', async () => {

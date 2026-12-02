@@ -19,19 +19,26 @@ describe('design rules', () => {
     expect(source).not.toMatch(/\bstyle=/);
     expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(source).not.toMatch(/\b\d+(\.\d+)?px\b/);
+    expect(source).not.toMatch(/\{@html/);
   });
 });
 
 // Screens may lay out their panes in a <style> block, but colours come from
 // tokens and nothing sets an inline style, which the page CSP would block.
-const screensDir = join(process.cwd(), 'src', 'lib', 'workspace');
-const screens = readdirSync(screensDir).filter((f) => f.endsWith('.svelte'));
+const screens = ['workspace', 'credentials', 'auth'].flatMap((d) =>
+  readdirSync(join(process.cwd(), 'src', 'lib', d))
+    .filter((f) => f.endsWith('.svelte'))
+    .map((f) => join(d, f)),
+);
 
 describe('design rules for screens', () => {
   it.each(screens)('%s has no inline style or hex colour', (file) => {
-    const source = readFileSync(join(screensDir, file), 'utf8');
-    expect(source).not.toMatch(/style=/);
-    expect(source).not.toMatch(/style:/);
-    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    const source = readFileSync(join(process.cwd(), 'src', 'lib', file), 'utf8');
+    expect(source).not.toMatch(/(^|[^-\w])style=/m);
+    // A style: directive; CSS properties such as list-style: do not count.
+    expect(source).not.toMatch(/(^|[^-\w])style:/m);
+    // Names, notes and tags are user-controlled; server text is never HTML.
+    expect(source).not.toMatch(/\{@html/);
+    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 });
