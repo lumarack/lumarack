@@ -7,6 +7,8 @@
 <script lang="ts">
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
+  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
+  import { tick } from 'svelte';
   import Trash from '@lucide/svelte/icons/trash-2';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -49,9 +51,15 @@
     onRename: (row: Row) => void;
     /** Something the tree shows (environment) may have changed. */
     onChanged: () => void;
+    /** Opens a terminal on an SSH endpoint; only for roles with connect. */
+    onOpenTerminal?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** The host's SSH endpoints and resolved environment, each time they load or change. */
+    onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
+    /** An SSH endpoint whose host key section takes the focus once loaded. */
+    focusEndpoint?: string | null;
   }
 
-  let { model, workspace, row, onRename, onChanged }: Props = $props();
+  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onEndpoints, focusEndpoint = null }: Props = $props();
 
   type Open =
     | { kind: 'notes' }
@@ -209,6 +217,20 @@
     });
   };
 
+  $effect(() => {
+    if (host) onEndpoints?.(host.host.id, host.endpoints.filter((e) => e.kind === 'ssh'), environment);
+  });
+
+  // A terminal's "Show host key" brings its endpoint's key into view, once per request.
+  let focusedFor: string | null = null;
+  $effect(() => {
+    if (!focusEndpoint) focusedFor = null;
+    if (!focusEndpoint || focusedFor === focusEndpoint || !host?.endpoints.some((e) => e.id === focusEndpoint)) return;
+    focusedFor = focusEndpoint;
+    const id = `hostkey-${focusEndpoint}`;
+    void tick().then(() => document.getElementById(id)?.focus());
+  });
+
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   void load();
@@ -254,6 +276,13 @@
                 <span class="label">{e.kind}{e.driver ? ` · ${e.driver}` : ''}</span>
                 <span class="mono-small value">{addr(e)}</span>
                 {#if e.kind === 'ssh'}
+                  {#if onOpenTerminal}
+                    <span>
+                      <Button aria-label="Open terminal on {addr(e)}" onclick={() => onOpenTerminal(e, environment)}>
+                        {#snippet icon()}<SquareTerminal />{/snippet}Open terminal
+                      </Button>
+                    </span>
+                  {/if}
                   <!-- A new address or port removes the pin on the server; read it again. -->
                   {#key addr(e)}
                     <HostKey {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />

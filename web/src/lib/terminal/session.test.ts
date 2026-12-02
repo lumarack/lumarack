@@ -1,0 +1,115 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { vi } from 'vitest';
+import { Api } from '../api';
+import { fakeServer, operator } from '../fake-server.test-util';
+import { FakeSocket, stubSockets } from './fake-socket.test-util';
+import { activeEveryMs, chunkBytes, chunks, endText, TerminalSession } from './session.svelte';
+
+let sockets: FakeSocket[];
+beforeEach(() => {
+  sockets = stubSockets();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+function open(now = () => 0) {
+  const sock = new FakeSocket('ws://x/');
+  const out: Uint8Array[] = [];
+  const s = new TerminalSession(sock as unknown as WebSocket, (d) => out.push(d), now);
+  return { sock, s, out };
+}
+
+describe('terminal socket', () => {
+  it('offers the CSRF token as a subprotocol, never in the URL', async () => {
+    fakeServer({ 'GET /api/session': { status: 200, body: operator } });
+    const api = new Api(() => {});
+    expect(api.terminalSocket('/api/workspaces/w1/hosts/h1/endpoints/e1/terminal', 80, 24)).toBeNull();
+    await api.session();
+    api.terminalSocket('/api/workspaces/w1/hosts/h1/endpoints/e1/terminal', 80, 24);
+    const sock = sockets[0];
+    expect(sock.url).toBe('ws://localhost:3000/api/workspaces/w1/hosts/h1/endpoints/e1/terminal?cols=80&rows=24');
+    expect(sock.url).not.toContain('csrf');
+    expect(sock.protocols).toEqual(['lumarack.terminal.v1', 'lumarack.csrf.csrf-operator']);
+    expect(sock.binaryType).toBe('arraybuffer');
+    expect(() => api.terminalSocket('//evil.example/api/x', 80, 24)).toThrow();
+  });
+});
+
+describe('terminal session', () => {
+  it('writes output only once connected, and sends nothing before', () => {
+    const { sock, s, out } = open();
+    expect(s.phase).toBe('connecting');
+    sock.receive(new Uint8Array([1]));
+    s.input('ls\r');
+    s.resize(80, 24);
+    s.active();
+    expect(out).toHaveLength(0);
+    expect(sock.sent).toHaveLength(0);
+
+    sock.receive('{"type":"connected"}');
+    expect(s.phase).toBe('connected');
+    sock.receive(new TextEncoder().encode('<b>hi</b>'));
+    expect(new TextDecoder().decode(out[0])).toBe('<b>hi</b>');
+  });
+
+  it('shows the server error message, and a known close reason otherwise', () => {
+    const { sock, s } = open();
+    sock.receive('{"type":"error","code":"host_key_unconfirmed","message":"The host key is not confirmed."}');
+    sock.end(4001, 'host_key_unconfirmed');
+    expect(s.phase).toBe('closed');
+    expect(s.ended).toEqual({ code: 'host_key_unconfirmed', message: 'The host key is not confirmed.' });
+
+    const b = open();
+    b.sock.receive('{"type":"connected"}');
+    b.sock.end(1000, 'remote_exit');
+    expect(b.s.ended?.message).toBe('The shell on the host ended.');
+  });
+
+  it('never shows an unknown close reason', () => {
+    expect(endText('<b>server text</b>', true)).toBe('The connection to the server was lost.');
+    expect(endText('', false)).toBe('The terminal could not connect to the server.');
+  });
+
+  it('splits large input into messages below the server limit', () => {
+    const big = 'x'.repeat(chunkBytes * 2 + 10);
+    expect(chunks(big).map((c) => c.length)).toEqual([chunkBytes, chunkBytes, 10]);
+    const { sock, s } = open();
+    sock.receive('{"type":"connected"}');
+    s.input(big);
+    expect(sock.sent).toHaveLength(3);
+    expect(sock.sent.every((d) => typeof d !== 'string' && d.length < 64 << 10)).toBe(true);
+    expect(sock.input()).toBe(big);
+  });
+
+  it('reports activity at most once per interval, and input never counts', () => {
+    let now = 0;
+    const { sock, s } = open(() => now);
+    sock.receive('{"type":"connected"}');
+    s.input('typed by xterm');
+    expect(sock.controls()).toEqual([]);
+    s.active();
+    s.active();
+    now = activeEveryMs - 1;
+    s.active();
+    expect(sock.controls()).toEqual([{ type: 'active' }]);
+    now = activeEveryMs;
+    s.active();
+    expect(sock.controls()).toEqual([{ type: 'active' }, { type: 'active' }]);
+  });
+
+  it('sends only valid sizes and closes with 1000', () => {
+    const { sock, s } = open();
+    sock.receive('{"type":"connected"}');
+    s.resize(501, 24);
+    s.resize(120, 40);
+    expect(sock.controls()).toEqual([{ type: 'resize', cols: 120, rows: 40 }]);
+    s.close();
+    expect(sock.closedWith).toBe(1000);
+    expect(s.ended?.code).toBe('client_closed');
+  });
+
+  it('ends at once without a session', () => {
+    const s = new TerminalSession(null, () => {});
+    expect(s.phase).toBe('closed');
+    expect(s.ended?.code).toBe('session_ended');
+  });
+});

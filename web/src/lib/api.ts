@@ -199,6 +199,23 @@ export class Api {
     return { ok: true, status: res.status, data: res.data as T };
   }
 
+  /**
+   * Opens a terminal WebSocket on this server's API. A browser cannot set
+   * headers on an upgrade, so the CSRF token goes as a second subprotocol
+   * (never in the URL); the server answers with the terminal protocol only.
+   * Null without a session token.
+   */
+  terminalSocket(path: string, cols: number, rows: number): WebSocket | null {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
+    if (this.#csrfToken === null) return null;
+    const url = new URL(path, location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.search = new URLSearchParams({ cols: String(cols), rows: String(rows) }).toString();
+    const socket = new WebSocket(url, ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`]);
+    socket.binaryType = 'arraybuffer';
+    return socket;
+  }
+
   /** setupRequired is false once setup is complete (the server answers 404). */
   async setupStatus(): Promise<ApiResult<{ setupRequired: boolean }>> {
     const res = await this.#request<{ setupRequired: boolean }>('GET', '/api/setup', undefined, false);

@@ -493,3 +493,7 @@ export function fetchHostKey(api: Api, ws: string, host: string, ep: string) {
     isObj(d) && isStr(d.fingerprint) && isStr(d.keyType) && isStr(d.state);
   return api.send('POST', `${keyPath(ws, host, ep)}/scan`, undefined, ok);
 }
+
+/** The WebSocket path of an SSH endpoint's terminal (T3.2a); connect only. */
+export const terminalPath = (ws: string, host: string, ep: string) =>
+  `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/terminal`;

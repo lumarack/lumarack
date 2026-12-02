@@ -30,6 +30,7 @@
     renameFolder,
     resolvedSettings,
     renameHost,
+    type Endpoint,
     type Folder,
     type Host,
     type SmartFolder,
@@ -41,6 +42,9 @@
   import Palette from './Palette.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
+  import { TerminalTabs, type TerminalTab } from '../terminal/tabs.svelte';
+  import Terminals from '../terminal/Terminals.svelte';
+  import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
   type Edit =
@@ -79,6 +83,8 @@
   });
 
   const editable = $derived(!!current && canEdit(current.role));
+  /** Operators and admins hold connect; viewers see no terminal action. */
+  const canConnect = $derived(!!current && canEdit(current.role));
   const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
 
   /**
@@ -105,8 +111,73 @@
   /** Counts selections; a URL restore that a newer selection overtook is dropped. */
   let selectGen = 0;
 
+  /** Terminal tabs: they outlive selections and workspace switches, not the page. */
+  const tabs = new TerminalTabs();
+  /** The selected host's SSH endpoints and resolved environment, from its detail panel. */
+  let ssh = $state<{ hostId: string; endpoints: Endpoint[]; environment: Environment | null } | null>(null);
+  /** An endpoint whose host key the detail panel shows and focuses. */
+  let focusEndpoint = $state<string | null>(null);
+
+  const selectedSsh = $derived(
+    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints : [],
+  );
+  const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
+
+  function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+    if (!current || !canConnect) return;
+    tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) });
+  }
+
+  /** The selected host's only SSH endpoint opens at once; with several, the palette lists them. */
+  function terminalFromSelection() {
+    const h = selected?.kind === 'host' ? selected.host : null;
+    if (!h || !canConnect) return;
+    if (selectedSsh.length === 1) openTerminal(h, ssh!.environment, selectedSsh[0]);
+    else if (selectedSsh.length > 1) paletteOpen = true;
+  }
+
+  /** A terminal refused for its host key: select the host and focus that key. */
+  async function showHostKey(t: TerminalTab) {
+    const ws = workspaces.find((w) => w.id === t.workspace);
+    if (!ws) return;
+    focusEndpoint = null;
+    const url = new URL(location.href);
+    url.searchParams.set('w', ws.id);
+    url.searchParams.set('host', t.hostId);
+    url.searchParams.delete('folder');
+    try {
+      pushState(url, {});
+    } catch {
+      // Before the router starts.
+    }
+    if (current?.id === ws.id && model) await restore(model);
+    else await open(ws, true);
+    focusEndpoint = t.endpointId;
+  }
+
+  /**
+   * Tab shortcuts, which browsers let a page use: Alt+Shift+T opens a
+   * terminal on the selected host, Alt+Shift+W closes the tab,
+   * Alt+Shift+Right and Left switch tabs, and Alt+Shift+Up leaves the
+   * terminal for its tab (Tab goes to the shell there).
+   */
+  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp'];
+  const isShortcut = (e: KeyboardEvent) =>
+    e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
+
+  function tabKey(event: KeyboardEvent) {
+    event.preventDefault();
+    if (event.code === 'KeyT') terminalFromSelection();
+    else if (event.code === 'KeyW' && tabs.active !== null) tabs.close(tabs.active);
+    else if (event.code === 'ArrowRight') tabs.move(1);
+    else if (event.code === 'ArrowLeft') tabs.move(-1);
+    else if (event.code === 'ArrowUp' && tabs.active !== null)
+      document.querySelector<HTMLElement>(`[data-tab="${tabs.active}"]`)?.focus();
+  }
+
   /** Selects a row, as the user did, and records it in the history. */
   function choose(row: Row | null) {
+    focusEndpoint = null;
     selectGen++;
     selected = row;
     if (current) writeURL(current.id, row, true);
@@ -384,6 +455,10 @@
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   function globalKey(event: KeyboardEvent) {
+    if (isShortcut(event)) {
+      if (!edit && !moving && !paletteOpen) tabKey(event);
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
     if (!model || edit || moving) return;
     event.preventDefault();
@@ -393,6 +468,14 @@
   /** The palette's actions: only those the caller's role can take. */
   const actions = $derived.by((): Action[] => {
     const out: Action[] = [];
+    const h = selected?.kind === 'host' ? selected.host : null;
+    const env = ssh?.environment ?? null;
+    if (h && canConnect) {
+      for (const e of selectedSsh) {
+        const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
+        out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+      }
+    }
     if (editable) {
       out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
       out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
@@ -561,18 +644,31 @@
     {/if}
   </nav>
 
-  <section class="pane tabs" aria-label="Tabs">
-    <div class="empty-state">
-      <h1 class="heading-2">No host open</h1>
-      <p class="body">Select a host in the tree to see its details.</p>
-    </div>
+  <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs">
+    {#if tabs.tabs.length > 0}
+      <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} />
+    {:else}
+      <div class="empty-state">
+        <h1 class="heading-2">No host open</h1>
+        <p class="body">Select a host in the tree to see its details{canConnect ? ' and open a terminal' : ''}.</p>
+      </div>
+    {/if}
   </section>
 
   <aside class="pane detail" aria-label="Detail">
     {#if (selected?.kind === 'host' || selected?.kind === 'folder') && model && current}
       {@const m = model}
       {#key `${current.id}:${selected.key}`}
-        <Detail model={m} workspace={current} row={selected} onRename={renameRow} onChanged={() => refresh(m)} />
+        <Detail
+          model={m}
+          workspace={current}
+          row={selected}
+          onRename={renameRow}
+          onChanged={() => refresh(m)}
+          onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
+          onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
+          {focusEndpoint}
+        />
       {/key}
     {:else if selected}
       <h2 class="display detail-name">{selected.label}</h2>
@@ -699,6 +795,12 @@
     align-items: center;
     justify-content: center;
     background: var(--bg-000);
+  }
+
+  .tabs.open {
+    align-items: stretch;
+    padding: 0;
+    overflow: hidden;
   }
 
   .pane-title {
