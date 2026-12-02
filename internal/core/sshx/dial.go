@@ -6,11 +6,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -131,31 +131,32 @@ func cleanBanner(msg string) string {
 	return msg
 }
 
-// handshake runs the SSH handshake on conn with a deadline of
-// HandshakeTimeout or ctx's, whichever is first; cancelling ctx stops it.
-// The deadline is cleared once the handshake is done.
-func handshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
-	deadline := time.Now().Add(HandshakeTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	if err := conn.SetDeadline(deadline); err != nil {
-		return nil, ErrHandshake
-	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+// handshake runs the SSH handshake on conn, bounded by HandshakeTimeout or
+// ctx's deadline, whichever is first; cancelling ctx stops it too. It
+// stops a handshake by closing conn, which works on a channel through a
+// jump host as well, where deadlines are not supported. Nothing bounds the
+// connection once the handshake is done. On timeout or cancellation, also
+// closes each of also, such as the connection a channel runs over.
+func handshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig, also ...io.Closer) (*ssh.Client, error) {
+	hctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
+	defer cancel()
+	stop := context.AfterFunc(hctx, func() {
+		// The underlying connection goes first: closing a channel sends a
+		// message, which blocks if that connection is stuck.
+		for _, c := range also {
+			_ = c.Close()
+		}
+		_ = conn.Close()
+	})
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if !stop() || err != nil {
 		if c != nil {
 			_ = c.Close()
 		}
 		if err == nil {
-			err = ctx.Err()
+			err = ErrHandshake
 		}
 		return nil, err
-	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		_ = c.Close()
-		return nil, ErrHandshake
 	}
 	return ssh.NewClient(c, chans, reqs), nil
 }
@@ -228,13 +229,9 @@ func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpoi
 	if err != nil {
 		return t, nil, err
 	}
+	// The pinned type is offered first; a server without a key of that
+	// type presents another, which is a changed key (hostKeyAlgorithms).
 	kc, err := s.probe(ctx, t, addrs, p.pinned, hostKeyAlgorithms(p.pinned), ev)
-	if err == nil && kc.seen == nil && p.pinned != nil {
-		// The server offers no key of the pinned type. Look again with
-		// every accepted type, so a key of another type is reported as a
-		// changed key, not as a broken host. This never authenticates.
-		kc, err = s.probe(ctx, t, addrs, p.pinned, hostKeyAlgorithms(nil), ev)
-	}
 	switch {
 	case err != nil:
 		return t, nil, err

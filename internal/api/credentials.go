@@ -81,11 +81,12 @@ type profileJSON struct {
 	Username   string     `json:"username"`
 	CreatedAt  *time.Time `json:"createdAt"`
 	RotatedAt  *time.Time `json:"rotatedAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
 
 func toProfileJSON(p credential.Profile) profileJSON {
 	out := profileJSON{ID: p.ID, Name: p.Name, Kind: string(p.Kind), SecretType: string(p.SecretType),
-		Username: p.Username, RotatedAt: p.RotatedAt}
+		Username: p.Username, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt}
 	if !p.CreatedAt.IsZero() {
 		out.CreatedAt = &p.CreatedAt
 	}
