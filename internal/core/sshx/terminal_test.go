@@ -1,0 +1,294 @@
+package sshx
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+// terminalEnv pins the endpoint's key and serves an echo shell on it.
+func terminalEnv(t *testing.T, d *device) (*env, *device) {
+	t.Helper()
+	e := newEnv(t)
+	p := e.profile(t, "root", "root", credential.SecretPassword, []byte("right"))
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &p})
+	d.key, d.user, d.password = edKey(t), "root", "right"
+	e.pin(t, d.key)
+	return e, e.at(epAddr+":22", d)
+}
+
+func (e *env) open(t *testing.T, actor string, size TerminalSize) (*Terminal, error) {
+	t.Helper()
+	term, err := e.s.OpenTerminal(t.Context(), actor, e.ws, e.host.ID, e.ep.ID, size)
+	if term != nil {
+		t.Cleanup(func() { _ = term.Close(EndClientClosed) })
+	}
+	return term, err
+}
+
+// events returns the action, result and details of every event after seq.
+func (e *env) eventsAfter(t *testing.T, seq int64) []event {
+	t.Helper()
+	rows, err := e.db.QueryContext(t.Context(), `SELECT action, result, details FROM audit_events WHERE seq > ?
+		ORDER BY seq`, seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []event
+	for rows.Next() {
+		var ev event
+		if err := rows.Scan(&ev.action, &ev.result, &ev.raw); err != nil {
+			t.Fatal(err)
+		}
+		ev.details = decodeDetails(t, ev.raw)
+		out = append(out, ev)
+	}
+	return out
+}
+
+func (e *env) lastSeq(t *testing.T) int64 {
+	t.Helper()
+	var seq int64
+	if err := e.db.QueryRowContext(t.Context(), `SELECT coalesce(max(seq), 0) FROM audit_events`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// An operator's terminal echoes input, resizes, ends when the shell exits,
+// and writes ssh.connect and a start and an end event sharing one
+// connection ID, without anything that was typed or shown.
+func TestTerminalRoundTrip(t *testing.T) {
+	t.Parallel()
+	e, d := terminalEnv(t, &device{})
+	seq := e.lastSeq(t)
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const marker = "MARKER-7c1e"
+	if _, err := io.WriteString(term, marker+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(term).ReadString('\n')
+	if err != nil || line != "echo: "+marker+"\r\n" {
+		t.Fatalf("read %q, %v", line, err)
+	}
+	if err := term.Resize(TerminalSize{Cols: 132, Rows: 40}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []TerminalSize{{0, 24}, {80, 0}, {MaxTerminalCols + 1, 24}, {80, MaxTerminalRows + 1}} {
+		if err := term.Resize(bad); !errors.Is(err, ErrTerminalSize) {
+			t.Errorf("resize %v: %v", bad, err)
+		}
+	}
+	waitFor(t, "resize", func() bool { s, _, _ := d.state(); return len(s) == 2 })
+	if s, _, _ := d.state(); s[0] != "80x24" || s[1] != "132x40" {
+		t.Fatalf("sizes %v", s)
+	}
+	if _, err := io.WriteString(term, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-term.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal did not end")
+	}
+	if r := term.EndReason(); r != EndRemoteExit {
+		t.Fatalf("reason %q", r)
+	}
+	if _, err := io.ReadAll(term); err != nil {
+		t.Fatalf("read after exit: %v", err)
+	}
+	if err := term.Close(term.EndReason()); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Close(EndError); err != nil {
+		t.Fatal(err)
+	}
+
+	evs := e.eventsAfter(t, seq)
+	var got []string
+	for _, ev := range evs {
+		got = append(got, ev.action+"/"+ev.result+"/"+str(ev.details["phase"]))
+		if strings.Contains(ev.raw, marker) || strings.Contains(ev.raw, "echo:") {
+			t.Errorf("event holds terminal content: %s", ev.raw)
+		}
+	}
+	if strings.Join(got, ",") != "ssh.connect/success/,ssh.session/success/start,ssh.session/success/end" {
+		t.Fatalf("events %v", got)
+	}
+	conn := str(evs[0].details["connection"])
+	if conn == "" || conn != term.Connection || str(evs[1].details["connection"]) != conn ||
+		str(evs[2].details["connection"]) != conn {
+		t.Fatalf("connection IDs: %s / %s / %s", evs[0].raw, evs[1].raw, evs[2].raw)
+	}
+	end := evs[2].details
+	if end["reason"] != "remote_exit" || end["exit_status"] != float64(3) ||
+		end["bytes_in"] != float64(len(marker)+1+len("exit\n")) || end["bytes_out"] != float64(len(line)) {
+		t.Fatalf("end event %s", evs[2].raw)
+	}
+	if s := term.String(); strings.Contains(s, "right") || !strings.Contains(s, conn) {
+		t.Fatalf("String %q", s)
+	}
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// Closing a terminal closes its session and connection and records the
+// reason.
+func TestTerminalClose(t *testing.T) {
+	t.Parallel()
+	e, d := terminalEnv(t, &device{})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := term.Close(EndShutdown); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "session close", func() bool { _, n, c := d.state(); return n == 1 && c == 1 })
+	if _, err := term.Read(make([]byte, 8)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read after close: %v", err)
+	}
+	if _, err := term.Write([]byte("x")); err == nil {
+		t.Fatal("write after close")
+	}
+	ev := e.wantEvent(t, ActionSession, "success")
+	if ev.details["phase"] != "end" || ev.details["reason"] != "shutdown" {
+		t.Fatalf("event %s", ev.raw)
+	}
+	if _, ok := ev.details["exit_status"]; ok {
+		t.Fatalf("exit status without exit: %s", ev.raw)
+	}
+}
+
+// Refusals: a bad size dials nothing, a viewer is refused by Connect, and a
+// device that refuses the PTY writes a failed start event and closes the
+// connection.
+func TestTerminalRefusals(t *testing.T) {
+	t.Parallel()
+	e, d := terminalEnv(t, &device{noPTY: true})
+	dials := e.net.dialCount()
+	if _, err := e.open(t, e.oper, TerminalSize{Cols: 0, Rows: 24}); !errors.Is(err, ErrTerminalSize) {
+		t.Fatalf("bad size: %v", err)
+	}
+	if e.net.dialCount() != dials {
+		t.Fatal("bad size dialed")
+	}
+	if _, err := e.open(t, e.viewer, TerminalSize{Cols: 80, Rows: 24}); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	e.wantEvent(t, ActionConnect, "failure")
+	if _, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24}); !errors.Is(err, ErrSessionRefused) {
+		t.Fatalf("no pty: %v", err)
+	}
+	ev := e.wantEvent(t, ActionSession, "failure")
+	if ev.details["phase"] != "start" || ev.details["error"] != ErrSessionRefused.Error() || ev.details["connection"] == "" {
+		t.Fatalf("event %s", ev.raw)
+	}
+	waitFor(t, "session close", func() bool { _, n, c := d.state(); return n == 1 && c == 1 })
+}
+
+// A connection that stops answering keepalives ends the terminal.
+func TestTerminalKeepalive(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{deaf: true})
+	e.s.keepalive = 10 * time.Millisecond
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	select {
+	case <-term.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal did not end")
+	}
+	if r := term.EndReason(); r != EndKeepalive {
+		t.Fatalf("reason %q", r)
+	}
+}
+
+// Recheck refuses once the user lost connect or the vault is sealed.
+func TestTerminalRecheck(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := term.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rbac.SetMembership(t.Context(), "actor", e.oper, e.ws, rbac.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Recheck(t.Context()); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	if err := e.rbac.SetMembership(t.Context(), "actor", e.oper, e.ws, rbac.RoleOperator); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.vault.Seal()
+	if err := term.Recheck(t.Context()); !errors.Is(err, ErrSealed) {
+		t.Fatalf("sealed: %v", err)
+	}
+}
+
+// Recheck refuses once a pin of the chain was reset or the endpoint is
+// gone (G7).
+func TestTerminalRecheckPins(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := e.s.ResetHostKey(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Recheck(t.Context()); !errors.Is(err, ErrPinRevoked) {
+		t.Fatalf("after reset: %v", err)
+	}
+	if err := e.inv.DeleteHost(t.Context(), "actor", e.ws, e.host.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Recheck(t.Context()); !errors.Is(err, ErrPinRevoked) {
+		t.Fatalf("after delete: %v", err)
+	}
+}
+
+func decodeDetails(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var d map[string]any
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}

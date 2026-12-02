@@ -58,7 +58,8 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrChainChanged, ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrChainChanged, ErrSessionRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed,
+	rbac.ErrForbidden, rbac.ErrNotMember}
 
 // refusalText is the constant text of the refusal err wraps, or "" if err
 // is not a refusal.
@@ -126,27 +127,31 @@ type Config struct {
 	Resolver    Resolver
 	Dialer      Dialer
 	Now         func() time.Time
+	// KeepaliveInterval is how often terminals probe their connection;
+	// zero means KeepaliveInterval.
+	KeepaliveInterval time.Duration
 }
 
 // Service opens SSH connections to inventory endpoints and keeps their host
 // keys. No credential goes to an endpoint whose key does not match the pin
 // a workspace admin confirmed (G7, T32, T44).
 type Service struct {
-	db       *sql.DB
-	audit    *audit.Log
-	authz    Authorizer
-	inv      Inventory
-	creds    Credentials
-	vault    VaultStatus
-	resolver Resolver
-	dialer   Dialer
-	now      func() time.Time
+	db        *sql.DB
+	audit     *audit.Log
+	authz     Authorizer
+	inv       Inventory
+	creds     Credentials
+	vault     VaultStatus
+	resolver  Resolver
+	dialer    Dialer
+	now       func() time.Time
+	keepalive time.Duration
 }
 
 // New returns a service with the dependencies in c.
 func New(c Config) *Service {
 	s := &Service{db: c.DB, audit: c.Audit, authz: c.Authz, inv: c.Inventory, creds: c.Credentials,
-		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now}
+		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval}
 	if s.resolver == nil {
 		s.resolver = net.DefaultResolver
 	}
@@ -155,6 +160,9 @@ func New(c Config) *Service {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.keepalive <= 0 {
+		s.keepalive = KeepaliveInterval
 	}
 	return s
 }

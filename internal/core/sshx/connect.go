@@ -20,6 +20,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/id"
 )
 
 // MaxJumpHosts is the most jump hosts in front of a target (T34).
@@ -47,6 +48,9 @@ type Hop struct {
 // jump hosts. T3.2 and T3.3 open sessions on it; Close closes the whole
 // chain. It holds no key material, and formats and logs as its IDs.
 type Client struct {
+	// ID names the connection in its ssh.connect event and in the events
+	// of the sessions opened on it.
+	ID                              string
 	HostID, EndpointID, Fingerprint string
 	// Hops are the jump hosts and then the target, in dial order.
 	Hops   []Hop
@@ -68,8 +72,8 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) String() string {
-	return fmt.Sprintf("sshx.Client{HostID:%s EndpointID:%s Fingerprint:%s Hops:%d}", c.HostID, c.EndpointID,
-		c.Fingerprint, len(c.Hops))
+	return fmt.Sprintf("sshx.Client{ID:%s HostID:%s EndpointID:%s Fingerprint:%s Hops:%d}", c.ID, c.HostID,
+		c.EndpointID, c.Fingerprint, len(c.Hops))
 }
 
 // GoString implements fmt.GoStringer for %#v.
@@ -80,7 +84,7 @@ func (c *Client) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String
 
 // LogValue implements slog.LogValuer.
 func (c *Client) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("host", c.HostID), slog.String("endpoint", c.EndpointID),
+	return slog.GroupValue(slog.String("connection", c.ID), slog.String("host", c.HostID), slog.String("endpoint", c.EndpointID),
 		slog.String("fingerprint", c.Fingerprint), slog.Int("hops", len(c.Hops)))
 }
 
@@ -161,6 +165,8 @@ type hop struct {
 func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*Client, error) {
 	ev := newEvent(ActionConnect, actorID, workspaceID, endpointID)
 	ev.Details["host"] = auditID(hostID)
+	connID := id.New()
+	ev.Details["connection"] = connID
 	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, &ev, false)
 	if err != nil {
 		return nil, s.auditFailure(ctx, ev, err)
@@ -190,6 +196,7 @@ func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, end
 		_ = c.Close()
 		return nil, fmt.Errorf("writing audit event: %w", err)
 	}
+	c.ID = connID
 	return c, nil
 }
 

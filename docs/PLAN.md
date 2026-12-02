@@ -325,7 +325,9 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T3.1a Host keys: pinned and pending SSH host keys per endpoint, cleared on address or port changes, admin-only confirmation (`trust_host_keys`) showing the resolved profile, host key scan with resolved-address checks and bounded dial and handshake (G7, G9, T26, T32, T44, T45)
 - [x] T3.1b Connect: authentication with `credential.Use` after the host key check, "last used", jump host chains without loops, `Connect` for T3.2 and T3.3, `ssh.connect` audit (G4, G7, G9, T10, T12, T18, T26, T32, T34)
 - [x] T3.1c Host key confirmation API and UI: state, admin-only confirm (compare-and-set on the shown fingerprint) and reset in the host detail panel, showing address, key type, observer, resolved profile, SSH user and the whole jump chain; rate-limited "Fetch key" through the jump chain (G4, G7, T12, T13, T18, T32, T34, T44, T45)
-- [ ] T3.2 WebSocket terminal endpoint + xterm.js tabs and splits
+- [x] T3.2a Terminal endpoint: `sshx` terminals over `Connect`, a WebSocket route with exact Origin, CSRF subprotocol and rbac checks before the upgrade, message and connection bounds, per-user caps, rechecks of session, permission, vault and pins, `ssh.session` start and end linked to `ssh.connect` (G1, G3, G4, G7, G9, T4, T12, T13, T14, T18, T19, T22, T23, T25)
+- [ ] T3.2b Terminal tabs: xterm.js tabs in the middle pane, environment on every tab and pane, activity reports, connection states
+- [ ] T3.2c Split panes
 - [ ] T3.3 SFTP: list, upload, download, UI pane
 
 ### 4. BMC

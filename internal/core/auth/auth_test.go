@@ -238,6 +238,43 @@ func TestAuthenticate(t *testing.T) {
 	}
 }
 
+// Check reads a session without marking it active: checks alone do not
+// keep an idle session alive, and Authenticate still does.
+func TestCheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mustUser(t, e, "alice", false)
+	token, _, err := e.s.Login(ctx, "alice", pw, "")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	e.clock.advance(DefaultSessionPolicy.Idle - time.Minute)
+	if sess, err := e.s.Check(ctx, token); err != nil || sess.User.Username != "alice" {
+		t.Fatalf("check = %+v, %v", sess, err)
+	}
+	e.clock.advance(time.Minute)
+	if _, err := e.s.Check(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("idle after checks only: err = %v, want ErrSessionInvalid", err)
+	}
+
+	token, _, err = e.s.Login(ctx, "alice", pw, "")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	e.clock.advance(DefaultSessionPolicy.Idle - time.Minute)
+	if _, err := e.s.Authenticate(ctx, token); err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	e.clock.advance(DefaultSessionPolicy.Idle - time.Minute)
+	if _, err := e.s.Check(ctx, token); err != nil {
+		t.Fatalf("check after activity: %v", err)
+	}
+	if _, err := e.s.Check(ctx, "x"); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("malformed token: %v", err)
+	}
+}
+
 func TestLogoutAndPasswordChange(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -38,6 +38,8 @@ type fakeAuth struct {
 	logoutIP  string
 	revoked   int
 	changeErr error // when set, ChangePassword returns it
+	idle      time.Duration
+	seen      map[string]time.Time // last active use, with idle set
 }
 
 func (f *fakeAuth) SessionPolicy(context.Context) (auth.SessionPolicy, error) {
@@ -119,11 +121,35 @@ func (f *fakeAuth) Login(_ context.Context, username string, password []byte, ip
 }
 
 func (f *fakeAuth) Authenticate(_ context.Context, token string) (auth.Session, error) {
+	return f.session(token, true)
+}
+
+// Check is Authenticate without marking the session active.
+func (f *fakeAuth) Check(_ context.Context, token string) (auth.Session, error) {
+	return f.session(token, false)
+}
+
+// session returns the session for token. With idle set, a session not
+// used actively for that long (wall clock) is gone, as with the real
+// policy; active marks it used.
+func (f *fakeAuth) session(token string, active bool) (auth.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.sessions[token]
 	if !ok {
 		return auth.Session{}, auth.ErrSessionInvalid
+	}
+	if f.idle > 0 {
+		if f.seen == nil {
+			f.seen = map[string]time.Time{}
+		}
+		if seen, ok := f.seen[token]; ok && time.Since(seen) >= f.idle {
+			delete(f.sessions, token)
+			return auth.Session{}, auth.ErrSessionInvalid
+		}
+		if _, ok := f.seen[token]; active || !ok {
+			f.seen[token] = time.Now()
+		}
 	}
 	return s, nil
 }

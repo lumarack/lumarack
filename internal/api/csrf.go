@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
+	"strings"
 )
 
 // CSRFHeader carries the session's CSRF token on state-changing requests
@@ -35,6 +36,38 @@ func csrfToken(sessionToken string) string {
 // never is.
 func csrfCheck(r *http.Request, sessionToken string) string {
 	got := r.Header.Values(CSRFHeader)
+	switch {
+	case len(got) == 0:
+		return "missing"
+	case len(got) > 1:
+		return "repeated"
+	}
+	if subtle.ConstantTimeCompare([]byte(got[0]), []byte(csrfToken(sessionToken))) != 1 {
+		return "mismatch"
+	}
+	return ""
+}
+
+// WebSocket subprotocols. A browser cannot set headers on a WebSocket
+// upgrade, so the client offers the session's CSRF token as a second
+// subprotocol, csrfProtocolPrefix + token, beside the real one. The server
+// answers with the real one only and never echoes the token.
+const (
+	terminalProtocol   = "lumarack.terminal.v1"
+	csrfProtocolPrefix = "lumarack.csrf."
+)
+
+// csrfProtocolCheck reports why the upgrade r does not offer exactly one
+// CSRF subprotocol matching sessionToken, or "" when it does.
+func csrfProtocolCheck(r *http.Request, sessionToken string) string {
+	var got []string
+	for _, v := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, p := range strings.Split(v, ",") {
+			if tok, ok := strings.CutPrefix(strings.TrimSpace(p), csrfProtocolPrefix); ok {
+				got = append(got, tok)
+			}
+		}
+	}
 	switch {
 	case len(got) == 0:
 		return "missing"

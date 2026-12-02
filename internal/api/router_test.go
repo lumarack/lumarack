@@ -72,7 +72,10 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 			continue
 		}
 		method, path, _ := strings.Cut(rt.pattern, " ")
-		rec := h.do(t, req{method: method, path: wildcard.ReplaceAllString(path, "x")})
+		// Sent like a browser's WebSocket upgrade from the app, which
+		// WebSocket routes check before the session; other routes ignore it.
+		rec := h.do(t, req{method: method, path: wildcard.ReplaceAllString(path, "x"), origin: "http://" + testHost,
+			header: upgradeHeader()})
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s without a session: status %d, want 401", rt.pattern, rec.Code)
 		}
@@ -180,6 +183,21 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 	fail := func(n ast.Node, what string) {
 		t.Errorf("%s: %s in %q bypasses the router", fset.Position(n.Pos()), what, key)
 	}
+	// wsLoop is the body and value variable of `for _, p := range
+	// rt.wsRoutes`, the only loop whose routes may go to the router as is.
+	var wsLoop *ast.RangeStmt
+	ast.Inspect(decl, func(n ast.Node) bool {
+		if rs, ok := n.(*ast.RangeStmt); ok {
+			if sel, ok := rs.X.(*ast.SelectorExpr); ok && isIdent(sel.X, "rt") && sel.Sel.Name == "wsRoutes" {
+				wsLoop = rs
+			}
+		}
+		return true
+	})
+	inWSLoop := func(n *ast.CallExpr) bool {
+		return wsLoop != nil && n.Pos() >= wsLoop.Body.Pos() && n.End() <= wsLoop.Body.End() &&
+			wsLoop.Value != nil && isIdent(n.Args[0], wsLoop.Value.(*ast.Ident).Name)
+	}
 	ast.Inspect(decl, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.TypeSpec:
@@ -201,14 +219,18 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && key == "Server.routes" &&
 				(sel.Sel.Name == "Handle" || sel.Sel.Name == "HandleFunc") {
 				lit, ok := n.Args[0].(*ast.BasicLit)
-				if !ok || !outerRoutes[lit.Value] {
+				// The router's WebSocket routes, served by the router itself
+				// outside the request timeout, keep their declaration.
+				byRouter := sel.Sel.Name == "Handle" && len(n.Args) == 2 && isIdent(n.Args[1], "rt") && inWSLoop(n)
+				if (!ok || !outerRoutes[lit.Value]) && !byRouter {
 					fail(n, "outer route not in outerRoutes")
 				}
 			}
 		case *ast.SelectorExpr:
 			switch n.Sel.Name {
 			case "Handle", "HandleFunc":
-				if key != "router.handle" && key != "router.notFound" && key != "Server.routes" {
+				if key != "router.handle" && key != "router.websocket" && key != "router.notFound" &&
+					key != "Server.routes" {
 					fail(n, n.Sel.Name)
 				}
 			case "NewServeMux":
@@ -223,6 +245,11 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 		}
 		return true
 	})
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
 }
 
 func TestRouterRejectsBadDeclarations(t *testing.T) {

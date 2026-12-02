@@ -158,6 +158,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	authz := rbac.New(db.DB, auditLog)
 	inv := inventory.New(db.DB, auditLog, authz)
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
+		Vault: vlt})
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
@@ -172,12 +174,12 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Org:            org.New(db.DB, auditLog, authz),
 		Inventory:      inv,
 		Credentials:    creds,
-		HostKeys: sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
-			Credentials: creds, Vault: vlt}),
-		Users:       users,
-		Members:     authz,
-		Audit:       auditLog,
-		UsernameKey: userKey,
+		HostKeys:       ssh,
+		Terminals:      ssh,
+		Users:          users,
+		Members:        authz,
+		Audit:          auditLog,
+		UsernameKey:    userKey,
 	}).Run(ctx)
 }
 
