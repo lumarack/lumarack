@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { settingKeys, type ResolvedSetting, type ResolvedSettings } from './api';
 import { inheritedChanges } from './move';
 
-const unset: ResolvedSetting = { value: null, source: 'default', folderId: null, name: null };
+const unset: ResolvedSetting = { value: null, source: 'default', folderId: null, path: [], name: null };
 
 function settings(over: Partial<ResolvedSettings> = {}): ResolvedSettings {
   const out = Object.fromEntries(settingKeys.map((k) => [k, unset])) as ResolvedSettings;
@@ -13,6 +13,7 @@ const fromFolder = (folderId: string, value: unknown, name: string | null = null
   value,
   source: 'folder',
   folderId,
+  path: [],
   name,
 });
 
@@ -41,7 +42,7 @@ describe('inheritedChanges', () => {
   });
 
   it('leaves out what the moved item sets itself', () => {
-    const own: ResolvedSetting = { value: 'p9', source: 'host', folderId: null, name: 'Own' };
+    const own: ResolvedSetting = { value: 'p9', source: 'host', folderId: null, path: [], name: 'Own' };
     const item = settings({ ssh_credential_profile: own, environment: { ...unset, value: 'lab', source: 'host' } });
     const dest = settings({ ssh_credential_profile: fromFolder('f2', 'p2', 'Other'), environment: fromFolder('f2', 'prod') });
     expect(inheritedChanges({ host: 'h1' }, item, dest)).toEqual([]);

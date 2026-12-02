@@ -5,7 +5,8 @@
   the server still decides every write.
 -->
 <script lang="ts">
-  import { replaceState } from '$app/navigation';
+  import { pushState, replaceState } from '$app/navigation';
+  import { onMount } from 'svelte';
   import FolderInput from '@lucide/svelte/icons/folder-input';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -14,13 +15,13 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
-  import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import Input from '../components/Input.svelte';
   import {
     canEdit,
     createFolder,
     createHost,
     deleteFolder,
+    getHost,
     deleteHost,
     listWorkspaces,
     moveFolder,
@@ -30,6 +31,7 @@
     renameHost,
     type Workspace,
   } from './api';
+  import Detail from './Detail.svelte';
   import { inheritedChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
   import Tree from './Tree.svelte';
@@ -72,15 +74,90 @@
   const editable = $derived(!!current && canEdit(current.role));
   const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
 
-  function writeURL(ws: string) {
+  /**
+   * Keeps the workspace and the selected host or folder in the URL (IDs
+   * only), so that reload and back keep the selection. A new selection is
+   * a history entry; opening a workspace or restoring one replaces it.
+   */
+  function writeURL(ws: string, row: Row | null, push = false) {
     const url = new URL(location.href);
     url.searchParams.set('w', ws);
+    url.searchParams.delete('host');
+    url.searchParams.delete('folder');
+    if (row?.kind === 'host' && row.host) url.searchParams.set('host', row.host.id);
+    else if (row?.kind === 'folder' && row.folder) url.searchParams.set('folder', row.folder.id);
+    if (url.href === location.href) return;
     try {
-      replaceState(url, {});
+      if (push) pushState(url, {});
+      else replaceState(url, {});
     } catch {
       // Before the router starts; the next selection writes it.
     }
   }
+
+  /** Counts selections; a URL restore that a newer selection overtook is dropped. */
+  let selectGen = 0;
+
+  /** Selects a row, as the user did, and records it in the history. */
+  function choose(row: Row | null) {
+    selectGen++;
+    selected = row;
+    if (current) writeURL(current.id, row, true);
+  }
+
+  /** Expands a folder and every folder above it, bounded against cycles. */
+  function reveal(m: TreeModel, id: string | null) {
+    const seen = new Set<string>();
+    for (let cur = id; cur && !seen.has(cur); cur = m.folder(cur)?.parentId ?? null) {
+      seen.add(cur);
+      m.setExpanded(folderKey(cur), true);
+    }
+  }
+
+  /** Selects the host or folder named in the URL, opening the tree down to it. */
+  async function restore(m: TreeModel) {
+    const gen = ++selectGen;
+    const q = new URL(location.href).searchParams;
+    const hostId = q.get('host');
+    const folderId = q.get('folder');
+    if (hostId) {
+      let res: Awaited<ReturnType<typeof getHost>> | null = null;
+      try {
+        res = await getHost(api, m.workspace, hostId);
+      } catch {
+        // Not a valid ID ('.', '..'): no request is sent.
+      }
+      if (model !== m || gen !== selectGen) return;
+      if (!res?.ok) {
+        selected = null;
+        writeURL(m.workspace, null);
+        return;
+      }
+      const folder = res.data.host.folderId;
+      reveal(m, folder);
+      const group = folder ? folderKey(folder) : unfiledKey;
+      m.setExpanded(group, true);
+      await m.loadHosts(group);
+      if (gen === selectGen) selectKey(m, hostKey(group, hostId));
+    } else if (folderId && m.folder(folderId)) {
+      reveal(m, m.folder(folderId)!.parentId);
+      selectKey(m, folderKey(folderId));
+    } else {
+      selected = null;
+    }
+  }
+
+  // Back and forward: a new workspace opens; otherwise the selection follows the URL.
+  onMount(() => {
+    const onPop = () => {
+      const w = new URL(location.href).searchParams.get('w');
+      const ws = workspaces.find((x) => x.id === w);
+      if (ws && ws.id !== current?.id) void open(ws, true);
+      else if (model) void restore(model);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
 
   async function start() {
     phase = 'loading';
@@ -94,24 +171,29 @@
     phase = 'ready';
     const wanted = new URL(location.href).searchParams.get('w');
     const ws = workspaces.find((w) => w.id === wanted) ?? workspaces[0];
-    if (ws) await open(ws);
+    if (ws) await open(ws, ws.id === wanted);
   }
 
-  async function open(ws: Workspace) {
+  /** Opens a workspace; with keep, the selection in the URL is restored. */
+  async function open(ws: Workspace, keep = false) {
     current = ws;
+    selectGen++;
     selected = null;
     treeError = '';
     edit = null;
     moving = null;
     moveError = '';
-    writeURL(ws.id);
+    if (!keep) writeURL(ws.id, null);
     model = null;
     const m = new TreeModel(api, ws.id);
     opening = m;
     const err = await m.load();
     if (opening !== m) return;
     treeError = err;
-    if (!err) model = m;
+    if (err) return;
+    model = m;
+    if (keep) await restore(m);
+    if (model === m) writeURL(ws.id, selected);
   }
 
   function pick(event: Event) {
@@ -186,7 +268,7 @@
       const r = e.row;
       const res = r.kind === 'folder' ? await deleteFolder(api, ws, r.folder!.id) : await deleteHost(api, ws, r.host!.id);
       if (!res.ok) return errorText(res);
-      if (selected?.key === r.key) selected = null;
+      if (selected?.key === r.key) choose(null);
       await refresh(m);
     }
     return '';
@@ -200,6 +282,7 @@
   function selectKey(m: TreeModel, key: string) {
     if (model !== m) return;
     selected = m.rows.find((r) => r.key === key) ?? null;
+    if (current) writeURL(current.id, selected);
   }
 
   function renameRow(r: Row) {
@@ -383,7 +466,7 @@
         <Tree
           {model}
           selected={selected?.key ?? null}
-          onSelect={(r) => (selected = r)}
+          onSelect={choose}
           onRename={editable ? renameRow : undefined}
           onDelete={editable ? deleteRow : undefined}
           onMove={editable ? startMove : undefined}
@@ -401,15 +484,11 @@
   </section>
 
   <aside class="pane detail" aria-label="Detail">
-    {#if selected?.kind === 'host' && selected.host}
-      <h2 class="display detail-name">{selected.host.name}</h2>
-      <p class="detail-meta">
-        <EnvironmentTag environment={selected.host.environment} />
-        <span class="small">{where(selected.host.folderId, true)}</span>
-      </p>
-    {:else if selected?.kind === 'folder' && selected.folder && model}
-      <h2 class="display detail-name">{selected.folder.name}</h2>
-      <p class="small detail-meta">{where(selected.folder.parentId, false)}</p>
+    {#if (selected?.kind === 'host' || selected?.kind === 'folder') && model && current}
+      {@const m = model}
+      {#key `${current.id}:${selected.key}`}
+        <Detail model={m} workspace={current} row={selected} onRename={renameRow} onChanged={() => refresh(m)} />
+      {/key}
     {:else if selected}
       <h2 class="display detail-name">{selected.label}</h2>
     {:else}
@@ -517,15 +596,6 @@
   .detail-name {
     margin: 0 0 var(--space-2);
     overflow-wrap: anywhere;
-  }
-
-  .detail-meta {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin: 0;
-    color: var(--ink-200);
   }
 
   .tabs {

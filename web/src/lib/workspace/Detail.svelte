@@ -1,0 +1,490 @@
+<!--
+  The detail of the selected host or folder: endpoints, settings with where
+  each value comes from (as the server resolved it), and tags. Operators and
+  admins edit them; viewers only read. Credential profiles appear by name
+  only. Every write is checked by the server, whose message is shown.
+-->
+<script lang="ts">
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash from '@lucide/svelte/icons/trash-2';
+  import { errorText, getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import type { Environment } from '../types';
+  import {
+    canEdit,
+    createEndpoint,
+    deleteEndpoint,
+    getHost,
+    getSettings,
+    listProfileNames,
+    putSettings,
+    setHostNotes,
+    setHostTags,
+    settingKeys,
+    updateEndpoint,
+    type Endpoint,
+    type EndpointInput,
+    type EndpointKind,
+    type HostDetail,
+    type OwnSettings,
+    type ProfileName,
+    type Settings,
+    type Workspace,
+  } from './api';
+  import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
+  import EndpointDialog from './EndpointDialog.svelte';
+  import SettingsDialog from './SettingsDialog.svelte';
+  import { folderKey, type Row, type TreeModel } from './tree-model.svelte';
+
+  interface Props {
+    model: TreeModel;
+    workspace: Workspace;
+    /** A host or folder row; the panel is created again for another one. */
+    row: Row;
+    /** Opens the tree's rename dialog for the row. */
+    onRename: (row: Row) => void;
+    /** Something the tree shows (environment) may have changed. */
+    onChanged: () => void;
+  }
+
+  let { model, workspace, row, onRename, onChanged }: Props = $props();
+
+  type Open =
+    | { kind: 'notes' }
+    | { kind: 'tags' }
+    | { kind: 'settings' }
+    | { kind: 'endpoint'; endpoint: Endpoint | null }
+    | { kind: 'delete-endpoint'; endpoint: Endpoint };
+
+  const api = getApi();
+  const subject: Subject = $derived(row.kind === 'host' ? { host: row.host!.id } : { folder: row.folder!.id });
+  const thing = $derived('host' in subject ? 'host' : 'folder');
+  const editable = $derived(canEdit(workspace.role));
+  const isAdmin = $derived(workspace.role === 'admin');
+
+  let host = $state<HostDetail | null>(null);
+  let settings = $state<Settings | null>(null);
+  let loadError = $state('');
+  let open = $state<Open | null>(null);
+  let busy = $state(false);
+  let formError = $state('');
+  let text = $state('');
+  let profiles = $state<ProfileName[] | null>(null);
+  let profilesError = $state('');
+
+  const hostName = (id: string) => model.hostName(id);
+  const environment = $derived(
+    (settings?.resolved.environment.value as Environment | null | undefined) ?? row.host?.environment ?? null,
+  );
+  const parent = $derived(row.kind === 'host' ? (host?.host.folderId ?? row.host!.folderId) : row.folder!.parentId);
+  const where = $derived.by(() => {
+    if (parent) return `in ${model.pathOf(parent).join(' / ')}`;
+    return row.kind === 'host' ? 'outside any folder' : 'at the top level';
+  });
+
+  /** The folder's host count from the loaded tree; the tree loads a folder's hosts when it is opened. */
+  const hostCount = $derived.by(() => {
+    if (row.kind !== 'folder') return '';
+    const list = model.lists[folderKey(row.folder!.id)];
+    if (!list || list.state !== 'ready') return 'Open the folder in the tree to count its hosts.';
+    const n = list.hosts.length;
+    const more = list.next ? ' or more' : '';
+    return `${n}${more} host${n === 1 && !more ? '' : 's'} directly in this folder`;
+  });
+
+  /** Hosts a jump host can be chosen from: every host the tree has loaded. */
+  const loadedHosts = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const list of Object.values(model.lists)) for (const h of list.hosts) seen.set(h.id, h.name);
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  async function load() {
+    loadError = '';
+    const ws = workspace.id;
+    const s = subject;
+    const [h, st] = await Promise.all([
+      'host' in s ? getHost(api, ws, s.host) : Promise.resolve(null),
+      getSettings(api, ws, s),
+    ]);
+    if (h && !h.ok) {
+      loadError = errorText(h);
+      return;
+    }
+    if (!st.ok) {
+      loadError = errorText(st);
+      return;
+    }
+    host = h?.ok ? h.data : null;
+    settings = st.data;
+  }
+
+  function begin(o: Open) {
+    formError = '';
+    open = o;
+    if (o.kind === 'notes') text = host?.host.notes ?? '';
+    if (o.kind === 'tags') text = host?.host.ownTags.join('\n') ?? '';
+    if (o.kind === 'settings' && !profiles) void loadProfiles();
+  }
+
+  async function loadProfiles() {
+    profilesError = '';
+    const res = await listProfileNames(api, workspace.id);
+    if (res.ok) profiles = res.data;
+    else profilesError = errorText(res);
+  }
+
+  function close() {
+    if (!busy) open = null;
+  }
+
+  /** Runs a write; its error stays in the open dialog, success closes it. */
+  async function run(write: () => Promise<string>) {
+    if (busy) return;
+    busy = true;
+    formError = '';
+    const err = await write();
+    busy = false;
+    if (err) formError = err;
+    else open = null;
+  }
+
+  const saveNotes = (event: SubmitEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      const res = await setHostNotes(api, workspace.id, row.host!.id, text);
+      if (!res.ok) return errorText(res);
+      if (host) host.host.notes = text;
+      return '';
+    });
+  };
+
+  const saveTags = (event: SubmitEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      const res = await setHostTags(api, workspace.id, row.host!.id, linesOf(text));
+      if (!res.ok) return errorText(res);
+      if (host) host.host.ownTags = res.data;
+      return '';
+    });
+  };
+
+  const saveSettings = (own: OwnSettings) =>
+    run(async () => {
+      const res = await putSettings(api, workspace.id, subject, own);
+      if (!res.ok) return errorText(res);
+      settings = res.data;
+      // The host record carries the inherited default tags it shows.
+      if ('host' in subject) {
+        const h = await getHost(api, workspace.id, subject.host);
+        if (h.ok) host = h.data;
+      }
+      onChanged();
+      return '';
+    });
+
+  const saveEndpoint = (kind: EndpointKind, input: EndpointInput) =>
+    run(async () => {
+      const cur = open?.kind === 'endpoint' ? open.endpoint : null;
+      const id = row.host!.id;
+      const res = cur
+        ? await updateEndpoint(api, workspace.id, id, cur.id, input)
+        : await createEndpoint(api, workspace.id, id, kind, input);
+      if (!res.ok) return errorText(res);
+      if (host) host.endpoints = cur ? host.endpoints.map((e) => (e.id === cur.id ? res.data : e)) : [...host.endpoints, res.data];
+      return '';
+    });
+
+  const removeEndpoint = (event: SubmitEvent, e: Endpoint) => {
+    event.preventDefault();
+    void run(async () => {
+      const res = await deleteEndpoint(api, workspace.id, row.host!.id, e.id);
+      if (!res.ok) return errorText(res);
+      if (host) host.endpoints = host.endpoints.filter((x) => x.id !== e.id);
+      return '';
+    });
+  };
+
+  const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
+
+  void load();
+</script>
+
+<h2 class="display detail-name">{row.label}</h2>
+<p class="detail-meta">
+  <EnvironmentTag {environment} />
+  <span class="small">{where}</span>
+</p>
+{#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}
+{#if row.kind === 'folder'}<p class="small muted">{hostCount}</p>{/if}
+{#if editable}
+  <div class="actions">
+    <Button onclick={() => onRename(row)}>{#snippet icon()}<Pencil />{/snippet}Rename</Button>
+    {#if host}<Button onclick={() => begin({ kind: 'notes' })}>Edit notes</Button>{/if}
+  </div>
+{/if}
+
+{#if loadError}
+  <p class="lr-field__error" role="alert">{loadError}</p>
+  <Button onclick={load}>Try again</Button>
+{:else if !settings}
+  <p class="small muted" role="status">Loading details…</p>
+{:else}
+  {#if host}
+    <section class="section" aria-labelledby="detail-endpoints">
+      <div class="section-head">
+        <h3 id="detail-endpoints" class="label section-title">Endpoints</h3>
+        {#if editable}
+          <Button variant="ghost" aria-label="Add endpoint" title="Add endpoint" onclick={() => begin({ kind: 'endpoint', endpoint: null })}>
+            {#snippet icon()}<Plus />{/snippet}
+          </Button>
+        {/if}
+      </div>
+      {#if host.endpoints.length === 0}
+        <p class="small muted">No endpoints yet.</p>
+      {:else}
+        <ul class="list">
+          {#each host.endpoints as e (e.id)}
+            <li class="endpoint">
+              <div class="endpoint-main">
+                <span class="label">{e.kind}{e.driver ? ` · ${e.driver}` : ''}</span>
+                <span class="mono-small value">{addr(e)}</span>
+                {#if e.kind !== 'ssh'}
+                  <span class="small muted">TLS: {#if e.tlsFingerprint}<span class="mono-small value">{e.tlsFingerprint}</span>{:else}Not pinned yet{/if}</span>
+                {/if}
+              </div>
+              {#if editable}
+                <Button variant="ghost" aria-label="Edit {e.kind} endpoint {addr(e)}" title="Edit" onclick={() => begin({ kind: 'endpoint', endpoint: e })}>
+                  {#snippet icon()}<Pencil />{/snippet}
+                </Button>
+                <Button variant="ghost" aria-label="Delete {e.kind} endpoint {addr(e)}" title="Delete" onclick={() => begin({ kind: 'delete-endpoint', endpoint: e })}>
+                  {#snippet icon()}<Trash />{/snippet}
+                </Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  <section class="section" aria-labelledby="detail-settings">
+    <div class="section-head">
+      <h3 id="detail-settings" class="label section-title">Settings</h3>
+      {#if editable}
+        <Button variant="ghost" onclick={() => begin({ kind: 'settings' })}>{#snippet icon()}<Pencil />{/snippet}Edit</Button>
+      {/if}
+    </div>
+    <dl class="settings">
+      {#each settingKeys as k (k)}
+        {@const r = settings.resolved[k]}
+        <div class="setting">
+          <dt class="small muted">{settingLabels[k]}</dt>
+          <dd class="setting-value">
+            {#if k === 'environment'}
+              <span><EnvironmentTag environment={r.value as Environment | null} /></span>
+            {:else}
+              <span class={k === 'ssh_user' || k === 'ssh_port' || k === 'default_tags' ? 'mono-small value' : 'body value'}>{valueText(k, r, hostName)}</span>
+            {/if}
+            <span class="small muted">{sourceText(r, subject)}</span>
+          </dd>
+        </div>
+      {/each}
+    </dl>
+  </section>
+
+  {#if host}
+    {@const inherited = host.host.inheritedTags}
+    <section class="section" aria-labelledby="detail-tags">
+      <div class="section-head">
+        <h3 id="detail-tags" class="label section-title">Tags</h3>
+        {#if editable}
+          <Button variant="ghost" onclick={() => begin({ kind: 'tags' })}>{#snippet icon()}<Pencil />{/snippet}Edit</Button>
+        {/if}
+      </div>
+      {#if host.host.ownTags.length === 0}
+        <p class="small muted">No tags on this host.</p>
+      {:else}
+        <ul class="list tags" aria-label="Tags on this host">
+          {#each host.host.ownTags as t (t)}<li class="mono-small value">{t}</li>{/each}
+        </ul>
+      {/if}
+      {#if Array.isArray(inherited.value) && inherited.value.length > 0}
+        <p class="small muted">Default tags, {sourceText(inherited, subject).replace(/^From/, 'from')}:</p>
+        <ul class="list tags" aria-label="Default tags">
+          {#each inherited.value as t (t)}<li class="mono-small value">{String(t)}</li>{/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+{/if}
+
+{#if open?.kind === 'settings' && settings}
+  <SettingsDialog
+    title="Settings of {thing} {row.label}"
+    {subject}
+    {settings}
+    {isAdmin}
+    {profiles}
+    {profilesError}
+    hosts={loadedHosts}
+    {hostName}
+    {busy}
+    error={formError}
+    onSave={saveSettings}
+    onClose={close}
+  />
+{:else if open?.kind === 'endpoint'}
+  <EndpointDialog hostName={row.label} endpoint={open.endpoint} {busy} error={formError} onSave={saveEndpoint} onClose={close} />
+{:else if open?.kind === 'delete-endpoint'}
+  {@const e = open.endpoint}
+  <Dialog title="Delete the {e.kind} endpoint {addr(e)}?" onClose={close}>
+    <form class="lr-dialog__form" onsubmit={(ev) => removeEndpoint(ev, e)}>
+      <p class="lr-dialog__body">This cannot be undone.</p>
+      {#if formError}<p class="lr-field__error" role="alert">{formError}</p>{/if}
+      <div class="lr-dialog__actions">
+        <Button onclick={close} disabled={busy}>Cancel</Button>
+        <Button type="submit" variant="danger" disabled={busy}>Delete endpoint</Button>
+      </div>
+    </form>
+  </Dialog>
+{:else if open?.kind === 'notes' || open?.kind === 'tags'}
+  {@const notes = open.kind === 'notes'}
+  <Dialog title="{notes ? 'Notes' : 'Tags'} of {row.label}" onClose={close}>
+    <form class="lr-dialog__form" onsubmit={notes ? saveNotes : saveTags}>
+      <div class="lr-field">
+        <label class="lr-field__label" for="detail-text">{notes ? 'Notes' : 'Tags'}</label>
+        <textarea
+          id="detail-text"
+          class={notes ? 'lr-input' : 'lr-input lr-input--mono'}
+          rows="6"
+          bind:value={text}
+          aria-invalid={formError ? 'true' : undefined}
+          aria-describedby="detail-text-msg"
+        ></textarea>
+        {#if formError}
+          <p id="detail-text-msg" class="lr-field__error" role="alert">{formError}</p>
+        {:else}
+          <p id="detail-text-msg" class="lr-field__help">{notes ? 'Plain text, at most 4096 bytes.' : 'One key:value tag per line, for example rack:a12.'}</p>
+        {/if}
+      </div>
+      <div class="lr-dialog__actions">
+        <Button onclick={close} disabled={busy}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={busy}>{notes ? 'Save notes' : 'Save tags'}</Button>
+      </div>
+    </form>
+  </Dialog>
+{/if}
+
+<style>
+  .detail-name {
+    margin: 0 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  .detail-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+    color: var(--ink-200);
+  }
+
+  .notes {
+    margin: 0 0 var(--space-3);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .muted {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-3) 0;
+  }
+
+  .section {
+    margin-top: var(--space-6);
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+
+  .section-title {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .list {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+  }
+
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .tags li {
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--bg-200);
+  }
+
+  .value {
+    color: var(--ink-100);
+    overflow-wrap: anywhere;
+  }
+
+  .endpoint {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  .endpoint-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .settings {
+    margin: 0;
+  }
+
+  .setting {
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  .setting dt {
+    margin-bottom: var(--space-1);
+  }
+
+  .setting-value {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+  }
+</style>
