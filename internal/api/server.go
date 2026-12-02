@@ -64,6 +64,9 @@ type Config struct {
 	// Credentials manages credential profiles; nil answers 500 on its
 	// routes (tests).
 	Credentials Credentials
+	// HostKeys manages SSH host keys; nil answers 500 on its routes
+	// (tests).
+	HostKeys HostKeys
 	// Users manages accounts and instance admin rights; nil answers 500
 	// on its routes (tests).
 	Users Users
@@ -175,6 +178,7 @@ func (s *Server) routes() http.Handler {
 	ih.names = s.cfg.Credentials
 	ih.register(rt)
 	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
+	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes

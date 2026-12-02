@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -44,6 +45,8 @@ type keySlot struct {
 // pins are an endpoint's pinned and pending keys; either may be nil.
 type pins struct {
 	pinned, pending *keySlot
+	// via is the pending key's jump chain (viaOf), or "" if unknown.
+	via string
 }
 
 // target is an SSH endpoint of a host of the workspace.
@@ -78,20 +81,20 @@ type queryRower interface {
 // loadPins reads an endpoint's keys. The join through hosts keeps it to the
 // workspace (T12).
 func loadPins(ctx context.Context, q queryRower, workspaceID, endpointID string) (pins, error) {
-	var pt, pf, pa, pb, qt, qf, qa, qb sql.NullString
+	var pt, pf, pa, pb, qt, qf, qa, qb, via sql.NullString
 	var pk, qk []byte
 	err := q.QueryRowContext(ctx, `SELECT k.pinned_type, k.pinned_key, k.pinned_fingerprint, k.pinned_at, k.pinned_by,
-		k.pending_type, k.pending_key, k.pending_fingerprint, k.observed_at, k.observed_by
+		k.pending_type, k.pending_key, k.pending_fingerprint, k.observed_at, k.observed_by, k.pending_via
 		FROM ssh_host_keys k JOIN endpoints e ON e.id = k.endpoint_id JOIN hosts h ON h.id = e.host_id
 		WHERE h.workspace_id = ? AND k.endpoint_id = ?`, workspaceID, endpointID).
-		Scan(&pt, &pk, &pf, &pa, &pb, &qt, &qk, &qf, &qa, &qb)
+		Scan(&pt, &pk, &pf, &pa, &pb, &qt, &qk, &qf, &qa, &qb, &via)
 	if errors.Is(err, sql.ErrNoRows) {
 		return pins{}, nil
 	}
 	if err != nil {
 		return pins{}, fmt.Errorf("reading host keys: %w", err)
 	}
-	var p pins
+	p := pins{via: via.String}
 	if p.pinned, err = slot(pt, pk, pf, pa, pb); err != nil {
 		return pins{}, err
 	}
@@ -162,7 +165,7 @@ func hostKeyAlgorithms(pinned *keySlot) []string {
 
 // recordPending stores k as the endpoint's pending key, unless it is the
 // pinned key by now.
-func (s *Service) recordPending(ctx context.Context, tx *sql.Tx, workspaceID, endpointID, actorID string, k ssh.PublicKey) error {
+func (s *Service) recordPending(ctx context.Context, tx *sql.Tx, workspaceID, endpointID, actorID, via string, k ssh.PublicKey) error {
 	p, err := loadPins(ctx, tx, workspaceID, endpointID)
 	if err != nil {
 		return err
@@ -171,12 +174,12 @@ func (s *Service) recordPending(ctx context.Context, tx *sql.Tx, workspaceID, en
 		return nil
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO ssh_host_keys
-		(endpoint_id, pending_type, pending_key, pending_fingerprint, observed_at, observed_by)
-		VALUES (?, ?, ?, ?, ?, ?)
+		(endpoint_id, pending_type, pending_key, pending_fingerprint, observed_at, observed_by, pending_via)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (endpoint_id) DO UPDATE SET pending_type = excluded.pending_type,
 			pending_key = excluded.pending_key, pending_fingerprint = excluded.pending_fingerprint,
-			observed_at = excluded.observed_at, observed_by = excluded.observed_by`,
-		endpointID, k.Type(), k.Marshal(), ssh.FingerprintSHA256(k), s.now().UTC().Format(timeFormat), actorID)
+			observed_at = excluded.observed_at, observed_by = excluded.observed_by, pending_via = excluded.pending_via`,
+		endpointID, k.Type(), k.Marshal(), ssh.FingerprintSHA256(k), s.now().UTC().Format(timeFormat), actorID, via)
 	if err != nil {
 		return fmt.Errorf("storing pending host key: %w", err)
 	}
@@ -209,6 +212,10 @@ type HostKeyView struct {
 	// JumpChainRefused is true if Connect refuses the chain
 	// (ErrJumpChain); JumpChain then ends with the offending host.
 	JumpChainRefused bool
+	// ChainChanged is true if the pending key was read through other jump
+	// hosts than the host now uses, or before they were recorded; it must
+	// be fetched again before it can be confirmed.
+	ChainChanged bool
 }
 
 // HostKey returns an endpoint's keys and the resolved settings that decide
@@ -258,6 +265,7 @@ func (s *Service) HostKey(ctx context.Context, actorID, workspaceID, hostID, end
 	for _, j := range jumps {
 		v.JumpChain = append(v.JumpChain, HostRef{ID: j.host.ID, Name: j.host.Name})
 	}
+	v.ChainChanged = p.pending != nil && (v.JumpChainRefused || p.via != chainVia(jumps))
 	return v, nil
 }
 
@@ -272,7 +280,8 @@ func (s *Service) ConfirmHostKey(ctx context.Context, actorID, workspaceID, host
 		if err := s.authorize(ctx, actorID, rbac.PermTrustHostKeys, workspaceID); err != nil {
 			return err
 		}
-		if _, err := s.target(ctx, workspaceID, hostID, endpointID); err != nil {
+		t, err := s.target(ctx, workspaceID, hostID, endpointID)
+		if err != nil {
 			return err
 		}
 		p, err := loadPins(ctx, tx, workspaceID, endpointID)
@@ -296,9 +305,20 @@ func (s *Service) ConfirmHostKey(ctx context.Context, actorID, workspaceID, host
 		}
 		ev.Details["ssh_credential_profile"] = r.SSHCredentialProfile.Value
 		ev.Details["jump_host"] = r.JumpHost.Value
+		ev.Details["observed_via"] = p.via
+		// The key must have been read through the chain the host uses now,
+		// or the admin confirms a key some other jump host forwarded to.
+		jumps, err := s.jumpChain(ctx, workspaceID, t, r.JumpHost.Value)
+		if errors.Is(err, ErrJumpChain) || err == nil && p.via != chainVia(jumps) {
+			return ErrChainChanged
+		}
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE ssh_host_keys SET pinned_type = pending_type, pinned_key = pending_key,
 			pinned_fingerprint = pending_fingerprint, pinned_at = ?, pinned_by = ?,
-			pending_type = NULL, pending_key = NULL, pending_fingerprint = NULL, observed_at = NULL, observed_by = NULL
+			pending_type = NULL, pending_key = NULL, pending_fingerprint = NULL, observed_at = NULL, observed_by = NULL,
+			pending_via = NULL
 			WHERE endpoint_id = ?`, s.now().UTC().Format(timeFormat), actorID, endpointID)
 		if err != nil {
 			return fmt.Errorf("pinning host key: %w", err)
@@ -335,4 +355,34 @@ func (s *Service) ResetHostKey(ctx context.Context, actorID, workspaceID, hostID
 		}
 		return nil
 	})
+}
+
+// viaOf records the jump hosts a key was read through, in dial order, as
+// stored in pending_via.
+func viaOf(jumps []target) string {
+	ids := make([]string, len(jumps))
+	for i, j := range jumps {
+		ids[i] = j.host.ID + "/" + j.ep.ID
+	}
+	b, _ := json.Marshal(ids) //nolint:errchkjson // a list of strings
+	return string(b)
+}
+
+// chainVia is viaOf for a jump chain as jumpChain returns it, nearest
+// first.
+func chainVia(jumps []chainHost) string {
+	ts := make([]target, len(jumps))
+	for i, j := range jumps {
+		ts[len(jumps)-1-i] = j.target
+	}
+	return viaOf(ts)
+}
+
+// hopVia is viaOf for the hops of a connection before index n.
+func hopVia(hops []hop, n int) string {
+	ts := make([]target, n)
+	for i := range ts {
+		ts[i] = hops[i].target
+	}
+	return viaOf(ts)
 }

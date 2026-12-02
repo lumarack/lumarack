@@ -17,7 +17,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
-	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // clientVersion is sent to servers; it names no version, so it tells a
@@ -167,109 +166,187 @@ var errScanDone = errors.New("host key scan done")
 
 // ScanResult is the key an endpoint presented.
 type ScanResult struct {
+	// HostID is the host whose key Fingerprint is: the target, or the jump
+	// host whose key refused the scan.
+	HostID               string
 	Fingerprint, KeyType string
-	// Pinned is true if the key matches the confirmed pin.
+	// Pinned is true if the target's key matches the confirmed pin.
 	Pinned bool
+	// AtJumpHost is true if a jump host, not the target, refused the scan.
+	AtJumpHost bool
 }
 
 // ScanHostKey connects to an endpoint, reads its host key and disconnects
-// before authenticating (connect). A key that matches the pin returns nil.
-// Otherwise the key is stored as pending for an admin to confirm, and the
-// scan returns ErrHostKeyUnconfirmed or ErrHostKeyChanged; the pin is never
-// replaced here. Every outcome writes ssh.hostkey.scan. Nothing dials while
-// the vault is sealed (G9).
+// before authenticating to it (connect). An endpoint behind jump hosts is
+// reached through them as Connect does: each jump host's key must match
+// its pin and it authenticates with its own profile; an unconfirmed or
+// changed jump host key is stored as that host's pending key and stops the
+// scan. A target key that matches the pin returns nil. Otherwise the key
+// is stored as pending for an admin to confirm, and the scan returns
+// ErrHostKeyUnconfirmed or ErrHostKeyChanged; the pin is never replaced
+// here. Every outcome writes ssh.hostkey.scan. Nothing dials while the
+// vault is sealed (G9).
 func (s *Service) ScanHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (ScanResult, error) {
 	ev := newEvent(ActionHostKeyScan, actorID, workspaceID, endpointID)
 	ev.Details["host"] = auditID(hostID)
 	var res ScanResult
-	t, kc, err := s.scan(ctx, actorID, workspaceID, hostID, endpointID, &ev)
-	if kc != nil && kc.seen != nil {
-		res = ScanResult{Fingerprint: ssh.FingerprintSHA256(kc.seen), KeyType: kc.seen.Type()}
-		ev.Details["fingerprint"], ev.Details["key_type"] = res.Fingerprint, res.KeyType
+	o, err := s.scan(ctx, actorID, workspaceID, hostID, endpointID, &ev)
+	if o.kc != nil && o.kc.seen != nil {
+		res = ScanResult{HostID: o.t.host.ID, Fingerprint: ssh.FingerprintSHA256(o.kc.seen), KeyType: o.kc.seen.Type()}
+		if o.failed < 0 {
+			// A jump host's key is recorded in its entry of hops.
+			ev.Details["fingerprint"], ev.Details["key_type"] = res.Fingerprint, res.KeyType
+		}
 	}
+	res.AtJumpHost = o.failed >= 0
 	// The handshake may have used up the request's deadline; the writes
 	// below must still happen.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
 	defer cancel()
 	if err != nil {
-		if kc != nil && kc.pinned != nil {
-			ev.Details["pinned_fingerprint"] = kc.pinned.Fingerprint
+		// Jump hosts that authenticated used their profiles, whatever the
+		// target answered.
+		_ = s.markUsed(wctx, workspaceID, o.jumps)
+		if o.failed >= 0 {
+			ev.Details["failed_hop"] = o.failed
+		} else if o.kc != nil && o.kc.pinned != nil {
+			ev.Details["pinned_fingerprint"] = o.kc.pinned.Fingerprint
 		}
-		if errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged) {
-			return res, s.refuseKey(wctx, ev, err, actorID, t, kc.seen)
+		if o.kc != nil && o.kc.seen != nil && (errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged)) {
+			return res, s.refuseKey(wctx, ev, err, actorID, o.via(), o.t, o.kc.seen)
 		}
 		return res, s.auditFailure(ctx, ev, err)
 	}
 	res.Pinned = true
+	if err := s.markUsed(wctx, workspaceID, o.jumps); err != nil {
+		return res, s.auditFailure(ctx, ev, err)
+	}
 	if err := s.audit.Append(wctx, ev); err != nil {
 		return res, fmt.Errorf("writing audit event: %w", err)
 	}
 	return res, nil
 }
 
-// scan does ScanHostKey's checks and handshake. The returned keyCheck holds
-// the key seen and the pin, when the handshake got that far.
-func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent) (target, *keyCheck, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
-		return target{}, nil, err
+// markUsed sets last used on the profiles of the hops that offered their
+// credential.
+func (s *Service) markUsed(ctx context.Context, workspaceID string, hops []hop) error {
+	for _, h := range hops {
+		if !h.used {
+			continue
+		}
+		if err := s.creds.MarkUsed(ctx, workspaceID, h.profile.ID, s.now()); err != nil {
+			return fmt.Errorf("marking profile used: %w", err)
+		}
 	}
-	if err := s.unsealed(ctx); err != nil {
-		return target{}, nil, err
-	}
-	t, err := s.target(ctx, workspaceID, hostID, endpointID)
-	if err != nil {
-		return target{}, nil, err
-	}
-	ev.Details["address"], ev.Details["port"] = t.ep.Address, t.ep.Port
-	p, err := loadPins(ctx, s.db, workspaceID, endpointID)
-	if err != nil {
-		return t, nil, err
-	}
-	addrs, err := s.resolve(ctx, t.ep.Address)
-	if err != nil {
-		return t, nil, err
-	}
-	// The pinned type is offered first; a server without a key of that
-	// type presents another, which is a changed key (hostKeyAlgorithms).
-	kc, err := s.probe(ctx, t, addrs, p.pinned, hostKeyAlgorithms(p.pinned), ev)
-	switch {
-	case err != nil:
-		return t, nil, err
-	case kc.seen == nil:
-		return t, kc, ErrHandshake
-	case kc.result != nil:
-		return t, kc, kc.result
-	}
-	return t, kc, nil
+	return nil
 }
 
-// probe dials t and runs a handshake that stops in the host key callback,
-// offering algos for the host key.
-func (s *Service) probe(ctx context.Context, t target, addrs []netip.Addr, pinned *keySlot, algos []string, ev *auditEvent) (*keyCheck, error) {
-	conn, dialed, err := s.dialTCP(ctx, addrs, t.ep.Port)
-	if err != nil {
-		return nil, err
+// via is the jump chain the key kc saw was read through.
+func (o scanOutcome) via() string {
+	if o.failed >= 0 {
+		return hopVia(o.jumps, o.failed)
 	}
+	return hopVia(o.jumps, len(o.jumps))
+}
+
+// scanOutcome is how far a scan got.
+type scanOutcome struct {
+	// t is the host whose key kc checked: the target, or the jump host
+	// that refused the scan.
+	t  target
+	kc *keyCheck
+	// failed is the index in the jump chain (farthest first) of the jump
+	// host that refused the scan, or -1.
+	failed int
+	// jumps are the jump hosts connected through, farthest first.
+	jumps []hop
+}
+
+// scan does ScanHostKey's checks and handshakes. The returned keyCheck
+// holds the key seen and the pin, when the handshake got that far.
+func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent) (scanOutcome, error) {
+	o := scanOutcome{failed: -1}
+	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, ev, true)
+	if err != nil {
+		return o, err
+	}
+	tgt := hops[len(hops)-1]
+	o.t, o.jumps = tgt.target, hops[:len(hops)-1]
+	var conn net.Conn
+	addr := net.JoinHostPort(tgt.ep.Address, strconv.Itoa(tgt.ep.Port))
+	var also []io.Closer
+	if len(o.jumps) == 0 {
+		delete(ev.Details, "hops")
+		var dialed string
+		if conn, dialed, err = s.dialTCP(ctx, tgt.addrs, tgt.ep.Port); err != nil {
+			return o, err
+		}
+		ev.Details["dialed"] = dialed
+	} else {
+		jc, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, o.jumps, ev)
+		// dialChain records the last jump host's key as the connection's.
+		delete(ev.Details, "fingerprint")
+		if err != nil {
+			o.t, o.kc, o.failed = o.jumps[failed].target, kc, failed
+			return o, err
+		}
+		defer func() { _ = jc.Close() }()
+		details, _ := ev.Details["hops"].([]map[string]any)
+		dctx, cancel := context.WithTimeout(ctx, DialTimeout)
+		conn, err = jc.client.DialContext(dctx, "tcp", addr)
+		cancel()
+		if err != nil {
+			// The jump host's refusal text is not passed on.
+			return o, ErrUnreachable
+		}
+		details[len(hops)-1]["dialed"] = addr
+		// Closing a channel does not stop a read the jump host never
+		// answers; on timeout the first hop's connection is closed too.
+		also = append(also, jc.first())
+	}
+	// The pin is read right before the handshake. The pinned type is
+	// offered first; a server without a key of that type presents another,
+	// which is a changed key (hostKeyAlgorithms).
+	p, err := loadPins(ctx, s.db, workspaceID, endpointID)
+	if err != nil {
+		_ = conn.Close()
+		return o, err
+	}
+	o.kc = s.probe(ctx, conn, addr, p.pinned, also...)
+	switch {
+	case o.kc.seen == nil:
+		return o, ErrHandshake
+	case o.kc.result != nil:
+		return o, o.kc.result
+	}
+	if details, ok := ev.Details["hops"].([]map[string]any); ok {
+		details[len(hops)-1]["fingerprint"] = ssh.FingerprintSHA256(o.kc.seen)
+	}
+	return o, nil
+}
+
+// probe runs a handshake on conn that stops in the host key callback, and
+// closes conn. also are closed on timeout, as in handshake.
+func (s *Service) probe(ctx context.Context, conn net.Conn, addr string, pinned *keySlot, also ...io.Closer) *keyCheck {
 	defer func() { _ = conn.Close() }()
-	ev.Details["dialed"] = dialed
 	kc := &keyCheck{pinned: pinned, onMatch: errScanDone}
 	var b banner
 	cfg := &ssh.ClientConfig{User: "lumarack", HostKeyCallback: kc.callback,
-		HostKeyAlgorithms: algos, BannerCallback: b.callback, ClientVersion: clientVersion}
+		HostKeyAlgorithms: hostKeyAlgorithms(pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
 	// The handshake's own error is not returned: it may hold server text.
-	c, _ := handshake(ctx, conn, net.JoinHostPort(t.ep.Address, strconv.Itoa(t.ep.Port)), cfg)
+	c, _ := handshake(ctx, conn, addr, cfg, also...)
 	if c != nil {
 		// The callback stops every handshake; this is unreachable.
 		_ = c.Close()
 	}
-	return kc, nil
+	return kc
 }
 
 // refuseKey stores the key seen as pending and writes the refusal event in
 // one transaction. If the endpoint's address or port changed since it was
 // dialed, the key belongs to the old device and is not stored
 // (ErrEndpointChanged). If the write fails, the refusal is still audited.
-func (s *Service) refuseKey(ctx context.Context, ev auditEvent, cause error, actorID string, t target, k ssh.PublicKey) error {
+func (s *Service) refuseKey(ctx context.Context, ev auditEvent, cause error, actorID, via string, t target, k ssh.PublicKey) error {
 	ev.Result = "failure"
 	ev.Details["error"] = refusalText(cause)
 	err := func() error {
@@ -291,7 +368,7 @@ func (s *Service) refuseKey(ctx context.Context, ev auditEvent, cause error, act
 		if err != nil {
 			return err
 		}
-		if err := s.recordPending(ctx, tx, t.host.WorkspaceID, t.ep.ID, actorID, k); err != nil {
+		if err := s.recordPending(ctx, tx, t.host.WorkspaceID, t.ep.ID, actorID, via, k); err != nil {
 			return err
 		}
 		if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
@@ -304,7 +381,7 @@ func (s *Service) refuseKey(ctx context.Context, ev auditEvent, cause error, act
 	}
 	if err != nil {
 		ev.Details["pending_stored"] = false
-		return s.auditFailure(ctx, ev, cause)
+		return fmt.Errorf("%w (%w)", s.auditFailure(ctx, ev, cause), ErrPendingNotStored)
 	}
 	return cause
 }

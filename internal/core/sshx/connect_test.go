@@ -679,3 +679,89 @@ func TestConnectOtherWorkspaceProfile(t *testing.T) {
 		t.Errorf("w2's host through w1: %v", err)
 	}
 }
+
+// A scan of an endpoint behind a jump host goes through the jump host: the
+// jump host's own key must be confirmed first, it authenticates with its
+// own profile, and the target gets no credential and needs no profile.
+func TestScanThroughJumpHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	tgt, tgtEP := e.mkHost(t, e.ws, "db-02", "db.internal")
+	j, jEP := e.mkHost(t, e.ws, "jump-1", "198.51.100.21")
+	pJ := e.profile(t, "jump", "jump", credential.SecretPassword, []byte("pw-jump"))
+	e.override(t, tgt.ID, org.Settings{JumpHost: &j.ID})
+	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &pJ})
+	dT := e.at("db.internal:22", &device{key: edKey(t), user: "root", password: "pw"})
+	dJ := e.at("198.51.100.21:22", &device{key: edKey(t), user: "jump", password: "pw-jump"})
+	scan := func() (ScanResult, error) {
+		return e.s.ScanHostKey(t.Context(), e.oper, e.ws, tgt.ID, tgtEP.ID)
+	}
+
+	// The unconfirmed jump host stops the scan and its key is left for an
+	// admin; nothing is forwarded.
+	res, err := scan()
+	if !errors.Is(err, ErrHostKeyUnconfirmed) || res.HostID != j.ID ||
+		res.Fingerprint != ssh.FingerprintSHA256(dJ.key.PublicKey()) {
+		t.Fatalf("scan: %+v, %v", res, err)
+	}
+	ev := e.wantEvent(t, ActionHostKeyScan, "failure")
+	if hop := failedHop(t, ev); hop["endpoint"] != jEP.ID || hop["fingerprint"] != res.Fingerprint ||
+		ev.details["fingerprint"] != nil || dJ.authTries() != 0 || len(dJ.forwarded()) != 0 {
+		t.Errorf("event %s", ev.raw)
+	}
+	e.confirmPending(t, j.ID, jEP.ID)
+
+	// Through the confirmed jump host, the target's key becomes pending.
+	res, err = scan()
+	tfp := ssh.FingerprintSHA256(dT.key.PublicKey())
+	if !errors.Is(err, ErrHostKeyUnconfirmed) || res.HostID != tgt.ID || res.Fingerprint != tfp {
+		t.Fatalf("scan: %+v, %v", res, err)
+	}
+	ev = e.wantEvent(t, ActionHostKeyScan, "failure")
+	if ev.details["fingerprint"] != tfp || ev.details["failed_hop"] != nil {
+		t.Errorf("event %s", ev.raw)
+	}
+	if d := dJ.forwarded(); len(d) != 1 || d[0] != "db.internal:22" {
+		t.Errorf("forwarded %v", d)
+	}
+	// While the host no longer uses the jump host the key was read
+	// through, the key cannot be confirmed (T44, T45).
+	e.override(t, tgt.ID, org.Settings{})
+	if v, err := e.s.HostKey(t.Context(), e.admin, e.ws, tgt.ID, tgtEP.ID); err != nil || !v.ChainChanged {
+		t.Fatalf("view: %+v, %v", v, err)
+	}
+	if err := e.s.ConfirmHostKey(t.Context(), e.admin, e.ws, tgt.ID, tgtEP.ID, tfp); !errors.Is(err, ErrChainChanged) {
+		t.Fatalf("confirm after the chain changed: %v", err)
+	}
+	if ev := e.wantEvent(t, ActionHostKeyConfirm, "failure"); ev.details["error"] != ErrChainChanged.Error() {
+		t.Errorf("event %s", ev.raw)
+	}
+	e.override(t, tgt.ID, org.Settings{JumpHost: &j.ID})
+	if v, _ := e.s.HostKey(t.Context(), e.admin, e.ws, tgt.ID, tgtEP.ID); v.ChainChanged {
+		t.Errorf("chain changed after restoring it: %+v", v)
+	}
+	e.confirmPending(t, tgt.ID, tgtEP.ID)
+
+	res, err = scan()
+	if err != nil || !res.Pinned || res.HostID != tgt.ID {
+		t.Fatalf("scan: %+v, %v", res, err)
+	}
+	ev = e.wantEvent(t, ActionHostKeyScan, "success")
+	hops, _ := ev.details["hops"].([]any)
+	if len(hops) != 2 || ev.details["fingerprint"] != tfp {
+		t.Errorf("event %s", ev.raw)
+	}
+	if last, _ := hops[1].(map[string]any); last["profile"] != nil || last["fingerprint"] != tfp {
+		t.Errorf("target hop %v", last)
+	}
+	if dT.authTries() != 0 || !e.lastUsed(t, pJ) {
+		t.Errorf("target auth tries %d, jump profile used %v", dT.authTries(), e.lastUsed(t, pJ))
+	}
+
+	// A jump host without a profile refuses the scan before any dial.
+	e.override(t, j.ID, org.Settings{})
+	dials := e.net.dialCount()
+	if _, err := scan(); !errors.Is(err, ErrNoCredential) || e.net.dialCount() != dials {
+		t.Errorf("no jump profile: %v, %d dials", err, e.net.dialCount()-dials)
+	}
+}

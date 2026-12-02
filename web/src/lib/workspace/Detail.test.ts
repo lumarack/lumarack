@@ -63,6 +63,36 @@ const profiles: Reply = {
   },
 };
 
+const keyPath = `${ws}/hosts/h1/endpoints/e1/host-key`;
+const fpA = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const fpB = 'SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+const keyInfo = (fingerprint: string, byName?: string) => ({
+  type: 'ssh-ed25519',
+  fingerprint,
+  at: new Date().toISOString(),
+  by: 'u2',
+  ...(byName ? { byName } : {}),
+});
+const hostKey = (over: Record<string, unknown> = {}): Reply => ({
+  status: 200,
+  body: {
+    hostId: 'h1',
+    hostName: 'db-01',
+    endpointId: 'e1',
+    address: '10.0.0.5',
+    port: 22,
+    state: 'none',
+    pinned: null,
+    pending: null,
+    sshProfile: null,
+    sshUser: '',
+    jumpChain: [],
+    jumpChainRefused: false,
+    chainChanged: false,
+    ...over,
+  },
+});
+
 function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
   return fakeServer({
     'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', color: '', role }] } },
@@ -77,6 +107,7 @@ function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
       status: 200,
       body: { settings: { bmc_credential_profile: 'p2' }, resolved: { ...resolved, ssh_user: unset } },
     },
+    [`GET ${ws}/hosts/h1/endpoints/e1/host-key`]: hostKey(),
     [`GET ${ws}/credential-profiles`]: profiles,
     ...extra,
   });
@@ -329,5 +360,108 @@ describe('folder detail', () => {
     expect(within(d).getAllByText('prod')[0]).toHaveClass('lr-env--prod');
     expect(within(setting('BMC credential profile')).getByText('Set on this folder')).toBeInTheDocument();
     expect(within(d).getByText('1 host directly in this folder')).toBeInTheDocument();
+  });
+});
+
+describe('SSH host key', () => {
+  const pending = hostKey({
+    state: 'pending',
+    pending: keyInfo(fpA, 'oper'),
+    sshProfile: { id: 'p1', name: 'Linux root', username: 'linux-svc' },
+    sshUser: 'root',
+    jumpChain: [
+      { id: 'h7', name: 'jump-fra' },
+      { id: 'h8', name: 'jump-edge' },
+    ],
+  });
+
+  it('shows an operator the state and Fetch key, but no Confirm or Reset', async () => {
+    const server = await openHost('operator', {
+      [`GET ${keyPath}`]: [hostKey(), hostKey({ state: 'pending', pending: keyInfo(fpA) })],
+      [`POST ${keyPath}/scan`]: { status: 200, body: { fingerprint: fpA, keyType: 'ssh-ed25519', state: 'pending' } },
+    });
+    const d = detail();
+    expect(await within(d).findByText('Not fetched yet')).toBeInTheDocument();
+    await fireEvent.click(within(d).getByRole('button', { name: 'Fetch key' }));
+    expect(await within(d).findByText('Waiting for an admin')).toBeInTheDocument();
+    expect(within(d).getByText(fpA)).toHaveClass('mono-small');
+    expect(within(d).getByText('The key now waits for an admin to confirm it.')).toBeInTheDocument();
+    expect(within(d).queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
+    expect(within(d).queryByRole('button', { name: 'Reset pin' })).not.toBeInTheDocument();
+    expect(server.writes().map((c) => c.path)).toEqual([`${keyPath}/scan`]);
+  });
+
+  it('shows a viewer the state without any button', async () => {
+    await openHost('viewer', { [`GET ${keyPath}`]: pending });
+    expect(await within(detail()).findByText('Waiting for an admin')).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('lets an admin confirm the shown key after seeing what goes to the device', async () => {
+    const server = await openHost('admin', {
+      [`GET ${keyPath}`]: [pending, pending, hostKey({ state: 'pinned', pinned: keyInfo(fpA, 'root-admin') })],
+      [`POST ${keyPath}/confirm`]: { status: 204 },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm the SSH host key of db-01?' });
+    for (const text of [fpA, 'ssh-ed25519', '10.0.0.5:22', 'Linux root', 'linux-svc', 'root']) {
+      expect(within(dialog).getByText(text)).toBeInTheDocument();
+    }
+    expect(within(dialog).getByText(/by oper/)).toBeInTheDocument();
+    expect(within(dialog).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(within(dialog).getByRole('list', { name: 'Jump hosts, nearest first' })).toHaveTextContent(/jump-fra\s*jump-edge/);
+    expect(within(dialog).queryByText(/replaces a different pinned key/)).not.toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm key' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm key' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(server.bodyOf('POST', `${keyPath}/confirm`)).toEqual({ fingerprint: fpA });
+    expect(await within(detail()).findByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('warns about a changed key and shows a key that changed meanwhile instead of pinning it', async () => {
+    const stale = 'The key waiting for confirmation changed since it was shown. Check the new key.';
+    const changed = (fp: string) => hostKey({ state: 'changed', pinned: keyInfo(fpB, 'root-admin'), pending: keyInfo(fp, 'oper') });
+    const fpC = 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+    const server = await openHost('admin', {
+      [`GET ${keyPath}`]: [changed(fpA), changed(fpA), changed(fpC)],
+      [`POST ${keyPath}/confirm`]: { status: 409, body: { error: stale } },
+    });
+    expect(await within(detail()).findByText('Key changed')).toBeInTheDocument();
+    // Both keys are shown, labelled, so the offered one is never taken for the pin.
+    expect(within(detail()).getByText(/Pinned:/)).toHaveTextContent(fpB);
+    expect(within(detail()).getByText(/Offered:/)).toHaveTextContent(fpA);
+    await fireEvent.click(within(detail()).getByRole('button', { name: 'Confirm' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/replaces a different pinned key/)).toHaveTextContent(fpB);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm key' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm key' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(stale);
+    expect(await within(dialog).findByText(fpC)).toBeInTheDocument();
+    expect(server.bodyOf('POST', `${keyPath}/confirm`)).toEqual({ fingerprint: fpA });
+  });
+
+  it('shows the address the server read, and refuses a key fetched through another chain', async () => {
+    // The panel still shows 10.0.0.5; the endpoint now points elsewhere.
+    const moved = hostKey({ ...(pending.body as object), address: '203.0.113.9', chainChanged: true });
+    await openHost('admin', { [`GET ${keyPath}`]: [pending, moved] });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('203.0.113.9:22')).toBeInTheDocument();
+    expect(within(dialog).queryByText('10.0.0.5:22')).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/other jump hosts/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Confirm key' })).toBeDisabled();
+  });
+
+  it('lets an admin reset the pin', async () => {
+    const server = await openHost('admin', {
+      [`GET ${keyPath}`]: [hostKey({ state: 'pinned', pinned: keyInfo(fpA) }), hostKey({ state: 'pinned', pinned: keyInfo(fpA) }), hostKey()],
+      [`DELETE ${keyPath}`]: { status: 204 },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Reset pin' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Reset the SSH host key pin of db-01?' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reset pin' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset pin' }));
+    expect(await within(detail()).findByText('Not fetched yet')).toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${keyPath}`]);
   });
 });
