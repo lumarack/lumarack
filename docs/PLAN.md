@@ -318,7 +318,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T2.4b Moves: drag and drop and keyboard moves, preview of changed inherited settings, refused profile changes explained (T45)
 - [x] T2.4c Detail panel: host and folder detail with endpoints, tags and settings with their sources; editing for operators
 - [x] T2.4d Ctrl+K command palette: hosts, folders, smart folders and actions
-- [ ] T2.4e Credential profiles screen: profiles, usage, admin management and audited reveal (T15)
+- [x] T2.4e Credential profiles screen: profiles, usage, admin management and audited reveal (T15)
 
 ### 3. SSH
 

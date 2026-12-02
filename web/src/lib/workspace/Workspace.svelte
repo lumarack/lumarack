@@ -5,7 +5,7 @@
   the server still decides every write.
 -->
 <script lang="ts">
-  import { pushState, replaceState } from '$app/navigation';
+  import { goto, pushState, replaceState } from '$app/navigation';
   import { onMount, tick } from 'svelte';
   import FolderInput from '@lucide/svelte/icons/folder-input';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
@@ -399,6 +399,8 @@
       const r = selected;
       if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
+    const ws = current;
+    if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: 'Log out', run: shell.logout });
     for (const w of workspaces) {

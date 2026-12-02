@@ -6,7 +6,7 @@ import { themeKey } from '../shell';
 import { cleanQuery, debounceMs, HostSearch, matchActions, maxQuery } from './palette-search.svelte';
 import Workspace from './Workspace.svelte';
 
-const nav = vi.hoisted(() => ({ replaceState: vi.fn(), pushState: vi.fn() }));
+const nav = vi.hoisted(() => ({ replaceState: vi.fn(), pushState: vi.fn(), goto: vi.fn() }));
 vi.mock('$app/navigation', () => nav);
 
 const ws = '/api/workspaces/w1';
@@ -308,7 +308,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     const labels = options().map((o) => o.textContent?.trim());
-    expect(labels).toEqual(['Toggle light and dark theme', 'Switch to workspace Client B (viewer)']);
+    expect(labels).toEqual(['Open credential profiles', 'Toggle light and dark theme', 'Switch to workspace Client B (viewer)']);
   });
 
   it('opens the new host dialog from its action', async () => {
@@ -332,6 +332,15 @@ describe('command palette', () => {
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     expect(localStorage.getItem(themeKey)).toBe('dark');
     expect(localStorage.length).toBe(1);
+  });
+
+  it('opens the credential profiles of the current workspace', async () => {
+    routes('viewer');
+    start();
+    await openPalette();
+    await type('credential');
+    await fireEvent.click(await screen.findByRole('option', { name: 'Open credential profiles' }));
+    await waitFor(() => expect(nav.goto).toHaveBeenCalledWith('/credentials?w=w1'));
   });
 
   it('does not open over another dialog', async () => {
