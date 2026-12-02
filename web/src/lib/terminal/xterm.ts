@@ -1,0 +1,124 @@
+// The only module that touches xterm.js. It renders with the WebGL addon:
+// xterm's DOM renderer inserts <style> elements, which the page CSP
+// (style-src 'self') blocks (T21). Colours come from the terminal-* design
+// tokens, read from CSS. Links, the clipboard and the title stay off.
+import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { Terminal, type ITheme } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
+
+export interface Xterm {
+  write(data: Uint8Array): void;
+  onData(f: (data: string) => void): void;
+  onBinary(f: (data: string) => void): void;
+  /** User keys only; return false to keep xterm from handling the key. */
+  onKey(f: (e: KeyboardEvent) => boolean): void;
+  /** Sends text as a paste (bracketed when the remote asked for it). */
+  paste(text: string): void;
+  fit(): void;
+  readonly cols: number;
+  readonly rows: number;
+  onResize(f: (cols: number, rows: number) => void): void;
+  /** The graphics context was lost; the terminal cannot draw any more. */
+  onLost(f: () => void): void;
+  focus(): void;
+  dispose(): void;
+}
+
+/** Whether this browser can draw a terminal at all (WebGL 2). */
+export function webglSupported(): boolean {
+  try {
+    return !!document.createElement('canvas').getContext('webgl2');
+  } catch {
+    return false;
+  }
+}
+
+const names: [keyof ITheme, string][] = [
+  ['background', 'bg'],
+  ['foreground', 'fg'],
+  ['cursor', 'cursor'],
+  ['cursorAccent', 'bg'],
+  ['selectionBackground', 'selection'],
+  ['black', 'black'],
+  ['red', 'red'],
+  ['green', 'green'],
+  ['yellow', 'yellow'],
+  ['blue', 'blue'],
+  ['magenta', 'magenta'],
+  ['cyan', 'cyan'],
+  ['white', 'white'],
+  ['brightBlack', 'bright-black'],
+  ['brightRed', 'bright-red'],
+  ['brightGreen', 'bright-green'],
+  ['brightYellow', 'bright-yellow'],
+  ['brightBlue', 'bright-blue'],
+  ['brightMagenta', 'bright-magenta'],
+  ['brightCyan', 'bright-cyan'],
+  ['brightWhite', 'bright-white'],
+];
+
+/** The theme on screen, from the terminal-* tokens. */
+export function themeFromCSS(): ITheme {
+  const css = getComputedStyle(document.documentElement);
+  const theme: Record<string, string> = {};
+  for (const [key, token] of names) theme[key] = css.getPropertyValue(`--terminal-${token}`).trim();
+  return theme as ITheme;
+}
+
+export async function createXterm(el: HTMLElement): Promise<Xterm> {
+  try {
+    await document.fonts?.load('14px "JetBrains Mono"');
+  } catch {
+    // The fallback monospace font still works.
+  }
+  const term = new Terminal({
+    fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+    fontSize: 14,
+    theme: themeFromCSS(),
+    scrollback: 5000,
+    // OSC 8 links do nothing; there is no clipboard or web links addon.
+    linkHandler: { activate: () => {} },
+    allowProposedApi: false,
+    // xterm logs parser state, which holds output, at its default level.
+    logLevel: 'off',
+  });
+  const fit = new FitAddon();
+  const webgl = new WebglAddon();
+  term.loadAddon(fit);
+  // Loaded before open, so xterm never creates its DOM renderer.
+  term.loadAddon(webgl);
+  term.open(el);
+
+  // Follow the light and dark theme.
+  const retheme = () => (term.options.theme = themeFromCSS());
+  const observer = new MutationObserver(retheme);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+  media?.addEventListener('change', retheme);
+
+  return {
+    write: (data) => term.write(data),
+    onData: (f) => void term.onData(f),
+    onBinary: (f) => void term.onBinary(f),
+    onKey: (f) => term.attachCustomKeyEventHandler(f),
+    paste: (text) => term.paste(text),
+    fit: () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit();
+    },
+    get cols() {
+      return term.cols;
+    },
+    get rows() {
+      return term.rows;
+    },
+    onResize: (f) => void term.onResize((e) => f(e.cols, e.rows)),
+    onLost: (f) => void webgl.onContextLoss(f),
+    focus: () => term.focus(),
+    dispose: () => {
+      observer.disconnect();
+      media?.removeEventListener('change', retheme);
+      term.dispose();
+    },
+  };
+}

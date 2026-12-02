@@ -25,6 +25,26 @@
   --status-crit: #B91C1C;
   --status-unknown: #6B7280;
   --on-status-crit: #FFFFFF;
+  --terminal-bg: #FFFFFF;
+  --terminal-fg: #111827;
+  --terminal-cursor: #111827;
+  --terminal-selection: #FBE3BD;
+  --terminal-black: #111827;
+  --terminal-red: #B91C1C;
+  --terminal-green: #15803D;
+  --terminal-yellow: #946200;
+  --terminal-blue: #1D4ED8;
+  --terminal-magenta: #A21CAF;
+  --terminal-cyan: #0E7490;
+  --terminal-white: #4B5563;
+  --terminal-bright-black: #5F6672;
+  --terminal-bright-red: #C2261F;
+  --terminal-bright-green: #047857;
+  --terminal-bright-yellow: #7C5300;
+  --terminal-bright-blue: #2563EB;
+  --terminal-bright-magenta: #9333EA;
+  --terminal-bright-cyan: #0369A1;
+  --terminal-bright-white: #374151;
   --shadow-popover: 0 8px 24px rgba(17, 24, 39, 0.12);
 }
 [data-theme="dark"] {
@@ -48,6 +68,26 @@
   --status-crit: #F87171;
   --status-unknown: #9CA3AF;
   --on-status-crit: #111827;
+  --terminal-bg: #0E1116;
+  --terminal-fg: #E6E8EC;
+  --terminal-cursor: #E6E8EC;
+  --terminal-selection: #4A3A1C;
+  --terminal-black: #7C8594;
+  --terminal-red: #F87171;
+  --terminal-green: #4ADE80;
+  --terminal-yellow: #FACC15;
+  --terminal-blue: #60A5FA;
+  --terminal-magenta: #E879F9;
+  --terminal-cyan: #22D3EE;
+  --terminal-white: #D1D5DB;
+  --terminal-bright-black: #9CA3AF;
+  --terminal-bright-red: #FCA5A5;
+  --terminal-bright-green: #86EFAC;
+  --terminal-bright-yellow: #FDE68A;
+  --terminal-bright-blue: #93C5FD;
+  --terminal-bright-magenta: #F0ABFC;
+  --terminal-bright-cyan: #67E8F9;
+  --terminal-bright-white: #F9FAFB;
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 @media (prefers-color-scheme: dark) {
@@ -72,6 +112,26 @@
     --status-crit: #F87171;
     --status-unknown: #9CA3AF;
     --on-status-crit: #111827;
+    --terminal-bg: #0E1116;
+    --terminal-fg: #E6E8EC;
+    --terminal-cursor: #E6E8EC;
+    --terminal-selection: #4A3A1C;
+    --terminal-black: #7C8594;
+    --terminal-red: #F87171;
+    --terminal-green: #4ADE80;
+    --terminal-yellow: #FACC15;
+    --terminal-blue: #60A5FA;
+    --terminal-magenta: #E879F9;
+    --terminal-cyan: #22D3EE;
+    --terminal-white: #D1D5DB;
+    --terminal-bright-black: #9CA3AF;
+    --terminal-bright-red: #FCA5A5;
+    --terminal-bright-green: #86EFAC;
+    --terminal-bright-yellow: #FDE68A;
+    --terminal-bright-blue: #93C5FD;
+    --terminal-bright-magenta: #F0ABFC;
+    --terminal-bright-cyan: #67E8F9;
+    --terminal-bright-white: #F9FAFB;
     --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
   }
 }

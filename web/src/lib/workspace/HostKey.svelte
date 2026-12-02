@@ -124,7 +124,7 @@
   void load();
 </script>
 
-<div class="hostkey">
+<div class="hostkey" id="hostkey-{endpointId}" tabindex="-1">
   {#if loadError}
     <span class="lr-field__error" role="alert">Host key: {loadError}</span>
   {:else if !key}
