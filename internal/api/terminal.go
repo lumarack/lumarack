@@ -236,32 +236,11 @@ func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *
 func (h *terminalHandlers) recheck(ctx context.Context, term *sshx.Terminal, live liveSession, active bool) sshx.EndReason {
 	cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 	defer cancel()
-	s, err := live.check(cctx, active)
-	switch {
-	case ctx.Err() != nil:
+	reason := recheckLive(cctx, h.logger, term, term, live, active)
+	if ctx.Err() != nil {
 		return ""
-	case errors.Is(err, auth.ErrSessionInvalid):
-		return sshx.EndSessionEnded
-	case err != nil:
-		h.logger.Error("checking terminal session", "terminal", term, "err", err)
-		return sshx.EndError
-	case s.User.PasswordChangeRequired:
-		return sshx.EndSessionEnded
 	}
-	err = term.Recheck(cctx)
-	switch {
-	case err == nil, ctx.Err() != nil:
-		return ""
-	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
-		return sshx.EndAccessRevoked
-	case errors.Is(err, sshx.ErrSealed):
-		return sshx.EndSealed
-	case errors.Is(err, sshx.ErrPinRevoked):
-		return sshx.EndPinRevoked
-	default:
-		h.logger.Error("checking terminal access", "terminal", term, "err", err)
-		return sshx.EndError
-	}
+	return reason
 }
 
 // controlMessage is a resize, {"type":"resize","cols":…,"rows":…}, or an

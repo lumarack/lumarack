@@ -69,6 +69,8 @@ type Config struct {
 	HostKeys HostKeys
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
+	// Files opens SFTP connections; nil answers 500 on its routes (tests).
+	Files FilesOpener
 	// Users manages accounts and instance admin rights; nil answers 500
 	// on its routes (tests).
 	Users Users
@@ -93,6 +95,9 @@ type Config struct {
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
 	terminalCheckInterval, terminalPingInterval time.Duration
+	// filesCheckInterval, filesIdle and transferStall shorten the SFTP
+	// connections' checks, idle time and stall limit in tests.
+	filesCheckInterval, filesIdle, transferStall time.Duration
 }
 
 // Server is the Lumarack HTTP server.
@@ -105,6 +110,8 @@ type Server struct {
 	apiRoutes []route
 	// terminals are the open browser terminals, ended on shutdown.
 	terminals *terminalRegistry
+	// files are the held SFTP connections, closed on shutdown.
+	files *filesRegistry
 }
 
 // NewServer returns a server for cfg.
@@ -128,7 +135,7 @@ func NewServer(cfg Config) *Server {
 		cfg.RBAC = denyAll{}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry()}
+		terminals: newTerminalRegistry(), files: newFilesRegistry()}
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -178,7 +185,10 @@ func (s *Server) routes() http.Handler {
 	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.cfg.Audit, s.logger, s.cfg.Now)
 	rt.origins = s.origins
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
-	ah.onLogout = s.terminals.closeSession
+	ah.onLogout = func(ref string) {
+		s.terminals.closeSession(ref)
+		s.files.closeSession(ref)
+	}
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
@@ -199,6 +209,17 @@ func (s *Server) routes() http.Handler {
 		th.pingIn = s.cfg.terminalPingInterval
 	}
 	th.register(rt)
+	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
+	if s.cfg.filesCheckInterval > 0 {
+		fh.checkIn = s.cfg.filesCheckInterval
+	}
+	if s.cfg.filesIdle > 0 {
+		fh.idle = s.cfg.filesIdle
+	}
+	if s.cfg.transferStall > 0 {
+		fh.stall = s.cfg.transferStall
+	}
+	fh.register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 
@@ -210,6 +231,12 @@ func (s *Server) routes() http.Handler {
 	// hand over the connection; router.websocket bounds the upgrade and
 	// each handler its connection.
 	for _, p := range rt.wsRoutes {
+		mux.Handle(p, rt)
+	}
+	// Streaming downloads and uploads cannot run inside TimeoutHandler,
+	// which buffers the whole response; router.stream sets their
+	// deadlines.
+	for _, p := range rt.streamRoutes {
 		mux.Handle(p, rt)
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
@@ -275,6 +302,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	// and wait for their end events.
 	s.terminals.closeAll()
 	defer s.terminals.wait(shutdownCtx)
+	s.files.closeAll()
+	defer s.files.wait(shutdownCtx)
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()
 		return fmt.Errorf("shutting down: %w", err)

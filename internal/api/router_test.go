@@ -75,7 +75,7 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 		// Sent like a browser's WebSocket upgrade from the app, which
 		// WebSocket routes check before the session; other routes ignore it.
 		rec := h.do(t, req{method: method, path: wildcard.ReplaceAllString(path, "x"), origin: "http://" + testHost,
-			header: upgradeHeader()})
+			header: upgradeHeader(), ctype: routeCType(method, path)})
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s without a session: status %d, want 401", rt.pattern, rec.Code)
 		}
@@ -183,20 +183,27 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 	fail := func(n ast.Node, what string) {
 		t.Errorf("%s: %s in %q bypasses the router", fset.Position(n.Pos()), what, key)
 	}
-	// wsLoop is the body and value variable of `for _, p := range
-	// rt.wsRoutes`, the only loop whose routes may go to the router as is.
-	var wsLoop *ast.RangeStmt
+	// routerLoops are the bodies and value variables of `for _, p :=
+	// range rt.wsRoutes` and `rt.streamRoutes`, the only loops whose routes
+	// may go to the router as is.
+	var routerLoops []*ast.RangeStmt
 	ast.Inspect(decl, func(n ast.Node) bool {
 		if rs, ok := n.(*ast.RangeStmt); ok {
-			if sel, ok := rs.X.(*ast.SelectorExpr); ok && isIdent(sel.X, "rt") && sel.Sel.Name == "wsRoutes" {
-				wsLoop = rs
+			if sel, ok := rs.X.(*ast.SelectorExpr); ok && isIdent(sel.X, "rt") &&
+				(sel.Sel.Name == "wsRoutes" || sel.Sel.Name == "streamRoutes") {
+				routerLoops = append(routerLoops, rs)
 			}
 		}
 		return true
 	})
 	inWSLoop := func(n *ast.CallExpr) bool {
-		return wsLoop != nil && n.Pos() >= wsLoop.Body.Pos() && n.End() <= wsLoop.Body.End() &&
-			wsLoop.Value != nil && isIdent(n.Args[0], wsLoop.Value.(*ast.Ident).Name)
+		for _, l := range routerLoops {
+			if n.Pos() >= l.Body.Pos() && n.End() <= l.Body.End() && l.Value != nil &&
+				isIdent(n.Args[0], l.Value.(*ast.Ident).Name) {
+				return true
+			}
+		}
+		return false
 	}
 	ast.Inspect(decl, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -229,8 +236,8 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 		case *ast.SelectorExpr:
 			switch n.Sel.Name {
 			case "Handle", "HandleFunc":
-				if key != "router.handle" && key != "router.websocket" && key != "router.notFound" &&
-					key != "Server.routes" {
+				if key != "router.handle" && key != "router.websocket" && key != "router.stream" &&
+					key != "router.notFound" && key != "Server.routes" {
 					fail(n, n.Sel.Name)
 				}
 			case "NewServeMux":

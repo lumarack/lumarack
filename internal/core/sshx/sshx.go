@@ -58,7 +58,7 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrChainChanged, ErrSessionRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed,
+	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed,
 	rbac.ErrForbidden, rbac.ErrNotMember}
 
 // refusalText is the constant text of the refusal err wraps, or "" if err
@@ -146,12 +146,16 @@ type Service struct {
 	dialer    Dialer
 	now       func() time.Time
 	keepalive time.Duration
+	// listBytes bounds what a listing reads from the device; shorter in
+	// tests.
+	listBytes int64
 }
 
 // New returns a service with the dependencies in c.
 func New(c Config) *Service {
 	s := &Service{db: c.DB, audit: c.Audit, authz: c.Authz, inv: c.Inventory, creds: c.Credentials,
-		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval}
+		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval,
+		listBytes: maxListBytes}
 	if s.resolver == nil {
 		s.resolver = net.DefaultResolver
 	}
