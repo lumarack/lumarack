@@ -327,7 +327,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T3.1c Host key confirmation API and UI: state, admin-only confirm (compare-and-set on the shown fingerprint) and reset in the host detail panel, showing address, key type, observer, resolved profile, SSH user and the whole jump chain; rate-limited "Fetch key" through the jump chain (G4, G7, T12, T13, T18, T32, T34, T44, T45)
 - [x] T3.2a Terminal endpoint: `sshx` terminals over `Connect`, a WebSocket route with exact Origin, CSRF subprotocol and rbac checks before the upgrade, message and connection bounds, per-user caps, rechecks of session, permission, vault and pins, `ssh.session` start and end linked to `ssh.connect` (G1, G3, G4, G7, G9, T4, T12, T13, T14, T18, T19, T22, T23, T25)
 - [x] T3.2b Terminal tabs: xterm.js tabs in the middle pane with the WebGL renderer (CSP unchanged), environment on every tab and pane, activity reports from user events only, connection states, Open terminal from the detail panel and the palette, terminal colour tokens (G4, G9, T4, T19, T21, T23, T43)
-- [ ] T3.2c Split panes
+- [x] T3.2c Split panes: up to four panes per tab, each with its own terminal, host, environment and prod marker; split, focus, resize and close by button, keyboard or drag (a one-pane tab moves still connected, a tree host with one SSH endpoint opens), pane geometry through the CSSOM (CSP unchanged) (G4, G9, T4, T21)
 - [ ] T3.3 SFTP: list, upload, download, UI pane
 
 ### 4. BMC

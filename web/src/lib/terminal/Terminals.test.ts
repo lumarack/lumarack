@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
@@ -99,22 +99,36 @@ const hostKey = (id: string, name: string, ep: string): Reply => ({
   },
 });
 
-async function start(role = 'operator', { treeEnv = 'prod', onUnauthorized = () => {} } = {}) {
+/** The fake server's routes; a test may change a reply after start. */
+let routes: Record<string, Reply | Reply[]> = {};
+
+async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {} } = {}) {
   history.replaceState(null, '', '/?w=w1&host=h1');
-  fakeServer({
+  fakeServer((routes = {
     'GET /api/session': [{ status: 200, body: operator }, { status: 401, body: { error: 'no session' } }],
     'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', color: '', role }] } },
     [`GET ${ws}/folders`]: { status: 200, body: { folders: [{ id: 'f1', parentId: null, name: 'Frankfurt', sortOrder: 0 }] } },
     [`GET ${ws}/smart-folders`]: { status: 200, body: { smartFolders: [] } },
-    [`GET ${ws}/hosts?folder=f1&limit=500`]: { status: 200, body: { hosts: [host('h1', 'db-01', treeEnv), host('h3', 'lab-01', 'lab')], next: null } },
+    [`GET ${ws}/hosts?folder=f1&limit=500`]: {
+      status: 200,
+      body: { hosts: [host('h1', 'db-01', treeEnv), host('h3', 'lab-01', 'lab'), host('h4', 'multi-01', 'lab')], next: null },
+    },
     [`GET ${ws}/hosts?unfiled=true&limit=500`]: { status: 200, body: { hosts: [], next: null } },
     [`GET ${ws}/hosts/h1`]: detail('h1', 'db-01', 'prod', 'e1', '10.0.0.5'),
-    [`GET ${ws}/hosts/h1/settings`]: settings('prod'),
+    [`GET ${ws}/hosts/h1/settings`]: settings(h1Env),
     [`GET ${ws}/hosts/h1/endpoints/e1/host-key`]: hostKey('h1', 'db-01', 'e1'),
     [`GET ${ws}/hosts/h3`]: detail('h3', 'lab-01', 'lab', 'e3', '10.0.3.5'),
     [`GET ${ws}/hosts/h3/settings`]: settings('lab'),
     [`GET ${ws}/hosts/h3/endpoints/e3/host-key`]: hostKey('h3', 'lab-01', 'e3'),
-  });
+    [`GET ${ws}/hosts/h4`]: {
+      status: 200,
+      body: {
+        host: { ...host('h4', 'multi-01', 'lab'), notes: '' },
+        endpoints: [22, 2222].map((port) => ({ id: `e${port}`, hostId: 'h4', kind: 'ssh', address: '10.0.4.5', port, driver: '', tlsFingerprint: '' })),
+      },
+    },
+    [`GET ${ws}/hosts/h4/settings`]: settings('lab'),
+  }));
   const api = new Api(onUnauthorized);
   await api.session();
   render(Workspace, { context: apiContext(api) });
@@ -310,5 +324,208 @@ describe('terminal tabs', () => {
     await fireEvent.click(within(aside()).getByRole('button', { name: 'Open terminal on 10.0.0.5:22' }));
     expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent('WebGL 2');
     expect(FakeSocket.all).toHaveLength(0);
+  });
+});
+
+const panes = (name: string) => screen.getAllByRole('region', { name: `Terminal on ${name}` });
+const slot = (el: HTMLElement) => el.parentElement!;
+const focusedIndex = (name: string) => panes(name).findIndex((p) => p.querySelector('header')!.classList.contains('focused'));
+
+/** Drags from onto a pane's slot and drops it, near (x, y) of a 100×100 box; true if the slot took it. */
+async function dragOnto(from: HTMLElement | null, onto: HTMLElement, at?: { x: number; y: number }, types: string[] = []) {
+  const dataTransfer = { types, setData: (t: string) => types.push(t), effectAllowed: '', dropEffect: '' };
+  onto.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => '' });
+  const ev = (make: typeof createEvent.dragOver) => {
+    const e = make(onto, { dataTransfer });
+    if (at) Object.defineProperties(e, { clientX: { value: at.x }, clientY: { value: at.y } });
+    return e;
+  };
+  if (from) await fireEvent.dragStart(from, { dataTransfer });
+  const allowed = await fireEvent(onto, ev(createEvent.dragOver));
+  await fireEvent(onto, ev(createEvent.drop));
+  if (from) await fireEvent.dragEnd(from, { dataTransfer });
+  return !allowed;
+}
+
+describe('split panes', () => {
+  it('splits a tab onto a host from another environment; closing one pane leaves the other connected', async () => {
+    await start();
+    const prod = await openFromDetail('10.0.0.5');
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+
+    expect(await dragOnto(screen.getByRole('treeitem', { name: /lab-01/ }), slot(pane('db-01')))).toBe(true);
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    const lab = FakeSocket.all[1];
+    expect(lab.url).toContain('/hosts/h3/endpoints/e3/terminal');
+    lab.receive('{"type":"connected"}');
+
+    // One tab with both words and the prod edge; each pane its own host, word and edge.
+    const tabs = within(bar()).getAllByRole('listitem');
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toHaveClass('lr-tab--prod');
+    expect(within(tabs[0]).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(within(tabs[0]).getByText('lab')).toHaveClass('lr-env--lab');
+    expect(within(pane('db-01')).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(pane('db-01').querySelector('header')).toHaveClass('edge-prod');
+    expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
+    expect(pane('lab-01').querySelector('header')).toHaveClass('edge-lab');
+    // The new pane is to the right and takes the focus.
+    expect(slot(pane('lab-01')).style.getPropertyValue('--x')).toBe('0.5');
+    expect(pane('lab-01').querySelector('header')).toHaveClass('focused');
+
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Close pane on db-01' }));
+    expect(prod.closedWith).toBe(1000);
+    expect(lab.closedWith).toBeUndefined();
+    expect(screen.queryByRole('region', { name: 'Terminal on db-01' })).not.toBeInTheDocument();
+    expect(within(pane('lab-01')).getByText('Connected')).toBeInTheDocument();
+    expect(within(bar()).getByRole('listitem')).toHaveClass('lr-tab--lab');
+    expect(slot(pane('lab-01')).style.getPropertyValue('--w')).toBe('1');
+    expect(within(pane('lab-01')).queryByRole('button', { name: /Close pane/ })).not.toBeInTheDocument();
+  });
+
+  it('splits, moves the focus, resizes and closes panes by keyboard, up to four panes', async () => {
+    await start();
+    const first = await openFromDetail('10.0.0.5');
+    await shortcut('Equal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].url).toContain('/hosts/h1/endpoints/e1/terminal');
+    expect(focusedIndex('db-01')).toBe(1);
+    await shortcut('BracketRight');
+    expect(focusedIndex('db-01')).toBe(0);
+    await shortcut('Minus');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3));
+    expect(focusedIndex('db-01')).toBe(2);
+    expect(slot(panes('db-01')[2]).style.getPropertyValue('--y')).toBe('0.5');
+    await shortcut('BracketLeft');
+    expect(focusedIndex('db-01')).toBe(0);
+    await fireEvent.click(within(panes('db-01')[0]).getByRole('button', { name: 'Split right: terminal on db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(4));
+    // At four panes, no split by button or shortcut.
+    expect(screen.queryAllByRole('button', { name: /^Split/ })).toHaveLength(0);
+    await shortcut('Equal');
+    expect(FakeSocket.all).toHaveLength(4);
+
+    const slider = screen.getAllByRole('slider', { name: 'Resize panes side by side' })[0];
+    expect(slider).toHaveValue('50');
+    await fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(slider).toHaveValue('55');
+    await fireEvent.keyDown(slider, { key: 'End' });
+    expect(slider).toHaveValue('80');
+    expect(screen.getByRole('slider', { name: 'Resize panes above and below' })).toHaveValue('50');
+
+    // Alt+Shift+W closes the focused pane only.
+    const focused = FakeSocket.all[3];
+    await shortcut('KeyW');
+    expect(focused.closedWith).toBe(1000);
+    expect(FakeSocket.all.filter((s) => s.closedWith !== undefined)).toEqual([focused]);
+    expect(panes('db-01')).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /^Split right/ })).toHaveLength(3);
+    expect(first.closedWith).toBeUndefined();
+  });
+
+  it('moves a one-pane tab onto a pane edge without reconnecting', async () => {
+    await start();
+    const prod = await openFromDetail('10.0.0.5');
+    await selectLab();
+    await openFromDetail('10.0.3.5');
+    const pick = within(bar()).getByRole('button', { name: /^db-01/ });
+    expect(pick).toHaveAttribute('draggable', 'true');
+
+    expect(await dragOnto(pick, slot(pane('lab-01')), { x: 50, y: 95 })).toBe(true);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(prod.closedWith).toBeUndefined();
+    expect(within(bar()).getAllByRole('listitem')).toHaveLength(1);
+    expect(slot(pane('db-01')).style.getPropertyValue('--y')).toBe('0.5');
+    expect(slot(pane('db-01'))).not.toHaveClass('hidden');
+    expect(slot(pane('lab-01'))).not.toHaveClass('hidden');
+    // A split tab does not drag.
+    expect(within(bar()).getByRole('button', { name: /^lab-01, db-01/ })).not.toHaveAttribute('draggable');
+    // The moved prod pane still asks before a multi-line paste.
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    paste('db-01', 'a\nb');
+    expect(await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' })).toBeInTheDocument();
+  });
+
+  it('takes no drop from outside the app', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    // A file from another window, and a page that fakes the tab type, with no drag started here.
+    expect(await dragOnto(null, slot(pane('db-01')), undefined, ['Files'])).toBe(false);
+    expect(await dragOnto(null, slot(pane('db-01')), undefined, ['application/x-lumarack-tab'])).toBe(false);
+    expect(await dragOnto(null, slot(pane('db-01')), undefined, ['application/x-lumarack-row'])).toBe(false);
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('opens a dropped host with the environment the server resolves, not the tree row', async () => {
+    await start('operator', { treeEnv: 'staging' });
+    await selectLab();
+    await openFromDetail('10.0.3.5');
+    expect(await dragOnto(screen.getByRole('treeitem', { name: /db-01/ }), slot(pane('lab-01')))).toBe(true);
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(within(pane('db-01')).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(within(bar()).getByRole('listitem')).toHaveClass('lr-tab--prod');
+  });
+
+  it('splits with the environment the server resolves now, on every pane of that host', async () => {
+    await start('operator', { h1Env: 'staging' });
+    await openFromDetail('10.0.0.5');
+    expect(within(pane('db-01')).getByText('staging')).toBeInTheDocument();
+    // The host has become prod since the pane opened.
+    routes[`GET ${ws}/hosts/h1/settings`] = settings('prod');
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Split right: terminal on db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    for (const p of panes('db-01')) expect(p.querySelector('header')).toHaveClass('edge-prod');
+    FakeSocket.all[1].receive('{"type":"connected"}');
+    await within(panes('db-01')[1]).findByText('Connected');
+    const el = panes('db-01')[1].querySelector('.screen')!.appendChild(document.createElement('textarea'));
+    const ev = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { getData: () => 'a\nb' } });
+    el.dispatchEvent(ev);
+    expect(await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' })).toBeInTheDocument();
+  });
+
+  it('opens the selected host beside the focused pane from the palette', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await selectLab();
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: 'Open terminal on lab-01 beside db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(within(bar()).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
+  });
+
+  it('keeps refusals, activity and Reconnect to their own pane', async () => {
+    await start();
+    const one = await openFromDetail('10.0.0.5');
+    one.receive('{"type":"connected"}');
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Split right: terminal on db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    const two = FakeSocket.all[1];
+    two.receive('{"type":"error","code":"limit","message":"You have too many open terminals."}');
+    two.end(4001, 'limit');
+    expect(await within(panes('db-01')[1]).findByRole('alert')).toHaveTextContent('too many open terminals');
+    expect(within(panes('db-01')[0]).getByText('Connected')).toBeInTheDocument();
+    expect(one.closedWith).toBeUndefined();
+
+    expect(xt.all[0].key!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
+    expect(one.controls()).toEqual([{ type: 'active' }]);
+    expect(two.sent).toEqual([]);
+
+    await fireEvent.click(within(panes('db-01')[1]).getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3));
+    expect(one.closedWith).toBeUndefined();
+    expect(panes('db-01')).toHaveLength(2);
+  });
+
+  it('opens a dropped host only when it has one SSH endpoint', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await dragOnto(screen.getByRole('treeitem', { name: /multi-01/ }), slot(pane('db-01')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('multi-01 has several SSH endpoints');
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(panes('db-01')).toHaveLength(1);
   });
 });

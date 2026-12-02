@@ -3,7 +3,8 @@
   arrows to move, open and close, Home and End, type-ahead on names, Enter
   to select, F2 to rename, Delete to delete and Ctrl+Shift+M to move.
   Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
-  the tree's free space (the top level). Every host shows its environment.
+  the tree's free space (the top level); hosts also drag onto a terminal
+  pane's edge. Every host shows its environment.
 -->
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -28,9 +29,11 @@
     onMove?: (row: Row) => void;
     /** Moves the row to a folder ID, or null for the top level or outside any folder. */
     onDrop?: (row: Row, dest: string | null) => void;
+    /** A host drag starts (the host) or ends (null), for terminal panes to take. */
+    onDragHost?: (host: { id: string; name: string } | null) => void;
   }
 
-  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop }: Props = $props();
+  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop, onDragHost }: Props = $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
   let dragging = $state<Row | null>(null);
@@ -85,11 +88,16 @@
     return undefined;
   }
 
+  const draggable = (r: Row) => (!!onDrop && movable(r)) || (!!onDragHost && r.kind === 'host' && !!r.host);
+
   function dragStart(event: DragEvent, r: Row) {
-    if (!onDrop || !movable(r)) return;
-    dragging = r;
+    if (!draggable(r)) return;
+    const moves = !!onDrop && movable(r);
+    const opens = !!onDragHost && r.kind === 'host' && !!r.host;
+    if (moves) dragging = r;
+    if (opens) onDragHost?.({ id: r.host!.id, name: r.host!.name });
     if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.effectAllowed = moves && opens ? 'copyMove' : moves ? 'move' : 'copy';
       // A private type with no value: the row's name never leaves the app.
       event.dataTransfer.setData('application/x-lumarack-row', '');
     }
@@ -98,6 +106,7 @@
   function dragEnd() {
     dragging = null;
     dropKey = null;
+    onDragHost?.(null);
   }
 
   /** A drag over a row (target) or over the tree's free space (null). */
@@ -200,7 +209,7 @@
       class:lr-tree__item--more={r.kind === 'more'}
       class:lr-tree__item--deep={r.level >= deepLevel}
       class:lr-tree__item--drop={dropKey === r.key}
-      draggable={onDrop && movable(r) ? 'true' : undefined}
+      draggable={draggable(r) ? 'true' : undefined}
       role="treeitem"
       tabindex={r.key === current?.key ? 0 : -1}
       aria-level={r.level}

@@ -42,7 +42,7 @@
   import Palette from './Palette.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
-  import { TerminalTabs, type TerminalTab } from '../terminal/tabs.svelte';
+  import { TerminalTabs, type Edge, type Pane } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
@@ -136,8 +136,70 @@
     else if (selectedSsh.length > 1) paletteOpen = true;
   }
 
+  /** A host dragged from the tree, which a pane edge takes as a new terminal. */
+  let dragHost = $state<{ id: string; name: string } | null>(null);
+
+  /**
+   * A host dropped on a pane edge opens there with the environment the
+   * server resolves now (never the tree row's) if it has exactly one SSH
+   * endpoint; otherwise the panes say why.
+   */
+  async function dropHost(h: { id: string; name: string }, at: number, edge: Edge) {
+    const ws = current;
+    if (!ws || !canConnect) return;
+    tabs.notice = '';
+    let detail, settings;
+    try {
+      [detail, settings] = await Promise.all([getHost(api, ws.id, h.id), resolvedSettings(api, ws.id, { host: h.id })]);
+    } catch {
+      return; // Not a valid ID: no request is sent.
+    }
+    // The pane may have closed, or the workspace changed, meanwhile.
+    if (!tabs.pane(at) || current?.id !== ws.id) return;
+    const failed = !detail.ok ? detail : !settings.ok ? settings : null;
+    if (failed || !detail.ok || !settings.ok) {
+      if (failed) tabs.notice = errorText(failed);
+      return;
+    }
+    const name = detail.data.host.name;
+    const eps = detail.data.endpoints.filter((e) => e.kind === 'ssh');
+    if (eps.length !== 1) {
+      tabs.notice = eps.length
+        ? `${name} has several SSH endpoints. Select it and use Open terminal to pick one.`
+        : `${name} has no SSH endpoint.`;
+      return;
+    }
+    const environment = (settings.data.environment.value as Environment | null) ?? null;
+    const e = eps[0];
+    if (!tabs.split(at, edge, { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) }))
+      tabs.notice = 'A tab holds at most 4 panes.';
+  }
+
+  /**
+   * Splits a pane onto its own host with the environment the server
+   * resolves now, which every open pane on that host then shows too: the
+   * pane's own may be stale (the host may have become prod since).
+   */
+  async function splitPane(p: Pane, edge: Edge) {
+    if (!tabs.canSplit(tabs.tabOf(p.id))) return;
+    tabs.notice = '';
+    let res;
+    try {
+      res = await resolvedSettings(api, p.workspace, { host: p.hostId });
+    } catch {
+      return;
+    }
+    if (!res.ok) {
+      tabs.notice = errorText(res);
+      return;
+    }
+    const environment = (res.data.environment.value as Environment | null) ?? null;
+    for (const q of tabs.panes) if (q.workspace === p.workspace && q.hostId === p.hostId) q.environment = environment;
+    if (tabs.pane(p.id)) tabs.split(p.id, edge, { ...p, environment });
+  }
+
   /** A terminal refused for its host key: select the host and focus that key. */
-  async function showHostKey(t: TerminalTab) {
+  async function showHostKey(t: Pane) {
     const ws = workspaces.find((w) => w.id === t.workspace);
     if (!ws) return;
     focusEndpoint = null;
@@ -157,18 +219,26 @@
 
   /**
    * Tab shortcuts, which browsers let a page use: Alt+Shift+T opens a
-   * terminal on the selected host, Alt+Shift+W closes the tab,
-   * Alt+Shift+Right and Left switch tabs, and Alt+Shift+Up leaves the
-   * terminal for its tab (Tab goes to the shell there).
+   * terminal on the selected host, Alt+Shift+W closes the focused pane (the
+   * tab with its last pane), Alt+Shift+Right and Left switch tabs, and
+   * Alt+Shift+Up leaves the terminal for its tab (Tab goes to the shell
+   * there). Alt+Shift+= splits the focused pane right and Alt+Shift+- down;
+   * Alt+Shift+] and [ move the focus to the next and previous pane.
    */
-  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp'];
+  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft'];
   const isShortcut = (e: KeyboardEvent) =>
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
+
+  const focusedPane = $derived(tabs.pane(tabs.tab(tabs.active)?.focused ?? -1));
 
   function tabKey(event: KeyboardEvent) {
     event.preventDefault();
     if (event.code === 'KeyT') terminalFromSelection();
-    else if (event.code === 'KeyW' && tabs.active !== null) tabs.close(tabs.active);
+    else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
+    else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
+      void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
+    else if (event.code === 'BracketRight') tabs.focusNext(1);
+    else if (event.code === 'BracketLeft') tabs.focusNext(-1);
     else if (event.code === 'ArrowRight') tabs.move(1);
     else if (event.code === 'ArrowLeft') tabs.move(-1);
     else if (event.code === 'ArrowUp' && tabs.active !== null)
@@ -475,6 +545,16 @@
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
         out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
       }
+      // The keyboard way to put another host beside the focused pane.
+      const at = focusedPane;
+      if (at && current && tabs.canSplit(tabs.tabOf(at.id))) {
+        for (const e of selectedSsh) {
+          const ws = current.id;
+          const label = `Open terminal on ${h.name}${selectedSsh.length === 1 ? '' : ` (${addr(e)})`} beside ${at.hostName}`;
+          const target = { workspace: ws, hostId: h.id, hostName: h.name, environment: env, endpointId: e.id, endpoint: addr(e) };
+          out.push({ id: `split:${e.id}`, label, run: () => void tabs.split(at.id, 'right', target) });
+        }
+      }
     }
     if (editable) {
       out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
@@ -543,7 +623,8 @@
   void start();
 </script>
 
-<svelte:window onkeydown={globalKey} />
+<!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
+<svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
 <main class="workspace">
   <nav class="pane tree" aria-label="Organization">
@@ -639,6 +720,7 @@
           onDelete={editable ? deleteRow : undefined}
           onMove={editable ? startMove : undefined}
           onDrop={editable ? dropMove : undefined}
+          onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
         />
       {/if}
     {/if}
@@ -646,7 +728,7 @@
 
   <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs">
     {#if tabs.tabs.length > 0}
-      <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} />
+      <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} onSplit={splitPane} {dragHost} onDropHost={dropHost} />
     {:else}
       <div class="empty-state">
         <h1 class="heading-2">No host open</h1>
