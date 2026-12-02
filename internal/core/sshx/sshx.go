@@ -46,6 +46,10 @@ var (
 	ErrUnreachable         = errors.New("the endpoint cannot be reached")
 	ErrHandshake           = errors.New("the SSH handshake failed")
 	ErrEndpointChanged     = errors.New("the endpoint's address or port changed during the connection")
+	ErrChainChanged        = errors.New("the host key was read through other jump hosts than the host now uses")
+	// ErrPendingNotStored is joined to a refused key when it could not be
+	// stored for an admin to confirm.
+	ErrPendingNotStored = errors.New("the host key could not be stored for confirmation")
 	// ErrNotAudited is joined to a returned error when its failure event
 	// could not be written; callers must log it.
 	ErrNotAudited = errors.New("failure event not written")
@@ -54,7 +58,7 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrChainChanged, ErrAuthFailed, ErrJumpChain, ErrNoCredential, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 // refusalText is the constant text of the refusal err wraps, or "" if err
 // is not a refusal.

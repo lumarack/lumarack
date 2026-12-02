@@ -410,3 +410,86 @@ export async function searchHosts(api: Api, ws: string, text: string): Promise<A
     return { ...p, hosts: p.hosts.slice(0, searchLimit) };
   });
 }
+
+/** An SSH host key as the server describes it: never the key itself. */
+export interface KeyInfo {
+  type: string;
+  fingerprint: string;
+  at: string;
+  /** The user who observed or pinned it; byName is shown to admins only. */
+  by: string;
+  byName: string | null;
+}
+
+/** none, pinned, pending (no pin yet) or changed (a new key beside a different pin). */
+export type KeyState = 'none' | 'pinned' | 'pending' | 'changed';
+const keyStates: readonly string[] = ['none', 'pinned', 'pending', 'changed'];
+
+/** An SSH endpoint's host keys, and what goes to the device once a key is pinned (T45). */
+export interface HostKey {
+  address: string;
+  port: number;
+  state: KeyState;
+  pinned: KeyInfo | null;
+  pending: KeyInfo | null;
+  sshProfile: { id: string; name: string; username: string } | null;
+  sshUser: string;
+  /** Jump hosts in front of the host, nearest first. */
+  jumpChain: { id: string; name: string }[];
+  jumpChainRefused: boolean;
+  /** The waiting key was read through other jump hosts than the host now uses; fetch it again. */
+  chainChanged: boolean;
+}
+
+function keyInfoOf(v: unknown): KeyInfo | null | undefined {
+  if (v === null) return null;
+  if (!isObj(v) || !isStr(v.type) || !isStr(v.fingerprint) || !isStr(v.at) || !isStr(v.by)) return undefined;
+  if (v.byName !== undefined && !isStr(v.byName)) return undefined;
+  return { type: v.type, fingerprint: v.fingerprint, at: v.at, by: v.by, byName: (v.byName as string | undefined) ?? null };
+}
+
+function hostKeyOf(v: unknown): HostKey | null {
+  if (!isObj(v) || !isStr(v.address) || typeof v.port !== 'number' || !isStr(v.state) || !keyStates.includes(v.state)) return null;
+  const pinned = keyInfoOf(v.pinned);
+  const pending = keyInfoOf(v.pending);
+  if (pinned === undefined || pending === undefined || !isStr(v.sshUser) || typeof v.jumpChainRefused !== 'boolean') return null;
+  if (typeof v.chainChanged !== 'boolean') return null;
+  const p = v.sshProfile;
+  if (p !== null && !(isObj(p) && isStr(p.id) && isStr(p.name) && isStr(p.username))) return null;
+  if (!Array.isArray(v.jumpChain) || !v.jumpChain.every((j) => isObj(j) && isStr(j.id) && isStr(j.name))) return null;
+  return {
+    address: v.address,
+    port: v.port,
+    state: v.state as KeyState,
+    pinned,
+    pending,
+    sshProfile: p === null ? null : { id: p.id as string, name: p.name as string, username: p.username as string },
+    sshUser: v.sshUser,
+    jumpChain: (v.jumpChain as Obj[]).map((j) => ({ id: j.id as string, name: j.name as string })),
+    jumpChainRefused: v.jumpChainRefused,
+    chainChanged: v.chainChanged,
+  };
+}
+
+const keyPath = (ws: string, host: string, ep: string) => `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/host-key`;
+
+export async function getHostKey(api: Api, ws: string, host: string, ep: string) {
+  return mapped(await api.send('GET', keyPath(ws, host, ep), undefined, single(hostKeyOf)), (d) => hostKeyOf(d)!);
+}
+
+/** Pins the waiting key, only if its fingerprint is still the one shown (admins). */
+export function confirmHostKey(api: Api, ws: string, host: string, ep: string, fingerprint: string) {
+  return api.send<undefined>('POST', `${keyPath(ws, host, ep)}/confirm`, { fingerprint });
+}
+
+/** Removes the pinned and waiting keys (admins). */
+export function resetHostKey(api: Api, ws: string, host: string, ep: string) {
+  return api.send<undefined>('DELETE', keyPath(ws, host, ep));
+}
+
+/** Reads the device's key, through its jump hosts, without logging in. */
+export function fetchHostKey(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { fingerprint: string; keyType: string; state: string } =>
+    isObj(d) && isStr(d.fingerprint) && isStr(d.keyType) && isStr(d.state);
+  return api.send('POST', `${keyPath(ws, host, ep)}/scan`, undefined, ok);
+}

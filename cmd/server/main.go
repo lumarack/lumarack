@@ -27,6 +27,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
@@ -155,6 +156,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
+	inv := inventory.New(db.DB, auditLog, authz)
+	creds := credential.New(db.DB, auditLog, vlt, authz)
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
@@ -167,12 +170,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Vault:          api.VaultService(vlt),
 		RBAC:           authz,
 		Org:            org.New(db.DB, auditLog, authz),
-		Inventory:      inventory.New(db.DB, auditLog, authz),
-		Credentials:    credential.New(db.DB, auditLog, vlt, authz),
-		Users:          users,
-		Members:        authz,
-		Audit:          auditLog,
-		UsernameKey:    userKey,
+		Inventory:      inv,
+		Credentials:    creds,
+		HostKeys: sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
+			Credentials: creds, Vault: vlt}),
+		Users:       users,
+		Members:     authz,
+		Audit:       auditLog,
+		UsernameKey: userKey,
 	}).Run(ctx)
 }
 

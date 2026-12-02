@@ -23,6 +23,12 @@ type credentialHarness struct {
 
 func newCredentialHarness(t *testing.T) credentialHarness {
 	t.Helper()
+	return newCredentialHarnessWith(t, nil)
+}
+
+// newCredentialHarnessWith is newCredentialHarness with more configuration.
+func newCredentialHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *rbac.Service, *vault.Service)) credentialHarness {
+	t.Helper()
 	var v *vault.Service
 	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
 		v = vault.New(db.DB)
@@ -31,6 +37,9 @@ func newCredentialHarness(t *testing.T) credentialHarness {
 		}
 		cfg.Credentials = credential.New(db.DB, log, v, authz)
 		cfg.Inventory = inventory.New(db.DB, log, authz)
+		if more != nil {
+			more(cfg, db, log, authz, v)
+		}
 	})
 	if err := rbac.New(oh.db.DB, audit.New(oh.db.DB)).SetMembership(t.Context(), "u-root", "u-root", oh.a.ID, rbac.RoleAdmin); err != nil {
 		t.Fatal(err)

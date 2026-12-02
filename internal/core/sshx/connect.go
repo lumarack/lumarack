@@ -161,7 +161,7 @@ type hop struct {
 func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*Client, error) {
 	ev := newEvent(ActionConnect, actorID, workspaceID, endpointID)
 	ev.Details["host"] = auditID(hostID)
-	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, &ev)
+	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, &ev, false)
 	if err != nil {
 		return nil, s.auditFailure(ctx, ev, err)
 	}
@@ -174,20 +174,17 @@ func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, end
 		// The refused key and its pin are the failed hop's, recorded in
 		// that hop's details; the top-level fingerprint is the target's.
 		ev.Details["failed_hop"] = failed
+		_ = s.markUsed(wctx, workspaceID, hops[:failed])
 		if kc != nil && kc.seen != nil && (errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged)) {
-			return nil, s.refuseKey(wctx, ev, err, actorID, hops[failed].target, kc.seen)
+			return nil, s.refuseKey(wctx, ev, err, actorID, hopVia(hops, failed), hops[failed].target, kc.seen)
 		}
 		return nil, s.auditFailure(ctx, ev, err)
 	}
-	for _, h := range hops {
-		if !h.used {
-			// The server let the hop in without asking for the credential.
-			continue
-		}
-		if err := s.creds.MarkUsed(wctx, workspaceID, h.profile.ID, s.now()); err != nil {
-			_ = c.Close()
-			return nil, s.auditFailure(ctx, ev, fmt.Errorf("marking profile used: %w", err))
-		}
+	// A hop the server let in without asking for the credential is not
+	// marked.
+	if err := s.markUsed(wctx, workspaceID, hops); err != nil {
+		_ = c.Close()
+		return nil, s.auditFailure(ctx, ev, err)
 	}
 	if err := s.audit.Append(wctx, ev); err != nil {
 		_ = c.Close()
@@ -197,8 +194,9 @@ func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, end
 }
 
 // plan does Connect's checks before any dial: permission, vault, the
-// target, the jump chain, and every hop's profile, user and address.
-func (s *Service) plan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent) ([]hop, error) {
+// target, the jump chain, and every hop's profile, user and address. For a
+// scan, the target needs no profile: nothing authenticates to it.
+func (s *Service) plan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent, scan bool) ([]hop, error) {
 	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
 		return nil, err
 	}
@@ -234,11 +232,13 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, hostID, endpoi
 	ev.Details["hops"] = details
 	for i, ch := range chain {
 		details[i] = map[string]any{"host": auditID(ch.host.ID), "endpoint": auditID(ch.ep.ID)}
-		h, err := s.hop(ctx, workspaceID, ch)
-		if err != nil {
-			return nil, err
+		h := hop{target: ch.target}
+		if !scan || i < len(chain)-1 {
+			if h, err = s.hop(ctx, workspaceID, ch); err != nil {
+				return nil, err
+			}
+			details[i]["profile"] = auditID(h.profile.ID)
 		}
-		details[i]["profile"] = auditID(h.profile.ID)
 		if i == 0 {
 			if h.addrs, err = s.resolve(ctx, h.ep.Address); err != nil {
 				return nil, err
@@ -473,4 +473,13 @@ func (a *hopAuth) failure(kc *keyCheck) error {
 		return ErrAuthFailed
 	}
 	return ErrHandshake
+}
+
+// first is the connection to the first hop, which every later hop runs
+// over.
+func (c *Client) first() *ssh.Client {
+	if len(c.jumps) > 0 {
+		return c.jumps[0]
+	}
+	return c.client
 }
