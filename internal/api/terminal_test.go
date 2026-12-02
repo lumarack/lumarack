@@ -659,45 +659,55 @@ func upgradeHeader() http.Header {
 
 // An idle login ends its terminal, even while the remote makes xterm.js
 // answer with input (T4); the browser's activity reports keep it alive.
+//
+// The idle time starts once the terminal is open (the first check after
+// setIdle), so a slow open on a busy machine does not count.
 func TestTerminalIdle(t *testing.T) {
 	t.Parallel()
-	const idle = 400 * time.Millisecond
+	const idle = time.Second
+	setIdle := func(th terminalHarness) time.Time {
+		th.auth.mu.Lock()
+		defer th.auth.mu.Unlock()
+		th.auth.idle, th.auth.seen = idle, nil
+		return time.Now()
+	}
 	t.Run("input without activity", func(t *testing.T) {
 		t.Parallel()
 		th := newTerminalHarness(t)
-		th.auth.mu.Lock()
-		th.auth.idle = idle
-		th.auth.mu.Unlock()
 		c := th.open(t, th.ops)
+		start := setIdle(th)
+		stop := make(chan struct{})
+		defer close(stop)
 		go func() {
 			// Replies such as a cursor position report: input, not activity.
-			for range 40 {
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(25 * time.Millisecond):
+				}
 				if c.Write(context.Background(), websocket.MessageBinary, []byte("\x1b[1;1R")) != nil {
 					return
 				}
-				time.Sleep(25 * time.Millisecond)
 			}
 		}()
-		start := time.Now()
 		if code, reason := closed(t, c); code != websocket.StatusNormalClosure || reason != "session_ended" {
 			t.Fatalf("close %d %q", code, reason)
 		}
-		if time.Since(start) < idle/2 {
+		if time.Since(start) < idle {
 			t.Fatal("ended before the idle time")
 		}
 	})
 	t.Run("activity", func(t *testing.T) {
 		t.Parallel()
 		th := newTerminalHarness(t)
-		th.auth.mu.Lock()
-		th.auth.idle = idle
-		th.auth.mu.Unlock()
 		c := th.open(t, th.ops)
-		for range 30 {
+		start := setIdle(th)
+		for time.Since(start) < 5*idle/2 {
 			send(t, c, websocket.MessageText, `{"type":"active"}`)
 			time.Sleep(25 * time.Millisecond)
 		}
-		// Still open after twice the idle time: the echo comes back.
+		// Still open after more than twice the idle time: the echo comes back.
 		send(t, c, websocket.MessageBinary, "still here\n")
 		if typ, b := read(t, c); typ != websocket.MessageBinary || string(b) != "echo: still here\r\n" {
 			t.Fatalf("read %v %q", typ, b)
