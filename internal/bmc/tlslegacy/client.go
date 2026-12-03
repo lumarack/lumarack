@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
 // Bounds on the HTTP client.
@@ -44,12 +47,19 @@ var (
 // clientErrors are the errors the client returns as they are; any other
 // error, which may carry peer data, becomes ErrHTTP or ErrHTTPTimeout.
 var clientErrors = []error{ErrForeignURL, ErrBodyTooLarge, ErrUnpinned, ErrPinMismatch, ErrKeyType,
-	ErrCertificate, ErrHandshake, ErrTimeout, ErrProfile, context.Canceled, context.DeadlineExceeded}
+	ErrCertificate, ErrHandshake, ErrTimeout, ErrProfile, ErrNotFound, ErrDeniedAddress, ErrUnreachable,
+	ErrEndpointChanged, ErrPinRevoked, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember, context.Canceled,
+	context.DeadlineExceeded}
 
 // cleanErr maps err to a constant error without peer data.
 func cleanErr(err error) error {
 	for _, e := range clientErrors {
 		if errors.Is(err, e) {
+			for _, x := range []error{ErrPendingNotStored, ErrNotAudited} {
+				if errors.Is(err, x) {
+					e = errors.Join(e, x)
+				}
+			}
 			return e
 		}
 	}
@@ -90,6 +100,13 @@ func NewClient(cfg ClientConfig) (*http.Client, error) {
 	if cfg.Dial == nil || cfg.Port < 1 || cfg.Port > 65535 || cfg.Address == "" {
 		return nil, ErrClientConfig
 	}
+	own := hostPort(cfg.Address, strconv.Itoa(cfg.Port))
+	tr := newTransport(own, cfg.Dial, nil)
+	return newClient(own, cfg, &guard{next: tr}), nil
+}
+
+// newClient returns a client for own with cfg's limits, completing g.
+func newClient(own string, cfg ClientConfig, g *guard) *http.Client {
 	limit := cfg.MaxBodyBytes
 	if limit <= 0 || limit > DefaultMaxBodyBytes {
 		limit = DefaultMaxBodyBytes
@@ -98,8 +115,19 @@ func NewClient(cfg ClientConfig) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultRequestTimeout
 	}
-	own := hostPort(cfg.Address, strconv.Itoa(cfg.Port))
-	tr := &http.Transport{
+	g.own, g.limit, g.timeout = own, limit, timeout
+	return &http.Client{
+		Transport: g,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// newTransport returns the bounded transport whose every connection comes
+// from dial. track, if set, wraps each connection, or refuses it.
+func newTransport(own string, dial DialFunc, track func(net.Conn) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, ErrForeignURL
@@ -111,11 +139,14 @@ func NewClient(cfg ClientConfig) (*http.Client, error) {
 			}
 			ctx, cancel := context.WithTimeout(ctx, DialTimeout+HandshakeTimeout)
 			defer cancel()
-			c, err := cfg.Dial(ctx)
+			c, err := dial(ctx)
 			if err != nil {
 				return nil, err
 			}
 			nc, err := c.netConn()
+			if err == nil && track != nil {
+				nc, err = track(nc)
+			}
 			if err != nil {
 				_ = c.Close()
 			}
@@ -130,12 +161,6 @@ func NewClient(cfg ClientConfig) (*http.Client, error) {
 		MaxConnsPerHost:        MaxConnsPerEndpoint,
 		MaxIdleConnsPerHost:    MaxConnsPerEndpoint,
 	}
-	return &http.Client{
-		Transport: &guard{own: own, next: tr, limit: limit, timeout: timeout},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}, nil
 }
 
 // hostPort is a comparable host:port; IP literals are normalized and
@@ -166,11 +191,21 @@ type guard struct {
 	next    *http.Transport
 	limit   int64
 	timeout time.Duration
+	// pick, if set, checks each request again and returns the request's
+	// context and the transport to send it on, replacing next
+	// (PinService.Client).
+	pick func(ctx context.Context) (context.Context, *http.Transport, error)
+	// closeIdle, if set, replaces next's CloseIdleConnections.
+	closeIdle func()
 }
 
 // CloseIdleConnections closes the pooled connections, for example after
 // the endpoint's pin changed.
 func (g *guard) CloseIdleConnections() {
+	if g.closeIdle != nil {
+		g.closeIdle()
+		return
+	}
 	g.next.CloseIdleConnections()
 }
 
@@ -181,13 +216,24 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, ErrForeignURL
 	}
+	next := g.next
+	if g.pick != nil {
+		ctx, tr, err := g.pick(r.Context())
+		if err != nil {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			return nil, cleanErr(err)
+		}
+		next, r = tr, r.WithContext(ctx)
+	}
 	cancel := context.CancelFunc(func() {})
 	if _, ok := r.Context().Deadline(); !ok {
 		var ctx context.Context
 		ctx, cancel = context.WithTimeout(r.Context(), g.timeout)
 		r = r.WithContext(ctx)
 	}
-	resp, err := g.next.RoundTrip(r)
+	resp, err := next.RoundTrip(r)
 	if err != nil {
 		cancel()
 		return nil, cleanErr(err)
