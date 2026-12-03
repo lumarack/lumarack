@@ -31,10 +31,11 @@ var (
 	ErrPasswordChange = errors.New("the user must change their password")
 )
 
-// SessionCheck checks the app session a ticket was issued from without
-// marking it active, and returns its user. It returns ErrSessionEnded or
-// ErrPasswordChange when the session may no longer be used.
-type SessionCheck func(ctx context.Context) (userID string, err error)
+// SessionCheck checks the app session a ticket was issued from, marking it
+// active only when active is set (a panel navigation), and returns its
+// user. It returns ErrSessionEnded or ErrPasswordChange when the session
+// may no longer be used.
+type SessionCheck func(ctx context.Context, active bool) (userID string, err error)
 
 // Pins is what the proxy needs from the TLS pin service.
 type Pins interface {
@@ -54,7 +55,10 @@ type Config struct {
 	Domain, Port, Scheme string
 	Pins                 Pins
 	Audit                AuditLog
-	Logger               *slog.Logger
+	// Upstreams opens the BMC side of each proxy session: Direct over the
+	// pin service until T4.3.
+	Upstreams Upstreams
+	Logger    *slog.Logger
 	// ClientIP returns the client address of a request for audit events;
 	// nil uses the remote address.
 	ClientIP func(*http.Request) string
@@ -74,6 +78,7 @@ type Service struct {
 	refusals *gate
 	// redeems limits redemptions per client address.
 	redeems *addrLimiter
+	bounds  bounds
 }
 
 // New returns a proxy service for cfg.
@@ -98,7 +103,7 @@ func New(cfg Config) *Service {
 	}
 	return &Service{cfg: cfg, port: port, tickets: newTickets(), sessions: newSessions(cfg.Now),
 		refusals: newGate(time.Minute, 1024, cfg.Now),
-		redeems:  newAddrLimiter(redeemsPerAddr, time.Minute, maxLimitedAddrs, cfg.Now)}
+		redeems:  newAddrLimiter(redeemsPerAddr, time.Minute, maxLimitedAddrs, cfg.Now), bounds: defaultBounds}
 }
 
 // EndpointOf returns the endpoint ID a proxy host names: a canonical UUID

@@ -213,16 +213,33 @@ func (c *testClock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// fakeApp is an app session a SessionCheck reads.
-type fakeApp struct {
-	mu   sync.Mutex
-	user string
-	err  error
+// okUpstreams answers every request with 200.
+type okUpstreams struct{}
+
+func (okUpstreams) Open(context.Context, Session) (Upstream, error) { return okUpstreams{}, nil }
+
+func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
-func (a *fakeApp) check(context.Context) (string, error) {
+func (okUpstreams) ResponseHeaders() []string { return nil }
+func (okUpstreams) Close(string)              {}
+
+// fakeApp is an app session a SessionCheck reads; active counts the
+// checks that marked it active.
+type fakeApp struct {
+	mu     sync.Mutex
+	user   string
+	err    error
+	active int
+}
+
+func (a *fakeApp) check(_ context.Context, active bool) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if active {
+		a.active++
+	}
 	return a.user, a.err
 }
 
@@ -245,7 +262,8 @@ func newEnv() env {
 		Fingerprint: "SHA256:one", Profile: tlslegacy.Modern}},
 		audit: &fakeAudit{}, clock: &testClock{t: time.Now()}, logs: &bytes.Buffer{}}
 	e.svc = New(Config{Domain: "bmc.example.com", Scheme: "https", Pins: e.pins, Audit: e.audit,
-		Logger: slog.New(slog.NewTextHandler(e.logs, nil)), Now: e.clock.now})
+		Upstreams: okUpstreams{},
+		Logger:    slog.New(slog.NewTextHandler(e.logs, nil)), Now: e.clock.now})
 	return e
 }
 
@@ -446,6 +464,7 @@ func TestCookieOtherEndpoint(t *testing.T) {
 	get := func(endpoint string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 		r.Host = endpoint + ".bmc.example.com"
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r.AddCookie(&http.Cookie{Name: CookieName, Value: value}) // #nosec G124 -- request side
 		rec := httptest.NewRecorder()
 		e.svc.ServeHTTP(rec, r)

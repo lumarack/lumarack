@@ -57,13 +57,15 @@
     onOpenTerminal?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens the files (SFTP) of an SSH endpoint; only for roles with connect. */
     onOpenFiles?: (endpoint: Endpoint, environment: Environment | null) => void;
-    /** The host's SSH endpoints and resolved environment, each time they load or change. */
+    /** Opens a BMC or HTTPS endpoint's panel; only for roles with connect. */
+    onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** The host's endpoints and resolved environment, each time they load or change. */
     onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
     /** An SSH endpoint whose host key section takes the focus once loaded. */
     focusEndpoint?: string | null;
   }
 
-  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onEndpoints, focusEndpoint = null }: Props = $props();
+  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null }: Props = $props();
 
   type Open =
     | { kind: 'notes' }
@@ -222,7 +224,7 @@
   };
 
   $effect(() => {
-    if (host) onEndpoints?.(host.host.id, host.endpoints.filter((e) => e.kind === 'ssh'), environment);
+    if (host) onEndpoints?.(host.host.id, host.endpoints, environment);
   });
 
   // A terminal's "Show host key" brings its endpoint's key into view, once per request.
@@ -301,7 +303,14 @@
                 {:else}
                   <!-- A new address or port removes the pin on the server; read it again. -->
                   {#key addr(e)}
-                    <TLSPin {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                    <TLSPin
+                      {workspace}
+                      hostId={row.host!.id}
+                      hostName={row.label}
+                      endpointId={e.id}
+                      {environment}
+                      onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
+                    />
                   {/key}
                 {/if}
               </div>

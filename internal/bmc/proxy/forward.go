@@ -1,0 +1,387 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+)
+
+// Bounds on proxied requests (T30).
+const (
+	maxResponseBytes = 64 << 20
+	maxRequestBytes  = 256 << 20
+	// exchangeMax bounds a whole exchange, and stallMax the time without
+	// a byte moving in either direction.
+	exchangeMax = 10 * time.Minute
+	stallMax    = 60 * time.Second
+	// maxInflightSession and maxInflightUser bound requests in flight.
+	maxInflightSession = 32
+	maxInflightUser    = 64
+)
+
+// Constant texts of proxied requests; none quotes the BMC.
+const (
+	msgFetchSite   = "This request did not come from the panel's own page."
+	msgServiceWkr  = "Service workers are not allowed on BMC panels."
+	msgBadTarget   = "Bad request."
+	msgNotFound    = "Not found."
+	msgUpgrade     = "WebSocket connections to BMC panels are not available in this version."
+	msgHeaders     = "The request headers are too large."
+	msgUploadSize  = "The upload is larger than 256 MiB."
+	msgBusy        = "Too many requests to this panel at once. Try again."
+	msgBMCTimeout  = "The BMC did not answer in time."
+	msgBMCInvalid  = "The BMC's response was too large or invalid."
+	msgBMCRedirect = "The BMC redirected to another address." // #nosec G101 -- a page text
+	msgBMCReach    = "The BMC could not be reached."
+)
+
+var allowedMethods = map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
+	http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true}
+
+// precheck refuses, before any session is looked up or touched, a request
+// a panel page on this origin could not have sent: another site or BMC
+// host (by fetch metadata or Origin), a service worker script, a method
+// or target the proxy does not pass, the reserved prefix, and upgrades
+// (T25, T27, T4.2a follow-up). It answers and returns false on refusal.
+func (s *Service) precheck(w http.ResponseWriter, r *http.Request, endpoint string) bool {
+	switch {
+	case !strings.HasPrefix(r.RequestURI, "/"):
+		s.page(w, http.StatusBadRequest, msgBadTarget, "")
+	case strings.HasPrefix(r.URL.Path, "/.lumarack/"):
+		s.page(w, http.StatusNotFound, msgNotFound, "")
+	case !oneOf(r.Header, "Sec-Fetch-Site", "same-origin") && !oneOf(r.Header, "Sec-Fetch-Site", "none"):
+		s.page(w, http.StatusForbidden, msgFetchSite, "")
+	case len(r.Header.Values("Service-Worker")) > 0:
+		s.page(w, http.StatusForbidden, msgServiceWkr, "")
+	case !allowedMethods[r.Method]:
+		w.Header().Set("Allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+		s.page(w, http.StatusMethodNotAllowed, msgMethod, "")
+	case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions &&
+		!oneOf(r.Header, "Origin", s.origin(endpoint)):
+		s.page(w, http.StatusForbidden, msgFetchSite, "")
+	case len(r.Header.Values("Upgrade")) > 0:
+		s.page(w, http.StatusNotImplemented, msgUpgrade, "")
+	default:
+		return true
+	}
+	return false
+}
+
+// navigation reports whether r is a top-level document navigation, which
+// counts as activity on the app session (T4.2 Question 1).
+func navigation(r *http.Request) bool {
+	return oneOf(r.Header, "Sec-Fetch-Mode", "navigate") && oneOf(r.Header, "Sec-Fetch-Dest", "document")
+}
+
+// forward sends one browser request to the session's BMC and streams the
+// answer back, with headers rebuilt both ways and its bounds (T26, T28,
+// T30).
+func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
+	if !s.sessions.enter(ps) {
+		w.Header().Set("Retry-After", "1")
+		s.page(w, http.StatusTooManyRequests, msgBusy, "")
+		return
+	}
+	defer s.sessions.leave(ps)
+
+	if r.ContentLength > s.bounds.upload {
+		s.page(w, http.StatusRequestEntityTooLarge, msgUploadSize, "")
+		return
+	}
+	t := newTarget(ps.ready.Address, ps.ready.Port)
+	origin := s.origin(ps.endpoint)
+	h, ok := upHeader(r.Header, origin, t.origin)
+	if !ok {
+		s.page(w, http.StatusRequestHeaderFieldsTooLarge, msgHeaders, "")
+		return
+	}
+	up, err := s.upstream(r.Context(), ps)
+	if err != nil {
+		s.upstreamFailed(w, r, ps, err)
+		return
+	}
+
+	x := newExchange(r.Context(), w, s.bounds)
+	defer x.finish()
+	// Ending the session (logout, lost access, shutdown) aborts the
+	// exchange at once, uploads and downloads included.
+	if ps.ctx != nil {
+		stop := context.AfterFunc(ps.ctx, x.abort)
+		defer stop()
+	}
+	var body *upBody
+	out := &http.Request{Method: r.Method, URL: t.url(r), Host: t.host, Header: h, Proto: "HTTP/1.1",
+		ProtoMajor: 1, ProtoMinor: 1, ContentLength: r.ContentLength}
+	if r.ContentLength != 0 {
+		body = &upBody{x: x, r: r.Body, left: s.bounds.upload, n: &ps.bytesUp}
+		out.Body = body
+	}
+	resp, err := up.RoundTrip(x.ctx, out)
+	if err != nil {
+		switch {
+		case body != nil && body.tooLarge.Load():
+			s.page(w, http.StatusRequestEntityTooLarge, msgUploadSize, "")
+		case x.stalled.Load() || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, tlslegacy.ErrHTTPTimeout):
+			s.page(w, http.StatusGatewayTimeout, msgBMCTimeout, "")
+		default:
+			s.upstreamFailed(w, r, ps, err)
+		}
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.ContentLength > s.bounds.response {
+		s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
+		return
+	}
+	hd, ok := t.downHeader(resp, up.ResponseHeaders(), origin, r.Method == http.MethodHead)
+	if !ok {
+		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
+		return
+	}
+	for k, v := range hd {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(resp.StatusCode)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, err = x.copy(io.LimitReader(resp.Body, s.bounds.response+1), s.bounds.response, &ps.bytesDown)
+	// A body that ended after the exchange was cut (stall, time limit,
+	// session end) may read as a clean end: never pass it as whole.
+	if err != nil && !errors.Is(err, io.EOF) || x.ctx.Err() != nil {
+		// The status is sent: abort the connection, so the browser never
+		// takes a cut body for a whole one.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// upstream returns the session's upstream, opening it on first use.
+func (s *Service) upstream(ctx context.Context, ps *session) (Upstream, error) {
+	ps.upMu.Lock()
+	defer ps.upMu.Unlock()
+	if ps.up != nil {
+		return ps.up, nil
+	}
+	if s.cfg.Upstreams == nil {
+		return nil, errNoUpstreams
+	}
+	up, err := s.cfg.Upstreams.Open(ctx, ps.public())
+	if err != nil {
+		return nil, err
+	}
+	ps.mu.Lock()
+	ended := ps.ended
+	ps.mu.Unlock()
+	if ended {
+		up.Close(endSessionEnded)
+		return nil, ErrSessionEnded
+	}
+	ps.up = up
+	return up, nil
+}
+
+var errNoUpstreams = errors.New("the BMC proxy has no upstreams")
+
+// dialReasons are the constant reasons of tlslegacy refusals, in order of
+// precedence (T29); pin refusals end the session.
+var dialReasons = []struct {
+	err    error
+	reason string
+	pin    bool
+}{
+	{tlslegacy.ErrPinRevoked, "pin_revoked", true},
+	{tlslegacy.ErrEndpointChanged, "endpoint_changed", true},
+	{tlslegacy.ErrPinMismatch, "pin_mismatch", true},
+	{tlslegacy.ErrUnpinned, "unpinned", true},
+	{tlslegacy.ErrKeyType, "key_type", false},
+	{tlslegacy.ErrCertificate, "certificate", false},
+	{tlslegacy.ErrProfile, "profile", false},
+	{tlslegacy.ErrHandshake, "handshake", false},
+	{tlslegacy.ErrTimeout, "handshake_timeout", false},
+	{tlslegacy.ErrDeniedAddress, "denied_address", false},
+	{tlslegacy.ErrUnreachable, "unreachable", false},
+}
+
+// upstreamFailed answers a request the upstream refused or could not
+// send. Lost access ends the session; a tlslegacy refusal writes
+// bmc.proxy.dial, and a pin refusal also ends the session.
+func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *session, err error) {
+	ctx := r.Context()
+	if reason := readyReason(err); reason != "" && reason != endPin && reason != endError {
+		s.end(ctx, ps, reason)
+		if reason == endSealed {
+			s.page(w, http.StatusServiceUnavailable, msgSealed, "")
+		} else {
+			s.page(w, http.StatusForbidden, msgNotAllowed, "")
+		}
+		return
+	}
+	for _, d := range dialReasons {
+		if !errors.Is(err, d.err) {
+			continue
+		}
+		s.auditDial(ctx, ps, d.reason)
+		if d.pin {
+			s.end(ctx, ps, endPin)
+			s.page(w, http.StatusConflict, msgPin, "")
+		} else {
+			s.page(w, http.StatusBadGateway, msgBMCReach, "")
+		}
+		return
+	}
+	if errors.Is(err, tlslegacy.ErrBodyTooLarge) || errors.Is(err, tlslegacy.ErrHTTP) {
+		s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
+		return
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionEnded) {
+		s.cfg.Logger.Error("proxying a BMC request", "session", ps.id, "err", err)
+	}
+	s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
+}
+
+// exchange is one proxied request's bounds: its context ends after
+// exchangeMax, or stallMax after the last byte moved either way, and the
+// connection's deadlines follow (T30).
+type exchange struct {
+	stall   time.Duration
+	ctx     context.Context
+	cancel  context.CancelFunc
+	rc      *http.ResponseController
+	w       http.ResponseWriter
+	watch   *time.Timer
+	stalled atomic.Bool
+
+	mu   sync.Mutex
+	done bool
+}
+
+func newExchange(parent context.Context, w http.ResponseWriter, b bounds) *exchange {
+	ctx, cancel := context.WithTimeout(parent, b.exchange)
+	x := &exchange{stall: b.stall, ctx: ctx, cancel: cancel, rc: http.NewResponseController(w), w: w}
+	x.watch = time.AfterFunc(b.stall, func() {
+		x.stalled.Store(true)
+		cancel()
+	})
+	x.progress()
+	return x
+}
+
+// progress records that bytes moved: the stall timer and the
+// connection's deadlines start again.
+func (x *exchange) progress() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.done {
+		return
+	}
+	x.watch.Reset(x.stall)
+	d := time.Now().Add(x.stall)
+	_ = x.rc.SetReadDeadline(d)
+	_ = x.rc.SetWriteDeadline(d)
+}
+
+// abort ends the exchange now: its context, and any read from or write
+// to the browser blocked meanwhile.
+func (x *exchange) abort() {
+	x.cancel()
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.done {
+		_ = x.rc.SetReadDeadline(time.Now())
+		_ = x.rc.SetWriteDeadline(time.Now())
+	}
+}
+
+// finish ends the exchange; the connection's write deadline is cleared
+// for the next request on it.
+func (x *exchange) finish() {
+	x.mu.Lock()
+	x.done = true
+	x.mu.Unlock()
+	x.watch.Stop()
+	x.cancel()
+	_ = x.rc.SetWriteDeadline(time.Time{})
+}
+
+// copy streams the BMC's body to the browser and returns the bytes sent;
+// more than limit bytes is an error.
+func (x *exchange) copy(body io.Reader, limit int64, count *atomic.Int64) (int64, error) {
+	buf := make([]byte, 32<<10)
+	var n int64
+	for {
+		k, rerr := body.Read(buf)
+		if k > 0 {
+			x.progress()
+			if n+int64(k) > limit {
+				return n, errResponseTooLarge
+			}
+			wk, werr := x.w.Write(buf[:k])
+			n += int64(wk)
+			count.Add(int64(wk))
+			if werr != nil {
+				return n, werr
+			}
+			_ = x.rc.Flush()
+			x.progress()
+		}
+		if rerr != nil {
+			return n, rerr
+		}
+	}
+}
+
+// upBody is a request body on its way to the BMC: at most maxRequestBytes,
+// an error past it rather than a cut, and progress for the stall timer.
+type upBody struct {
+	x        *exchange
+	r        io.ReadCloser
+	left     int64
+	n        *atomic.Int64
+	tooLarge atomic.Bool
+}
+
+var (
+	errUploadTooLarge   = errors.New("the upload is too large")
+	errResponseTooLarge = errors.New("the response is too large")
+)
+
+// bounds are a service's limits on proxied requests: the constants, or
+// shorter ones in tests.
+type bounds struct {
+	upload, response int64
+	stall, exchange  time.Duration
+}
+
+var defaultBounds = bounds{upload: maxRequestBytes, response: maxResponseBytes, stall: stallMax,
+	exchange: exchangeMax}
+
+func (b *upBody) Read(p []byte) (int, error) {
+	if b.left < 0 {
+		return 0, errUploadTooLarge
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.r.Read(p)
+	if int64(n) > b.left {
+		b.left = -1
+		b.tooLarge.Store(true)
+		return 0, errUploadTooLarge
+	}
+	b.left -= int64(n)
+	b.n.Add(int64(n))
+	if n > 0 {
+		b.x.progress()
+	}
+	return n, err
+}
+
+func (b *upBody) Close() error { return b.r.Close() }

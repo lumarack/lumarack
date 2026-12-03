@@ -32,7 +32,6 @@ const (
 	msgTooMany      = "Too many open BMC panels. Close some and open the panel again from Lumarack."
 	msgServerError  = "Something went wrong on the server. Check the server log."
 	msgConnected    = "Connected. Opening the panel…"
-	msgPlaceholder  = "The panel session is open. Proxying the BMC's pages is not available in this version."
 	msgBadNavigate  = "Open this link from Lumarack, not from another page."
 	msgMethod       = "Method not allowed."
 	reasonUnknown   = "unknown"
@@ -56,12 +55,40 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.redeem(w, r, endpoint)
 		return
 	}
+	// A refused request never touches a session: with SameSite=Strict a
+	// sibling BMC host's requests carry this host's cookie too.
+	if !s.precheck(w, r, endpoint) {
+		return
+	}
 	ps := s.current(r, endpoint)
 	if ps == nil {
 		s.page(w, http.StatusForbidden, msgOpenFromApp, "")
 		return
 	}
-	s.page(w, http.StatusOK, msgPlaceholder, "")
+	// A page navigation counts as activity on the app session; polling
+	// does not (T4.2 Question 1). It also checks the app session again.
+	if navigation(r) {
+		cctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
+		// Only a navigation the user started counts as activity; a page
+		// that refreshes itself must not keep the app session alive.
+		uid, err := ps.check(cctx, oneOf(r.Header, "Sec-Fetch-User", "?1"))
+		cancel()
+		reason := sessionReason(err)
+		if reason == "" && uid != ps.userID {
+			reason = endSessionEnded
+		}
+		if reason != "" {
+			if reason == endError {
+				s.cfg.Logger.Error("checking app session of BMC proxy session", "session", ps.id, "err", err)
+				s.page(w, http.StatusInternalServerError, msgServerError, "")
+				return
+			}
+			s.end(r.Context(), ps, reason)
+			s.page(w, http.StatusForbidden, msgNotAllowed, "")
+			return
+		}
+	}
+	s.forward(w, r, ps)
 }
 
 // current returns the request's proxy session if it is bound to endpoint
@@ -131,7 +158,7 @@ func (s *Service) redeem(w http.ResponseWriter, r *http.Request, endpoint string
 	}
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	uid, err := t.check(cctx)
+	uid, err := t.check(cctx, false)
 	reason := sessionReason(err)
 	if reason == "" && uid != t.userID {
 		reason = endSessionEnded
