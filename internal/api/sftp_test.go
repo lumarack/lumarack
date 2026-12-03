@@ -615,6 +615,15 @@ func TestSFTPStreamAccess(t *testing.T) {
 			t.Errorf("upload, %s: %d", name, resp.status)
 		}
 	}
+	// Workspace A's endpoint through workspace B's path, by B's member (T12).
+	other := fh.base(fh.b.ID) + "/file?"
+	if resp := fh.send(t, "GET", other+url.Values{"path": {"/home/root/a"}}.Encode(), "", nil, fh.otherTeam, nil); resp.status != http.StatusNotFound {
+		t.Errorf("download, other workspace's endpoint: %d", resp.status)
+	}
+	if resp := fh.send(t, "PUT", other+url.Values{"dir": {"/home/root"}, "name": {"b"}}.Encode(), "application/octet-stream",
+		strings.NewReader("b"), fh.otherTeam, nil); resp.status != http.StatusNotFound {
+		t.Errorf("upload, other workspace's endpoint: %d", resp.status)
+	}
 	if conns, _ := fh.shell.state(); conns != 0 {
 		t.Fatalf("%d connections", conns)
 	}
