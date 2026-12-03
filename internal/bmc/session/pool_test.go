@@ -67,12 +67,22 @@ type poolEnv struct {
 
 func newPool(t *testing.T) *poolEnv {
 	t.Helper()
+	return newPoolFamily(t, &drivertest.Driver{})
+}
+
+// newPoolFamily registers family for "idrac"; drv is its last member.
+func newPoolFamily(t *testing.T, family ...*drivertest.Driver) *poolEnv {
+	t.Helper()
 	env := drivertest.NewEnv(t)
-	drv := &drivertest.Driver{}
+	drv := family[len(family)-1]
+	fam := make([]drivers.Driver, 0, len(family))
+	for _, d := range family {
+		fam = append(fam, d)
+	}
 	c := &clock{t: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
 	logs := &lockedBuffer{}
 	p := New(Config{Pins: env.Pins, Settings: env.Inventory, Credentials: env.Creds, Audit: env.Audit,
-		Drivers: drivers.Registry{"idrac": drv}, Direct: proxy.Direct(env.Pins),
+		Drivers: drivers.Registry{"idrac": fam}, Direct: proxy.Direct(env.Pins),
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Now: c.now})
 	t.Cleanup(func() { p.Close(context.Background()) })
 	return &poolEnv{Env: env, pool: p, drv: drv, clock: c, logs: logs}

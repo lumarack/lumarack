@@ -192,6 +192,18 @@ func (j *Jar) Names() []string {
 	return out
 }
 
+// Values returns the values of the cookies held, to check that none
+// reaches the browser (G5).
+func (j *Jar) Values() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, 0, len(j.cookies))
+	for _, c := range j.cookies {
+		out = append(out, c.Value)
+	}
+	return out
+}
+
 // Clear drops every cookie.
 func (j *Jar) Clear() {
 	j.mu.Lock()
