@@ -50,7 +50,8 @@ const (
 	// "manage ... vault" row.
 	PermManageCredentials Permission = "manage_credentials" //nolint:gosec // a permission name, not a credential
 	// PermTrustHostKeys: confirm, replace and reset the pinned SSH host
-	// keys of endpoints, before which no credential is sent to them (T44).
+	// keys and TLS certificates of endpoints, before which no credential is
+	// sent to them (T44).
 	// Part of the plan's "manage ... vault" row.
 	PermTrustHostKeys Permission = "trust_host_keys"
 )
