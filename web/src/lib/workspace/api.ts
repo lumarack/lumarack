@@ -610,3 +610,31 @@ export function bmcTicket(api: Api, ws: string, host: string, ep: string) {
   const ok = (d: unknown): d is { url: string } => isObj(d) && isStr(d.url) && /^https?:\/\//.test(d.url);
   return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
 }
+
+/** An endpoint's console lock (T4.3b2): who holds the BMC's single-user console, and since when. */
+export interface ConsoleLock {
+  inUse: boolean;
+  /** Held by another tab or panel of the caller's own. */
+  byYou: boolean;
+  /** The holder's username; null when free or held by a former member. */
+  holder: string | null;
+  since: string | null;
+}
+
+function consoleLockOf(v: unknown): ConsoleLock | null {
+  if (!isObj(v) || typeof v.inUse !== 'boolean' || typeof v.byYou !== 'boolean') return null;
+  if (!isNullableStr(v.holder) || !isNullableStr(v.since)) return null;
+  return { inUse: v.inUse, byYou: v.byYou, holder: v.holder, since: v.since };
+}
+
+const consolePath = (ws: string, host: string, ep: string) => `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/console`;
+
+/** Who holds the endpoint's console; connect only. */
+export async function getConsoleLock(api: Api, ws: string, host: string, ep: string) {
+  return mapped(await api.send('GET', consolePath(ws, host, ep), undefined, single(consoleLockOf)), (d) => consoleLockOf(d)!);
+}
+
+/** Ends the holder's console (admins); their panel stays open. */
+export function releaseConsole(api: Api, ws: string, host: string, ep: string) {
+  return api.send<undefined>('DELETE', consolePath(ws, host, ep));
+}

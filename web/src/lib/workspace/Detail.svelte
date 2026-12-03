@@ -40,6 +40,7 @@
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
   import EndpointDialog from './EndpointDialog.svelte';
   import HostKey from './HostKey.svelte';
+  import ConsoleLock from './ConsoleLock.svelte';
   import TLSPin from './TLSPin.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { folderKey, type Row, type TreeModel } from './tree-model.svelte';
@@ -312,6 +313,10 @@
                       onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
                     />
                   {/key}
+                  {#if onOpenPanel && e.driver}
+                    <!-- Only a driver's shared session has a console lock (T4.3b). -->
+                    <ConsoleLock {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                  {/if}
                 {/if}
               </div>
               {#if editable}

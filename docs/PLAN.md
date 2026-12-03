@@ -341,7 +341,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T4.2c BMC proxy WebSocket relay: upgrades through the pinned client, Origin checks, message, idle and count bounds, rechecks, `bmc.proxy.relay` audit (T25, T27, T30)
 - [x] T4.3a BMC session pool: driver seam (`Login`, `KeepAlive`, `Logout`, `LogoutRequest`) and fake driver, one login per endpoint, pin and BMC profile shared by the users who open its panel (driver logins from the vault only), singleflight login with per-key backoff, KeepAlive after 60 s without traffic, logout 2 min after the last user and at shutdown, 8 h draining, profile changes log out, pin and endpoint changes drop without a logout, the panel's own logout intercepted, `bmc.session` audit (G1, G4, G5, G7, G9, T14, T29, T46, T47)
 - [x] T4.3b1 KVM lock in the proxy: one console per BMC held by one proxy session, console stream and viewer page refused with a 423 page naming nobody, released when the holder's last console relay ends (5 s grace), the session ends, the shared BMC session ends or the server shuts down, per-endpoint relay cap 3, `bmc.console` audit (T47)
-- [ ] T4.3b2 KVM lock in the app: holder shown in the host detail panel to members with `connect`, admin release (`manage_workspace`) closing the holder's console with 4409, `bmc.console.release` audit
+- [x] T4.3b2 KVM lock in the app: holder shown in the host detail panel to members with `connect`, admin release (`manage_workspace`) closing the holder's console with 4409 and barring that panel from retaking it, `bmc.console.release` audit; console streams have their own relay allowance beside 2 panel sockets per endpoint
 - [ ] T4.4 Driver: iDRAC9
 - [ ] T4.5 Driver: iLO 5 / iLO 6
 - [ ] T4.6 Driver: Supermicro X11–X13

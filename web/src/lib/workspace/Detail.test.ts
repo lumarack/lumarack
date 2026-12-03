@@ -94,6 +94,8 @@ const hostKey = (over: Record<string, unknown> = {}): Reply => ({
 });
 
 const pinPath = `${ws}/hosts/h1/endpoints/e2/tls-pin`;
+const consolePath = `${ws}/hosts/h1/endpoints/e2/console`;
+const freeConsole = { inUse: false, byYou: false, holder: null, since: null };
 const certInfo = (fingerprint: string, over: Record<string, unknown> = {}) => ({
   fingerprint,
   certSha256: 'AB:CD:EF',
@@ -145,6 +147,7 @@ function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
     },
     [`GET ${ws}/hosts/h1/endpoints/e1/host-key`]: hostKey(),
     [`GET ${pinPath}`]: tlsPin(),
+    [`GET ${consolePath}`]: { status: 200, body: freeConsole },
     [`GET ${ws}/credential-profiles`]: profiles,
     ...extra,
   });
@@ -702,5 +705,67 @@ describe('BMC panel', () => {
     await openHost('viewer', { [`GET ${pinPath}`]: pinned });
     expect(await within(detail()).findByText('Pinned')).toBeInTheDocument();
     expect(within(detail()).queryByRole('button', { name: /Open BMC panel/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('console lock', () => {
+  const held = (o: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: { inUse: true, byYou: false, holder: 'alice', since: '2026-12-03T14:02:00Z', ...o },
+  });
+  const pinned = tlsPin({ state: 'pinned', pinned: certInfo(fpA) });
+
+  it('shows an operator who holds the console, without Release', async () => {
+    await openHost('operator', { [`GET ${pinPath}`]: pinned, [`GET ${consolePath}`]: held() });
+    const status = await within(detail()).findByText(/Console in use by/);
+    expect(status).toHaveTextContent(/Console in use by alice since/);
+    expect(within(status).getByText('alice')).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button', { name: /Release the console/ })).not.toBeInTheDocument();
+  });
+
+  it('tells the holder the console is open in another tab', async () => {
+    await openHost('operator', { [`GET ${pinPath}`]: pinned, [`GET ${consolePath}`]: held({ byYou: true }) });
+    expect(await within(detail()).findByText('Console open in another tab')).toBeInTheDocument();
+    expect(within(detail()).queryByText(/in use by/)).not.toBeInTheDocument();
+  });
+
+  it('shows nothing when free', async () => {
+    const server = await openHost('operator', { [`GET ${pinPath}`]: pinned });
+    await waitFor(() => expect(server.calls.some((c) => c.path === consolePath)).toBe(true));
+    expect(within(detail()).queryByText(/Console/)).not.toBeInTheDocument();
+  });
+
+  it('never asks for viewers', async () => {
+    const viewer = await openHost('viewer', { [`GET ${pinPath}`]: pinned });
+    expect(await within(detail()).findByText('Pinned')).toBeInTheDocument();
+    expect(viewer.calls.some((c) => c.path === consolePath)).toBe(false);
+  });
+
+  it('lets an admin release the console after confirming', async () => {
+    const server = await openHost('admin', {
+      [`GET ${pinPath}`]: pinned,
+      [`GET ${consolePath}`]: [held(), { status: 200, body: freeConsole }],
+      [`DELETE ${consolePath}`]: { status: 204 },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Release the console of db-01' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Release the console of db-01?' });
+    expect(within(dialog).getByText('alice')).toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Release console' }));
+    expect(await within(detail()).findByText('The console is released.')).toBeInTheDocument();
+    expect(within(detail()).queryByText(/in use by/)).not.toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${consolePath}`]);
+  });
+
+  it('shows the server message when the release fails', async () => {
+    await openHost('admin', {
+      [`GET ${pinPath}`]: pinned,
+      [`GET ${consolePath}`]: held(),
+      [`DELETE ${consolePath}`]: { status: 403, body: { error: 'You do not have permission to do this.' } },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Release the console of db-01' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Release the console of db-01?' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Release console' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('You do not have permission to do this.');
   });
 });
