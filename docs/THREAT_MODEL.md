@@ -132,7 +132,7 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T26 | Proxy used to reach arbitrary hosts (SSRF) | Target resolved server-side from the endpoint ID in the ticket; no client-supplied URL, host or port; ticket bound to user and endpoint | T4.2 | planned |
 | T27 | One BMC origin reaching another BMC through the proxy | Proxy session cookie is host-only per endpoint subdomain and bound to that endpoint | T4.2 | planned |
 | T28 | Leaking app or user data to the BMC | Proxy strips the app's cookies, Authorization and forwarding headers before contacting the BMC | T4.2 | planned |
-| T29 | Downgrade or MITM between Lumarack and the BMC (X5) | TOFU certificate pinning; fingerprint change blocks the connection and requires an admin to accept; legacy TLS only in tlslegacy | T4.1 | planned |
+| T29 | Downgrade or MITM between Lumarack and the BMC (X5) | TOFU certificate pinning; fingerprint change blocks the connection and requires an admin to accept; legacy TLS only in tlslegacy | T4.1 | planned; legacy TLS quarantine (enforced by a test) and SPKI pin checks inside the handshake done (T4.1a); pin storage and admin confirmation in T4.1b and T4.1c |
 | T30 | Hostile responses from a BMC (X4): huge bodies, slow responses, malformed HTML | Size limits, timeouts and streaming limits on every proxied and Redfish response | T4.2, T5.1 | planned |
 
 ### 6.7 Discovery, SSH and credentials in transit (G7)

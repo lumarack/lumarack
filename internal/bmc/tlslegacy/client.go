@@ -1,0 +1,239 @@
+package tlslegacy
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Bounds on the HTTP client.
+const (
+	// ResponseHeaderTimeout bounds the wait for a response's headers.
+	ResponseHeaderTimeout = 30 * time.Second
+	// MaxResponseHeaderBytes bounds a response's headers.
+	MaxResponseHeaderBytes = 64 << 10
+	// IdleConnTimeout closes idle pooled connections.
+	IdleConnTimeout = 90 * time.Second
+	// MaxConnsPerEndpoint bounds open connections to one endpoint.
+	MaxConnsPerEndpoint = 4
+	// DefaultMaxBodyBytes bounds a response body unless the caller sets
+	// a lower limit.
+	DefaultMaxBodyBytes = 16 << 20
+	// DefaultRequestTimeout bounds a whole request, body included, when
+	// its context has no deadline.
+	DefaultRequestTimeout = 60 * time.Second
+)
+
+// Errors of the HTTP client.
+var (
+	ErrForeignURL   = errors.New("the request is not for the endpoint's own https address")
+	ErrBodyTooLarge = errors.New("the response body exceeds the limit")
+	ErrClientConfig = errors.New("invalid BMC client configuration")
+	ErrHTTP         = errors.New("the endpoint's HTTP response was invalid or the connection failed")
+	ErrHTTPTimeout  = errors.New("the endpoint did not answer in time")
+)
+
+// clientErrors are the errors the client returns as they are; any other
+// error, which may carry peer data, becomes ErrHTTP or ErrHTTPTimeout.
+var clientErrors = []error{ErrForeignURL, ErrBodyTooLarge, ErrUnpinned, ErrPinMismatch, ErrKeyType,
+	ErrCertificate, ErrHandshake, ErrTimeout, ErrProfile, context.Canceled, context.DeadlineExceeded}
+
+// cleanErr maps err to a constant error without peer data.
+func cleanErr(err error) error {
+	for _, e := range clientErrors {
+		if errors.Is(err, e) {
+			return e
+		}
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return ErrHTTPTimeout
+	}
+	return ErrHTTP
+}
+
+// DialFunc opens a pinned TLS connection to the endpoint, from the TCP
+// dial through Handshake, which alone builds a usable Conn. The pin
+// service supplies it.
+type DialFunc func(ctx context.Context) (*Conn, error)
+
+// ClientConfig configures NewClient.
+type ClientConfig struct {
+	// Address and Port are the endpoint's, as stored in inventory. The
+	// client accepts only https://Address:Port URLs.
+	Address string
+	Port    int
+	Dial    DialFunc
+	// MaxBodyBytes bounds each response body; zero or more than
+	// DefaultMaxBodyBytes means DefaultMaxBodyBytes.
+	MaxBodyBytes int64
+	// RequestTimeout bounds a request whose context has no deadline, body
+	// included; zero means DefaultRequestTimeout. A context deadline, which
+	// may be longer, replaces it.
+	RequestTimeout time.Duration
+}
+
+// NewClient returns an HTTP client for one endpoint. Every connection
+// comes from cfg.Dial, so no request is written before the endpoint's
+// certificate matched its pin. It refuses other URLs, follows no
+// redirects, ignores proxy settings, keeps no cookies, speaks HTTP/1.1
+// only and bounds headers, bodies and waits.
+func NewClient(cfg ClientConfig) (*http.Client, error) {
+	if cfg.Dial == nil || cfg.Port < 1 || cfg.Port > 65535 || cfg.Address == "" {
+		return nil, ErrClientConfig
+	}
+	limit := cfg.MaxBodyBytes
+	if limit <= 0 || limit > DefaultMaxBodyBytes {
+		limit = DefaultMaxBodyBytes
+	}
+	timeout := cfg.RequestTimeout
+	if timeout <= 0 {
+		timeout = DefaultRequestTimeout
+	}
+	own := hostPort(cfg.Address, strconv.Itoa(cfg.Port))
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, ErrForeignURL
+		},
+		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			h, p, err := net.SplitHostPort(addr)
+			if err != nil || hostPort(h, p) != own {
+				return nil, ErrForeignURL
+			}
+			ctx, cancel := context.WithTimeout(ctx, DialTimeout+HandshakeTimeout)
+			defer cancel()
+			c, err := cfg.Dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			nc, err := c.netConn()
+			if err != nil {
+				_ = c.Close()
+			}
+			return nc, err
+		},
+		ForceAttemptHTTP2:      false,
+		TLSNextProto:           map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: MaxResponseHeaderBytes,
+		ResponseHeaderTimeout:  ResponseHeaderTimeout,
+		IdleConnTimeout:        IdleConnTimeout,
+		MaxConnsPerHost:        MaxConnsPerEndpoint,
+		MaxIdleConnsPerHost:    MaxConnsPerEndpoint,
+	}
+	return &http.Client{
+		Transport: &guard{own: own, next: tr, limit: limit, timeout: timeout},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}
+
+// hostPort is a comparable host:port; IP literals are normalized and
+// names lowercased.
+func hostPort(host, port string) string {
+	if a, err := netip.ParseAddr(host); err == nil {
+		host = a.Unmap().String()
+	} else {
+		host = strings.ToLower(host)
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// urlHostPort is u's host:port with https's default port.
+func urlHostPort(u *url.URL) string {
+	p := u.Port()
+	if p == "" {
+		p = "443"
+	}
+	return hostPort(u.Hostname(), p)
+}
+
+// guard refuses requests for anything but the endpoint's own https
+// address, bounds response bodies and requests without a deadline, and
+// keeps peer data out of errors.
+type guard struct {
+	own     string
+	next    *http.Transport
+	limit   int64
+	timeout time.Duration
+}
+
+// CloseIdleConnections closes the pooled connections, for example after
+// the endpoint's pin changed.
+func (g *guard) CloseIdleConnections() {
+	g.next.CloseIdleConnections()
+}
+
+func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL == nil || r.URL.Scheme != "https" || r.URL.User != nil || urlHostPort(r.URL) != g.own {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, ErrForeignURL
+	}
+	cancel := context.CancelFunc(func() {})
+	if _, ok := r.Context().Deadline(); !ok {
+		var ctx context.Context
+		ctx, cancel = context.WithTimeout(r.Context(), g.timeout)
+		r = r.WithContext(ctx)
+	}
+	resp, err := g.next.RoundTrip(r)
+	if err != nil {
+		cancel()
+		return nil, cleanErr(err)
+	}
+	if resp.ContentLength > g.limit {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, ErrBodyTooLarge
+	}
+	resp.Body = &limitedBody{rc: resp.Body, left: g.limit, cancel: cancel}
+	return resp, nil
+}
+
+// limitedBody fails with ErrBodyTooLarge, rather than truncating, once
+// more than its limit was read.
+// Read errors other than io.EOF are mapped by cleanErr. Close releases the
+// request's deadline.
+type limitedBody struct {
+	rc     io.ReadCloser
+	left   int64
+	cancel context.CancelFunc
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.left < 0 {
+		return 0, ErrBodyTooLarge
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.rc.Read(p)
+	if int64(n) > b.left {
+		n, b.left = int(b.left), -1
+		return n, ErrBodyTooLarge
+	}
+	b.left -= int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = cleanErr(err)
+	}
+	return n, err
+}
+
+func (b *limitedBody) Close() error {
+	err := b.rc.Close()
+	if b.cancel != nil {
+		b.cancel()
+	}
+	return err
+}

@@ -333,7 +333,9 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 4. BMC
 
-- [ ] T4.1 `tlslegacy` client and TOFU certificate pinning
+- [x] T4.1a TLS profiles and pinned client: modern (TLS 1.2–1.3) and quarantined legacy (TLS 1.0–1.3, RSA key exchange AES-GCM and AES-CBC-SHA) client profiles, SPKI SHA-256 pin and key type checks inside the handshake, a bounded HTTP client limited to one pinned endpoint (no redirects, proxy or HTTP/2), and a quarantine test for legacy TLS and GODEBUG settings outside `tlslegacy` (G7, T26, T29, T30)
+- [ ] T4.1b TLS pins: pinned and pending certificates per BMC and HTTPS endpoint, cleared on address or port changes, scan with modern-first fallback, pin check on every dial, admin-only confirmation (`trust_host_keys`) showing the resolved BMC profile, `tls.pin.*` audit (G3, G4, G7, G9, T12, T18, T26, T29, T31, T44, T45)
+- [ ] T4.1c TLS pin confirmation API and UI: state, rate-limited fetch, admin-only confirm and reset in the host detail panel (T13, T19, T29, T44, T45)
 - [ ] T4.2 `bmc/proxy`: subdomain routing, ticket validation, header rewriting, WebSocket relay; the brief cites T23 and T25–T28
 - [ ] T4.3 `bmc/session`: session pool, KeepAlive, idle logout, KVM lock
 - [ ] T4.4 Driver: iDRAC9
