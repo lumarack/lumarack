@@ -35,6 +35,7 @@ type Pins interface {
 	CollectorClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg tlslegacy.ClientConfig) (*http.Client, error)
 	Client(ctx context.Context, actorID, workspaceID, hostID, endpointID string, cfg tlslegacy.ClientConfig) (*http.Client, error)
 	Ready(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (tlslegacy.Ready, error)
+	PinState(ctx context.Context, workspaceID, hostID, endpointID string) (string, error)
 }
 
 // Inventory resolves an endpoint and its host's BMC profile.
@@ -59,7 +60,28 @@ type Reader struct {
 	request, poll, reset time.Duration
 }
 
-var _ rf.Reader = (*Reader)(nil)
+var (
+	_ rf.Reader    = (*Reader)(nil)
+	_ rf.PinReader = (*Reader)(nil)
+)
+
+// PinState returns the fingerprint of the endpoint's confirmed pin, for
+// the collector: rf.ErrPinUnconfirmed, rf.ErrPinChanged or rf.ErrNotBMC
+// otherwise. It reads only.
+func (r *Reader) PinState(ctx context.Context, workspaceID, hostID, endpointID string) (string, error) {
+	fp, err := r.pins.PinState(ctx, workspaceID, hostID, endpointID)
+	switch {
+	case err == nil:
+		return fp, nil
+	case errors.Is(err, tlslegacy.ErrPinUnconfirmed):
+		return "", rf.ErrPinUnconfirmed
+	case errors.Is(err, tlslegacy.ErrPinChanged):
+		return "", rf.ErrPinChanged
+	case errors.Is(err, tlslegacy.ErrNotFound):
+		return "", rf.ErrNotBMC
+	}
+	return "", err
+}
 
 // New returns a Reader.
 func New(pins Pins, inv Inventory, creds Credentials) *Reader {

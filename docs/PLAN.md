@@ -351,7 +351,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 ### 5. Redfish and discovery
 
 - [x] T5.1a Redfish wire client: bounded reads over the pinned client (1 MiB per body, JSON depth 16 and 100,000 tokens, 32 requests and 45 s per poll, 10 s per request, no redirects), `@odata.id` and action targets confined under their parent on the BMC itself, Systems, Chassis, Thermal or ThermalSubsystem parsed into a sanitized snapshot, `ComputerSystem.Reset` as the user after a fresh `AllowableValues` read, unattended `CollectorClient` and `credential.UseUnattended` for the collector only, fake Redfish service with hostile cases (G1, G7, G9, T30, T31, T44, T49)
-- [ ] T5.1b `redfish`: collector and in-memory cache (interval, jitter, backoff, staleness, `redfish.collect` audit)
+- [ ] T5.1b `redfish`: collector and in-memory cache (interval, jitter, backoff, staleness, `redfish.collect` audit) — T5.1b1 (collector core) done; T5.1b2 (config, wiring, end-to-end test, `.Collect` allowlist) to do
 - [ ] T5.1c `redfish`: read API for T5.2 and power actions (`power`, CSRF, rate limits, `redfish.power` audit, T50)
 - [ ] T5.2 UI: status indicators in the tree, fleet status table, confirmed power actions
 - [ ] T5.3 `discovery`: CIDR scan, fingerprinting, results screen, one-click add; discovery never sends credentials; the brief cites T31 and T33

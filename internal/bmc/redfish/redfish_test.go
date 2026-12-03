@@ -16,6 +16,7 @@ import (
 	"github.com/lumarack/lumarack/internal/bmc/drivers/drivertest"
 	"github.com/lumarack/lumarack/internal/bmc/redfish/redfishtest"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -589,5 +590,63 @@ func TestResetRefusals(t *testing.T) {
 	}
 	if len(e.BMC.Requests()) != n {
 		t.Fatal("a refused reset reached the BMC")
+	}
+}
+
+// TestPinState: the collector reads an endpoint's pin with no user: the
+// confirmed fingerprint, or a constant state; another workspace's
+// endpoint is not found (T12). Nothing reaches the BMC.
+func TestPinState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newEnv(t)
+	if fp, err := e.r.PinState(ctx, e.WS, e.Host.ID, e.Endpoint.ID); err != nil || fp != e.Fingerprint {
+		t.Fatalf("fp %q, err %v", fp, err)
+	}
+	if _, err := e.r.PinState(ctx, "other", e.Host.ID, e.Endpoint.ID); !errors.Is(err, rf.ErrNotBMC) {
+		t.Fatalf("other workspace: %v", err)
+	}
+	if _, err := e.r.PinState(ctx, e.WS, e.Host.ID, "nope"); !errors.Is(err, rf.ErrNotBMC) {
+		t.Fatalf("unknown endpoint: %v", err)
+	}
+	if len(e.BMC.Requests()) != 0 {
+		t.Fatal("PinState reached the BMC")
+	}
+	e.SwapCertificate()
+	// A user's scan records the other certificate as pending.
+	_, _ = e.Pins.ScanCertificate(ctx, e.Oper, e.WS, e.Host.ID, e.Endpoint.ID)
+	if _, err := e.r.PinState(ctx, e.WS, e.Host.ID, e.Endpoint.ID); !errors.Is(err, rf.ErrPinChanged) {
+		t.Fatalf("changed: %v", err)
+	}
+	if err := e.Pins.ResetPin(ctx, e.Admin, e.WS, e.Host.ID, e.Endpoint.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.PinState(ctx, e.WS, e.Host.ID, e.Endpoint.ID); !errors.Is(err, rf.ErrPinUnconfirmed) {
+		t.Fatalf("reset: %v", err)
+	}
+}
+
+// TestBMCEndpoints: the collector's polled set lists BMC endpoints with
+// their own workspace, and no SSH or HTTPS endpoint.
+func TestBMCEndpoints(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newEnv(t)
+	if _, err := e.Inventory.CreateEndpoint(ctx, "actor", e.WS, e.Host.ID,
+		inventory.NewEndpoint{Kind: "ssh", Address: "10.9.9.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Inventory.CreateEndpoint(ctx, "actor", e.WS, e.Host.ID,
+		inventory.NewEndpoint{Kind: "https", Address: "10.9.9.8"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Inventory.BMCEndpoints(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []inventory.BMCEndpoint{{WorkspaceID: e.WS, HostID: e.Host.ID, EndpointID: e.Endpoint.ID,
+		Address: e.Endpoint.Address, Port: e.Endpoint.Port}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

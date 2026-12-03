@@ -1,0 +1,169 @@
+package redfish
+
+import (
+	"cmp"
+	"errors"
+	"slices"
+	"time"
+)
+
+// State is an endpoint's collection state (T5.1 item 9).
+type State string
+
+// States.
+const (
+	StateUnknown        State = "unknown"
+	StateOK             State = "ok"
+	StatePinUnconfirmed State = "pin_unconfirmed"
+	StatePinChanged     State = "pin_changed"
+	StateNoProfile      State = "no_profile"
+	StateAuthFailed     State = "auth_failed"
+	StateNoRedfish      State = "no_redfish"
+	StateUnreachable    State = "unreachable"
+	StateTimeout        State = "timeout"
+	StateInvalid        State = "invalid"
+	StateError          State = "error"
+)
+
+// polled reports whether s is a poll's outcome; the other states keep an
+// endpoint from being polled at all.
+func (s State) polled() bool {
+	switch s {
+	case StateUnknown, StatePinUnconfirmed, StatePinChanged, StateNoProfile:
+		return false
+	}
+	return true
+}
+
+// ErrNotFound is returned when the workspace has no such BMC endpoint in the cache.
+var ErrNotFound = errors.New("no Redfish status for this endpoint")
+
+// staleSlack is added to twice the interval before a snapshot is stale.
+const staleSlack = time.Minute
+
+// entryID names an endpoint; the workspace is part of every lookup (T12).
+type entryID struct{ ws, host, ep string }
+
+// key is what an entry was polled for (T5.1 item 7). Any change starts a
+// fresh entry.
+type key struct {
+	id          entryID
+	address     string
+	port        int
+	fingerprint string
+	profile     string
+	// username and secretAt are the profile's, so a fixed username or a
+	// new secret ends an auth_failed hold. No secret is kept.
+	username string
+	secretAt time.Time
+}
+
+// entry is one endpoint's cache entry. It never holds a credential,
+// header, URL, raw body or BMC error text (T5.1 item 9).
+type entry struct {
+	key   key
+	state State
+	// audited is the last state written to the audit log; it outlives a
+	// key change.
+	audited     State
+	snap        *Snapshot
+	collectedAt time.Time
+	attempt     time.Time
+	next        time.Time
+	failures    int
+}
+
+// pollable reports whether the entry is due for polls at all.
+func (e *entry) pollable() bool {
+	return e.key.fingerprint != "" && e.key.profile != "" && (e.state.polled() || e.state == StateUnknown)
+}
+
+// Status is an endpoint's cached collection status. Snapshot is the last
+// good one, or nil; it is a copy.
+type Status struct {
+	HostID, EndpointID string
+	State              State
+	Snapshot           *Snapshot
+	// CollectedAt is the snapshot's time; LastAttempt and NextDue are
+	// zero when unknown.
+	CollectedAt, LastAttempt, NextDue time.Time
+	// Stale: the snapshot is older than twice the interval plus a minute.
+	Stale bool
+}
+
+// Statuses returns the cached status of every BMC endpoint of the
+// workspace, by host and endpoint. The caller checks view (T5.1c).
+func (c *Collector) Statuses(workspaceID string) []Status {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []Status{}
+	for id, e := range c.entries {
+		if id.ws == workspaceID {
+			out = append(out, c.status(e, now))
+		}
+	}
+	slices.SortFunc(out, func(a, b Status) int {
+		return cmp.Or(cmp.Compare(a.HostID, b.HostID), cmp.Compare(a.EndpointID, b.EndpointID))
+	})
+	return out
+}
+
+// Status returns one endpoint's cached status; another workspace's or
+// host's endpoint is ErrNotFound (G3, T12). The caller checks view.
+func (c *Collector) Status(workspaceID, hostID, endpointID string) (Status, error) {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[entryID{ws: workspaceID, host: hostID, ep: endpointID}]
+	if e == nil {
+		return Status{}, ErrNotFound
+	}
+	return c.status(e, now), nil
+}
+
+// status copies e. The caller holds mu.
+func (c *Collector) status(e *entry, now time.Time) Status {
+	st := Status{HostID: e.key.id.host, EndpointID: e.key.id.ep, State: e.state, Snapshot: clone(e.snap),
+		CollectedAt: e.collectedAt, LastAttempt: e.attempt, NextDue: e.next}
+	if e.snap != nil {
+		st.Stale = now.Sub(e.collectedAt) > 2*c.interval+staleSlack
+	}
+	return st
+}
+
+// clone deep-copies s, so no reader shares the cache's memory.
+func clone(s *Snapshot) *Snapshot {
+	if s == nil {
+		return nil
+	}
+	out := &Snapshot{Systems: make([]System, len(s.Systems)), Chassis: make([]Chassis, len(s.Chassis)),
+		Dropped: s.Dropped, Skipped: s.Skipped}
+	for i, x := range s.Systems {
+		x.Conditions = slices.Clone(x.Conditions)
+		x.ResetTypes = slices.Clone(x.ResetTypes)
+		out.Systems[i] = x
+	}
+	for i, x := range s.Chassis {
+		x.Conditions = slices.Clone(x.Conditions)
+		x.Temperatures = readings(x.Temperatures)
+		x.Fans = readings(x.Fans)
+		out.Chassis[i] = x
+	}
+	return out
+}
+
+func readings(rs []Reading) []Reading {
+	if rs == nil {
+		return nil
+	}
+	out := make([]Reading, len(rs))
+	for i, r := range rs {
+		if r.Value != nil {
+			v := *r.Value
+			r.Value = &v
+		}
+		out[i] = r
+	}
+	return out
+}
