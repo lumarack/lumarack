@@ -74,6 +74,12 @@ type Config struct {
 	Terminals Terminals
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
+	// BMC is the BMC proxy, which serves its own hosts; nil means it is
+	// off and the ticket route answers 503.
+	BMC BMCProxy
+	// BMCCertificate, when set with TLSCertificate, is served for the BMC
+	// proxy hosts, chosen by SNI.
+	BMCCertificate *tls.Certificate
 	// Users manages accounts and instance admin rights; nil answers 500
 	// on its routes (tests).
 	Users Users
@@ -144,7 +150,7 @@ func NewServer(cfg Config) *Server {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
-		TLSConfig:         serverTLSConfig(cfg.TLSCertificate),
+		TLSConfig:         serverTLSConfig(cfg.TLSCertificate, cfg.BMCCertificate, cfg.BMC),
 	}
 	return s
 }
@@ -169,14 +175,25 @@ func originScheme(cfg Config) string {
 // serverTLSConfig is the application's own HTTPS configuration: modern
 // defaults only. Legacy protocols and ciphers live in internal/bmc/tlslegacy
 // and never apply here (architecture rule 5). Nil without a certificate.
-func serverTLSConfig(cert *tls.Certificate) *tls.Config {
+// With a BMC certificate, names under the BMC domain get it by SNI; every
+// other name gets cert.
+func serverTLSConfig(cert, bmcCert *tls.Certificate, bmc BMCProxy) *tls.Config {
 	if cert == nil {
 		return nil
 	}
-	return &tls.Config{
+	c := &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{*cert},
 	}
+	if bmcCert != nil && bmc != nil {
+		c.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if bmc.Covers(hello.ServerName) {
+				return bmcCert, nil
+			}
+			return nil, nil // Certificates
+		}
+	}
+	return c
 }
 
 // Handler returns the server's HTTP handler.
@@ -191,6 +208,9 @@ func (s *Server) routes() http.Handler {
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
 		s.files.closeSession(ref)
+		if s.cfg.BMC != nil {
+			s.cfg.BMC.EndAppSession(context.Background(), ref)
+		}
 	}
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
@@ -224,6 +244,7 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
+	newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.logger, s.cfg.Now).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 
@@ -244,8 +265,13 @@ func (s *Server) routes() http.Handler {
 		mux.Handle(p, rt)
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
-	h := forwardedClient(s.cfg.TrustedProxies,
-		securityHeaders(hsts(hostGuard(s.origins, originGuard(s.origins, mux)))))
+	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(mux))))
+	var bmc http.Handler
+	if s.cfg.BMC != nil {
+		// The proxy sets its own security headers (T4.2).
+		bmc = hsts(s.cfg.BMC)
+	}
+	h := forwardedClient(s.cfg.TrustedProxies, hostDispatch(s.origins, s.cfg.BMC, app, bmc))
 	if s.cfg.TLSCertificate == nil && len(s.cfg.TrustedProxies) > 0 {
 		// Plain HTTP behind a proxy: only the proxy (and loopback) is served.
 		h = proxyOnly(s.cfg.TrustedProxies, h)
@@ -292,6 +318,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		errCh <- s.srv.Serve(ln)
 	}()
 	s.logger.Info("server started", "addr", ln.Addr().String(), "tls", useTLS)
+	bmcCtx, stopBMC := context.WithCancel(ctx)
+	defer stopBMC()
+	if s.cfg.BMC != nil {
+		go s.cfg.BMC.Run(bmcCtx)
+	}
 
 	select {
 	case err := <-errCh:
@@ -308,6 +339,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer s.terminals.wait(shutdownCtx)
 	s.files.closeAll()
 	defer s.files.wait(shutdownCtx)
+	if s.cfg.BMC != nil {
+		stopBMC()
+		s.cfg.BMC.Close(shutdownCtx)
+	}
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()
 		return fmt.Errorf("shutting down: %w", err)

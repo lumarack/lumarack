@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -103,10 +105,18 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		logger.Warn("trusted_proxies covers a very large address range; clients in it can set their own address and scheme",
 			"entries", strings.Join(wide, ","))
 	}
-	var cert *tls.Certificate
+	var cert, bmcCert *tls.Certificate
 	if cfg.tlsEnabled() {
 		var err error
 		if cert, err = loadCertificate(cfg.tlsCertFile, cfg.tlsKeyFile); err != nil {
+			return err
+		}
+		if cfg.bmcCertFile != "" {
+			if bmcCert, err = loadNamedCertificate("bmc.tls", cfg.bmcCertFile, cfg.bmcKeyFile); err != nil {
+				return err
+			}
+		}
+		if err := checkBMCCertificate(cfg, cert, bmcCert); err != nil {
 			return err
 		}
 	}
@@ -164,6 +174,16 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
+	var bmc api.BMCProxy // nil interface: the proxy is off
+	if cfg.bmcDomain != "" {
+		scheme := "https"
+		if !cfg.exposable() {
+			scheme = "http" // a .localhost domain on a loopback listener
+		}
+		bmc = proxy.New(proxy.Config{Domain: cfg.bmcDomain, Port: cfg.bmcPort, Scheme: scheme, Pins: pins,
+			Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
+		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
+	}
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
@@ -181,6 +201,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		TLSPins:        pins,
 		Terminals:      ssh,
 		Files:          ssh,
+		BMC:            bmc,
+		BMCCertificate: bmcCert,
 		Users:          users,
 		Members:        authz,
 		Audit:          auditLog,
@@ -343,4 +365,32 @@ func openStore(ctx context.Context, dataDir string) (*store.DB, error) {
 		return nil, fmt.Errorf("migrating database: %w", err)
 	}
 	return db, nil
+}
+
+// sampleEndpointID stands for any endpoint in the BMC certificate check.
+const sampleEndpointID = "01900000-0000-7000-8000-000000000000"
+
+// checkBMCCertificate refuses to start when the certificate served for
+// BMC proxy hosts does not cover <endpoint-id>.<bmc.domain> (T4.2): the
+// bmc.tls certificate when set, else the main one.
+func checkBMCCertificate(cfg config, cert, bmcCert *tls.Certificate) error {
+	if cfg.bmcDomain == "" {
+		return nil
+	}
+	c, setting := cert, "tls.cert_file"
+	if bmcCert != nil {
+		c, setting = bmcCert, "bmc.tls.cert_file"
+	}
+	leaf := c.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(c.Certificate[0]); err != nil {
+			return fmt.Errorf("%s: parsing certificate: %w", setting, err)
+		}
+	}
+	if err := leaf.VerifyHostname(sampleEndpointID + "." + cfg.bmcDomain); err != nil {
+		return fmt.Errorf("%s does not cover the BMC proxy hosts *.%s: use a wildcard certificate for them, "+
+			"in tls.cert_file or in bmc.tls.cert_file and bmc.tls.key_file", setting, cfg.bmcDomain)
+	}
+	return nil
 }

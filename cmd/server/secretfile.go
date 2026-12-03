@@ -59,13 +59,19 @@ func readFile(path string, limit int64, private bool) ([]byte, error) {
 // key file must be private (T39: a key readable by other users lets them
 // impersonate the server).
 func loadCertificate(certFile, keyFile string) (*tls.Certificate, error) {
+	return loadNamedCertificate("tls", certFile, keyFile)
+}
+
+// loadNamedCertificate is loadCertificate for the settings under prefix,
+// such as "bmc.tls", which name the files in errors.
+func loadNamedCertificate(prefix, certFile, keyFile string) (*tls.Certificate, error) {
 	certPEM, err := readFile(certFile, maxPEMBytes, false)
 	if err != nil {
-		return nil, fmt.Errorf("tls.cert_file: %w", err)
+		return nil, fmt.Errorf("%s.cert_file: %w", prefix, err)
 	}
 	keyPEM, err := readFile(keyFile, maxPEMBytes, true)
 	if err != nil {
-		return nil, fmt.Errorf("tls.key_file: %w", err)
+		return nil, fmt.Errorf("%s.key_file: %w", prefix, err)
 	}
 	defer clear(keyPEM)
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)

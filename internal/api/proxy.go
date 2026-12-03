@@ -141,3 +141,8 @@ func forwardedProto(values []string) (string, bool) {
 	}
 	return "", false
 }
+
+// ClientAddr returns the client address the server believes for r: the
+// remote address, or the one a trusted proxy forwarded. The BMC proxy
+// records it in its audit events.
+func ClientAddr(r *http.Request) string { return requestClient(r).addr }
