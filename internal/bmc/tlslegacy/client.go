@@ -244,6 +244,19 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, cleanErr(err)
 	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// The upgraded connection is the tracked pool connection, still
+		// closed by retiring; it is passed only for a WebSocket upgrade
+		// the request asked for (T4.2c).
+		rwc, ok := resp.Body.(io.ReadWriteCloser)
+		if !ok || !hasToken(r.Header, "Upgrade", "websocket") || !hasToken(resp.Header, "Upgrade", "websocket") {
+			_ = resp.Body.Close()
+			cancel()
+			return nil, ErrHTTP
+		}
+		resp.Body = &upgradedBody{ReadWriteCloser: rwc, cancel: cancel}
+		return resp, nil
+	}
 	if resp.ContentLength > g.limit {
 		_ = resp.Body.Close()
 		cancel()
@@ -251,6 +264,32 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp.Body = &limitedBody{rc: resp.Body, left: g.limit, cancel: cancel}
 	return resp, nil
+}
+
+// hasToken reports whether a comma-separated header of h holds token,
+// ignoring case.
+func hasToken(h http.Header, name, token string) bool {
+	for _, v := range h.Values(name) {
+		for _, t := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// upgradedBody is the connection of a WebSocket upgrade. Close releases
+// the request's deadline too.
+type upgradedBody struct {
+	io.ReadWriteCloser
+	cancel context.CancelFunc
+}
+
+func (b *upgradedBody) Close() error {
+	err := b.ReadWriteCloser.Close()
+	b.cancel()
+	return err
 }
 
 // limitedBody fails with ErrBodyTooLarge, rather than truncating, once

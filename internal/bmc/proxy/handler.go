@@ -55,6 +55,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.redeem(w, r, endpoint)
 		return
 	}
+	// An upgrade has its own checks, also before any session (T4.2c).
+	if len(r.Header.Values("Upgrade")) > 0 {
+		s.upgrade(w, r, endpoint)
+		return
+	}
 	// A refused request never touches a session: with SameSite=Strict a
 	// sibling BMC host's requests carry this host's cookie too.
 	if !s.precheck(w, r, endpoint) {
@@ -213,7 +218,7 @@ func (s *Service) redeem(w http.ResponseWriter, r *http.Request, endpoint string
 		return
 	}
 	if err := s.auditStart(ctx, ps, ip); err != nil {
-		s.sessions.remove(ps)
+		s.sessions.remove(ps, endError)
 		s.cfg.Logger.Error("writing BMC proxy start event", "err", err)
 		s.page(w, http.StatusInternalServerError, msgServerError, "")
 		return

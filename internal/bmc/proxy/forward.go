@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,7 +33,7 @@ const (
 	msgServiceWkr  = "Service workers are not allowed on BMC panels."
 	msgBadTarget   = "Bad request."
 	msgNotFound    = "Not found."
-	msgUpgrade     = "WebSocket connections to BMC panels are not available in this version."
+	msgUpgrade     = "Only WebSocket upgrades are passed to BMC panels."
 	msgHeaders     = "The request headers are too large."
 	msgUploadSize  = "The upload is larger than 256 MiB."
 	msgBusy        = "Too many requests to this panel at once. Try again."
@@ -48,8 +49,8 @@ var allowedMethods = map[string]bool{http.MethodGet: true, http.MethodHead: true
 // precheck refuses, before any session is looked up or touched, a request
 // a panel page on this origin could not have sent: another site or BMC
 // host (by fetch metadata or Origin), a service worker script, a method
-// or target the proxy does not pass, the reserved prefix, and upgrades
-// (T25, T27, T4.2a follow-up). It answers and returns false on refusal.
+// or target the proxy does not pass, and the reserved prefix (T25, T27,
+// T4.2a follow-up). Upgrades are checked by wsPrecheck. It answers and returns false on refusal.
 func (s *Service) precheck(w http.ResponseWriter, r *http.Request, endpoint string) bool {
 	switch {
 	case !strings.HasPrefix(r.RequestURI, "/"):
@@ -66,8 +67,6 @@ func (s *Service) precheck(w http.ResponseWriter, r *http.Request, endpoint stri
 	case r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions &&
 		!oneOf(r.Header, "Origin", s.origin(endpoint)):
 		s.page(w, http.StatusForbidden, msgFetchSite, "")
-	case len(r.Header.Values("Upgrade")) > 0:
-		s.page(w, http.StatusNotImplemented, msgUpgrade, "")
 	default:
 		return true
 	}
@@ -242,6 +241,12 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 		return
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionEnded) {
+		// A url.Error names the BMC URL, whose query may hold a console
+		// token (T23): log only what it wraps.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		s.cfg.Logger.Error("proxying a BMC request", "session", ps.id, "err", err)
 	}
 	s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
@@ -358,10 +363,13 @@ var (
 type bounds struct {
 	upload, response int64
 	stall, exchange  time.Duration
+	// Relays (T4.2c): the wait for the BMC's upgrade, the idle limit, and
+	// pings.
+	handshake, relayIdle, ping, pong time.Duration
 }
 
 var defaultBounds = bounds{upload: maxRequestBytes, response: maxResponseBytes, stall: stallMax,
-	exchange: exchangeMax}
+	exchange: exchangeMax, handshake: relayHandshake, relayIdle: relayIdleMax, ping: relayPing, pong: relayPong}
 
 func (b *upBody) Read(p []byte) (int, error) {
 	if b.left < 0 {

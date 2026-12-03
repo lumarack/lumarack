@@ -27,6 +27,9 @@ type BMCProxy interface {
 	EndAppSession(ctx context.Context, appRef string)
 	Run(ctx context.Context)
 	Close(ctx context.Context)
+	// Wait waits, until ctx ends, for the WebSocket relays to write their
+	// end events; Shutdown does not wait for hijacked connections.
+	Wait(ctx context.Context)
 }
 
 const (

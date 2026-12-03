@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -222,6 +224,9 @@ func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, er
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
+func (okUpstreams) DialWebSocket(context.Context, *http.Request) (*websocket.Conn, *http.Response, error) {
+	return nil, nil, errors.New("no WebSocket")
+}
 func (okUpstreams) ResponseHeaders() []string { return nil }
 func (okUpstreams) Close(string)              {}
 

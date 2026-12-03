@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
@@ -51,6 +54,9 @@ func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, er
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
+func (okUpstreams) DialWebSocket(context.Context, *http.Request) (*websocket.Conn, *http.Response, error) {
+	return nil, nil, errors.New("no WebSocket")
+}
 func (okUpstreams) ResponseHeaders() []string { return nil }
 func (okUpstreams) Close(string)              {}
 
