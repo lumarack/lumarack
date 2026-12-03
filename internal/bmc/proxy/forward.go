@@ -106,6 +106,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.upstreamFailed(w, r, ps, err)
 		return
 	}
+	if s.panelLogout(r.Context(), w, r, ps, up) {
+		return
+	}
 
 	x := newExchange(r.Context(), w, s.bounds)
 	defer x.finish()
@@ -131,6 +134,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 			errors.Is(err, tlslegacy.ErrHTTPTimeout):
 			s.page(w, http.StatusGatewayTimeout, msgBMCTimeout, "")
 		default:
+			if errors.Is(err, ErrUpstreamEnded) {
+				ps.dropUpstream(up)
+			}
 			s.upstreamFailed(w, r, ps, err)
 		}
 		return
@@ -162,18 +168,51 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	}
 }
 
-// upstream returns the session's upstream, opening it on first use.
+// upstream returns the session's upstream, opening it on first use. The
+// lock is not held while it opens, which may mean a BMC login (T4.3), so
+// ending the session never waits for one; concurrent requests wait for
+// the same opening, and an end meanwhile stops the wait.
 func (s *Service) upstream(ctx context.Context, ps *session) (Upstream, error) {
-	ps.upMu.Lock()
-	defer ps.upMu.Unlock()
-	if ps.up != nil {
-		return ps.up, nil
-	}
 	if s.cfg.Upstreams == nil {
 		return nil, errNoUpstreams
 	}
+	if ps.ctx != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(ps.ctx, cancel)
+		defer stop()
+	}
+	ps.upMu.Lock()
+	for ps.up == nil && ps.opening != nil {
+		ch := ps.opening
+		ps.upMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ErrSessionEnded
+		}
+		ps.upMu.Lock()
+	}
+	if ps.up != nil {
+		up := ps.up
+		ps.upMu.Unlock()
+		return up, nil
+	}
+	ch := make(chan struct{})
+	ps.opening = ch
+	ps.upMu.Unlock()
+
 	up, err := s.cfg.Upstreams.Open(ctx, ps.public())
+
+	ps.upMu.Lock()
+	defer ps.upMu.Unlock()
+	ps.opening = nil
+	close(ch)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ErrSessionEnded
+		}
 		return nil, err
 	}
 	ps.mu.Lock()
@@ -184,6 +223,7 @@ func (s *Service) upstream(ctx context.Context, ps *session) (Upstream, error) {
 		return nil, ErrSessionEnded
 	}
 	ps.up = up
+	ps.noteUpstream(up)
 	return up, nil
 }
 
@@ -221,6 +261,9 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 		} else {
 			s.page(w, http.StatusForbidden, msgNotAllowed, "")
 		}
+		return
+	}
+	if s.poolFailed(w, err) {
 		return
 	}
 	for _, d := range dialReasons {

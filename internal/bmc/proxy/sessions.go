@@ -71,9 +71,11 @@ type session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// upMu guards up, the BMC side, opened on the first request.
-	upMu sync.Mutex
-	up   Upstream
+	// upMu guards up, the BMC side, opened on the first request, and
+	// opening, closed when an opening in progress finished.
+	upMu    sync.Mutex
+	up      Upstream
+	opening chan struct{}
 
 	mu sync.Mutex
 	// hidden: reserved until its start event is written; rechecks, logout
@@ -87,6 +89,8 @@ type session struct {
 	endReason string
 	// openRelays counts the session's relays running now.
 	openRelays int
+	// bmcSessions are the shared BMC sessions its upstreams used (T4.3).
+	bmcSessions []string
 }
 
 // public describes ps to its upstream.

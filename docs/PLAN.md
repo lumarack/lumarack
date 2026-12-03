@@ -339,7 +339,8 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T4.2a BMC proxy routing and tickets: `bmc.domain` with an SNI-chosen wildcard certificate, Host dispatch between the app and `<endpoint-id>.<bmc.domain>` (the app never served on a BMC host, nor BMC content on the app's), `/api/` refusing same-site and cross-site fetch metadata, 30 s single-use tickets bound to user, app session and endpoint, redemption by top-level navigation into a host-only `__Host-lumarack_bmc` session bound to its endpoint, rechecks of session, permission, vault and pin, `bmc.proxy` audit (G4, G6, G9, T12, T13, T19, T22, T23, T25, T26, T27, T44)
 - [x] T4.2b BMC proxy HTTP and rewriting: upstream seam over the pinned client, request and response header rewriting, `Location` checks, the proxy's CSP, size and time bounds, dial failure audit, "Open panel" in the UI (T25–T28, T30)
 - [x] T4.2c BMC proxy WebSocket relay: upgrades through the pinned client, Origin checks, message, idle and count bounds, rechecks, `bmc.proxy.relay` audit (T25, T27, T30)
-- [ ] T4.3 `bmc/session`: session pool, KeepAlive, idle logout, KVM lock
+- [x] T4.3a BMC session pool: driver seam (`Login`, `KeepAlive`, `Logout`, `LogoutRequest`) and fake driver, one login per endpoint, pin and BMC profile shared by the users who open its panel (driver logins from the vault only), singleflight login with per-key backoff, KeepAlive after 60 s without traffic, logout 2 min after the last user and at shutdown, 8 h draining, profile changes log out, pin and endpoint changes drop without a logout, the panel's own logout intercepted, `bmc.session` audit (G1, G4, G5, G7, G9, T14, T29, T46, T47)
+- [ ] T4.3b KVM lock: one console per BMC, refusal page naming nobody, holder shown in the app to members with `connect`, admin release, `bmc.console` audit
 - [ ] T4.4 Driver: iDRAC9
 - [ ] T4.5 Driver: iLO 5 / iLO 6
 - [ ] T4.6 Driver: Supermicro X11–X13
