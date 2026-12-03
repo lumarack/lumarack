@@ -127,6 +127,38 @@ func (s *PinService) Client(ctx context.Context, actorID, workspaceID, hostID, e
 // user. A dial it makes that tlslegacy refuses records no pending
 // certificate and no event; the pool's own event records the end.
 func (s *PinService) SessionClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg ClientConfig) (*http.Client, error) {
+	return s.poolClient(ctx, workspaceID, hostID, endpointID, fingerprint, cfg)
+}
+
+// CollectorClient returns a client for the Redfish collector's polls
+// (T5.1, T49), which no user makes. It does SessionClient's checks on
+// every request (seal, endpoint, address, port, and fingerprint as the
+// endpoint's pin, inside the handshake), and unlike SessionClient it may
+// carry the host's own resolved BMC credential, because the pin check
+// runs before anything is written (G7). Its only caller is
+// internal/bmc/redfish (enforced by TestUnattendedCallers); power actions
+// use Client, as their user.
+func (s *PinService) CollectorClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg ClientConfig) (*http.Client, error) {
+	// The pin is checked here too, so the caller reads no credential for
+	// an endpoint whose pin is not confirmed or not fingerprint.
+	p, err := loadPins(ctx, s.db, workspaceID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case p.pinned == nil:
+		return nil, ErrPinUnconfirmed
+	case !samePin(p.pinned.Fingerprint, fingerprint):
+		return nil, ErrPinRevoked
+	case p.pending != nil:
+		return nil, ErrPinChanged
+	}
+	return s.poolClient(ctx, workspaceID, hostID, endpointID, fingerprint, cfg)
+}
+
+// poolClient is SessionClient and CollectorClient: a client acting for no
+// user, bound to fingerprint.
+func (s *PinService) poolClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg ClientConfig) (*http.Client, error) {
 	if err := s.unsealed(ctx); err != nil {
 		return nil, err
 	}

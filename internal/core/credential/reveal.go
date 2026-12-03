@@ -100,6 +100,28 @@ func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID strin
 	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
 }
 
+// UseUnattended returns a profile's credential for a request no user
+// makes: the Redfish collector's polls (T5.1, T49). It checks no
+// permission, so its only caller is internal/bmc/redfish (enforced by
+// TestUnattendedCallers), which passes the profile the host resolves,
+// never one a request named, and sends it only over a pinned client
+// (G7). It checks the workspace, the kind and the seal, and writes no
+// audit event: the collector's own events record the profile.
+func (s *Service) UseUnattended(ctx context.Context, workspaceID, profileID string, k Kind) (Credential, error) {
+	p, secretRef, err := profileRow(ctx, s.db, workspaceID, profileID)
+	if err != nil {
+		return Credential{}, err
+	}
+	if p.Kind != k {
+		return Credential{}, ErrWrongKind
+	}
+	secret, err := s.open(ctx, s.db, p, secretRef)
+	if err != nil {
+		return Credential{}, err
+	}
+	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
+}
+
 // authorize wraps a refusal so that it is audited with its constant text;
 // other errors stay internal.
 func (s *Service) authorize(ctx context.Context, actorID string, perm rbac.Permission, workspaceID string) error {

@@ -232,6 +232,39 @@ func TestUse(t *testing.T) {
 	}
 }
 
+// TestUseUnattended: no user, but the workspace, kind and seal still hold.
+func TestUseUnattended(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws, other := e.workspace(t, "A"), e.workspace(t, "B")
+	p := e.mkProfile(t, ws, "bmc", KindBMC, "unattended-Secret-7")
+	events := e.count(t, `SELECT count(*) FROM audit_events`)
+	c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC)
+	if err != nil || string(c.Secret) != "unattended-Secret-7" || c.ProfileID != p.ID {
+		t.Fatalf("UseUnattended = %v, %v", c, err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM audit_events`); n != events {
+		t.Fatalf("UseUnattended wrote %d events", n-events)
+	}
+	for _, tc := range []struct {
+		name, ws, id string
+		kind         Kind
+		want         error
+	}{
+		{"other workspace", other, p.ID, KindBMC, ErrNotFound},
+		{"wrong kind", ws, p.ID, KindSSH, ErrWrongKind},
+		{"missing", ws, id.New(), KindBMC, ErrNotFound},
+	} {
+		if c, err := e.s.UseUnattended(t.Context(), tc.ws, tc.id, tc.kind); !errors.Is(err, tc.want) || c.Secret != nil {
+			t.Errorf("%s: %v, %v, want %v", tc.name, c, err, tc.want)
+		}
+	}
+	e.vault.Seal()
+	if c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
+		t.Fatalf("sealed: %v, %v", c, err)
+	}
+}
+
 func TestProfileNamesAndUsage(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
