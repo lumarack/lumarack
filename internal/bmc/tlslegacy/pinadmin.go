@@ -2,10 +2,13 @@ package tlslegacy
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -23,6 +26,11 @@ type CertView struct {
 	// confirmed (pinned).
 	At time.Time
 	By string
+	// Revision names this exact record: the certificate, profile, version
+	// and suite, time and observer. A confirm names the revision the admin
+	// was shown, so a pending certificate re-observed meanwhile, even with
+	// the same key over another protocol, is never pinned unseen.
+	Revision string
 }
 
 // ProfileRef names a credential profile. Name and Username are empty if the
@@ -91,21 +99,33 @@ func certView(c *certSlot) (*CertView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing stored certificate: %w", err)
 	}
-	v := &CertView{CertInfo: Describe(cert), Profile: c.Profile, At: c.At, By: c.By}
+	v := &CertView{CertInfo: Describe(cert), Profile: c.Profile, At: c.At, By: c.By, Revision: c.revision()}
 	// The stored fingerprint is the one confirmed or to confirm.
 	v.Fingerprint = c.Fingerprint
 	v.Version, v.Suite = splitTLS(c.TLS)
 	return v, nil
 }
 
+// revision is the SHA-256 of every field of the slot, each prefixed with
+// its length.
+func (c *certSlot) revision() string {
+	h := sha256.New()
+	for _, f := range []string{c.Fingerprint, string(c.Profile), c.TLS, c.At.UTC().Format(timeFormat), c.By, string(c.der)} {
+		h.Write([]byte(strconv.Itoa(len(f)) + ":" + f))
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
 // ConfirmPin pins the endpoint's pending certificate (trust_host_keys).
-// The admin names the fingerprint they were shown; a pending certificate
-// that changed since is refused (ErrFingerprintMismatch). Audited with the
+// The admin names the fingerprint and the revision they were shown; a
+// pending certificate that changed since, or was observed again with
+// another profile, version, suite, time or observer, is refused
+// (ErrFingerprintMismatch). Audited with the
 // old and new fingerprints, the profile and suite, the observer and the
 // resolved BMC credential profile (T44, T45). The endpoint's pooled
 // connections are closed, busy ones included, so the next request checks
 // the new pin.
-func (s *PinService) ConfirmPin(ctx context.Context, actorID, workspaceID, hostID, endpointID, fingerprint string) error {
+func (s *PinService) ConfirmPin(ctx context.Context, actorID, workspaceID, hostID, endpointID, fingerprint, revision string) error {
 	ev := newEvent(ActionPinConfirm, actorID, workspaceID, hostID, endpointID)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
 		if err := s.authorize(ctx, actorID, rbac.PermTrustHostKeys, workspaceID); err != nil {
@@ -122,7 +142,8 @@ func (s *PinService) ConfirmPin(ctx context.Context, actorID, workspaceID, hostI
 		if p.pending == nil {
 			return ErrNoPending
 		}
-		if len(fingerprint) > maxFingerprintBytes || !samePin(fingerprint, p.pending.Fingerprint) {
+		if len(fingerprint) > maxFingerprintBytes || !samePin(fingerprint, p.pending.Fingerprint) ||
+			len(revision) > maxFingerprintBytes || !samePin(revision, p.pending.revision()) {
 			return ErrFingerprintMismatch
 		}
 		ev.Details["address"], ev.Details["port"] = t.ep.Address, t.ep.Port

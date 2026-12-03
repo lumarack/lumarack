@@ -53,8 +53,8 @@ func TestInventoryAcceptance(t *testing.T) {
 		t.Fatalf("endpoint: %d %s", rec.Code, rec.Body)
 	}
 	ep := decodeInto[endpointJSON](t, rec.Body.Bytes())
-	if ep.Port != 443 || ep.TLSFingerprint != "" {
-		t.Fatalf("endpoint %+v", ep)
+	if ep.Port != 443 || strings.Contains(rec.Body.String(), "tlsFingerprint") {
+		t.Fatalf("endpoint %s", rec.Body)
 	}
 
 	rec = oh.do(t, req{method: "GET", path: ws + "/hosts/" + h.ID + "/settings", cookie: oh.viewer})

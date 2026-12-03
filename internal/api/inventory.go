@@ -111,13 +111,12 @@ type tagJSON struct {
 }
 
 type endpointJSON struct {
-	ID             string `json:"id"`
-	HostID         string `json:"hostId"`
-	Kind           string `json:"kind"`
-	Address        string `json:"address"`
-	Port           int    `json:"port"`
-	Driver         string `json:"driver"`
-	TLSFingerprint string `json:"tlsFingerprint"`
+	ID      string `json:"id"`
+	HostID  string `json:"hostId"`
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+	Driver  string `json:"driver"`
 }
 
 // toHostJSON returns a host with its notes; the host list leaves them out
@@ -153,7 +152,7 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 
 func toEndpointJSON(e inventory.Endpoint) endpointJSON {
 	return endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
-		Driver: e.Driver, TLSFingerprint: e.TLSFingerprint}
+		Driver: e.Driver}
 }
 
 func toEndpointsJSON(eps []inventory.Endpoint) []endpointJSON {

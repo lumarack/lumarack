@@ -192,26 +192,13 @@ func (h *hostKeyHandlers) hostKey(w http.ResponseWriter, r *http.Request) {
 
 // addNames sets the usernames of who observed and pinned the keys, for a
 // user who may confirm keys: the confirmation names the observer (T45).
-// Other members are not shown the workspace's usernames, as the member list
-// is for admins.
 func (h *hostKeyHandlers) addNames(ctx context.Context, actorID, ws string, keys ...*keyInfoJSON) error {
-	if h.members == nil || (keys[0] == nil && keys[1] == nil) {
+	if keys[0] == nil && keys[1] == nil {
 		return nil
 	}
-	err := h.authz.Authorize(ctx, actorID, rbac.PermTrustHostKeys, ws)
-	if errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotMember) {
-		return nil
-	}
-	if err != nil {
+	names, err := trustedNames(ctx, h.authz, h.members, actorID, ws)
+	if err != nil || names == nil {
 		return err
-	}
-	ms, err := h.members.Members(ctx, ws)
-	if err != nil {
-		return err
-	}
-	names := make(map[string]string, len(ms))
-	for _, m := range ms {
-		names[m.UserID] = m.Username
 	}
 	for _, k := range keys {
 		if k == nil {
@@ -222,6 +209,32 @@ func (h *hostKeyHandlers) addNames(ctx context.Context, actorID, ws string, keys
 		}
 	}
 	return nil
+}
+
+// trustedNames returns the workspace's usernames by user ID for a user who
+// may confirm host keys and certificates (trust_host_keys), and nil for
+// anyone else: other members are not shown the workspace's usernames, as
+// the member list is for admins.
+func trustedNames(ctx context.Context, authz Authorizer, members Members, actorID, ws string) (map[string]string, error) {
+	if members == nil {
+		return nil, nil
+	}
+	err := authz.Authorize(ctx, actorID, rbac.PermTrustHostKeys, ws)
+	if errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotMember) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ms, err := members.Members(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(ms))
+	for _, m := range ms {
+		names[m.UserID] = m.Username
+	}
+	return names, nil
 }
 
 func (h *hostKeyHandlers) confirm(w http.ResponseWriter, r *http.Request) {

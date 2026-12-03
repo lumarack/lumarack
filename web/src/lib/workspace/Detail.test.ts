@@ -47,8 +47,8 @@ const hostDetail: Reply = {
       tags: { own: ['rack:a12'], inherited: resolved.default_tags },
     },
     endpoints: [
-      { id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '', tlsFingerprint: '' },
-      { id: 'e2', hostId: 'h1', kind: 'bmc', address: '10.0.1.5', port: 443, driver: 'idrac', tlsFingerprint: '' },
+      { id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '' },
+      { id: 'e2', hostId: 'h1', kind: 'bmc', address: '10.0.1.5', port: 443, driver: 'idrac' },
     ],
   },
 };
@@ -93,6 +93,42 @@ const hostKey = (over: Record<string, unknown> = {}): Reply => ({
   },
 });
 
+const pinPath = `${ws}/hosts/h1/endpoints/e2/tls-pin`;
+const certInfo = (fingerprint: string, over: Record<string, unknown> = {}) => ({
+  fingerprint,
+  certSha256: 'AB:CD:EF',
+  subject: 'CN=idrac-db01',
+  issuer: 'CN=idrac-db01',
+  serial: '7',
+  notBefore: '2026-01-01T00:00:00Z',
+  notAfter: '2036-01-01T00:00:00Z',
+  keyType: 'ECDSA P-256',
+  profile: 'modern',
+  version: 'TLS 1.3',
+  suite: 'TLS_AES_128_GCM_SHA256',
+  at: new Date().toISOString(),
+  by: 'u2',
+  revision: `rev-${fingerprint}`,
+  ...over,
+});
+const tlsPin = (over: Record<string, unknown> = {}) => ({
+  status: 200,
+  body: {
+    hostId: 'h1',
+    hostName: 'db-01',
+    endpointId: 'e2',
+    kind: 'bmc',
+    driver: 'idrac',
+    address: '10.0.1.5',
+    port: 443,
+    state: 'none',
+    pinned: null,
+    pending: null,
+    bmcProfile: null,
+    ...over,
+  },
+});
+
 function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
   return fakeServer({
     'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', color: '', role }] } },
@@ -108,6 +144,7 @@ function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
       body: { settings: { bmc_credential_profile: 'p2' }, resolved: { ...resolved, ssh_user: unset } },
     },
     [`GET ${ws}/hosts/h1/endpoints/e1/host-key`]: hostKey(),
+    [`GET ${pinPath}`]: tlsPin(),
     [`GET ${ws}/credential-profiles`]: profiles,
     ...extra,
   });
@@ -146,7 +183,7 @@ describe('host detail', () => {
     expect(within(d).getByText('in Frankfurt / DC1')).toBeInTheDocument();
     expect(within(d).getByText('Primary database')).toBeInTheDocument();
     expect(within(d).getByText('10.0.1.5:443')).toHaveClass('mono-small');
-    expect(within(d).getByText(/Not pinned yet/)).toBeInTheDocument();
+    expect(await within(d).findByText('Not pinned')).toBeInTheDocument();
 
     const bmc = setting('BMC credential profile');
     expect(within(bmc).getByText('DC1 iDRAC root')).toBeInTheDocument();
@@ -242,7 +279,7 @@ describe('host detail', () => {
 
   it('adds an endpoint, showing the server error first', async () => {
     const bad = 'The address must be an IP address or DNS name, not loopback, link-local or multicast.';
-    const created = { id: 'e3', hostId: 'h1', kind: 'bmc', address: 'bmc.example', port: 443, driver: 'ilo', tlsFingerprint: '' };
+    const created = { id: 'e3', hostId: 'h1', kind: 'bmc', address: 'bmc.example', port: 443, driver: 'ilo' };
     const server = await openHost('operator', {
       [`POST ${ws}/hosts/h1/endpoints`]: [{ status: 400, body: { error: bad } }, { status: 201, body: created }],
     });
@@ -463,5 +500,138 @@ describe('SSH host key', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset pin' }));
     expect(await within(detail()).findByText('Not fetched yet')).toBeInTheDocument();
     expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${keyPath}`]);
+  });
+});
+
+describe('TLS certificate', () => {
+  const pending = tlsPin({
+    state: 'pending',
+    pending: certInfo(fpA, { byName: 'oper' }),
+    bmcProfile: { id: 'p2', name: 'DC1 iDRAC root', username: 'idrac-svc' },
+  });
+
+  it('shows an operator the state and Fetch certificate, but no Confirm or Reset', async () => {
+    const server = await openHost('operator', {
+      [`GET ${pinPath}`]: [tlsPin(), tlsPin({ state: 'pending', pending: certInfo(fpA) })],
+      [`POST ${pinPath}/scan`]: { status: 200, body: { fingerprint: fpA, profile: 'modern', version: 'TLS 1.3', suite: 'x', state: 'pending' } },
+    });
+    const d = detail();
+    expect(await within(d).findByText('Not pinned')).toBeInTheDocument();
+    await fireEvent.click(within(d).getByRole('button', { name: 'Fetch certificate' }));
+    expect(await within(d).findByText('The certificate now waits for an admin to confirm it.')).toBeInTheDocument();
+    expect(await within(d).findByText('Waiting for an admin')).toBeInTheDocument();
+    expect(within(d).getByText(fpA)).toHaveClass('mono-small');
+    expect(within(d).queryByRole('button', { name: 'Confirm TLS certificate' })).not.toBeInTheDocument();
+    expect(within(d).queryByRole('button', { name: 'Reset pin of the TLS certificate' })).not.toBeInTheDocument();
+    expect(server.writes().map((c) => c.path)).toEqual([`${pinPath}/scan`]);
+  });
+
+  it('shows a viewer the state without any button', async () => {
+    await openHost('viewer', { [`GET ${pinPath}`]: pending });
+    expect(await within(detail()).findByText('Waiting for an admin')).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('shows a fetch refusal from the server', async () => {
+    const msg = 'The TLS handshake failed.';
+    await openHost('operator', { [`POST ${pinPath}/scan`]: { status: 502, body: { error: msg } } });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Fetch certificate' }));
+    expect(await within(detail()).findByRole('alert')).toHaveTextContent(msg);
+  });
+
+  it('lets an admin confirm the shown certificate after seeing the BMC profile and the TLS version', async () => {
+    const server = await openHost('admin', {
+      [`GET ${pinPath}`]: [pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA, { byName: 'root-admin' }) })],
+      [`POST ${pinPath}/confirm`]: { status: 204 },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm TLS certificate' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm the TLS certificate of db-01?' });
+    for (const text of [fpA, 'AB:CD:EF', 'ECDSA P-256', '10.0.1.5:443', 'TLS 1.3', 'TLS_AES_128_GCM_SHA256', 'DC1 iDRAC root', 'idrac-svc']) {
+      expect(within(dialog).getByText(text)).toBeInTheDocument();
+    }
+    expect(within(dialog).getAllByText('CN=idrac-db01')).toHaveLength(2);
+    expect(within(dialog).getByText(/by oper/)).toBeInTheDocument();
+    expect(within(dialog).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(within(dialog).queryByText(/legacy TLS/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/replaces a different pinned key/)).not.toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm certificate' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm certificate' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(server.bodyOf('POST', `${pinPath}/confirm`)).toEqual({ fingerprint: fpA, revision: `rev-${fpA}` });
+    expect(await within(detail()).findByText('The certificate is pinned.')).toBeInTheDocument();
+  });
+
+  it('marks legacy TLS, warns about a changed key, and shows a certificate that changed meanwhile instead of pinning it', async () => {
+    const stale = 'The certificate waiting for confirmation changed since it was shown. Check the new certificate.';
+    const legacy = { profile: 'legacy', version: 'TLS 1.0', suite: 'TLS_RSA_WITH_AES_128_CBC_SHA', byName: 'oper' };
+    const changed = (fp: string) => tlsPin({ state: 'changed', pinned: certInfo(fpB), pending: certInfo(fp, legacy) });
+    const fpC = 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+    const server = await openHost('admin', {
+      [`GET ${pinPath}`]: [changed(fpA), changed(fpA), changed(fpC)],
+      [`POST ${pinPath}/confirm`]: { status: 409, body: { error: stale } },
+    });
+    const d = detail();
+    expect(await within(d).findByText('Certificate changed')).toBeInTheDocument();
+    expect(within(d).getByText('Legacy TLS')).toBeInTheDocument();
+    expect(within(d).getByText(/Pinned:/)).toHaveTextContent(fpB);
+    expect(within(d).getByText(/Offered:/)).toHaveTextContent(fpA);
+    await fireEvent.click(within(d).getByRole('button', { name: 'Confirm TLS certificate' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/replaces a different pinned key/)).toHaveTextContent(fpB);
+    expect(within(dialog).getByText(/connected only with legacy TLS \(TLS 1\.0\)/)).toHaveTextContent('iDRAC9');
+    expect(within(dialog).getByText('TLS_RSA_WITH_AES_128_CBC_SHA')).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm certificate' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm certificate' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(stale);
+    expect(await within(dialog).findByText(fpC)).toBeInTheDocument();
+    expect(server.bodyOf('POST', `${pinPath}/confirm`)).toEqual({ fingerprint: fpA, revision: `rev-${fpA}` });
+  });
+
+  it('closes the dialog when the certificate was confirmed or reset meanwhile', async () => {
+    const stale = 'No certificate is waiting for confirmation.';
+    await openHost('admin', {
+      [`GET ${pinPath}`]: [pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA) })],
+      [`POST ${pinPath}/confirm`]: { status: 409, body: { error: stale } },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm TLS certificate' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm certificate' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm certificate' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(within(detail()).getByRole('alert')).toHaveTextContent(stale);
+    expect(within(detail()).getByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('keeps Confirm disabled until the server answered, and shows the address it read', async () => {
+    const moved = tlsPin({ ...(pending.body as object), address: '203.0.113.9' });
+    await openHost('admin', { [`GET ${pinPath}`]: pending });
+    const fake = globalThis.fetch;
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) =>
+        path === pinPath ? new Promise<Response>((r) => (answer = r)) : fake(path, init),
+      ),
+    );
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm TLS certificate' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Confirm certificate' })).toBeDisabled();
+    answer(new Response(JSON.stringify(moved.body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    expect(await within(dialog).findByText('203.0.113.9:443')).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Confirm certificate' })).toBeEnabled());
+  });
+
+  it('lets an admin reset the pin', async () => {
+    const pinned = tlsPin({ state: 'pinned', pinned: certInfo(fpA) });
+    const server = await openHost('admin', {
+      [`GET ${pinPath}`]: [pinned, pinned, tlsPin()],
+      [`DELETE ${pinPath}`]: { status: 204 },
+    });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Reset pin of the TLS certificate' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Reset the TLS certificate pin of db-01?' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reset pin' })).toBeEnabled());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset pin' }));
+    expect(await within(detail()).findByText('Not pinned')).toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${pinPath}`]);
   });
 });
