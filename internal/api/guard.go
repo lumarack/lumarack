@@ -9,21 +9,6 @@ import (
 	"time"
 )
 
-// hostGuard rejects requests whose Host is not an allowed host, so a
-// DNS-rebinding page cannot reach the server under a foreign name (T22). It
-// runs before routing and covers every path. It checks the Host the server
-// receives; X-Forwarded-Host is never trusted, so a reverse proxy must pass
-// the original Host.
-func hostGuard(o origins, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !o.allowedHost(r.Host) {
-			writeError(w, http.StatusMisdirectedRequest, "This server does not answer for that host name. Add it to --allowed-hosts.")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // originGuard rejects state-changing requests that do not come from one of
 // the allowed origins. Browsers always send Origin on such requests; a
 // missing, opaque ("null") or foreign Origin is refused. SameSite=Strict

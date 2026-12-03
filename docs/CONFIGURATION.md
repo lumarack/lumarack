@@ -14,6 +14,9 @@ Lumarack reads its settings from command-line flags, `LUMARACK_` environment var
 | `tls.cert_file` | `--tls-cert-file` | `LUMARACK_TLS_CERT_FILE` | none |
 | `tls.key_file` | `--tls-key-file` | `LUMARACK_TLS_KEY_FILE` | none |
 | `vault.key_file` | `--vault-key-file` | `LUMARACK_VAULT_KEY_FILE` | none |
+| `bmc.domain` | `--bmc-domain` | `LUMARACK_BMC_DOMAIN` | none (BMC proxy off) |
+| `bmc.tls.cert_file` | `--bmc-tls-cert-file` | `LUMARACK_BMC_TLS_CERT_FILE` | none |
+| `bmc.tls.key_file` | `--bmc-tls-key-file` | `LUMARACK_BMC_TLS_KEY_FILE` | none |
 
 The config file is `lumarack.yaml` in the data directory if it exists, or the file named by `--config` / `LUMARACK_CONFIG`, which must exist. Unknown keys are an error. `data_dir` can only be set in a file passed with `--config`.
 
@@ -51,6 +54,26 @@ Only requests whose connection comes from a listed address may set:
 - the scheme, with `X-Forwarded-Proto`: exactly one `https` or `http`. When it says `https`, the server sends `Strict-Transport-Security`.
 
 From any other address these headers are ignored. `X-Forwarded-Host` and `Forwarded` are never read: the proxy must pass the original `Host` header (nginx: `proxy_set_header Host $host;`), and that `Host` must be in `allowed_hosts`. The proxy should replace, not append to, any `X-Forwarded-For` it receives from clients, or at least append the client's address last.
+
+## BMC proxy
+
+BMC and HTTPS panels open on their own host names, `<endpoint-id>.<bmc.domain>`, never on the app's. Set `bmc.domain` to turn the proxy on:
+
+```yaml
+bmc:
+  domain: bmc.example.com        # panels at <endpoint-id>.bmc.example.com
+  tls:                           # optional: a certificate for *.bmc.example.com
+    cert_file: /etc/lumarack/bmc-wildcard.pem
+    key_file: /etc/lumarack/bmc-wildcard-key.pem
+```
+
+- `bmc.domain` is a DNS name with at least two labels and an optional port (`bmc.example.com:8443`). Without a port it means the scheme's default, as in `allowed_hosts`. It must not equal or contain any of the `allowed_hosts` names; a sibling such as `lumarack.example.com` next to `bmc.example.com` is fine. Do not add BMC names to `allowed_hosts`.
+- The proxy hosts are served on the same listener as the app. Create a wildcard DNS record, `*.bmc.example.com`, that points at Lumarack (or at its reverse proxy).
+- **Certificate:** with its own TLS, the server serves the `bmc.tls` certificate for names under `bmc.domain` and `tls.cert_file` for the rest. Without `bmc.tls`, `tls.cert_file` must cover `*.bmc.example.com` too. Either way the server refuses to start if the certificate used for BMC names does not cover them. The `bmc.tls` key file has the same permission rules as `tls.key_file`.
+- **Behind a reverse proxy:** the proxy must also serve `*.bmc.example.com` with a wildcard certificate and pass the original `Host` header for those names.
+- **Development:** on a loopback listener without TLS or a trusted proxy, `bmc.domain` must end in `.localhost` (for example `bmc.localhost`), which browsers resolve to loopback.
+
+Without `bmc.domain`, opening a panel answers that the BMC proxy is not configured.
 
 ## Unseal key file
 

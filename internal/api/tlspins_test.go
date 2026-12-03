@@ -123,14 +123,25 @@ type tlsPinHarness struct {
 
 func newTLSPinHarness(t *testing.T) tlsPinHarness {
 	t.Helper()
+	return newTLSPinHarnessWith(t, nil)
+}
+
+// newTLSPinHarnessWith is newTLSPinHarness with more configuration, given
+// the pin service.
+func newTLSPinHarnessWith(t *testing.T, more func(*Config, *tlslegacy.PinService, *audit.Log)) tlsPinHarness {
+	t.Helper()
 	cs := newCertServer(t)
 	var inv *inventory.Service
 	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service, v *vault.Service) {
 		inv = inventory.New(db.DB, log, authz)
 		cfg.Inventory = inv
 		cfg.Members = authz
-		cfg.TLSPins = tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: log, Authz: authz, Inventory: inv,
+		pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: log, Authz: authz, Inventory: inv,
 			Credentials: cfg.Credentials.(tlslegacy.Credentials), Vault: v, Dialer: cs})
+		cfg.TLSPins = pins
+		if more != nil {
+			more(cfg, pins, log)
+		}
 	})
 	hh := tlsPinHarness{credentialHarness: ch, inv: inv, server: cs}
 	var err error

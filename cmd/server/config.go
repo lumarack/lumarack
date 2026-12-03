@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/lumarack/lumarack/internal/bmc/proxy"
 )
 
 type config struct {
@@ -27,6 +29,13 @@ type config struct {
 	tlsCertFile    string
 	tlsKeyFile     string
 	vaultKeyFile   string
+	// bmcDomain is the parent of the BMC proxy hosts, lower case without a
+	// port, and bmcPort its port ("" for the scheme's default); empty
+	// when the proxy is off.
+	bmcDomain, bmcPort string
+	// bmcCertFile and bmcKeyFile are an optional certificate for the BMC
+	// proxy hosts, chosen by SNI.
+	bmcCertFile, bmcKeyFile string
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -71,6 +80,13 @@ type fileConfig struct {
 	Vault struct {
 		KeyFile string `yaml:"key_file"`
 	} `yaml:"vault"`
+	BMC struct {
+		Domain string `yaml:"domain"`
+		TLS    struct {
+			CertFile string `yaml:"cert_file"`
+			KeyFile  string `yaml:"key_file"`
+		} `yaml:"tls"`
+	} `yaml:"bmc"`
 }
 
 // setting is one config value, settable by flag, environment and file.
@@ -99,6 +115,7 @@ type rawConfig struct {
 	config
 	allowedHosts   string
 	trustedProxies string
+	bmcDomain      string
 }
 
 var settings = []setting{
@@ -122,6 +139,13 @@ var settings = []setting{
 		file: func(f *fileConfig) string { return f.TLS.KeyFile }, dst: func(c *rawConfig) *string { return &c.tlsKeyFile }},
 	{key: "vault.key_file", usage: "vault unseal key file for key-mode unseal at startup (mode 0600)",
 		file: func(f *fileConfig) string { return f.Vault.KeyFile }, dst: func(c *rawConfig) *string { return &c.vaultKeyFile }},
+	{key: "bmc.domain", usage: "parent domain of the BMC proxy hosts, <endpoint-id>.<domain>, optionally with a port; " +
+		"the proxy is off without it",
+		file: func(f *fileConfig) string { return f.BMC.Domain }, dst: func(c *rawConfig) *string { return &c.bmcDomain }},
+	{key: "bmc.tls.cert_file", usage: "PEM certificate for *.<bmc.domain>; without it the TLS certificate must cover those names",
+		file: func(f *fileConfig) string { return f.BMC.TLS.CertFile }, dst: func(c *rawConfig) *string { return &c.bmcCertFile }},
+	{key: "bmc.tls.key_file", usage: "PEM private key for --bmc-tls-cert-file (mode 0600)",
+		file: func(f *fileConfig) string { return f.BMC.TLS.KeyFile }, dst: func(c *rawConfig) *string { return &c.bmcKeyFile }},
 }
 
 // parseConfig merges, for each setting, the flag, the LUMARACK_ environment
@@ -254,7 +278,50 @@ func (raw rawConfig) validate() (config, error) {
 	if cfg.trustedProxies, err = trustedProxies(raw.trustedProxies); err != nil {
 		return config{}, err
 	}
+	if err := cfg.setBMC(raw.bmcDomain); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+// setBMC validates the BMC proxy settings (T4.2). The domain must not be,
+// or contain, one of the app's own host names, so no name is both an app
+// origin and a BMC origin. Without TLS or a trusted proxy (a loopback
+// listener) it must end in .localhost, which browsers resolve to loopback.
+func (c *config) setBMC(value string) error {
+	if (c.bmcCertFile == "") != (c.bmcKeyFile == "") {
+		return errors.New("bmc.tls.cert_file and bmc.tls.key_file must be set together")
+	}
+	if value == "" {
+		if c.bmcCertFile != "" {
+			return errors.New("bmc.tls.cert_file needs bmc.domain")
+		}
+		return nil
+	}
+	name, port, err := proxy.ParseDomain(value)
+	if err != nil {
+		return fmt.Errorf("invalid bmc.domain %q: %w", value, err)
+	}
+	for _, h := range c.allowedHosts {
+		host := h
+		if hn, _, err := net.SplitHostPort(h); err == nil {
+			host = hn
+		}
+		host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+		if host == name || strings.HasSuffix(host, "."+name) {
+			return fmt.Errorf("bmc.domain %q must not equal or contain the allowed host %q", value, h)
+		}
+	}
+	if !c.exposable() && !strings.HasSuffix(name, ".localhost") {
+		return fmt.Errorf("bmc.domain %q needs TLS or trusted_proxies; on a loopback listener without them, "+
+			"use a name ending in .localhost", value)
+	}
+	if c.bmcCertFile != "" && !c.tlsEnabled() {
+		return errors.New("bmc.tls.cert_file needs tls.cert_file: the server serves the BMC hosts' certificate " +
+			"only when it serves TLS itself")
+	}
+	c.bmcDomain, c.bmcPort = name, port
+	return nil
 }
 
 // trustedProxies parses a comma-separated list of IP addresses and CIDR
