@@ -28,8 +28,11 @@ const (
 	// MaxConnsPerEndpoint bounds open connections to one endpoint.
 	MaxConnsPerEndpoint = 4
 	// DefaultMaxBodyBytes bounds a response body unless the caller sets
-	// a lower limit.
+	// another limit.
 	DefaultMaxBodyBytes = 16 << 20
+	// MaxBodyLimit is the highest limit a caller may set: the BMC proxy's
+	// 64 MiB (T4.2, T30).
+	MaxBodyLimit = 64 << 20
 	// DefaultRequestTimeout bounds a whole request, body included, when
 	// its context has no deadline.
 	DefaultRequestTimeout = 60 * time.Second
@@ -82,8 +85,8 @@ type ClientConfig struct {
 	Address string
 	Port    int
 	Dial    DialFunc
-	// MaxBodyBytes bounds each response body; zero or more than
-	// DefaultMaxBodyBytes means DefaultMaxBodyBytes.
+	// MaxBodyBytes bounds each response body; zero means
+	// DefaultMaxBodyBytes, and more than MaxBodyLimit means MaxBodyLimit.
 	MaxBodyBytes int64
 	// RequestTimeout bounds a request whose context has no deadline, body
 	// included; zero means DefaultRequestTimeout. A context deadline, which
@@ -108,8 +111,11 @@ func NewClient(cfg ClientConfig) (*http.Client, error) {
 // newClient returns a client for own with cfg's limits, completing g.
 func newClient(own string, cfg ClientConfig, g *guard) *http.Client {
 	limit := cfg.MaxBodyBytes
-	if limit <= 0 || limit > DefaultMaxBodyBytes {
+	switch {
+	case limit <= 0:
 		limit = DefaultMaxBodyBytes
+	case limit > MaxBodyLimit:
+		limit = MaxBodyLimit
 	}
 	timeout := cfg.RequestTimeout
 	if timeout <= 0 {

@@ -600,3 +600,13 @@ export function fetchCertificate(api: Api, ws: string, host: string, ep: string)
 /** The WebSocket path of an SSH endpoint's terminal (T3.2a); connect only. */
 export const terminalPath = (ws: string, host: string, ep: string) =>
   `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/terminal`;
+
+/**
+ * A single-use ticket URL that opens a BMC or HTTPS endpoint's panel on its
+ * own origin (T4.2); connect only. The server builds the URL; it is valid
+ * for 30 seconds.
+ */
+export function bmcTicket(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { url: string } => isObj(d) && isStr(d.url) && /^https?:\/\//.test(d.url);
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
+}

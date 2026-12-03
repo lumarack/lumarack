@@ -39,6 +39,21 @@ func (c *clock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+// okUpstreams stands in for the BMC: every request answers 200. The
+// proxy's own tests run real pinned BMCs.
+type okUpstreams struct{}
+
+func (okUpstreams) Open(context.Context, proxy.Session) (proxy.Upstream, error) {
+	return okUpstreams{}, nil
+}
+
+func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+}
+
+func (okUpstreams) ResponseHeaders() []string { return nil }
+func (okUpstreams) Close(string)              {}
+
 // bmcHarness serves the app and the BMC proxy hosts, with the TLS pin
 // harness's endpoint.
 type bmcHarness struct {
@@ -53,7 +68,7 @@ func newBMCHarness(t *testing.T) bmcHarness {
 	var svc *proxy.Service
 	hh := newTLSPinHarnessWith(t, func(cfg *Config, pins *tlslegacy.PinService, log *audit.Log) {
 		svc = proxy.New(proxy.Config{Domain: testBMCDomain, Scheme: "http", Pins: pins, Audit: log,
-			Logger: cfg.Logger, Now: c.now, ClientIP: ClientAddr})
+			Logger: cfg.Logger, Now: c.now, ClientIP: ClientAddr, Upstreams: okUpstreams{}})
 		cfg.BMC = svc
 	})
 	return bmcHarness{tlsPinHarness: hh, proxy: svc, clock: c}
@@ -127,6 +142,7 @@ func (bh bmcHarness) redeem(t *testing.T, u *url.URL) (*httptest.ResponseRecorde
 func (bh bmcHarness) panel(host string, c *http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+host+"/index.html", nil)
 	r.Host = host
+	r.RequestURI = "/index.html"
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	if c != nil {
 		r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value}) // #nosec G124 -- request side

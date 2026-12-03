@@ -56,10 +56,41 @@ func (s *Service) auditEnd(ctx context.Context, ps *session, reason string) {
 	ev.Details["reason"] = reason
 	ev.Details["duration_ms"] = s.cfg.Now().Sub(ps.created).Milliseconds()
 	ev.Details["requests"] = requests
+	ev.Details["bytes_up"] = ps.bytesUp.Load()
+	ev.Details["bytes_down"] = ps.bytesDown.Load()
 	actx, cancel := detach(ctx)
 	defer cancel()
 	if err := s.cfg.Audit.Append(actx, ev); err != nil {
 		s.cfg.Logger.Error("writing BMC proxy end event", "session", ps.id, "err", err)
+	}
+}
+
+// ActionDial is the audit action of requests tlslegacy refused (T29).
+const ActionDial = "bmc.proxy.dial"
+
+// auditDial writes a request tlslegacy refused, with its constant reason,
+// at most one per session and reason per minute. A handshake failure on
+// the pinned endpoint may be a downgrade.
+func (s *Service) auditDial(ctx context.Context, ps *session, reason string) {
+	pass, suppressed := s.refusals.pass("dial\x00" + ps.id + "\x00" + reason)
+	if !pass {
+		return
+	}
+	ev := event(ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, "failure")
+	ev.Action = ActionDial
+	ev.Details["session"] = ps.id
+	ev.Details["reason"] = reason
+	ev.Details["fingerprint"] = ps.ready.Fingerprint
+	if reason == "handshake" {
+		ev.Details["possible_downgrade"] = true
+	}
+	if suppressed > 0 {
+		ev.Details["suppressed"] = suppressed
+	}
+	actx, cancel := detach(ctx)
+	defer cancel()
+	if err := s.cfg.Audit.Append(actx, ev); err != nil {
+		s.cfg.Logger.Error("writing BMC proxy dial event", "reason", reason, "err", err)
 	}
 }
 

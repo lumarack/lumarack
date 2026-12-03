@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
@@ -61,13 +62,31 @@ type session struct {
 	ready                         tlslegacy.Ready
 	created                       time.Time
 
+	// bytesUp and bytesDown count body bytes to and from the BMC.
+	bytesUp, bytesDown atomic.Int64
+
+	// ctx ends when the session ends, aborting its exchanges in flight.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// upMu guards up, the BMC side, opened on the first request.
+	upMu sync.Mutex
+	up   Upstream
+
 	mu sync.Mutex
 	// hidden: reserved until its start event is written; rechecks, logout
 	// and lookups skip it.
 	hidden   bool
 	lastUsed time.Time
 	requests int64
+	inflight int
 	ended    bool
+}
+
+// public describes ps to its upstream.
+func (ps *session) public() Session {
+	return Session{ID: ps.id, UserID: ps.userID, WorkspaceID: ps.workspaceID, HostID: ps.hostID,
+		EndpointID: ps.endpoint, Ready: ps.ready}
 }
 
 // touch records a request; it reports false once the session ended.
@@ -106,6 +125,8 @@ type sessions struct {
 	// closed: the service shut down and publishes nothing more.
 	closed bool
 	now    func() time.Time
+	// inflight counts each user's requests in flight.
+	inflight map[string]int
 }
 
 // endedAppMemory is how long a logout is remembered: longer than any
@@ -113,7 +134,35 @@ type sessions struct {
 const endedAppMemory = time.Minute
 
 func newSessions(now func() time.Time) *sessions {
-	return &sessions{open: map[[sha256.Size]byte]*session{}, endedApps: map[string]time.Time{}, now: now}
+	return &sessions{open: map[[sha256.Size]byte]*session{}, endedApps: map[string]time.Time{}, now: now,
+		inflight: map[string]int{}}
+}
+
+// enter counts a request in flight, unless its session or user is at the
+// limit (T30).
+func (ss *sessions) enter(ps *session) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.inflight >= maxInflightSession || ss.inflight[ps.userID] >= maxInflightUser {
+		return false
+	}
+	ps.inflight++
+	ss.inflight[ps.userID]++
+	return true
+}
+
+// leave ends a request enter counted.
+func (ss *sessions) leave(ps *session) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.inflight--
+	if ss.inflight[ps.userID]--; ss.inflight[ps.userID] <= 0 {
+		delete(ss.inflight, ps.userID)
+	}
 }
 
 // add reserves ps, hidden, under a new cookie value and returns the
@@ -139,6 +188,7 @@ func (ss *sessions) add(ps *session) (string, error) {
 		return "", fmt.Errorf("generating session id: %w", err)
 	}
 	ps.id, ps.hash, ps.hidden = hex.EncodeToString(id), h, true
+	ps.ctx, ps.cancel = context.WithCancel(context.Background())
 	ss.open[h] = ps
 	return v, nil
 }
@@ -223,6 +273,9 @@ func (ss *sessions) remove(ps *session) bool {
 	delete(ss.open, ps.hash)
 	ps.mu.Lock()
 	ps.ended = true
+	if ps.cancel != nil {
+		ps.cancel()
+	}
 	ps.mu.Unlock()
 	return true
 }
@@ -239,10 +292,17 @@ func (ss *sessions) all() []*session {
 	return out
 }
 
-// end removes ps and writes its end event, once.
+// end removes ps, closes its upstream and writes its end event, once.
 func (s *Service) end(ctx context.Context, ps *session, reason string) {
 	if !s.sessions.remove(ps) {
 		return
+	}
+	ps.upMu.Lock()
+	up := ps.up
+	ps.up = nil
+	ps.upMu.Unlock()
+	if up != nil {
+		up.Close(reason)
 	}
 	s.auditEnd(ctx, ps, reason)
 }
@@ -271,7 +331,7 @@ func (s *Service) recheck(ctx context.Context, ps *session) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	uid, err := ps.check(cctx)
+	uid, err := ps.check(cctx, false)
 	if reason := sessionReason(err); reason != "" {
 		if reason == endError {
 			s.cfg.Logger.Error("checking app session of BMC proxy session", "session", ps.id, "err", err)

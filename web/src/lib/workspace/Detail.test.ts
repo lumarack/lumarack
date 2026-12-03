@@ -635,3 +635,72 @@ describe('TLS certificate', () => {
     expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${pinPath}`]);
   });
 });
+
+describe('BMC panel', () => {
+  const ticketPath = `${ws}/hosts/h1/endpoints/e2/bmc-ticket`;
+  const url = 'https://e2.bmc.example.com/.lumarack/open?ticket=t1';
+  const pinned = tlsPin({ state: 'pinned', pinned: certInfo(fpA) });
+  const lab = { [`GET ${ws}/hosts/h1/settings`]: hostSettings({ environment: { value: 'lab', source: 'host' } }) };
+
+  /** A new tab the panel opens into; null stands for a blocked one. */
+  function stubOpen(blocked = false) {
+    const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.fn(() => (blocked ? null : tab));
+    vi.stubGlobal('open', open);
+    return { open, tab };
+  }
+
+  it('opens the panel of a pinned endpoint in a new tab without a link back to the app', async () => {
+    const { open, tab } = stubOpen();
+    const server = await openHost('operator', { ...lab, [`GET ${pinPath}`]: pinned, [`POST ${ticketPath}`]: { status: 200, body: { url } } });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Open BMC panel of db-01' }));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(url));
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(tab.opener).toBeNull();
+    expect(server.writes().map((c) => c.path)).toEqual([ticketPath]);
+  });
+
+  it('shows the link when the browser blocks the tab, and the server message on refusal', async () => {
+    stubOpen(true);
+    await openHost('operator', {
+      ...lab,
+      [`GET ${pinPath}`]: pinned,
+      [`POST ${ticketPath}`]: [{ status: 200, body: { url } }, { status: 409, body: { error: 'The BMC certificate changed.' } }],
+    });
+    const button = await within(detail()).findByRole('button', { name: 'Open BMC panel of db-01' });
+    await fireEvent.click(button);
+    const link = await screen.findByRole('link', { name: 'Open the BMC panel of db-01' });
+    expect(link).toHaveAttribute('href', url);
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The BMC certificate changed.');
+  });
+
+  it('asks before opening a production panel', async () => {
+    const { tab } = stubOpen();
+    const server = await openHost('operator', { [`GET ${pinPath}`]: pinned, [`POST ${ticketPath}`]: { status: 200, body: { url } } });
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Open BMC panel of db-01' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Open the BMC panel of prod host db-01?' });
+    expect(within(dialog).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(server.writes()).toEqual([]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open panel' }));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(url));
+  });
+
+  it('offers the panel only once pinned, never to viewers, and from the palette', async () => {
+    const { tab } = stubOpen();
+    await openHost('operator', { ...lab, [`POST ${ticketPath}`]: { status: 200, body: { url } } });
+    expect(await within(detail()).findByText('Not pinned')).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button', { name: /Open BMC panel/ })).not.toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: /Open BMC panel of db-01/ }));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(url));
+  });
+
+  it('shows a viewer no panel action', async () => {
+    await openHost('viewer', { [`GET ${pinPath}`]: pinned });
+    expect(await within(detail()).findByText('Pinned')).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button', { name: /Open BMC panel/ })).not.toBeInTheDocument();
+  });
+});

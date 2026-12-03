@@ -103,11 +103,12 @@ func (h *bmcTicketHandlers) issue(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sessionCheck checks the app session behind a ticket without marking it
-// active: proxied pages poll on their own and must not keep it alive.
+// sessionCheck checks the app session behind a ticket. Only panel
+// navigations mark it active: proxied pages poll on their own and must not
+// keep it alive.
 func sessionCheck(live liveSession) proxy.SessionCheck {
-	return func(ctx context.Context) (string, error) {
-		s, err := live.check(ctx, false)
+	return func(ctx context.Context, active bool) (string, error) {
+		s, err := live.check(ctx, active)
 		switch {
 		case errors.Is(err, auth.ErrSessionInvalid):
 			return "", proxy.ErrSessionEnded

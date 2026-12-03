@@ -181,7 +181,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			scheme = "http" // a .localhost domain on a loopback listener
 		}
 		bmc = proxy.New(proxy.Config{Domain: cfg.bmcDomain, Port: cfg.bmcPort, Scheme: scheme, Pins: pins,
-			Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
+			Upstreams: proxy.Direct(pins),
+			Audit:     auditLog, Logger: logger, ClientIP: api.ClientAddr})
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
 	return api.NewServer(api.Config{

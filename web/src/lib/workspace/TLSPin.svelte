@@ -32,9 +32,11 @@
     hostName: string;
     endpointId: string;
     environment: Environment | null;
+    /** Opens the endpoint's panel; only for roles with connect, shown once the pin is confirmed. */
+    onOpenPanel?: () => void;
   }
 
-  let { workspace, hostId, hostName, endpointId, environment }: Props = $props();
+  let { workspace, hostId, hostName, endpointId, environment, onOpenPanel }: Props = $props();
 
   const api = getApi();
   const canFetch = $derived(canEdit(workspace.role));
@@ -148,8 +150,12 @@
       <span class="small muted">Pinned: <span class="mono-small value">{pin.pinned.fingerprint}</span></span>
       <span class="small muted">Offered: <span class="mono-small value">{pin.pending.fingerprint}</span></span>
     {:else if shown}<span class="mono-small value" aria-label="Fingerprint">{shown.fingerprint}</span>{/if}
-    {#if canFetch || (isAdmin && pin.state !== 'none')}
+    {#if (onOpenPanel && pin.state === 'pinned') || canFetch || (isAdmin && pin.state !== 'none')}
       <div class="actions">
+        {#if onOpenPanel && pin.state === 'pinned'}
+          <Button variant="primary" aria-label="Open BMC panel of {hostName}" onclick={onOpenPanel}>Open panel</Button>
+          <EnvironmentTag {environment} />
+        {/if}
         {#if canFetch}<Button onclick={fetchCert} disabled={busy}>Fetch certificate</Button>{/if}
         {#if isAdmin && pin.pending}
           <Button variant="primary" aria-label="Confirm TLS certificate" onclick={() => begin('confirm')} disabled={busy}>Confirm</Button>

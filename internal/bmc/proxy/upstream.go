@@ -1,0 +1,188 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+)
+
+// Session describes a proxy session to its upstream: who opened which
+// endpoint, and the endpoint as it was checked when the session started.
+type Session struct {
+	// ID links the session's audit events; it is not the cookie.
+	ID                              string
+	UserID                          string
+	WorkspaceID, HostID, EndpointID string
+	Ready                           tlslegacy.Ready
+}
+
+// Upstreams opens the BMC side of a proxy session (T4.2 to T4.3).
+type Upstreams interface {
+	Open(ctx context.Context, s Session) (Upstream, error)
+}
+
+// Upstream is the BMC side of one proxy session. Only tlslegacy
+// connections carry anything to a BMC (G7). DialWebSocket arrives with the
+// relay (T4.2c).
+type Upstream interface {
+	// RoundTrip sends one rewritten request; the upstream adds the BMC's
+	// cookies and stores the BMC's Set-Cookie server-side.
+	RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error)
+	// ResponseHeaders names extra BMC response headers the browser may
+	// see.
+	ResponseHeaders() []string
+	// Close ends the upstream when its proxy session ends.
+	Close(reason string)
+}
+
+// Clients makes the pinned HTTP clients of endpoints; the pin service is
+// one.
+type Clients interface {
+	Client(ctx context.Context, actorID, workspaceID, hostID, endpointID string, cfg tlslegacy.ClientConfig) (*http.Client, error)
+}
+
+// Direct returns the upstreams of T4.2: one pinned client per proxy
+// session with its own cookie jar in memory, and no BMC login; the user
+// signs in on the BMC's own page through the proxy.
+func Direct(c Clients) Upstreams { return direct{c} }
+
+type direct struct{ clients Clients }
+
+func (d direct) Open(ctx context.Context, s Session) (Upstream, error) {
+	c, err := d.clients.Client(ctx, s.UserID, s.WorkspaceID, s.HostID, s.EndpointID,
+		tlslegacy.ClientConfig{MaxBodyBytes: maxResponseBytes})
+	if err != nil {
+		return nil, err
+	}
+	c.Jar = newJar(s.Ready.Address)
+	return &directUpstream{c: c}, nil
+}
+
+type directUpstream struct{ c *http.Client }
+
+func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
+	return u.c.Do(r.WithContext(ctx))
+}
+
+func (*directUpstream) ResponseHeaders() []string { return nil }
+
+func (u *directUpstream) Close(string) {
+	if j, ok := u.c.Jar.(*jar); ok {
+		j.clear()
+	}
+}
+
+// Bounds on a session's cookie jar.
+const (
+	maxJarCookies    = 64
+	maxJarCookieSize = 4 << 10
+)
+
+// jar keeps a BMC's cookies for one proxy session. It keeps only
+// host-only cookies of the BMC's own address, or cookies whose Domain is
+// exactly that address; a Domain for any other name is dropped (T28).
+type jar struct {
+	host string
+
+	mu      sync.Mutex
+	cookies map[string]*http.Cookie // by name and path
+}
+
+func newJar(address string) *jar {
+	return &jar{host: canonHost(address), cookies: map[string]*http.Cookie{}}
+}
+
+// canonHost lower-cases a name and normalizes an IP literal.
+func canonHost(h string) string {
+	h = strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Unmap().String()
+	}
+	return strings.ToLower(h)
+}
+
+func (j *jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if canonHost(u.Hostname()) != j.host {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	now := time.Now()
+	for _, c := range cookies {
+		if c.Domain != "" && canonHost(strings.TrimPrefix(c.Domain, ".")) != j.host {
+			continue
+		}
+		if len(c.Name)+len(c.Value) > maxJarCookieSize {
+			continue
+		}
+		p := c.Path
+		if !strings.HasPrefix(p, "/") {
+			p = defaultPath(u.Path)
+		}
+		key := c.Name + "\x00" + p
+		if c.MaxAge < 0 || (!c.Expires.IsZero() && !c.Expires.After(now)) {
+			delete(j.cookies, key)
+			continue
+		}
+		if _, ok := j.cookies[key]; !ok && len(j.cookies) >= maxJarCookies {
+			continue
+		}
+		exp := c.Expires
+		if c.MaxAge > 0 {
+			exp = now.Add(time.Duration(c.MaxAge) * time.Second)
+		}
+		j.cookies[key] = &http.Cookie{Name: c.Name, Value: c.Value, Path: p, Expires: exp} // #nosec G124 -- server-side jar, never sent to a browser
+	}
+}
+
+func (j *jar) Cookies(u *url.URL) []*http.Cookie {
+	if canonHost(u.Hostname()) != j.host {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	now := time.Now()
+	var out []*http.Cookie
+	for k, c := range j.cookies {
+		if !c.Expires.IsZero() && !c.Expires.After(now) {
+			delete(j.cookies, k)
+			continue
+		}
+		if pathMatch(u.Path, c.Path) {
+			out = append(out, &http.Cookie{Name: c.Name, Value: c.Value}) // #nosec G124 -- request side, to the BMC
+		}
+	}
+	return out
+}
+
+func (j *jar) clear() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.cookies = map[string]*http.Cookie{}
+}
+
+// defaultPath is RFC 6265's default cookie path of a request path.
+func defaultPath(p string) string {
+	i := strings.LastIndex(p, "/")
+	if !strings.HasPrefix(p, "/") || i <= 0 {
+		return "/"
+	}
+	return p[:i]
+}
+
+// pathMatch is RFC 6265's path-match.
+func pathMatch(reqPath, cookiePath string) bool {
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	if !strings.HasPrefix(reqPath, cookiePath) {
+		return false
+	}
+	return len(reqPath) == len(cookiePath) || strings.HasSuffix(cookiePath, "/") || reqPath[len(cookiePath)] == '/'
+}

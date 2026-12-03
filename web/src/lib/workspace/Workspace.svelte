@@ -40,6 +40,8 @@
   import { inheritedChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
   import Palette from './Palette.svelte';
+  import { openPanel } from './panel';
+  import PanelDialog from './PanelDialog.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
@@ -119,8 +121,36 @@
   let focusEndpoint = $state<string | null>(null);
 
   const selectedSsh = $derived(
-    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints : [],
+    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints.filter((e) => e.kind === 'ssh') : [],
   );
+  /** The selected host's BMC and HTTPS endpoints, whose panels open in a new tab. */
+  const selectedPanels = $derived(
+    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints.filter((e) => e.kind !== 'ssh') : [],
+  );
+
+  interface PanelTarget {
+    ws: string;
+    hostId: string;
+    hostName: string;
+    environment: Environment | null;
+    endpoint: Endpoint;
+  }
+  let panel = $state<{ target: PanelTarget; phase: 'confirm' | 'blocked' | 'error'; url?: string; error?: string } | null>(null);
+
+  /** Opens a BMC panel; production asks first, and the confirming click opens it. */
+  function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+    if (!current || !canConnect) return;
+    const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e };
+    if (environment === 'prod') panel = { target, phase: 'confirm' };
+    else void launchPanel(target);
+  }
+
+  async function launchPanel(t: PanelTarget) {
+    panel = null;
+    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id);
+    if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
+    else if (!res.ok) panel = { target: t, phase: 'error', error: res.error };
+  }
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
@@ -547,6 +577,10 @@
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
         out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
       }
+      for (const e of selectedPanels) {
+        const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
+        out.push({ id: `panel:${e.id}`, label, run: () => requestPanel(h, env, e) });
+      }
       // The keyboard way to put another host beside the focused pane.
       const at = focusedPane;
       if (at && current && tabs.canSplit(tabs.tabOf(at.id))) {
@@ -751,6 +785,7 @@
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
+          onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
         />
@@ -772,6 +807,20 @@
     onFolder={(f) => fromPalette(() => goToFolder(f))}
     onSmart={(s) => fromPalette(() => goToSmart(s))}
     onClose={() => (paletteOpen = false)}
+  />
+{/if}
+
+{#if panel}
+  {@const p = panel}
+  <PanelDialog
+    hostName={p.target.hostName}
+    address={addr(p.target.endpoint)}
+    environment={p.target.environment}
+    phase={p.phase}
+    url={p.url}
+    error={p.error}
+    onConfirm={() => void launchPanel(p.target)}
+    onClose={() => (panel = null)}
   />
 {/if}
 
