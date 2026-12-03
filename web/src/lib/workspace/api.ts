@@ -308,14 +308,12 @@ export interface Endpoint {
   address: string;
   port: number;
   driver: string;
-  /** '' until the first connection pins it. */
-  tlsFingerprint: string;
 }
 
 function endpointOf(v: unknown): Endpoint | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.kind) || !(endpointKinds as readonly string[]).includes(v.kind)) return null;
-  if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(v.driver) || !isStr(v.tlsFingerprint)) return null;
-  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver: v.driver, tlsFingerprint: v.tlsFingerprint };
+  if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(v.driver)) return null;
+  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver: v.driver };
 }
 
 export interface HostDetail {
@@ -492,6 +490,111 @@ export function fetchHostKey(api: Api, ws: string, host: string, ep: string) {
   const ok = (d: unknown): d is { fingerprint: string; keyType: string; state: string } =>
     isObj(d) && isStr(d.fingerprint) && isStr(d.keyType) && isStr(d.state);
   return api.send('POST', `${keyPath(ws, host, ep)}/scan`, undefined, ok);
+}
+
+/** A BMC or HTTPS endpoint's certificate as the server describes it: never a key or a secret. */
+export interface CertInfo {
+  /** The pin: SHA-256 of the certificate's public key (SPKI). */
+  fingerprint: string;
+  /** The certificate's own SHA-256, for comparison with the device's UI only. */
+  certSha256: string;
+  subject: string;
+  issuer: string;
+  serial: string;
+  notBefore: string;
+  notAfter: string;
+  keyType: string;
+  /** modern (TLS 1.2 and 1.3) or legacy (TLS 1.0 and older suites), as the device needed. */
+  profile: 'modern' | 'legacy';
+  version: string;
+  suite: string;
+  at: string;
+  /** The user who observed or pinned it; byName is shown to admins only. */
+  by: string;
+  byName: string | null;
+  /** Names this exact record; a confirm sends it back, so a certificate observed again is never pinned unseen. */
+  revision: string;
+}
+
+/** A BMC or HTTPS endpoint's certificates, and the credential that goes to the device once one is pinned (T45). */
+export interface TLSPin {
+  kind: string;
+  driver: string;
+  address: string;
+  port: number;
+  state: KeyState;
+  pinned: CertInfo | null;
+  pending: CertInfo | null;
+  bmcProfile: { id: string; name: string; username: string } | null;
+}
+
+function certInfoOf(v: unknown): CertInfo | null | undefined {
+  if (v === null) return null;
+  if (!isObj(v)) return undefined;
+  const strs = ['fingerprint', 'certSha256', 'subject', 'issuer', 'serial', 'notBefore', 'notAfter', 'keyType', 'version', 'suite', 'at', 'by', 'revision'] as const;
+  if (!strs.every((k) => isStr(v[k])) || (v.profile !== 'modern' && v.profile !== 'legacy')) return undefined;
+  if (v.byName !== undefined && !isStr(v.byName)) return undefined;
+  const s = (k: (typeof strs)[number]) => v[k] as string;
+  return {
+    fingerprint: s('fingerprint'),
+    certSha256: s('certSha256'),
+    subject: s('subject'),
+    issuer: s('issuer'),
+    serial: s('serial'),
+    notBefore: s('notBefore'),
+    notAfter: s('notAfter'),
+    keyType: s('keyType'),
+    profile: v.profile,
+    version: s('version'),
+    suite: s('suite'),
+    at: s('at'),
+    by: s('by'),
+    revision: s('revision'),
+    byName: (v.byName as string | undefined) ?? null,
+  };
+}
+
+function tlsPinOf(v: unknown): TLSPin | null {
+  if (!isObj(v) || !isStr(v.kind) || !isStr(v.driver) || !isStr(v.address) || typeof v.port !== 'number') return null;
+  if (!isStr(v.state) || !keyStates.includes(v.state)) return null;
+  const pinned = certInfoOf(v.pinned);
+  const pending = certInfoOf(v.pending);
+  if (pinned === undefined || pending === undefined) return null;
+  const p = v.bmcProfile;
+  if (p !== null && !(isObj(p) && isStr(p.id) && isStr(p.name) && isStr(p.username))) return null;
+  return {
+    kind: v.kind,
+    driver: v.driver,
+    address: v.address,
+    port: v.port,
+    state: v.state as KeyState,
+    pinned,
+    pending,
+    bmcProfile: p === null ? null : { id: p.id as string, name: p.name as string, username: p.username as string },
+  };
+}
+
+const pinPath = (ws: string, host: string, ep: string) => `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/tls-pin`;
+
+export async function getTLSPin(api: Api, ws: string, host: string, ep: string) {
+  return mapped(await api.send('GET', pinPath(ws, host, ep), undefined, single(tlsPinOf)), (d) => tlsPinOf(d)!);
+}
+
+/** Pins the waiting certificate, only if it is still exactly the one shown (admins). */
+export function confirmTLSPin(api: Api, ws: string, host: string, ep: string, shown: CertInfo) {
+  return api.send<undefined>('POST', `${pinPath(ws, host, ep)}/confirm`, { fingerprint: shown.fingerprint, revision: shown.revision });
+}
+
+/** Removes the pinned and waiting certificates (admins). */
+export function resetTLSPin(api: Api, ws: string, host: string, ep: string) {
+  return api.send<undefined>('DELETE', pinPath(ws, host, ep));
+}
+
+/** Reads the device's certificate without sending a request. */
+export function fetchCertificate(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { fingerprint: string; profile: string; version: string; suite: string; state: string } =>
+    isObj(d) && isStr(d.fingerprint) && isStr(d.profile) && isStr(d.version) && isStr(d.suite) && isStr(d.state);
+  return api.send('POST', `${pinPath(ws, host, ep)}/scan`, undefined, ok);
 }
 
 /** The WebSocket path of an SSH endpoint's terminal (T3.2a); connect only. */

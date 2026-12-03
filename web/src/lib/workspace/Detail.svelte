@@ -40,6 +40,7 @@
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
   import EndpointDialog from './EndpointDialog.svelte';
   import HostKey from './HostKey.svelte';
+  import TLSPin from './TLSPin.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { folderKey, type Row, type TreeModel } from './tree-model.svelte';
 
@@ -298,7 +299,10 @@
                     <HostKey {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
                   {/key}
                 {:else}
-                  <span class="small muted">TLS: {#if e.tlsFingerprint}<span class="mono-small value">{e.tlsFingerprint}</span>{:else}Not pinned yet{/if}</span>
+                  <!-- A new address or port removes the pin on the server; read it again. -->
+                  {#key addr(e)}
+                    <TLSPin {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                  {/key}
                 {/if}
               </div>
               {#if editable}

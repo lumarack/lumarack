@@ -123,7 +123,7 @@ async function start(role = 'operator', listReplies: Reply[] = [home], env = 'pr
     [`GET ${ws}/hosts?unfiled=true&limit=500`]: { status: 200, body: { hosts: [], next: null } },
     [`GET ${ws}/hosts/h1`]: {
       status: 200,
-      body: { host: { ...hostRow, notes: '' }, endpoints: [{ id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '', tlsFingerprint: '' }] },
+      body: { host: { ...hostRow, notes: '' }, endpoints: [{ id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '' }] },
     },
     [`GET ${ws}/hosts/h1/settings`]: settings(env),
     [`GET ${ws}/hosts/h1/endpoints/e1/host-key`]: {

@@ -77,7 +77,7 @@ const detail = (id: string, name: string, env: string, ep: string, address: stri
   status: 200,
   body: {
     host: { ...host(id, name, env), notes: '' },
-    endpoints: [{ id: ep, hostId: id, kind: 'ssh', address, port: 22, driver: '', tlsFingerprint: '' }],
+    endpoints: [{ id: ep, hostId: id, kind: 'ssh', address, port: 22, driver: '' }],
   },
 });
 const hostKey = (id: string, name: string, ep: string): Reply => ({
@@ -124,7 +124,7 @@ async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUn
       status: 200,
       body: {
         host: { ...host('h4', 'multi-01', 'lab'), notes: '' },
-        endpoints: [22, 2222].map((port) => ({ id: `e${port}`, hostId: 'h4', kind: 'ssh', address: '10.0.4.5', port, driver: '', tlsFingerprint: '' })),
+        endpoints: [22, 2222].map((port) => ({ id: `e${port}`, hostId: 'h4', kind: 'ssh', address: '10.0.4.5', port, driver: '' })),
       },
     },
     [`GET ${ws}/hosts/h4/settings`]: settings('lab'),

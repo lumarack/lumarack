@@ -260,7 +260,7 @@ func (e *pinEnv) pin(t *testing.T) ScanResult {
 	if !errors.Is(err, ErrPinUnconfirmed) && !errors.Is(err, ErrPinChanged) {
 		t.Fatalf("scan before pin: %v", err)
 	}
-	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, res.Fingerprint); err != nil {
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, res.Fingerprint, e.revision(t)); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	return res
@@ -329,6 +329,16 @@ func (e *pinEnv) view(t *testing.T) PinView {
 	return v
 }
 
+// revision is the pending certificate's revision as an admin is shown it,
+// or "" without one.
+func (e *pinEnv) revision(t *testing.T) string {
+	t.Helper()
+	if v := e.view(t); v.Pending != nil {
+		return v.Pending.Revision
+	}
+	return ""
+}
+
 func TestFirstPin(t *testing.T) {
 	t.Parallel()
 	e := newPinEnv(t)
@@ -375,14 +385,14 @@ func TestFirstPin(t *testing.T) {
 	}
 
 	// Admins only, and with the fingerprint shown.
-	if err := e.s.ConfirmPin(t.Context(), e.oper, e.ws, e.host.ID, e.ep.ID, fp); !errors.Is(err, rbac.ErrForbidden) {
+	if err := e.s.ConfirmPin(t.Context(), e.oper, e.ws, e.host.ID, e.ep.ID, fp, e.revision(t)); !errors.Is(err, rbac.ErrForbidden) {
 		t.Fatalf("operator confirm: %v", err)
 	}
 	e.wantEvent(t, ActionPinConfirm, "failure")
-	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, "SHA256:other"); !errors.Is(err, ErrFingerprintMismatch) {
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, "SHA256:other", e.revision(t)); !errors.Is(err, ErrFingerprintMismatch) {
 		t.Fatalf("stale confirm: %v", err)
 	}
-	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp); err != nil {
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp, e.revision(t)); err != nil {
 		t.Fatal(err)
 	}
 	ev = e.wantEvent(t, ActionPinConfirm, "success")
@@ -395,7 +405,7 @@ func TestFirstPin(t *testing.T) {
 		v.Pinned.Version != "TLS 1.2" {
 		t.Fatalf("view after confirm: %+v", v)
 	}
-	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp); !errors.Is(err, ErrNoPending) {
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp, e.revision(t)); !errors.Is(err, ErrNoPending) {
 		t.Fatalf("confirm twice: %v", err)
 	}
 
@@ -458,7 +468,7 @@ func TestChangedKey(t *testing.T) {
 	if v.Pinned == nil || v.Pinned.Fingerprint != oldFP || v.Pending == nil || v.Pending.Fingerprint != newFP {
 		t.Fatalf("view: %+v", v)
 	}
-	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, newFP); err != nil {
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, newFP, e.revision(t)); err != nil {
 		t.Fatal(err)
 	}
 	if ev := e.wantEvent(t, ActionPinConfirm, "success"); ev.details["previous_fingerprint"] != oldFP {
@@ -655,7 +665,7 @@ func TestCrossWorkspace(t *testing.T) {
 		if _, err := e.s.Pin(ctx, actor, c[0], c[1], c[2]); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s view: %v", name, err)
 		}
-		if err := e.s.ConfirmPin(ctx, actor, c[0], c[1], c[2], res.Fingerprint); !errors.Is(err, ErrNotFound) {
+		if err := e.s.ConfirmPin(ctx, actor, c[0], c[1], c[2], res.Fingerprint, "x"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s confirm: %v", name, err)
 		}
 		if err := e.s.ResetPin(ctx, actor, c[0], c[1], c[2]); !errors.Is(err, ErrNotFound) {
@@ -992,6 +1002,31 @@ func TestResetClosesBusyConnection(t *testing.T) {
 	}
 }
 
+// A pending certificate observed again with the same key over legacy TLS
+// is not the record the admin was shown: confirming the shown revision
+// pins nothing, so a downgrade cannot slip in behind the dialog (T29).
+func TestConfirmStaleRevision(t *testing.T) {
+	t.Parallel()
+	e := newPinEnv(t)
+	key, _, _ := rsaKeys(t)
+	e.serve(selfSigned(t, key, 1), "tls13")
+	res, err := e.scan(t, e.oper)
+	if !errors.Is(err, ErrPinUnconfirmed) || res.Profile != Modern {
+		t.Fatalf("modern scan: %+v %v", res, err)
+	}
+	shown := e.revision(t)
+	e.serve(selfSigned(t, key, 1), "tls10")
+	if res, err := e.scan(t, e.oper); !errors.Is(err, ErrPinUnconfirmed) || res.Profile != Legacy || res.Fingerprint != e.view(t).Pending.Fingerprint {
+		t.Fatalf("legacy scan: %+v %v", res, err)
+	}
+	if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, res.Fingerprint, shown); !errors.Is(err, ErrFingerprintMismatch) {
+		t.Fatalf("confirm with the shown revision: %v", err)
+	}
+	if v := e.view(t); v.Pinned != nil || v.Pending == nil || v.Pending.Profile != Legacy || v.Pending.Revision == shown {
+		t.Fatalf("view %+v", v)
+	}
+}
+
 func TestConfirmBadFingerprint(t *testing.T) {
 	t.Parallel()
 	e := newPinEnv(t)
@@ -1000,7 +1035,7 @@ func TestConfirmBadFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fp := range []string{"", "SHA256:" + string(bytes.Repeat([]byte("A"), 200))} {
-		if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp); !errors.Is(err, ErrFingerprintMismatch) {
+		if err := e.s.ConfirmPin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, fp, e.revision(t)); !errors.Is(err, ErrFingerprintMismatch) {
 			t.Fatalf("confirm %q: %v", fp, err)
 		}
 		if ev := e.wantEvent(t, ActionPinConfirm, "failure"); ev.details["error"] != ErrFingerprintMismatch.Error() {

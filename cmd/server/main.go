@@ -21,6 +21,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -160,6 +161,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	creds := credential.New(db.DB, auditLog, vlt, authz)
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
+	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
+		Credentials: creds, Vault: vlt})
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
@@ -175,6 +178,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		TLSPins:        pins,
 		Terminals:      ssh,
 		Files:          ssh,
 		Users:          users,
