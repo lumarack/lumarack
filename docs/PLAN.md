@@ -344,7 +344,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T4.3b2 KVM lock in the app: holder shown in the host detail panel to members with `connect`, admin release (`manage_workspace`) closing the holder's console with 4409 and barring that panel from retaking it, `bmc.console.release` audit; console streams have their own relay allowance beside 2 panel sockets per endpoint
 - [x] T4.4a Driver seam: driver families per endpoint driver name, `Detect` behind the pin with no credential, cookie or session (cached 1 h, backoff on failure), no match falls back to proxy only, dropped sessions end the shared session with a 60 s loop guard, the panel's own login answered by the proxy and never forwarded, bounded `RewriteResponse` (exact GET paths, 200, four text types, identity, 1 MiB) that never touches headers or CSP, secret-echo checks on driver answers and rewrites (G5, G6, G7, T30, T31, T46, T47, T48)
 - [ ] T4.4b Driver: iDRAC9 (needs a capture from a real iDRAC9)
-- [ ] T4.5 Driver: iLO 5 / iLO 6
+- [ ] T4.5 Driver: iLO 5 / iLO 6 (brief approved; needs a capture from a real iLO 5 or iLO 6)
 - [ ] T4.6 Driver: Supermicro X11–X13
 - [ ] T4.7 Driver: iDRAC8
 
