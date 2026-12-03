@@ -141,9 +141,15 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 			// The BMC answered, but not with a WebSocket upgrade.
 			s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
 		default:
+			if errors.Is(err, ErrUpstreamEnded) {
+				ps.dropUpstream(up)
+			}
 			s.upstreamFailed(w, r, ps, err)
 		}
 		return
+	}
+	if rel, ok := up.(WebSocketReleaser); ok {
+		defer rel.ReleaseWebSocket(bmc)
 	}
 	// The browser gets only a protocol it offered, spelled as it did.
 	var chosen []string
@@ -247,9 +253,9 @@ func offeredList(h http.Header) ([]string, bool) {
 	return out, true
 }
 
-// offeredProtocols is offeredList for an upstream, which gets a list the
+// OfferedProtocols is offeredList for an upstream, which gets a list the
 // proxy already checked.
-func offeredProtocols(h http.Header) []string {
+func OfferedProtocols(h http.Header) []string {
 	out, _ := offeredList(h)
 	return out
 }

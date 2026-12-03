@@ -65,7 +65,7 @@ func (d direct) Open(ctx context.Context, s Session) (Upstream, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.Jar = newJar(s.Ready.Address)
+	c.Jar = NewJar(s.Ready.Address)
 	return &directUpstream{c: c}, nil
 }
 
@@ -79,7 +79,7 @@ func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.
 // BMC side is a tracked pool connection that retiring closes (G7).
 func (u *directUpstream) DialWebSocket(ctx context.Context, r *http.Request) (*websocket.Conn, *http.Response, error) {
 	h := r.Header.Clone()
-	protocols := offeredProtocols(h)
+	protocols := OfferedProtocols(h)
 	h.Del("Sec-WebSocket-Protocol")
 	return websocket.Dial(ctx, r.URL.String(), &websocket.DialOptions{HTTPClient: u.c, HTTPHeader: h, Host: r.Host,
 		Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
@@ -88,8 +88,8 @@ func (u *directUpstream) DialWebSocket(ctx context.Context, r *http.Request) (*w
 func (*directUpstream) ResponseHeaders() []string { return nil }
 
 func (u *directUpstream) Close(string) {
-	if j, ok := u.c.Jar.(*jar); ok {
-		j.clear()
+	if j, ok := u.c.Jar.(*Jar); ok {
+		j.Clear()
 	}
 }
 
@@ -99,18 +99,21 @@ const (
 	maxJarCookieSize = 4 << 10
 )
 
-// jar keeps a BMC's cookies for one proxy session. It keeps only
-// host-only cookies of the BMC's own address, or cookies whose Domain is
-// exactly that address; a Domain for any other name is dropped (T28).
-type jar struct {
+// Jar keeps a BMC's cookies server-side: for one proxy session (direct),
+// or for one shared BMC session (T4.3). It keeps only host-only cookies
+// of the BMC's own address, or cookies whose Domain is exactly that
+// address; a Domain for any other name is dropped (T28). It holds at most
+// 64 cookies of at most 4 KiB.
+type Jar struct {
 	host string
 
 	mu      sync.Mutex
 	cookies map[string]*http.Cookie // by name and path
 }
 
-func newJar(address string) *jar {
-	return &jar{host: canonHost(address), cookies: map[string]*http.Cookie{}}
+// NewJar returns an empty jar for a BMC's address.
+func NewJar(address string) *Jar {
+	return &Jar{host: canonHost(address), cookies: map[string]*http.Cookie{}}
 }
 
 // canonHost lower-cases a name and normalizes an IP literal.
@@ -122,7 +125,8 @@ func canonHost(h string) string {
 	return strings.ToLower(h)
 }
 
-func (j *jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+// SetCookies implements http.CookieJar.
+func (j *Jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	if canonHost(u.Hostname()) != j.host {
 		return
 	}
@@ -156,7 +160,8 @@ func (j *jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	}
 }
 
-func (j *jar) Cookies(u *url.URL) []*http.Cookie {
+// Cookies implements http.CookieJar.
+func (j *Jar) Cookies(u *url.URL) []*http.Cookie {
 	if canonHost(u.Hostname()) != j.host {
 		return nil
 	}
@@ -176,7 +181,19 @@ func (j *jar) Cookies(u *url.URL) []*http.Cookie {
 	return out
 }
 
-func (j *jar) clear() {
+// Names returns the names of the cookies held.
+func (j *Jar) Names() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, 0, len(j.cookies))
+	for _, c := range j.cookies {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+// Clear drops every cookie.
+func (j *Jar) Clear() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.cookies = map[string]*http.Cookie{}

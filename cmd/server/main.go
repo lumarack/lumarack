@@ -22,7 +22,9 @@ import (
 	"golang.org/x/term"
 
 	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
+	bmcsession "github.com/lumarack/lumarack/internal/bmc/session"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -181,8 +183,11 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			scheme = "http" // a .localhost domain on a loopback listener
 		}
 		bmc = proxy.New(proxy.Config{Domain: cfg.bmcDomain, Port: cfg.bmcPort, Scheme: scheme, Pins: pins,
-			Upstreams: proxy.Direct(pins),
-			Audit:     auditLog, Logger: logger, ClientIP: api.ClientAddr})
+			// The session pool shares driver logins (T4.3); no driver is
+			// registered before T4.4, so every endpoint is served directly.
+			Upstreams: bmcsession.New(bmcsession.Config{Pins: pins, Settings: inv, Credentials: creds,
+				Audit: auditLog, Drivers: drivers.Registry{}, Direct: proxy.Direct(pins), Logger: logger}),
+			Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
 	return api.NewServer(api.Config{

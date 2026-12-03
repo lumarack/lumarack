@@ -56,7 +56,8 @@ type Config struct {
 	Pins                 Pins
 	Audit                AuditLog
 	// Upstreams opens the BMC side of each proxy session: Direct over the
-	// pin service until T4.3.
+	// pin service, or the session pool (T4.3), whose Run and Close the
+	// service's own call.
 	Upstreams Upstreams
 	Logger    *slog.Logger
 	// ClientIP returns the client address of a request for audit events;
@@ -188,6 +189,9 @@ func (s *Service) EndAppSession(ctx context.Context, appRef string) {
 
 // Run checks every session again each CheckInterval until ctx ends.
 func (s *Service) Run(ctx context.Context) {
+	if lc, ok := s.cfg.Upstreams.(lifecycle); ok {
+		go lc.Run(ctx)
+	}
 	t := time.NewTicker(s.cfg.CheckInterval)
 	defer t.Stop()
 	for {
@@ -208,5 +212,9 @@ func (s *Service) Wait(ctx context.Context) { s.running.wait(ctx) }
 func (s *Service) Close(ctx context.Context) {
 	for _, ps := range s.sessions.close() {
 		s.end(ctx, ps, endShutdown)
+	}
+	// The pool logs out its BMC sessions once no proxy session uses them.
+	if lc, ok := s.cfg.Upstreams.(lifecycle); ok {
+		lc.Close(ctx)
 	}
 }

@@ -102,10 +102,13 @@ func (a *attempt) details(ev *audit.Event) {
 // Without one, a modern handshake that fails before a certificate is
 // retried once with legacy on a new connection. If want is set, the
 // endpoint must still have that address and port.
-func (s *PinService) connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string, want *inventory.Endpoint, ev *audit.Event) (*Conn, *attempt, error) {
+// pool skips the permission check, for SessionClient's dials only.
+func (s *PinService) connect(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID string, want *inventory.Endpoint, ev *audit.Event) (*Conn, *attempt, error) {
 	a := &attempt{}
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
-		return nil, a, err
+	if !pool {
+		if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+			return nil, a, err
+		}
 	}
 	if err := s.unsealed(ctx); err != nil {
 		return nil, a, err
@@ -181,7 +184,7 @@ type ScanResult struct {
 // the vault is sealed (G9).
 func (s *PinService) ScanCertificate(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (ScanResult, error) {
 	ev := newEvent(ActionPinScan, actorID, workspaceID, hostID, endpointID)
-	c, a, err := s.connect(ctx, actorID, workspaceID, hostID, endpointID, nil, &ev)
+	c, a, err := s.connect(ctx, actorID, false, workspaceID, hostID, endpointID, nil, &ev)
 	_ = c.Close()
 	a.details(&ev)
 	var res ScanResult
@@ -222,19 +225,20 @@ func (s *PinService) Dialer(ctx context.Context, actorID, workspaceID, hostID, e
 		return nil, err
 	}
 	return func(ctx context.Context) (*Conn, error) {
-		return s.dial(ctx, actorID, workspaceID, hostID, endpointID, nil)
+		return s.dial(ctx, actorID, false, workspaceID, hostID, endpointID, nil)
 	}, nil
 }
 
 // dial is one Dialer connection. want is as for connect.
-func (s *PinService) dial(ctx context.Context, actorID, workspaceID, hostID, endpointID string, want *inventory.Endpoint) (*Conn, error) {
+// pool is as for connect; a refused pool dial records nothing.
+func (s *PinService) dial(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID string, want *inventory.Endpoint) (*Conn, error) {
 	ev := newEvent(ActionPinScan, actorID, workspaceID, hostID, endpointID)
 	ev.Details["dial"] = true
-	c, a, err := s.connect(ctx, actorID, workspaceID, hostID, endpointID, want, &ev)
+	c, a, err := s.connect(ctx, actorID, pool, workspaceID, hostID, endpointID, want, &ev)
 	if err == nil {
 		return c, nil
 	}
-	if refused(a, err) {
+	if refused(a, err) && !pool {
 		a.details(&ev)
 		return nil, s.refuse(ctx, ev, err, actorID, a)
 	}

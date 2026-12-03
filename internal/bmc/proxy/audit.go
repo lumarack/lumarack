@@ -49,6 +49,7 @@ func (s *Service) auditStart(ctx context.Context, ps *session, ip string) error 
 func (s *Service) auditEnd(ctx context.Context, ps *session, reason string) {
 	ps.mu.Lock()
 	requests := ps.requests
+	bmcSessions := append([]string(nil), ps.bmcSessions...)
 	ps.mu.Unlock()
 	ev := event(ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, "success")
 	ev.Details["phase"] = "end"
@@ -59,6 +60,9 @@ func (s *Service) auditEnd(ctx context.Context, ps *session, reason string) {
 	ev.Details["bytes_up"] = ps.bytesUp.Load()
 	ev.Details["bytes_down"] = ps.bytesDown.Load()
 	ev.Details["relays"] = ps.relays.Load()
+	if len(bmcSessions) > 0 {
+		ev.Details["bmc_sessions"] = bmcSessions
+	}
 	actx, cancel := detach(ctx)
 	defer cancel()
 	if err := s.cfg.Audit.Append(actx, ev); err != nil {

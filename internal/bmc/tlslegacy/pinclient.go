@@ -18,6 +18,19 @@ var ErrPinRevoked = errors.New("the endpoint's pin changed or was reset; connect
 // actorKey carries the user a shared transport's dial is made for.
 type actorKey struct{}
 
+// poolKey marks the requests of a SessionClient, which act for no user.
+// Only SessionClient sets it. It is read in one place only, the shared
+// transport's dial, and only when no actor is set; a user's client always
+// sets its actor, and every other entry point checks its actor's
+// permission whatever the context holds.
+type poolKey struct{}
+
+// forPool reports whether ctx belongs to a SessionClient request.
+func forPool(ctx context.Context) bool {
+	v, _ := ctx.Value(poolKey{}).(bool)
+	return v
+}
+
 // sharedTransport is an endpoint's connection pool, shared by every
 // client of the endpoint so that MaxConnsPerEndpoint holds per endpoint.
 // It serves one workspace, host, address, port and pin; once any of them
@@ -102,11 +115,58 @@ func (s *PinService) Client(ctx context.Context, actorID, workspaceID, hostID, e
 	return newClient(own, cfg, g), nil
 }
 
+// SessionClient returns a client for the BMC session pool's own requests
+// (T4.3): KeepAlive and Logout of a BMC session that a user's login
+// created and that several users share. No user owns such a session, so
+// no permission is checked. Every request still checks that the vault is
+// unsealed (G9), that the endpoint has the address and port it had when
+// the client was made, and that its pin is still fingerprint (G7, T29);
+// otherwise it is refused before anything is sent, and the endpoint's
+// pool is retired as for Client. It shares the endpoint's pool with
+// Client. It must never carry a credential: logins use Client, as the
+// user. A dial it makes that tlslegacy refuses records no pending
+// certificate and no event; the pool's own event records the end.
+func (s *PinService) SessionClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg ClientConfig) (*http.Client, error) {
+	if err := s.unsealed(ctx); err != nil {
+		return nil, err
+	}
+	t, err := s.target(ctx, workspaceID, hostID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	own := hostPort(t.ep.Address, strconv.Itoa(t.ep.Port))
+	g := &guard{closeIdle: func() { s.closeIdle(endpointID) }}
+	g.pick = func(ctx context.Context) (context.Context, *http.Transport, error) {
+		ctx = context.WithValue(ctx, poolKey{}, true)
+		st, err := s.shared(ctx, "", true, workspaceID, hostID, endpointID, own)
+		if err != nil {
+			return ctx, nil, err
+		}
+		if !samePin(st.pin, fingerprint) {
+			return ctx, nil, ErrPinRevoked
+		}
+		return ctx, st.tr, nil
+	}
+	return newClient(own, cfg, g), nil
+}
+
 // current does a request's checks and returns the endpoint's pool,
 // retiring one made for another address, port or pin.
 func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, endpointID, own string) (*http.Transport, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+	st, err := s.shared(ctx, actorID, false, workspaceID, hostID, endpointID, own)
+	if err != nil {
 		return nil, err
+	}
+	return st.tr, nil
+}
+
+// shared is current, returning the pool with its pin.
+// pool skips the permission check, for SessionClient only.
+func (s *PinService) shared(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID, own string) (*sharedTransport, error) {
+	if !pool {
+		if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.unsealed(ctx); err != nil {
 		s.retire(endpointID)
@@ -134,7 +194,7 @@ func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, 
 	st := s.transports[endpointID]
 	if st != nil && st.workspaceID == workspaceID && st.hostID == hostID && st.own == own &&
 		samePin(st.pin, p.pinned.Fingerprint) {
-		return st.tr, nil
+		return st, nil
 	}
 	if st != nil {
 		delete(s.transports, endpointID)
@@ -145,10 +205,11 @@ func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, 
 		pin: p.pinned.Fingerprint, conns: map[*trackedConn]struct{}{}}
 	st.tr = newTransport(own, func(ctx context.Context) (*Conn, error) {
 		actorID, _ := ctx.Value(actorKey{}).(string)
-		if actorID == "" {
+		pool := actorID == "" && forPool(ctx)
+		if actorID == "" && !pool {
 			return nil, rbac.ErrForbidden
 		}
-		c, err := s.dial(ctx, actorID, workspaceID, hostID, endpointID, &want)
+		c, err := s.dial(ctx, actorID, pool, workspaceID, hostID, endpointID, &want)
 		if err == nil && !samePin(c.Fingerprint(), st.pin) {
 			// The pin changed between the check and the dial.
 			_ = c.Close()
@@ -157,7 +218,7 @@ func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, 
 		return c, err
 	}, st.track)
 	s.transports[endpointID] = st
-	return st.tr, nil
+	return st, nil
 }
 
 // retire closes an endpoint's pool, busy connections included, after its

@@ -734,7 +734,7 @@ func TestProxyInflight(t *testing.T) {
 
 func TestJar(t *testing.T) {
 	t.Parallel()
-	j := newJar("198.51.100.10")
+	j := NewJar("198.51.100.10")
 	own, _ := url.Parse("https://198.51.100.10/app/page")
 	other, _ := url.Parse("https://198.51.100.11/")
 	j.SetCookies(own, []*http.Cookie{ck("a", "1", "/", "", 0), ck("b", "2", "", "", 0),
