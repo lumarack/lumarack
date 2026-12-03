@@ -441,6 +441,71 @@ func TestSFTPStallAndIdle(t *testing.T) {
 	}
 }
 
+// A stalled upload whose read deadline fires before the stall timer still
+// ends as timeout, not client_closed: the expired deadline also ends the
+// request's context. A client that leaves before the deadline still ends
+// it as client_closed.
+func TestSFTPDeadlineIsStall(t *testing.T) {
+	t.Parallel()
+	if cause := stalledReadCause(t, 100*time.Millisecond, 0); !errors.Is(cause, sshx.Abort("timeout")) {
+		t.Errorf("deadline: cause %v, want timeout", cause)
+	}
+	if cause := stalledReadCause(t, time.Minute, 100*time.Millisecond); !errors.Is(cause, sshx.Abort("client_closed")) {
+		t.Errorf("client left: cause %v, want client_closed", cause)
+	}
+}
+
+// stalledReadCause uploads one byte and then nothing to a transfer with
+// the given stall limit, whose stall timer never fires, and returns the
+// transfer's cause once its body read fails. With leave, the client
+// cancels its request after that long.
+func stalledReadCause(t *testing.T, stall, leave time.Duration) error {
+	t.Helper()
+	h := &sftpHandlers{stall: stall}
+	causes := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tr := h.newTransfer(w, r)
+		defer tr.finish()
+		// Only the read deadline or the client can end the read: progress
+		// re-arms the stall timer, so replace it with one that does nothing.
+		tr.watch.Stop()
+		tr.watch = time.AfterFunc(time.Hour, func() {})
+		if _, err := io.ReadAll(tr.reader(r.Body)); err == nil {
+			causes <- errors.New("read ended without an error")
+			return
+		}
+		<-tr.ctx.Done()
+		causes <- context.Cause(tr.ctx)
+	}))
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() {
+		_, _ = pw.Write([]byte("x"))
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if leave > 0 {
+		time.AfterFunc(leave, cancel)
+	}
+	req, err := http.NewRequestWithContext(ctx, "PUT", srv.URL, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if resp, err := srv.Client().Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case cause := <-causes:
+		return cause
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled read still running")
+		return nil
+	}
+}
+
 // A user holds at most maxTransfersPerUser transfers and maxFilesPerUser
 // connections.
 func TestSFTPLimits(t *testing.T) {

@@ -215,7 +215,10 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 // too); its cause names which (timeout or client_closed). Its reader and
 // writer extend the connection's deadlines while data moves, and never
 // touch the ResponseWriter once finish ran: sshx may still be reading the
-// body in its own goroutine then.
+// body in its own goroutine then. A connection deadline that expires ends
+// the request's context too, racing the stall timer: a read or write that
+// fails, or a request that ends, once a read or write ran past its
+// deadline is a stall, so its cause is timeout.
 type transfer struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -225,14 +228,23 @@ type transfer struct {
 	stop   func() bool
 	limit  *time.Timer
 
-	mu   sync.Mutex
-	done bool
+	mu       sync.Mutex
+	done     bool
+	deadline time.Time // the latest connection deadline extend set
+	pending  bool      // a read or write runs under deadline
+	expired  bool      // a read or write failed past its deadline
 }
 
 func (h *sftpHandlers) newTransfer(w http.ResponseWriter, r *http.Request) *transfer {
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
 	t := &transfer{ctx: ctx, cancel: cancel, rc: http.NewResponseController(w), stall: h.stall}
-	t.stop = context.AfterFunc(r.Context(), func() { cancel(sshx.Abort("client_closed")) })
+	t.stop = context.AfterFunc(r.Context(), func() {
+		if t.stalled() {
+			cancel(sshx.Abort("timeout"))
+			return
+		}
+		cancel(sshx.Abort("client_closed"))
+	})
 	t.limit = time.AfterFunc(transferMax, func() { cancel(sshx.Abort("timeout")) })
 	t.watch = time.AfterFunc(h.stall, func() { cancel(sshx.Abort("timeout")) })
 	return t
@@ -268,8 +280,41 @@ func (t *transfer) extend(set func(time.Time) error) bool {
 	if t.done {
 		return false
 	}
-	_ = set(time.Now().Add(t.stall))
+	t.deadline = time.Now().Add(t.stall)
+	t.pending = true
+	_ = set(t.deadline)
 	return true
+}
+
+// stalled reports whether a read or write ran past the deadline extend
+// set for it, so the connection or the request ended because no data
+// moved for t.stall. Between reads and writes no deadline can end
+// either, and a request that ends then was closed by the client.
+func (t *transfer) stalled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.expired || t.overdue()
+}
+
+// overdue reports whether a read or write runs past its deadline.
+func (t *transfer) overdue() bool {
+	return t.pending && !time.Now().Before(t.deadline)
+}
+
+// settle ends a read or write. One that failed past its deadline marks
+// the transfer as stalled and sets its cause to timeout before sshx sees
+// the error; one that succeeded leaves nothing behind.
+func (t *transfer) settle(err error) {
+	t.mu.Lock()
+	stalled := err != nil && !errors.Is(err, io.EOF) && t.overdue()
+	if stalled {
+		t.expired = true
+	}
+	t.pending = false
+	t.mu.Unlock()
+	if stalled {
+		t.cancel(sshx.Abort("timeout"))
+	}
 }
 
 func (t *transfer) writer(w io.Writer) io.Writer { return &progress{t: t, w: w} }
@@ -287,6 +332,7 @@ func (p *progress) Write(b []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	n, err := p.w.Write(b)
+	p.t.settle(err)
 	p.t.watch.Reset(p.t.stall)
 	return n, err
 }
@@ -296,6 +342,7 @@ func (p *progress) Read(b []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	n, err := p.r.Read(b)
+	p.t.settle(err)
 	if n > 0 {
 		p.t.watch.Reset(p.t.stall)
 	}
