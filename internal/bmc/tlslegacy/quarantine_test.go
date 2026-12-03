@@ -194,7 +194,9 @@ func TestLegacyTLSQuarantine(t *testing.T) {
 				return err
 			}
 			switch filepath.ToSlash(rel) {
-			case ".git", "bin", "web/build", "web/.svelte-kit":
+			// .claude holds agent worktrees: other checkouts of this
+			// repository, each with its own tlslegacy.
+			case ".git", ".claude", "bin", "web/build", "web/.svelte-kit":
 				return filepath.SkipDir
 			}
 			if d.Name() == "node_modules" {
