@@ -44,13 +44,18 @@ func newBMCServer(t *testing.T, cert tls.Certificate) *bmcServer {
 	mux.HandleFunc("/exact", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, 1024))
 	})
-	mux.HandleFunc("/stall", func(w http.ResponseWriter, r *http.Request) {
+	// Stalling handlers wait for the end of the test, not for the request
+	// context: the client's close_notify cancels that context, and the
+	// handler's return would then end the body cleanly, racing the
+	// client's own deadline.
+	release := make(chan struct{})
+	mux.HandleFunc("/stall", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("partial"))
 		w.(http.Flusher).Flush()
-		<-r.Context().Done()
+		<-release
 	})
-	mux.HandleFunc("/silent", func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+	mux.HandleFunc("/silent", func(http.ResponseWriter, *http.Request) {
+		<-release
 	})
 	mux.HandleFunc("/bigheader", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Big", strings.Repeat("a", 70<<10))
@@ -66,7 +71,7 @@ func newBMCServer(t *testing.T, cert tls.Certificate) *bmcServer {
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	go func() { _ = srv.Serve(tls.NewListener(b.l, cfg)) }()
-	t.Cleanup(func() { _ = srv.Close(); _ = b.l.Close() })
+	t.Cleanup(func() { close(release); _ = srv.Close(); _ = b.l.Close() })
 	return b
 }
 
