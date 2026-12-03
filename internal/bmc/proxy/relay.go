@@ -34,12 +34,14 @@ const (
 	// Relays running at once per proxy session, per user, per endpoint
 	// for all users, and in all. Each is a connection to the BMC beyond
 	// the endpoint's pool of 4 (net/http releases an upgraded connection
-	// from the pool's count), so an endpoint sees at most 7. The endpoint
-	// cap of 3 lets the console's holder run up to 2 console streams next
-	// to one other panel WebSocket (T4.3b).
+	// from the pool's count). The endpoint cap counts the panel
+	// WebSockets other than the console: console streams have their own
+	// allowance, the one hold's maxConsoleStreams, so panel sockets never
+	// block the console or its reconnect, nor it them (T4.3b2). An
+	// endpoint sees at most 4 + 2 + 2 connections.
 	maxRelaysSession  = 4
 	maxRelaysUser     = 8
-	maxRelaysEndpoint = 3
+	maxRelaysEndpoint = 2
 	maxRelays         = 256
 	// maxOfferedProtocols bounds the browser's Sec-WebSocket-Protocol
 	// list.
@@ -51,6 +53,8 @@ const (
 const (
 	closeLimit websocket.StatusCode = 4429
 	closeEnded websocket.StatusCode = 4403
+	// closeReleased: an admin released the console (T4.3b2).
+	closeReleased websocket.StatusCode = 4409
 )
 
 // End reasons of a relay besides the session's.
@@ -61,6 +65,7 @@ const (
 	relayBMCLost      = "bmc_lost"
 	relayTooLarge     = "too_large"
 	relayIdle         = "idle"
+	relayReleased     = "released"
 )
 
 // relayClose is the browser's close code and reason for each end reason.
@@ -76,6 +81,8 @@ func relayClose(reason string) (websocket.StatusCode, string) {
 		return websocket.StatusMessageTooBig, "A message was too large."
 	case relayIdle:
 		return websocket.StatusGoingAway, "The connection was idle."
+	case relayReleased:
+		return closeReleased, "A workspace admin released this console."
 	case endShutdown:
 		return websocket.StatusGoingAway, "The server is shutting down."
 	case endError:
@@ -99,14 +106,6 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		s.page(w, http.StatusForbidden, msgOpenFromApp, "")
 		return
 	}
-	if !s.sessions.enterRelay(ps) {
-		// A refused WebSocket learns why only from a close code.
-		if c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled}); err == nil {
-			_ = c.Close(closeLimit, "Too many open connections to BMC panels.")
-		}
-		return
-	}
-	defer s.sessions.leaveRelay(ps)
 	s.running.add()
 	defer s.running.done()
 
@@ -130,8 +129,9 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		return
 	}
 	// A console stream needs the endpoint's console lock, taken before
-	// the BMC is contacted (T4.3b).
+	// the relay caps and before the BMC is contacted (T4.3b).
 	var hd *hold
+	var released <-chan struct{}
 	consoleReason := ""
 	if consoleKind(up, r) == drivers.ConsoleStream {
 		id, err := newRelayID()
@@ -140,18 +140,17 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 			s.page(w, http.StatusInternalServerError, msgServerError, "")
 			return
 		}
-		var same, full bool
+		var why refusal
 		var holder string
-		if hd, same, holder, full = s.consoles.reserve(ps, id, s.cfg.Now()); hd == nil {
-			if full {
-				if c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled}); err == nil {
-					_ = c.Close(closeLimit, "Too many open connections to BMC panels.")
-				}
+		if hd, why, holder = s.consoles.reserve(ps, id, s.cfg.Now()); hd == nil {
+			if why == refuseFull {
+				s.relayLimit(w, r)
 				return
 			}
-			s.consoleRefused(r.Context(), w, ps, same, holder, "stream")
+			s.consoleRefused(r.Context(), w, ps, why, holder, "stream")
 			return
 		}
+		released = hd.stop
 		defer func() {
 			if ended := s.consoles.release(hd, consoleReason, consoleReason == consoleShutdown,
 				s.bounds.consoleGrace, s.consoleExpire); ended != nil {
@@ -159,11 +158,28 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 			}
 		}()
 	}
+	if !s.sessions.enterRelay(ps, hd != nil) {
+		s.relayLimit(w, r)
+		return
+	}
+	defer s.sessions.leaveRelay(ps, hd != nil)
 	hctx, cancel := context.WithTimeout(r.Context(), s.bounds.handshake)
 	stop := context.AfterFunc(ps.ctx, cancel)
+	// A release also ends a dial in progress, so a released hold's
+	// streams do not reach the BMC next to its new holder's.
+	if released != nil {
+		go func() {
+			select {
+			case <-released:
+				cancel()
+			case <-hctx.Done():
+			}
+		}()
+	}
 	bmc, resp, err := up.DialWebSocket(hctx, &http.Request{Method: http.MethodGet, URL: t.url(r), Host: t.host,
 		Header: h, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1})
 	timedOut := errors.Is(hctx.Err(), context.DeadlineExceeded)
+	releasedNow := released != nil && hd.isReleased(s.consoles)
 	stop()
 	cancel()
 	if resp != nil && resp.Body != nil {
@@ -173,6 +189,8 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 	}
 	if err != nil {
 		switch {
+		case releasedNow:
+			s.consoleRefused(r.Context(), w, ps, refuseReleased, "", "stream")
 		case timedOut || errors.Is(err, tlslegacy.ErrHTTPTimeout):
 			s.page(w, http.StatusGatewayTimeout, msgBMCTimeout, "")
 		case resp != nil:
@@ -213,6 +231,10 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		if err = s.consoleStart(r.Context(), hd, ref); err != nil {
 			ps.relays.Add(-1)
 			_ = bmc.CloseNow()
+			if errors.Is(err, errConsoleReleased) {
+				s.consoleRefused(r.Context(), w, ps, refuseReleased, "", "stream")
+				return
+			}
 			s.cfg.Logger.Error("starting BMC console", "session", ps.id, "err", err)
 			s.page(w, http.StatusInternalServerError, msgServerError, "")
 			return
@@ -237,13 +259,21 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		consoleReason = consoleLost
 		return
 	}
-	reason := s.runRelay(rl, browser, bmc)
+	reason := s.runRelay(rl, browser, bmc, released)
 	// The shared BMC session ending cut the BMC side.
 	if e, ok := up.(BMCSessionEnder); ok && reason == relayBMCLost && e.BMCSessionEnded() {
 		reason = endBMCSession
 	}
 	s.auditRelayEnd(r.Context(), rl, reason)
 	consoleReason = consoleEndOf(reason)
+}
+
+// relayLimit refuses a WebSocket over a relay cap; it learns why only
+// from a close code.
+func (s *Service) relayLimit(w http.ResponseWriter, r *http.Request) {
+	if c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled}); err == nil {
+		_ = c.Close(closeLimit, "Too many open connections to BMC panels.")
+	}
 }
 
 // wsPrecheck checks, before any session is looked up, that r is a
@@ -387,8 +417,9 @@ type relay struct {
 }
 
 // runRelay relays messages both ways until either side closes, a bound is
-// hit or the session ends, closes both sides and returns why it ended.
-func (s *Service) runRelay(rl *relay, browser, bmc *websocket.Conn) string {
+// hit, the session ends or stop is closed (an admin released the console;
+// nil for other relays), closes both sides and returns why it ended.
+func (s *Service) runRelay(rl *relay, browser, bmc *websocket.Conn, stop <-chan struct{}) string {
 	browser.SetReadLimit(maxRelayMessage)
 	bmc.SetReadLimit(maxRelayMessage)
 	// Reads end when a connection closes; they must not use a context
@@ -422,6 +453,8 @@ func (s *Service) runRelay(rl *relay, browser, bmc *websocket.Conn) string {
 			if reason = rl.ps.reason(); reason == "" {
 				reason = endSessionEnded
 			}
+		case <-stop:
+			reason = relayReleased
 		case <-idle.C:
 			if left := s.bounds.relayIdle - time.Since(time.Unix(0, last.Load())); left > 0 {
 				idle.Reset(left)

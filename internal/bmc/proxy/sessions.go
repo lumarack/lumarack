@@ -182,25 +182,28 @@ func newSessions(now func() time.Time) *sessions {
 }
 
 // enterRelay counts a relay, unless its session, user or endpoint is at
-// the limit (T30). The endpoint limit is shared by all users.
-func (ss *sessions) enterRelay(ps *session) bool {
+// the limit (T30). The endpoint limit is shared by all users and does not
+// count console streams, which the console lock bounds (T4.3b2).
+func (ss *sessions) enterRelay(ps *session, console bool) bool {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	if ps.ended || ps.openRelays >= maxRelaysSession || ss.relaysUser[ps.userID] >= maxRelaysUser ||
-		ss.relaysEndpoint[ps.endpoint] >= maxRelaysEndpoint || ss.relays >= maxRelays {
+		(!console && ss.relaysEndpoint[ps.endpoint] >= maxRelaysEndpoint) || ss.relays >= maxRelays {
 		return false
 	}
 	ss.relays++
 	ps.openRelays++
 	ss.relaysUser[ps.userID]++
-	ss.relaysEndpoint[ps.endpoint]++
+	if !console {
+		ss.relaysEndpoint[ps.endpoint]++
+	}
 	return true
 }
 
 // leaveRelay ends a relay enterRelay counted.
-func (ss *sessions) leaveRelay(ps *session) {
+func (ss *sessions) leaveRelay(ps *session, console bool) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	ps.mu.Lock()
@@ -209,6 +212,9 @@ func (ss *sessions) leaveRelay(ps *session) {
 	ss.relays--
 	if ss.relaysUser[ps.userID]--; ss.relaysUser[ps.userID] <= 0 {
 		delete(ss.relaysUser, ps.userID)
+	}
+	if console {
+		return
 	}
 	if ss.relaysEndpoint[ps.endpoint]--; ss.relaysEndpoint[ps.endpoint] <= 0 {
 		delete(ss.relaysEndpoint, ps.endpoint)

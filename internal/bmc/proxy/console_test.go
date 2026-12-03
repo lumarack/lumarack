@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -171,23 +172,25 @@ func TestConsoleLock(t *testing.T) {
 	if rec := e.viewer(t, tab); rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), "another tab of yours") {
 		t.Fatalf("other tab's viewer: %d %s", rec.Code, rec.Body)
 	}
-	// The holder opens the viewer and a second stream; another user's
-	// panel WebSocket still runs next to them (cap 3), a fourth does not.
+	// The holder opens the viewer and a second stream; other panel
+	// WebSockets run next to them up to their own cap of 2 (T4.3b2).
 	if rec := e.viewer(t, a); rec.Code != http.StatusOK || rec.Body.String() != "viewer" {
 		t.Fatalf("holder's viewer: %d %s", rec.Code, rec.Body)
 	}
 	if _, _, err := e.wsDial(t, srv, a, "/console/ws", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.wsDial(t, srv, b, "/ws", nil); err != nil {
-		t.Fatalf("panel socket next to the console: %v", err)
+	for range maxRelaysEndpoint {
+		if _, _, err := e.wsDial(t, srv, b, "/ws", nil); err != nil {
+			t.Fatalf("panel socket next to the console: %v", err)
+		}
 	}
 	c, _, err := e.wsDial(t, srv, b, "/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code := closeCode(t, c); code != closeLimit {
-		t.Fatalf("fourth relay: %v", code)
+		t.Fatalf("panel socket over the cap: %v", code)
 	}
 
 	starts := e.consoleEvents(t, "start")
@@ -343,7 +346,7 @@ func TestConsoleHolds(t *testing.T) {
 	c := e.svc.consoles
 	ps := &session{id: "s1", userID: "u1", endpoint: "e1", ctx: context.Background()}
 	never := func(*hold) { t.Error("grace expired") }
-	h, _, _, _ := c.reserve(ps, "c1", time.Now())
+	h, _, _ := c.reserve(ps, "c1", time.Now())
 	if ended := c.release(h, "", false, time.Hour, never); ended != nil || len(c.held) != 0 {
 		t.Fatalf("unstarted hold: %v %v", ended, c.held)
 	}
@@ -353,7 +356,7 @@ func TestConsoleHolds(t *testing.T) {
 	e.audit.mu.Lock()
 	e.audit.err = errors.New("disk full")
 	e.audit.mu.Unlock()
-	h, _, _, _ = c.reserve(ps, "c2", time.Now())
+	h, _, _ = c.reserve(ps, "c2", time.Now())
 	if err := e.svc.consoleStart(t.Context(), h, ""); err == nil || h.started {
 		t.Fatalf("start without its event: %v", err)
 	}
@@ -363,23 +366,23 @@ func TestConsoleHolds(t *testing.T) {
 	e.audit.mu.Lock()
 	e.audit.err = nil
 	e.audit.mu.Unlock()
-	h, _, _, _ = c.reserve(ps, "c3", time.Now())
+	h, _, _ = c.reserve(ps, "c3", time.Now())
 	if err := e.svc.consoleStart(t.Context(), h, "b1"); err != nil || e.audit.count("start", "") != 1 {
 		t.Fatalf("start: %v", err)
 	}
-	if h2, _, _, _ := c.reserve(ps, "x", time.Now()); h2 != h {
+	if h2, _, _ := c.reserve(ps, "x", time.Now()); h2 != h {
 		t.Fatal("second stream refused")
 	}
-	if h3, _, _, full := c.reserve(ps, "x", time.Now()); h3 != nil || !full {
+	if h3, why, _ := c.reserve(ps, "x", time.Now()); h3 != nil || why != refuseFull {
 		t.Fatal("third stream allowed")
 	}
 	c.release(h, "", false, time.Hour, never)
 	if ended := c.release(h, consoleClosed, false, time.Hour, never); ended != nil || c.held["e1"] != h {
 		t.Fatal("hold ended without its grace")
 	}
-	if got, same, holder, _ := c.reserve(&session{id: "s2", userID: "u1", endpoint: "e1"}, "c4", time.Now()); got != nil ||
-		!same || holder != "s1" {
-		t.Fatalf("other tab: %v %v %q", got, same, holder)
+	if got, why, holder := c.reserve(&session{id: "s2", userID: "u1", endpoint: "e1"}, "c4", time.Now()); got != nil ||
+		why != refuseSameUser || holder != "s1" {
+		t.Fatalf("other tab: %v %v %q", got, why, holder)
 	}
 	if ended := c.sessionEnded(ps, endLogout); ended != h || ended.last != consoleSessionEnded || len(c.held) != 0 {
 		t.Fatalf("session end in grace: %v", ended)
@@ -418,5 +421,174 @@ func TestConsolePaths(t *testing.T) {
 	}
 	if n := e.streams(); n != 1 {
 		t.Fatalf("%d console upgrades reached the BMC", n)
+	}
+}
+
+// TestConsoleAdminRelease: an admin's release closes the holder's console
+// relays with 4409, keeps the panel open, records bmc.console.release with
+// the admin as actor and the holder in the details, ends the hold with
+// "released", and bars that proxy session from taking the console again
+// while another gets it (T4.3b2).
+func TestConsoleAdminRelease(t *testing.T) {
+	t.Parallel()
+	e := newConsoleEnv(t)
+	srv := e.proxyServer(t)
+	holder, a := e.openAs(t, e.oper, "app-1")
+	other := e.member(t, rbac.RoleOperator)
+
+	if _, ok := e.svc.ConsoleHolder(e.ws, e.host.ID, e.ep.ID); ok {
+		t.Fatal("holder before any console")
+	}
+	if err := e.svc.ReleaseConsole(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID); !errors.Is(err, ErrConsoleNotHeld) {
+		t.Fatalf("release of a free console: %v", err)
+	}
+	streams := make([]*websocket.Conn, 2)
+	for i := range streams {
+		c, _, err := e.wsDial(t, srv, a, "/console/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams[i] = c
+	}
+	got, ok := e.svc.ConsoleHolder(e.ws, e.host.ID, e.ep.ID)
+	if !ok || got.UserID != e.oper || got.Since.IsZero() {
+		t.Fatalf("holder %v %v", got, ok)
+	}
+	// Another workspace or host never sees or releases it (T12).
+	if _, ok := e.svc.ConsoleHolder("other-ws", e.host.ID, e.ep.ID); ok {
+		t.Fatal("holder seen from another workspace")
+	}
+	if _, ok := e.svc.ConsoleHolder(e.ws, "other-host", e.ep.ID); ok {
+		t.Fatal("holder seen from another host")
+	}
+	if err := e.svc.ReleaseConsole(t.Context(), e.admin, "other-ws", e.host.ID, e.ep.ID); !errors.Is(err, ErrConsoleNotHeld) {
+		t.Fatalf("release from another workspace: %v", err)
+	}
+
+	if err := e.svc.ReleaseConsole(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range streams {
+		_, _, err := c.Read(t.Context())
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != closeReleased || ce.Reason != "A workspace admin released this console." {
+			t.Fatalf("close %v", err)
+		}
+	}
+	end := e.consoleEnd(t, 1)
+	if end["reason"] != consoleReleased || end["session"] != holder.id {
+		t.Fatalf("end event %v", end)
+	}
+	for _, ev := range e.relayEnds(t, 2) {
+		if ev["reason"] != relayReleased {
+			t.Fatalf("relay end %v", ev)
+		}
+	}
+	var actor, raw string
+	if err := e.db.QueryRowContext(t.Context(), `SELECT user_id, details FROM audit_events WHERE action = ?`,
+		ActionConsoleRelease).Scan(&actor, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var rel map[string]any
+	if err := json.Unmarshal([]byte(raw), &rel); err != nil {
+		t.Fatal(err)
+	}
+	if actor != e.admin || rel["holder"] != e.oper || rel["holder_session"] != holder.id ||
+		rel["console"] != end["console"] || rel["endpoint"] != e.ep.ID {
+		t.Fatalf("release event %s %v", actor, rel)
+	}
+	if ends := e.consoleEvents(t, "end"); len(ends) != 1 {
+		t.Fatalf("end events %v", ends)
+	}
+
+	// The released session's panel stays open, but its viewer's
+	// reconnect does not take the console back.
+	if rec, _ := e.do(e.req(t, a, http.MethodGet, "/", nil)); rec.Code != http.StatusOK {
+		t.Fatalf("panel after release: %d", rec.Code)
+	}
+	if _, status, _ := e.wsDial(t, srv, a, "/console/ws", nil); status != http.StatusLocked {
+		t.Fatalf("reconnect after release: %d", status)
+	}
+	if rec := e.viewer(t, a); rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), "admin released") {
+		t.Fatalf("viewer after release: %d %s", rec.Code, rec.Body)
+	}
+	if ev := e.consoleEvents(t, "refused"); len(ev) != 1 || ev[0]["reason"] != consoleReleased {
+		t.Fatalf("refused events %v", ev)
+	}
+	// Another user, or the same user from a new panel, gets it.
+	_, b := e.openAs(t, other, "app-2")
+	if _, _, err := e.wsDial(t, srv, b, "/console/ws", nil); err != nil {
+		t.Fatalf("console after release: %v", err)
+	}
+	// The bar ends with its session.
+	e.svc.EndAppSession(t.Context(), "app-1")
+	e.svc.consoles.mu.Lock()
+	barred := len(e.svc.consoles.barred)
+	e.svc.consoles.mu.Unlock()
+	if barred != 0 {
+		t.Fatal("bar kept after the session ended")
+	}
+}
+
+// TestConsoleReleaseRace: a release that cannot be recorded does not
+// happen (G4); a relay that reserved the hold before an admin released it
+// does not run, and the hold writes one end event.
+func TestConsoleReleaseRace(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	c := e.svc.consoles
+	ps := &session{id: "s1", userID: "u1", workspaceID: "w", hostID: "h", endpoint: "e1", ctx: context.Background()}
+	h, _, _ := c.reserve(ps, "c1", time.Now())
+	if err := e.svc.consoleStart(t.Context(), h, ""); err != nil {
+		t.Fatal(err)
+	}
+	h2, _, _ := c.reserve(ps, "x", time.Now())
+	e.audit.mu.Lock()
+	e.audit.err = errors.New("disk full")
+	e.audit.mu.Unlock()
+	if err := e.svc.ReleaseConsole(t.Context(), "admin", "w", "h", "e1"); err == nil || h.released || c.held["e1"] != h {
+		t.Fatalf("unrecorded release: %v", err)
+	}
+	e.audit.mu.Lock()
+	e.audit.err = nil
+	e.audit.mu.Unlock()
+	if err := e.svc.ReleaseConsole(t.Context(), "admin", "w", "h", "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.consoleStart(t.Context(), h2, ""); !errors.Is(err, errConsoleReleased) {
+		t.Fatalf("start after release: %v", err)
+	}
+	never := func(*hold) { t.Error("grace after release") }
+	for range 2 {
+		if ended := c.release(h, consoleClosed, false, time.Hour, never); ended != nil {
+			t.Fatal("second end event")
+		}
+	}
+	if h.last != consoleReleased || e.audit.count("end", "") != 1 {
+		t.Fatalf("end reason %q", h.last)
+	}
+}
+
+// TestConsoleCapStarvation: panel sockets at the endpoint's cap block
+// neither a new console nor the holder's reconnect (T4.3b2).
+func TestConsoleCapStarvation(t *testing.T) {
+	t.Parallel()
+	e := newConsoleEnv(t)
+	srv := e.proxyServer(t)
+	_, a := e.openAs(t, e.oper, "app-1")
+	_, b := e.openAs(t, e.member(t, rbac.RoleOperator), "app-2")
+	for range maxRelaysEndpoint {
+		if _, _, err := e.wsDial(t, srv, b, "/ws", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, _, err := e.wsDial(t, srv, a, "/console/ws", nil)
+	if err != nil {
+		t.Fatalf("console next to full panel sockets: %v", err)
+	}
+	_ = c.Close(websocket.StatusNormalClosure, "")
+	e.relayEnds(t, 1)
+	if _, _, err := e.wsDial(t, srv, a, "/console/ws", nil); err != nil {
+		t.Fatalf("reconnect next to full panel sockets: %v", err)
 	}
 }

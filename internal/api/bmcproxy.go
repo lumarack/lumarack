@@ -12,6 +12,7 @@ import (
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
@@ -30,6 +31,10 @@ type BMCProxy interface {
 	// Wait waits, until ctx ends, for the WebSocket relays to write their
 	// end events; Shutdown does not wait for hijacked connections.
 	Wait(ctx context.Context)
+	// ConsoleHolder and ReleaseConsole show and end an endpoint's console
+	// lock (T4.3b2).
+	ConsoleHolder(workspaceID, hostID, endpointID string) (proxy.ConsoleHold, bool)
+	ReleaseConsole(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 }
 
 const (
@@ -40,24 +45,131 @@ const (
 	msgTicketLimit    = "Too many BMC panels opened. Wait and try again."
 	msgPinUnconfirmed = "The BMC's certificate is not confirmed yet. Fetch it and ask an admin to confirm it."
 	msgPinChanged     = "The BMC's certificate changed. An admin must check and confirm the new certificate."
+	msgConsoleFree    = "The console is not in use."
 )
 
-// bmcTicketHandlers issues BMC proxy tickets.
+// bmcTicketHandlers issues BMC proxy tickets and shows and releases the
+// console lock.
 type bmcTicketHandlers struct {
 	proxy   BMCProxy // nil: the proxy is off
 	auth    Auth
+	inv     Inventory // nil answers 500 on the console routes (tests)
+	members Members   // nil: no usernames
 	logger  *slog.Logger
 	perUser *limiter
 }
 
-func newBMCTicketHandlers(p BMCProxy, a Auth, logger *slog.Logger, now func() time.Time) *bmcTicketHandlers {
-	return &bmcTicketHandlers{proxy: p, auth: a, logger: logger,
+func newBMCTicketHandlers(p BMCProxy, a Auth, inv Inventory, members Members, logger *slog.Logger,
+	now func() time.Time) *bmcTicketHandlers {
+	return &bmcTicketHandlers{proxy: p, auth: a, inv: inv, members: members, logger: logger,
 		perUser: newLimiter(ticketsPerUser, ticketWindow, limiterKeys, now)}
 }
 
 func (h *bmcTicketHandlers) register(rt *router) {
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket",
 		workspace(rbac.PermConnect), h.issue)
+	// Members with connect see who holds the console; admins release it,
+	// which ends a colleague's console (T4.3b2, Decision 10).
+	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",
+		workspace(rbac.PermConnect), h.console)
+	rt.handle("DELETE /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",
+		workspace(rbac.PermManageWorkspace), h.releaseConsole)
+}
+
+// consoleJSON is an endpoint's console lock. Holder is the holder's
+// username, or null for a former member; Since is when they took it.
+type consoleJSON struct {
+	InUse  bool       `json:"inUse"`
+	ByYou  bool       `json:"byYou"`
+	Holder *string    `json:"holder"`
+	Since  *time.Time `json:"since"`
+}
+
+// consoleEndpoint reads the path and checks that the endpoint is one of
+// the host's in the workspace, answering 404 otherwise (T12). The proxy
+// checks the hold names the same workspace and host.
+func (h *bmcTicketHandlers) consoleEndpoint(w http.ResponseWriter, r *http.Request) (ws, hostID, endpointID string, ok bool) {
+	if h.proxy == nil {
+		writeError(w, http.StatusServiceUnavailable, msgProxyOff)
+		return "", "", "", false
+	}
+	if ws, hostID, endpointID, ok = keyPath(w, r); !ok {
+		return "", "", "", false
+	}
+	if h.inv == nil {
+		h.internalError(w, "reading endpoints", errors.New("no inventory"))
+		return "", "", "", false
+	}
+	eps, err := h.inv.Endpoints(r.Context(), ws, hostID)
+	switch {
+	case errors.Is(err, inventory.ErrNotFound):
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return "", "", "", false
+	case err != nil:
+		h.internalError(w, "reading endpoints", err)
+		return "", "", "", false
+	}
+	for _, e := range eps {
+		if e.ID == endpointID {
+			return ws, hostID, endpointID, true
+		}
+	}
+	writeError(w, http.StatusNotFound, msgNoHost)
+	return "", "", "", false
+}
+
+// console answers who holds the endpoint's console. Every caller has
+// connect, so the holder's username is shown; the proxy's own pages never
+// name anyone (T4.3b, Question 1).
+func (h *bmcTicketHandlers) console(w http.ResponseWriter, r *http.Request) {
+	ws, hostID, endpointID, ok := h.consoleEndpoint(w, r)
+	if !ok {
+		return
+	}
+	hold, held := h.proxy.ConsoleHolder(ws, hostID, endpointID)
+	if !held {
+		writeJSON(w, http.StatusOK, consoleJSON{})
+		return
+	}
+	out := consoleJSON{InUse: true, ByYou: hold.UserID == actor(r), Since: &hold.Since}
+	if h.members != nil {
+		ms, err := h.members.Members(r.Context(), ws)
+		if err != nil {
+			h.internalError(w, "reading member names", err)
+			return
+		}
+		for _, m := range ms {
+			if m.UserID == hold.UserID {
+				name := m.Username
+				out.Holder = &name
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// releaseConsole ends the endpoint's console hold for an admin; the proxy
+// audits it as bmc.console.release.
+func (h *bmcTicketHandlers) releaseConsole(w http.ResponseWriter, r *http.Request) {
+	ws, hostID, endpointID, ok := h.consoleEndpoint(w, r)
+	if !ok {
+		return
+	}
+	err := h.proxy.ReleaseConsole(r.Context(), actor(r), ws, hostID, endpointID)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, proxy.ErrConsoleNotHeld):
+		writeError(w, http.StatusConflict, msgConsoleFree)
+	default:
+		h.internalError(w, "releasing BMC console", err)
+	}
+}
+
+func (h *bmcTicketHandlers) internalError(w http.ResponseWriter, doing string, err error) {
+	h.logger.Error(doing, "err", err)
+	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
 }
 
 type ticketJSON struct {

@@ -392,14 +392,24 @@ func TestRelayCaps(t *testing.T) {
 	ss := newSessions(time.Now)
 	a := mk("u1", "e1")
 	for range maxRelaysEndpoint {
-		if !ss.enterRelay(a) {
+		if !ss.enterRelay(a, false) {
 			t.Fatal("refused under the limits")
 		}
 	}
-	if ss.enterRelay(mk("u2", "e1")) {
+	if ss.enterRelay(mk("u2", "e1"), false) {
 		t.Fatal("endpoint limit not shared by users")
 	}
-	ss.leaveRelay(a)
+	// Console streams have their own allowance: a full endpoint does not
+	// block them, and they do not count against panel sockets (T4.3b2).
+	holder := mk("u3", "e1")
+	if !ss.enterRelay(holder, true) || ss.relaysEndpoint["e1"] != maxRelaysEndpoint {
+		t.Fatal("console stream blocked by panel sockets")
+	}
+	ss.leaveRelay(holder, true)
+	if ss.relaysEndpoint["e1"] != maxRelaysEndpoint || ss.relaysUser["u3"] != 0 {
+		t.Fatalf("console leave: %v %v", ss.relaysEndpoint, ss.relaysUser)
+	}
+	ss.leaveRelay(a, false)
 	if ss.relaysUser["u1"] != maxRelaysEndpoint-1 || ss.relaysEndpoint["e1"] != maxRelaysEndpoint-1 ||
 		a.openRelays != maxRelaysEndpoint-1 {
 		t.Fatalf("leave: %v %v %d", ss.relaysUser, ss.relaysEndpoint, a.openRelays)
@@ -409,20 +419,20 @@ func TestRelayCaps(t *testing.T) {
 	b := mk("u1", "e2")
 	for i := range maxRelaysSession + 1 {
 		ss.relaysEndpoint = map[string]int{}
-		if ok := ss.enterRelay(b); ok != (i < maxRelaysSession) {
+		if ok := ss.enterRelay(b, false); ok != (i < maxRelaysSession) {
 			t.Fatalf("session relay %d: %v", i, ok)
 		}
 	}
 
 	ss = newSessions(time.Now)
 	ss.relaysUser["u1"] = maxRelaysUser - 1
-	if !ss.enterRelay(mk("u1", "e3")) || ss.enterRelay(mk("u1", "e4")) {
+	if !ss.enterRelay(mk("u1", "e3"), false) || ss.enterRelay(mk("u1", "e4"), false) {
 		t.Fatal("user limit")
 	}
 
 	ss = newSessions(time.Now)
 	ss.relays = maxRelays
-	if ss.enterRelay(mk("u9", "e9")) {
+	if ss.enterRelay(mk("u9", "e9"), false) {
 		t.Fatal("total limit")
 	}
 }

@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strings"
@@ -12,8 +14,17 @@ import (
 )
 
 // ActionConsole is the audit action of console holds and refusals
-// (T4.3b).
-const ActionConsole = "bmc.console"
+// (T4.3b), and ActionConsoleRelease of an admin's release (T4.3b2).
+const (
+	ActionConsole        = "bmc.console"
+	ActionConsoleRelease = "bmc.console.release"
+)
+
+// ErrConsoleNotHeld is returned when nobody holds the endpoint's console.
+var ErrConsoleNotHeld = errors.New("the console is not in use")
+
+// errConsoleReleased: an admin released the hold before its relay ran.
+var errConsoleReleased = errors.New("the console was released")
 
 // maxConsoleStreams bounds the console relays of one hold: video and
 // input on some cards (T30).
@@ -27,8 +38,27 @@ const consoleGrace = 5 * time.Second
 // origin is untrusted (X4, B2), so neither names the holder.
 const (
 	msgConsoleInUse = "This BMC's console is open in another Lumarack session. It is released when that " +
-		"session closes it, or after 15 min without activity. Lumarack shows who holds it in the host's detail panel."
-	msgConsoleYours = "This BMC's console is open in another tab of yours."
+		"session closes it or loses its connection, or when a workspace admin releases it. " +
+		"Lumarack shows who holds it in the host's detail panel."
+	msgConsoleYours    = "This BMC's console is open in another tab of yours."
+	msgConsoleReleased = "A workspace admin released this BMC's console. Open the panel again from Lumarack to use it."
+)
+
+// refusal is why a console request is refused.
+type refusal int
+
+const (
+	refuseNone refusal = iota
+	// refuseOther: another user's session holds the console.
+	refuseOther
+	// refuseSameUser: another session of the same user holds it.
+	refuseSameUser
+	// refuseFull: the session's hold runs maxConsoleStreams already.
+	refuseFull
+	// refuseReleased: an admin released this session's hold; it may not
+	// take the console again, or its viewer's reconnect would undo the
+	// release.
+	refuseReleased
 )
 
 // Console end reasons in bmc.console events.
@@ -38,6 +68,7 @@ const (
 	consoleIdle         = "idle"
 	consoleSessionEnded = "session_ended"
 	consoleShutdown     = "shutdown"
+	consoleReleased     = "released"
 )
 
 // ConsoleMatcher is an Upstream whose driver recognises its single-user
@@ -73,51 +104,71 @@ type hold struct {
 	// hold ends with it.
 	last  string
 	grace *time.Timer
+	// stop is closed when an admin releases the hold, which ends its
+	// relays with closeReleased; released is set with it.
+	stop     chan struct{}
+	released bool
 }
 
 // consoles holds the console locks, one per endpoint.
 type consoles struct {
 	mu   sync.Mutex
 	held map[string]*hold
+	// barred are the proxy sessions whose hold an admin released, until
+	// they end.
+	barred map[*session]bool
 }
 
-func newConsoles() *consoles { return &consoles{held: map[string]*hold{}} }
+func newConsoles() *consoles {
+	return &consoles{held: map[string]*hold{}, barred: map[*session]bool{}}
+}
 
-// refused reports whether another proxy session holds ps's endpoint's
-// console, and whether it is the same user's.
-func (c *consoles) refused(ps *session) (refused, sameUser bool, holder string) {
+// refused reports whether ps may not open its endpoint's console: another
+// proxy session holds it, or an admin released ps's hold. holder is the
+// holding proxy session's ID.
+func (c *consoles) refused(ps *session) (why refusal, holder string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	h := c.held[ps.endpoint]
-	if h == nil || h.ps == ps {
-		return false, false, ""
+	if c.barred[ps] {
+		return refuseReleased, ""
 	}
-	return true, h.ps.userID == ps.userID, h.ps.id
+	h := c.held[ps.endpoint]
+	switch {
+	case h == nil || h.ps == ps:
+		return refuseNone, ""
+	case h.ps.userID == ps.userID:
+		return refuseSameUser, h.ps.id
+	}
+	return refuseOther, h.ps.id
 }
 
 // reserve counts a console relay of ps before it dials: it takes the
-// lock or joins ps's own hold, stopping its grace. When another session
-// holds it, it returns nil, whether that is the same user's, and the
-// holder's proxy session ID; full reports a hold at maxConsoleStreams.
-func (c *consoles) reserve(ps *session, id string, now time.Time) (h *hold, sameUser bool, holder string, full bool) {
+// lock or joins ps's own hold, stopping its grace. Otherwise it returns
+// nil, why, and the holding proxy session's ID.
+func (c *consoles) reserve(ps *session, id string, now time.Time) (h *hold, why refusal, holder string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.barred[ps] {
+		return nil, refuseReleased, ""
+	}
 	h = c.held[ps.endpoint]
 	switch {
 	case h == nil:
-		h = &hold{id: id, ps: ps, since: now}
+		h = &hold{id: id, ps: ps, since: now, stop: make(chan struct{})}
 		c.held[ps.endpoint] = h
+	case h.ps != ps && h.ps.userID == ps.userID:
+		return nil, refuseSameUser, h.ps.id
 	case h.ps != ps:
-		return nil, h.ps.userID == ps.userID, h.ps.id, false
+		return nil, refuseOther, h.ps.id
 	case h.relays >= maxConsoleStreams:
-		return nil, false, "", true
+		return nil, refuseFull, ""
 	}
 	if h.grace != nil {
 		h.grace.Stop()
 		h.grace = nil
 	}
 	h.relays++
-	return h, false, "", false
+	return h, refuseNone, ""
 }
 
 // consoleStart marks a console relay of h as running. The first writes
@@ -128,11 +179,14 @@ func (s *Service) consoleStart(ctx context.Context, h *hold, bmcSession string) 
 	defer h.startMu.Unlock()
 	c := s.consoles
 	c.mu.Lock()
-	started := h.started
-	if !started {
+	started, released := h.started, h.released
+	if !started && !released {
 		h.bmcSession = bmcSession
 	}
 	c.mu.Unlock()
+	if released {
+		return errConsoleReleased
+	}
 	if !started {
 		if err := s.auditConsoleStart(ctx, h); err != nil {
 			return err
@@ -140,6 +194,9 @@ func (s *Service) consoleStart(ctx context.Context, h *hold, bmcSession string) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if h.released {
+		return errConsoleReleased
+	}
 	h.started = true
 	h.count++
 	return nil
@@ -154,7 +211,7 @@ func (c *consoles) release(h *hold, reason string, now bool, grace time.Duration
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h.relays--
-	if reason != "" {
+	if reason != "" && !h.released {
 		h.last = reason
 	}
 	if h.relays > 0 || c.held[h.ps.endpoint] != h {
@@ -189,6 +246,7 @@ func (c *consoles) expired(h *hold) bool {
 func (c *consoles) sessionEnded(ps *session, reason string) *hold {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.barred, ps)
 	for ep, h := range c.held {
 		if h.ps != ps || h.relays > 0 {
 			continue
@@ -218,6 +276,8 @@ func consoleEndOf(reason string) string {
 		return consoleIdle
 	case endShutdown:
 		return consoleShutdown
+	case relayReleased:
+		return consoleReleased
 	}
 	return consoleSessionEnded
 }
@@ -266,20 +326,23 @@ func (s *Service) consolePage(ctx context.Context, w http.ResponseWriter, r *htt
 	if consoleKind(up, r) == drivers.ConsoleNone {
 		return false
 	}
-	refused, same, holder := s.consoles.refused(ps)
-	if !refused {
+	why, holder := s.consoles.refused(ps)
+	if why == refuseNone {
 		return false
 	}
-	s.consoleRefused(ctx, w, ps, same, holder, "page")
+	s.consoleRefused(ctx, w, ps, why, holder, "page")
 	return true
 }
 
 // consoleRefused answers a refused console with its constant page and
 // audits it, at most once per proxy session and minute.
-func (s *Service) consoleRefused(ctx context.Context, w http.ResponseWriter, ps *session, same bool, holder, kind string) {
-	msg := msgConsoleInUse
-	if same {
+func (s *Service) consoleRefused(ctx context.Context, w http.ResponseWriter, ps *session, why refusal, holder, kind string) {
+	msg, reason := msgConsoleInUse, "in_use"
+	switch why {
+	case refuseSameUser:
 		msg = msgConsoleYours
+	case refuseReleased:
+		msg, reason = msgConsoleReleased, consoleReleased
 	}
 	s.page(w, http.StatusLocked, msg, "")
 	pass, suppressed := s.refusals.pass("console\x00" + ps.id)
@@ -289,10 +352,12 @@ func (s *Service) consoleRefused(ctx context.Context, w http.ResponseWriter, ps 
 	ev := event(ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, "denied")
 	ev.Action = ActionConsole
 	ev.Details["phase"] = "refused"
-	ev.Details["reason"] = "in_use"
+	ev.Details["reason"] = reason
 	ev.Details["kind"] = kind
 	ev.Details["session"] = ps.id
-	ev.Details["holder_session"] = holder
+	if holder != "" {
+		ev.Details["holder_session"] = holder
+	}
 	if suppressed > 0 {
 		ev.Details["suppressed"] = suppressed
 	}
@@ -349,4 +414,100 @@ func (s *Service) auditConsoleEnd(ctx context.Context, h *hold) {
 	if err := s.cfg.Audit.Append(actx, ev); err != nil {
 		s.cfg.Logger.Error("writing BMC console end event", "session", ps.id, "err", err)
 	}
+}
+
+// ConsoleHold is an endpoint's console lock as the app shows it.
+type ConsoleHold struct {
+	// UserID holds the console since Since.
+	UserID string
+	Since  time.Time
+}
+
+// heldIn returns endpointID's started hold if it belongs to workspaceID
+// and hostID; c.mu is held.
+func (c *consoles) heldIn(workspaceID, hostID, endpointID string) *hold {
+	h := c.held[endpointID]
+	if h == nil || !h.started || h.ps.workspaceID != workspaceID || h.ps.hostID != hostID {
+		return nil
+	}
+	return h
+}
+
+// isReleased reports whether an admin released h.
+func (h *hold) isReleased(c *consoles) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return h.released
+}
+
+// ConsoleHolder returns who holds the endpoint's console, if anyone. The
+// app authorizes the caller (connect) and checks that the endpoint belongs
+// to the host and workspace; the hold must name them too (T12).
+func (s *Service) ConsoleHolder(workspaceID, hostID, endpointID string) (ConsoleHold, bool) {
+	c := s.consoles
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := c.heldIn(workspaceID, hostID, endpointID)
+	if h == nil {
+		return ConsoleHold{}, false
+	}
+	return ConsoleHold{UserID: h.ps.userID, Since: h.since}, true
+}
+
+// ReleaseConsole ends the endpoint's hold for an admin (manage_workspace,
+// checked by the app): its relays close with closeReleased, the holder's
+// panel stays open, and that proxy session may not take the console again.
+// The release event is written first: a release that is not recorded does
+// not happen (G4). It returns ErrConsoleNotHeld when nobody holds it.
+func (s *Service) ReleaseConsole(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error {
+	c := s.consoles
+	c.mu.Lock()
+	h := c.heldIn(workspaceID, hostID, endpointID)
+	c.mu.Unlock()
+	if h == nil {
+		return ErrConsoleNotHeld
+	}
+	ps := h.ps
+	ev := event(actorID, ps.workspaceID, ps.hostID, ps.endpoint, "success")
+	ev.Action = ActionConsoleRelease
+	ev.Details["console"] = h.id
+	ev.Details["holder"] = ps.userID
+	ev.Details["holder_session"] = ps.id
+	actx, cancel := detach(ctx)
+	err := s.cfg.Audit.Append(actx, ev)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("writing BMC console release event: %w", err)
+	}
+	c.mu.Lock()
+	if c.held[endpointID] != h {
+		// It ended meanwhile, with its own end event: record that the
+		// release ended nothing, so the end is not read as the admin's.
+		c.mu.Unlock()
+		ev.Result = "failure"
+		ev.Details["outcome"] = "already_ended"
+		actx, cancel := detach(ctx)
+		defer cancel()
+		if err := s.cfg.Audit.Append(actx, ev); err != nil {
+			s.cfg.Logger.Error("writing BMC console release event", "session", ps.id, "err", err)
+		}
+		return ErrConsoleNotHeld
+	}
+	delete(c.held, endpointID)
+	if h.grace != nil {
+		h.grace.Stop()
+		h.grace = nil
+	}
+	h.released = true
+	h.last = consoleReleased
+	close(h.stop)
+	// A session that ended already does not clear its bar again.
+	ps.mu.Lock()
+	if !ps.ended {
+		c.barred[ps] = true
+	}
+	ps.mu.Unlock()
+	c.mu.Unlock()
+	s.auditConsoleEnd(ctx, h)
+	return nil
 }

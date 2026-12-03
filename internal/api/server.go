@@ -244,7 +244,7 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
-	newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.logger, s.cfg.Now).register(rt)
+	newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	rt.notFound()
 	s.apiRoutes = rt.routes
 
