@@ -1,4 +1,4 @@
-// The open terminal tabs of the page and the panes they are split into.
+// The open terminal and files tabs of the page and the panes they are split into.
 // They live in the workspace screen's memory only: a reload ends them (no
 // reconnect across reloads in v1.0), and nothing about them is stored.
 //
@@ -19,8 +19,12 @@ export interface TerminalTarget {
   endpoint: string;
 }
 
+/** What a pane shows: a terminal, or the host's files over SFTP. */
+export type PaneKind = 'terminal' | 'sftp';
+
 export interface Pane extends TerminalTarget {
   id: number;
+  kind: PaneKind;
   /** Raised by Reconnect, which opens a new terminal in the pane. */
   generation: number;
 }
@@ -105,15 +109,15 @@ export class TerminalTabs {
   notice = $state('');
   #next = 1;
 
-  #pane(target: TerminalTarget): Pane {
-    this.panes.push({ ...target, id: this.#next++, generation: 0 });
+  #pane(target: TerminalTarget, kind: PaneKind): Pane {
+    this.panes.push({ ...target, kind, id: this.#next++, generation: 0 });
     // The state's own (proxied) object, which later changes go through.
     return this.panes[this.panes.length - 1];
   }
 
   /** A new tab with one pane on the target, in front. */
-  open(target: TerminalTarget): TerminalTab {
-    const pane = this.#pane(target);
+  open(target: TerminalTarget, kind: PaneKind = 'terminal'): TerminalTab {
+    const pane = this.#pane(target, kind);
     this.tabs.push({ id: this.#next++, layout: { pane: pane.id }, focused: pane.id });
     const tab = this.tabs[this.tabs.length - 1];
     this.active = tab.id;
@@ -160,7 +164,8 @@ export class TerminalTabs {
   split(at: number, edge: Edge, target: TerminalTarget): Pane | null {
     const tab = this.tabOf(at);
     if (!tab || !this.canSplit(tab)) return null;
-    const pane = this.#pane(target);
+    // A split always opens a terminal, also beside a files pane.
+    const pane = this.#pane(target, 'terminal');
     this.#insert(tab, at, edge, pane.id);
     return pane;
   }

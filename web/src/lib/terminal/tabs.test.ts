@@ -131,3 +131,19 @@ describe('terminal panes', () => {
     expect(tabs.panes.map((p) => p.generation)).toEqual([0, 1]);
   });
 });
+
+describe('pane kinds', () => {
+  it('opens files panes, splits them with terminals, and moves a files tab onto a terminal pane', () => {
+    const tabs = new TerminalTabs();
+    const files = tabs.open(target('a'), 'sftp');
+    const fp = tabs.panesOf(files)[0];
+    expect(fp.kind).toBe('sftp');
+    // A split beside a files pane is a terminal, even from the files pane's own target.
+    expect(tabs.split(fp.id, 'right', { ...fp })!.kind).toBe('terminal');
+    expect(tabs.open(target('b')).layout).toBeDefined();
+    const term = tabs.tabs[1];
+    const other = tabs.open(target('c'), 'sftp');
+    expect(tabs.moveTab(other.id, term.focused, 'left')).toBe(true);
+    expect(tabs.panesOf(term).map((p) => p.kind)).toEqual(['sftp', 'terminal']);
+  });
+});

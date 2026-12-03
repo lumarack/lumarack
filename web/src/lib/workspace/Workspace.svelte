@@ -42,7 +42,7 @@
   import Palette from './Palette.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
-  import { TerminalTabs, type Edge, type Pane } from '../terminal/tabs.svelte';
+  import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
@@ -123,9 +123,9 @@
   );
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
-  function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+  function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
     if (!current || !canConnect) return;
-    tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) });
+    tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
   }
 
   /** The selected host's only SSH endpoint opens at once; with several, the palette lists them. */
@@ -544,6 +544,8 @@
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
         out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+        const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
+        out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
       }
       // The keyboard way to put another host beside the focused pane.
       const at = focusedPane;
@@ -748,6 +750,7 @@
           onRename={renameRow}
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
+          onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
         />
