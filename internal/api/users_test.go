@@ -197,6 +197,31 @@ func TestWorkspaceAdminMembers(t *testing.T) {
 	}
 }
 
+// A role changed in place applies to the same session's next request,
+// without a new login (T14): an operator demoted to viewer can still read
+// but no longer write.
+func TestRoleDemotionAppliesToNextRequest(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	folders := "/api/workspaces/" + oh.a.ID + "/folders"
+	member := "/api/admin/workspaces/" + oh.a.ID + "/members/u-root"
+	if rec := oh.do(t, req{method: "PUT", path: member, cookie: oh.root, body: `{"role":"operator"}`}); rec.Code != 204 {
+		t.Fatalf("join as operator: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "POST", path: folders, cookie: oh.root, body: `{"name":"before"}`}); rec.Code != http.StatusCreated {
+		t.Fatalf("operator write: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "PUT", path: member, cookie: oh.root, body: `{"role":"viewer"}`}); rec.Code != 204 {
+		t.Fatalf("demote: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "POST", path: folders, cookie: oh.root, body: `{"name":"after"}`}); rec.Code != http.StatusForbidden {
+		t.Fatalf("write after demotion: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "GET", path: folders, cookie: oh.root}); rec.Code != http.StatusOK {
+		t.Fatalf("read after demotion: %d", rec.Code)
+	}
+}
+
 // An instance admin manages any workspace's members without a membership;
 // adding themselves is audited as such and only then grants access.
 func TestInstanceAdminMembers(t *testing.T) {

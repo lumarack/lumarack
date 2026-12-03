@@ -147,6 +147,37 @@ func TestSecretBoundToProfile(t *testing.T) {
 	}
 }
 
+// TestSecretBoundToWorkspaceAndType covers the binding fields that
+// TestSecretBoundToProfile changes only together with others: a profile row
+// moved to another workspace with its own ID and secret, and a changed secret
+// type, each fail to decrypt (T8).
+func TestSecretBoundToWorkspaceAndType(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws, other := e.workspace(t, "A"), e.workspace(t, "B")
+	admin, otherAdmin := e.member(t, ws, rbac.RoleAdmin), e.member(t, other, rbac.RoleAdmin)
+	ops := e.member(t, ws, rbac.RoleOperator)
+	otherOps := e.member(t, other, rbac.RoleOperator)
+	moved := e.mkProfile(t, ws, "moved", KindSSH, "secret-moved")
+	typed := e.mkProfile(t, ws, "typed", KindSSH, "secret-typed")
+
+	e.exec(t, `UPDATE credential_profiles SET workspace_id = ? WHERE id = ?`, other, moved.ID)
+	if got, err := e.s.Reveal(t.Context(), otherAdmin, other, moved.ID); !errors.Is(err, ErrUnreadable) || got != nil {
+		t.Errorf("moved workspace: reveal %q, %v", got, err)
+	}
+	if c, err := e.s.Use(t.Context(), otherOps, other, moved.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
+		t.Errorf("moved workspace: use %v, %v", c, err)
+	}
+
+	e.exec(t, `UPDATE credential_profiles SET secret_type = 'private_key' WHERE id = ?`, typed.ID)
+	if got, err := e.s.Reveal(t.Context(), admin, ws, typed.ID); !errors.Is(err, ErrUnreadable) || got != nil {
+		t.Errorf("type changed: reveal %q, %v", got, err)
+	}
+	if c, err := e.s.Use(t.Context(), ops, ws, typed.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
+		t.Errorf("type changed: use %v, %v", c, err)
+	}
+}
+
 func TestUse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
