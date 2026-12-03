@@ -83,6 +83,8 @@ type Service struct {
 	// running tracks the relays, so shutdown can wait for their end
 	// events.
 	running tracker
+	// consoles holds the console locks (T4.3b).
+	consoles *consoles
 }
 
 // New returns a proxy service for cfg.
@@ -107,7 +109,8 @@ func New(cfg Config) *Service {
 	}
 	return &Service{cfg: cfg, port: port, tickets: newTickets(), sessions: newSessions(cfg.Now),
 		refusals: newGate(time.Minute, 1024, cfg.Now),
-		redeems:  newAddrLimiter(redeemsPerAddr, time.Minute, maxLimitedAddrs, cfg.Now), bounds: defaultBounds}
+		redeems:  newAddrLimiter(redeemsPerAddr, time.Minute, maxLimitedAddrs, cfg.Now), bounds: defaultBounds,
+		consoles: newConsoles()}
 }
 
 // EndpointOf returns the endpoint ID a proxy host names: a canonical UUID

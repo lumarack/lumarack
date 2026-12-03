@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 )
 
@@ -33,10 +34,12 @@ const (
 	// Relays running at once per proxy session, per user, per endpoint
 	// for all users, and in all. Each is a connection to the BMC beyond
 	// the endpoint's pool of 4 (net/http releases an upgraded connection
-	// from the pool's count), so an endpoint sees at most 6.
+	// from the pool's count), so an endpoint sees at most 7. The endpoint
+	// cap of 3 lets the console's holder run up to 2 console streams next
+	// to one other panel WebSocket (T4.3b).
 	maxRelaysSession  = 4
 	maxRelaysUser     = 8
-	maxRelaysEndpoint = 2
+	maxRelaysEndpoint = 3
 	maxRelays         = 256
 	// maxOfferedProtocols bounds the browser's Sec-WebSocket-Protocol
 	// list.
@@ -121,6 +124,41 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		s.upstreamFailed(w, r, ps, err)
 		return
 	}
+	// Driver matchers compare one spelling of a path (T47).
+	if driverMatched(up) && !canonicalPath(r) {
+		s.page(w, http.StatusBadRequest, msgBadTarget, "")
+		return
+	}
+	// A console stream needs the endpoint's console lock, taken before
+	// the BMC is contacted (T4.3b).
+	var hd *hold
+	consoleReason := ""
+	if consoleKind(up, r) == drivers.ConsoleStream {
+		id, err := newRelayID()
+		if err != nil {
+			s.cfg.Logger.Error("starting BMC console", "session", ps.id, "err", err)
+			s.page(w, http.StatusInternalServerError, msgServerError, "")
+			return
+		}
+		var same, full bool
+		var holder string
+		if hd, same, holder, full = s.consoles.reserve(ps, id, s.cfg.Now()); hd == nil {
+			if full {
+				if c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled}); err == nil {
+					_ = c.Close(closeLimit, "Too many open connections to BMC panels.")
+				}
+				return
+			}
+			s.consoleRefused(r.Context(), w, ps, same, holder, "stream")
+			return
+		}
+		defer func() {
+			if ended := s.consoles.release(hd, consoleReason, consoleReason == consoleShutdown,
+				s.bounds.consoleGrace, s.consoleExpire); ended != nil {
+				s.auditConsoleEnd(r.Context(), ended)
+			}
+		}()
+	}
 	hctx, cancel := context.WithTimeout(r.Context(), s.bounds.handshake)
 	stop := context.AfterFunc(ps.ctx, cancel)
 	bmc, resp, err := up.DialWebSocket(hctx, &http.Request{Method: http.MethodGet, URL: t.url(r), Host: t.host,
@@ -167,6 +205,19 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		s.page(w, http.StatusForbidden, msgNotAllowed, "")
 		return
 	}
+	if hd != nil {
+		ref := ""
+		if sr, ok := up.(SessionRef); ok {
+			ref = sr.BMCSession()
+		}
+		if err = s.consoleStart(r.Context(), hd, ref); err != nil {
+			ps.relays.Add(-1)
+			_ = bmc.CloseNow()
+			s.cfg.Logger.Error("starting BMC console", "session", ps.id, "err", err)
+			s.page(w, http.StatusInternalServerError, msgServerError, "")
+			return
+		}
+	}
 	rl := &relay{ps: ps, started: s.cfg.Now()}
 	if rl.id, err = newRelayID(); err == nil {
 		err = s.auditRelayStart(r.Context(), rl)
@@ -183,10 +234,16 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 	if err != nil {
 		_ = bmc.CloseNow()
 		s.auditRelayEnd(r.Context(), rl, relayClientLost)
+		consoleReason = consoleLost
 		return
 	}
 	reason := s.runRelay(rl, browser, bmc)
+	// The shared BMC session ending cut the BMC side.
+	if e, ok := up.(BMCSessionEnder); ok && reason == relayBMCLost && e.BMCSessionEnded() {
+		reason = endBMCSession
+	}
 	s.auditRelayEnd(r.Context(), rl, reason)
+	consoleReason = consoleEndOf(reason)
 }
 
 // wsPrecheck checks, before any session is looked up, that r is a

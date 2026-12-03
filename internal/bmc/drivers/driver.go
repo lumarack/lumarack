@@ -87,7 +87,28 @@ type Driver interface {
 	// logout, which the proxy answers itself so that one user cannot end
 	// the session the others share.
 	LogoutRequest(r *http.Request) bool
+	// Console classifies a browser request for the console lock (T4.3b):
+	// the console viewer's top-level page, its WebSocket stream, or
+	// neither. It reads only the method, path and headers. The proxy
+	// passes Console and LogoutRequest only canonical paths (no escapes,
+	// empty or dot segments, ";" parameters or backslashes); a driver
+	// still matches case-insensitively where its BMC does. ConsoleStream
+	// is for WebSocket upgrades; any other console request is
+	// ConsolePage, refused while another session holds the console.
+	Console(r *http.Request) ConsoleKind
 }
+
+// ConsoleKind is what a browser request is to a BMC's single-user console.
+type ConsoleKind int
+
+const (
+	// ConsoleNone is any request but the console.
+	ConsoleNone ConsoleKind = iota
+	// ConsoleStream is a console WebSocket upgrade (video, input).
+	ConsoleStream
+	// ConsolePage is the console viewer's top-level page.
+	ConsolePage
+)
 
 // Registry maps endpoint driver names to drivers. It is built once at
 // startup and read-only afterwards.

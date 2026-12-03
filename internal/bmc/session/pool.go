@@ -717,3 +717,11 @@ func (u *upstream) LogoutRequest(r *http.Request) bool { return u.e.drv.LogoutRe
 
 // BMCSession implements proxy.SessionRef.
 func (u *upstream) BMCSession() string { return u.e.id }
+
+// Console implements proxy.ConsoleMatcher: the driver says which requests
+// open its single-user console (T4.3b).
+func (u *upstream) Console(r *http.Request) drivers.ConsoleKind { return u.e.drv.Console(r) }
+
+// BMCSessionEnded implements proxy.BMCSessionEnder: whether the shared session
+// ended, which cut the relays on it.
+func (u *upstream) BMCSessionEnded() bool { return u.e.ctx.Err() != nil }

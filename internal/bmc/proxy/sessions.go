@@ -382,6 +382,10 @@ func (s *Service) end(ctx context.Context, ps *session, reason string) {
 	if up != nil {
 		up.Close(reason)
 	}
+	// A console held in its grace ends with the session.
+	if h := s.consoles.sessionEnded(ps, reason); h != nil {
+		s.auditConsoleEnd(ctx, h)
+	}
 	s.auditEnd(ctx, ps, reason)
 }
 
