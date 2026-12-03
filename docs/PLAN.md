@@ -329,7 +329,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T3.2b Terminal tabs: xterm.js tabs in the middle pane with the WebGL renderer (CSP unchanged), environment on every tab and pane, activity reports from user events only, connection states, Open terminal from the detail panel and the palette, terminal colour tokens (G4, G9, T4, T19, T21, T23, T43)
 - [x] T3.2c Split panes: up to four panes per tab, each with its own terminal, host, environment and prod marker; split, focus, resize and close by button, keyboard or drag (a one-pane tab moves still connected, a tree host with one SSH endpoint opens), pane geometry through the CSSOM (CSP unchanged) (G4, G9, T4, T21)
 - [x] T3.3a SFTP backend: `sshx` SFTP over `Connect` with one connection held per login session and endpoint, list, streamed download and upload routes outside the request timeout (`Sec-Fetch-Site: same-origin` on downloads, CSRF on uploads), paths refused rather than cleaned, regular files only, attachment downloads with a fixed content type, size, listing, stall and per-user bounds, rechecks of session, permission, vault and pins, `sftp.*` audit without contents (G1, G3, G4, G7, G9, T4, T13, T14, T18, T19, T21, T25, T37)
-- [ ] T3.3b SFTP pane: files tab and pane with the environment, navigation, download links, upload with progress, overwrite and prod confirmations
+- [x] T3.3b SFTP pane: files tab and pane with the environment, navigation, download links, upload with progress, overwrite and prod confirmations, opened from the detail panel and the palette (G3, G4, T19, T21, T25, T37)
 
 ### 4. BMC
 

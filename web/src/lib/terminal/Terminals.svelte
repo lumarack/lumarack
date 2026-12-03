@@ -7,11 +7,13 @@
   there still connected; a host dragged from the tree opens there.
 -->
 <script lang="ts">
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import X from '@lucide/svelte/icons/x';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
   import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
+  import FilesPane from './FilesPane.svelte';
   import TerminalPane from './TerminalPane.svelte';
 
   interface Props {
@@ -174,6 +176,9 @@
           ondragstart={(e) => dragTabStart(e, t)}
           ondragend={dragEnd}
         >
+          {#if tabs.panesOf(t).some((p) => p.kind === 'sftp')}
+            <FolderOpen size={16} aria-hidden="true" /><span class="lr-visually-hidden">Files:</span>
+          {/if}
           <span class="name">{names}</span>
           {#each envs as env (env)}
             <EnvironmentTag environment={env} />
@@ -182,7 +187,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close {single ? 'terminal' : 'terminals'} on {names}"
+          aria-label="Close {single ? (tabs.panesOf(t)[0]?.kind === 'sftp' ? 'files' : 'terminal') : 'panes'} on {names}"
           title="Close"
           onclick={() => tabs.close(t.id)}
         >
@@ -212,6 +217,16 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
+          {#if p.kind === 'sftp'}
+            <FilesPane
+              pane={p}
+              {visible}
+              focused={multi && tab.focused === p.id}
+              onSplit={tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              onShowHostKey={() => onShowHostKey(p)}
+            />
+          {:else}
           {#key p.generation}
             <TerminalPane
               pane={p}
@@ -224,6 +239,7 @@
               onShowHostKey={() => onShowHostKey(p)}
             />
           {/key}
+          {/if}
           {#if dropAt?.pane === p.id}
             <div class="drop drop--{dropAt.edge}" aria-hidden="true"></div>
           {/if}

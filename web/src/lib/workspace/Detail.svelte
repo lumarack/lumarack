@@ -7,6 +7,7 @@
 <script lang="ts">
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import { tick } from 'svelte';
   import Trash from '@lucide/svelte/icons/trash-2';
@@ -53,13 +54,15 @@
     onChanged: () => void;
     /** Opens a terminal on an SSH endpoint; only for roles with connect. */
     onOpenTerminal?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** Opens the files (SFTP) of an SSH endpoint; only for roles with connect. */
+    onOpenFiles?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** The host's SSH endpoints and resolved environment, each time they load or change. */
     onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
     /** An SSH endpoint whose host key section takes the focus once loaded. */
     focusEndpoint?: string | null;
   }
 
-  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onEndpoints, focusEndpoint = null }: Props = $props();
+  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onEndpoints, focusEndpoint = null }: Props = $props();
 
   type Open =
     | { kind: 'notes' }
@@ -280,6 +283,13 @@
                     <span>
                       <Button aria-label="Open terminal on {addr(e)}" onclick={() => onOpenTerminal(e, environment)}>
                         {#snippet icon()}<SquareTerminal />{/snippet}Open terminal
+                      </Button>
+                    </span>
+                  {/if}
+                  {#if onOpenFiles}
+                    <span>
+                      <Button aria-label="Open files on {addr(e)}" onclick={() => onOpenFiles(e, environment)}>
+                        {#snippet icon()}<FolderOpen />{/snippet}Open files
                       </Button>
                     </span>
                   {/if}

@@ -30,10 +30,11 @@ export interface SetupInput {
 
 export type VaultState = 'uninitialized' | 'sealed' | 'unsealed';
 
+/** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =
-  | { kind: 'unauthorized'; status: 401; message: string }
-  | { kind: 'throttled'; status: 429; message: string; retryAfter: number | null }
-  | { kind: 'error'; status: number; message: string };
+  | { kind: 'unauthorized'; status: 401; message: string; code?: string }
+  | { kind: 'throttled'; status: 429; message: string; code?: string; retryAfter: number | null }
+  | { kind: 'error'; status: number; message: string; code?: string };
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | ({ ok: false } & ApiError);
 
@@ -81,6 +82,19 @@ function messageOf(body: unknown, status: number): string {
   }
   return `The request failed (HTTP ${status}).`;
 }
+
+function codeOf(body: unknown): string | undefined {
+  if (body && typeof body === 'object' && 'code' in body && typeof body.code === 'string') return body.code;
+  return undefined;
+}
+
+/** An upload in flight: abort cancels it, and done settles once, with its answer. */
+export interface Upload<T> {
+  abort: () => void;
+  done: Promise<ApiResult<T>>;
+}
+
+const cancelled = 'The upload was cancelled.';
 
 /** A session body as the server sends it, with the session's CSRF token. */
 type SessionBody = Session & { csrfToken: string };
@@ -154,18 +168,23 @@ export class Api {
       return { ok: false, kind: 'error', status: 0, message: unreachable };
     }
     const data = await readJSON(res);
-    if (res.ok) return { ok: true, status: res.status, data: data as T };
-    const message = messageOf(data, res.status);
-    if (res.status === 401) {
+    return this.#result<T>(res.status, data, res.headers.get('Retry-After'), needsSession);
+  }
+
+  /** An answer's status and JSON body as a result; 401 ends the session here. */
+  #result<T>(status: number, data: unknown, retryAfterHeader: string | null, needsSession: boolean): ApiResult<T> {
+    if (status >= 200 && status < 300) return { ok: true, status, data: data as T };
+    const message = messageOf(data, status);
+    const code = codeOf(data);
+    if (status === 401) {
       this.#csrfToken = null;
       if (needsSession) this.#onUnauthorized();
-      return { ok: false, kind: 'unauthorized', status: 401, message };
+      return { ok: false, kind: 'unauthorized', status: 401, message, code };
     }
-    if (res.status === 429) {
-      const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
-      return { ok: false, kind: 'throttled', status: 429, message, retryAfter };
+    if (status === 429) {
+      return { ok: false, kind: 'throttled', status: 429, message, code, retryAfter: parseRetryAfter(retryAfterHeader) };
     }
-    return { ok: false, kind: 'error', status: res.status, message };
+    return { ok: false, kind: 'error', status, message, code };
   }
 
   /**
@@ -214,6 +233,51 @@ export class Api {
     const socket = new WebSocket(url, ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`]);
     socket.binaryType = 'arraybuffer';
     return socket;
+  }
+
+  /**
+   * Streams a file as the raw body of a PUT on this server's API, with the
+   * CSRF token, reporting the bytes sent. XMLHttpRequest because fetch has
+   * no upload progress; the browser reads the file as it sends it, so it
+   * never sits in memory here.
+   */
+  upload<T>(path: string, file: Blob, onProgress: (sent: number, total: number) => void): Upload<T> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('upload: not an API path');
+    if (this.#csrfToken === null) {
+      const done = Promise.resolve<ApiResult<T>>({ ok: false, kind: 'error', status: 0, message: 'Log in again to upload.' });
+      return { abort: () => {}, done };
+    }
+    const xhr = new XMLHttpRequest();
+    const sent = new URL(path, location.href);
+    const done = new Promise<ApiResult<T>>((resolve) => {
+      const fail = (message: string, code?: string) => resolve({ ok: false, kind: 'error', status: 0, message, code });
+      xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
+      xhr.onerror = () => fail(unreachable);
+      xhr.ontimeout = () => fail(unreachable);
+      xhr.onabort = () => fail(cancelled, 'cancelled');
+      xhr.onload = () => {
+        // XMLHttpRequest follows redirects and has no way to refuse them; the
+        // API never redirects, so an answer from anywhere else is not used.
+        if (xhr.responseURL && xhr.responseURL !== sent.href) {
+          fail(malformed);
+          return;
+        }
+        let data: unknown;
+        if (xhr.getResponseHeader('Content-Type')?.includes('application/json')) {
+          try {
+            data = JSON.parse(xhr.responseText);
+          } catch {
+            data = undefined;
+          }
+        }
+        resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true));
+      };
+    });
+    xhr.open('PUT', path);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-CSRF-Token', this.#csrfToken);
+    xhr.send(file);
+    return { abort: () => xhr.abort(), done };
   }
 
   /** setupRequired is false once setup is complete (the server answers 404). */
