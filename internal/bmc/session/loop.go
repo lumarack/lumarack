@@ -120,7 +120,7 @@ func (p *Pool) keepAlive(ctx context.Context, e *entry) {
 	auth, sc := e.auth, e.sc
 	p.mu.Unlock()
 	kctx, cancel := context.WithTimeout(ctx, p.t.call)
-	err := e.drv.KeepAlive(kctx, sc, e.target, auth)
+	err := safe(func() error { return e.drv.KeepAlive(kctx, sc, e.target, auth) })
 	cancel()
 	p.mu.Lock()
 	e.kaRunning = false
@@ -197,7 +197,7 @@ func (p *Pool) endIf(ctx context.Context, e *entry, reason string, logout bool, 
 	result := "skipped"
 	if logout && auth != nil {
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.t.call)
-		err := e.drv.Logout(lctx, sc, e.target, auth)
+		err := safe(func() error { return e.drv.Logout(lctx, sc, e.target, auth) })
 		cancel()
 		switch {
 		case err == nil:
@@ -276,15 +276,15 @@ func (p *Pool) event(userID string, k key, result string) audit.Event {
 // that used the credential or reached the BMC is written; only refusals
 // that never did (backoff, limit) are limited to one per key and reason
 // per minute.
-func (p *Pool) auditLogin(ctx context.Context, s proxy.Session, k key, id, reason string) {
+func (p *Pool) auditLogin(ctx context.Context, s proxy.Session, k key, id, reason string, det *drivers.Detection) {
 	result := "success"
-	if reason == "backoff" || reason == "limit" {
+	if gatedReasons[reason] {
 		result = "failure"
 		pass, suppressed := p.gate.pass(k, reason)
 		if !pass {
 			return
 		}
-		ev := p.loginEvent(s, k, id, result)
+		ev := p.loginEvent(s, k, id, result, det)
 		ev.Details["reason"] = reason
 		if suppressed > 0 {
 			ev.Details["suppressed"] = suppressed
@@ -292,7 +292,7 @@ func (p *Pool) auditLogin(ctx context.Context, s proxy.Session, k key, id, reaso
 		p.append(ctx, ev)
 		return
 	}
-	ev := p.loginEvent(s, k, id, result)
+	ev := p.loginEvent(s, k, id, result, det)
 	if reason != "" {
 		ev.Result = "failure"
 		ev.Details["reason"] = reason
@@ -300,10 +300,19 @@ func (p *Pool) auditLogin(ctx context.Context, s proxy.Session, k key, id, reaso
 	p.append(ctx, ev)
 }
 
-func (p *Pool) loginEvent(s proxy.Session, k key, id, result string) audit.Event {
+// gatedReasons are login refusals that never used the credential or
+// reached the BMC with it: limited to one event per key and minute.
+var gatedReasons = map[string]bool{"backoff": true, "limit": true, "driver_mismatch": true, "detect_failed": true}
+
+func (p *Pool) loginEvent(s proxy.Session, k key, id, result string, det *drivers.Detection) audit.Event {
 	ev := p.event(s.UserID, k, result)
 	ev.Details["phase"] = "start"
 	ev.Details["driver"] = s.Ready.Driver
+	if det != nil && det.Match {
+		// From the BMC (X4): Clean bounded them to printable ASCII.
+		ev.Details["model"] = det.Model
+		ev.Details["firmware"] = det.Firmware
+	}
 	ev.Details["proxy_session"] = s.ID
 	if id != "" {
 		ev.Details["bmc_session"] = id

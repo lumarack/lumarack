@@ -55,6 +55,18 @@ const (
 	PathConsoleStream = "/console/ws"
 	CookieName        = "BMCSESSION"
 	TokenHeader       = "X-Auth-Token" // #nosec G101 -- a header name
+	// PathDetect answers, without a session, the BMC's model and
+	// firmware; PathLaunch is console launch data naming the BMC's
+	// address, which the driver rewrites (T4.4).
+	PathDetect = "/detect"
+	PathLaunch = "/launch"
+	// GoneHeader marks a 401 for a session the BMC no longer knows.
+	GoneHeader = "X-Session-Gone"
+	// Model is the fake BMC's model, and the one the fake driver detects
+	// unless told another.
+	Model = "fake-bmc"
+	// AnswerToken is the placeholder token of the panel-login answer.
+	AnswerToken = "placeholder"
 )
 
 // Driver is a fake driver for the fake BMC. Login posts the username and
@@ -67,6 +79,32 @@ type Driver struct {
 	seen []credential.Credential
 	// Every sets Auth.KeepAliveEvery.
 	Every time.Duration
+	// Want is the model Detect matches; "" means Model.
+	Want string
+	// Answer, if set, replaces the panel-login answer; Rewrite, if set,
+	// replaces the launch data rewrite. Tests use them to misbehave.
+	Answer  func(r *http.Request) drivers.Answer
+	Rewrite func(r *http.Request, in drivers.Rewrite) ([]byte, error)
+	// PanicIn makes Detect ("detect") or Login ("login") panic, as a
+	// driver bug on a hostile BMC's answer would.
+	PanicIn string
+	detects int
+}
+
+func (d *Driver) panicIn(step string) {
+	d.mu.Lock()
+	p := d.PanicIn
+	d.mu.Unlock()
+	if p == step {
+		panic("driver bug in " + step)
+	}
+}
+
+// SetPanic sets PanicIn.
+func (d *Driver) SetPanic(step string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.PanicIn = step
 }
 
 // Name implements drivers.Driver; the fake serves endpoints named "idrac"
@@ -78,6 +116,7 @@ func (d *Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cr
 	d.mu.Lock()
 	d.seen = append(d.seen, cred)
 	d.mu.Unlock()
+	d.panicIn("login")
 	body := cred.Username + "\n" + string(cred.Secret)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL(PathLogin), strings.NewReader(body))
 	if err != nil {
@@ -159,11 +198,83 @@ func (*Driver) Console(r *http.Request) drivers.ConsoleKind {
 	return drivers.ConsoleNone
 }
 
+// Detect implements drivers.Driver: an unauthenticated GET of
+// PathDetect, matching the model.
+func (d *Driver) Detect(ctx context.Context, c *http.Client, t drivers.Target) (drivers.Detection, error) {
+	d.mu.Lock()
+	d.detects++
+	d.mu.Unlock()
+	d.panicIn("detect")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL(PathDetect), nil)
+	if err != nil {
+		return drivers.Detection{}, drivers.ErrBMC
+	}
+	req.Host = t.Host
+	resp, err := c.Do(req)
+	if err != nil {
+		return drivers.Detection{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return drivers.Detection{}, drivers.ErrBMC
+	}
+	var v struct{ Model, Firmware string }
+	if err := json.NewDecoder(io.LimitReader(resp.Body, drivers.MaxDetectBody)).Decode(&v); err != nil {
+		return drivers.Detection{}, drivers.ErrBMC
+	}
+	want := d.Want
+	if want == "" {
+		want = Model
+	}
+	return drivers.Detection{Match: v.Model == want, Model: v.Model, Firmware: v.Firmware}.Clean(), nil
+}
+
+// Detects returns how often Detect ran.
+func (d *Driver) Detects() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.detects
+}
+
+// Dropped implements drivers.Driver: a 401 marked by GoneHeader.
+func (*Driver) Dropped(_ *http.Request, resp *http.Response) bool {
+	return resp.StatusCode == http.StatusUnauthorized && resp.Header.Get(GoneHeader) != ""
+}
+
+// PanelLogin implements drivers.Driver: the panel's POST to PathLogin.
+func (d *Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
+	if r.Method != http.MethodPost || r.URL.Path != PathLogin {
+		return drivers.Answer{}, false
+	}
+	if d.Answer != nil {
+		return d.Answer(r), true
+	}
+	return drivers.Answer{Status: http.StatusOK, ContentType: "application/json", Body: []byte(`{"ok":true}`),
+		Header: http.Header{TokenHeader: {AnswerToken}}}, true
+}
+
+// Rewrites implements drivers.Driver: GET PathLaunch.
+func (*Driver) Rewrites(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == PathLaunch
+}
+
+// RewriteResponse implements drivers.Driver: the BMC's address becomes
+// the proxy's host.
+func (d *Driver) RewriteResponse(r *http.Request, in drivers.Rewrite) ([]byte, error) {
+	if d.Rewrite != nil {
+		return d.Rewrite(r, in)
+	}
+	return bytes.ReplaceAll(in.Body, []byte(Addr), []byte(in.Origin.Hostname())), nil
+}
+
 // Seen is one request the fake BMC got: its path and whether it carried
 // a live session's cookie and token.
 type Seen struct {
-	Path           string
-	Cookie, Token  string
+	Path          string
+	Method        string
+	Cookie, Token string
+	// Authorization is the request's Authorization header.
+	Authorization  string
 	Authenticated  bool
 	CookieAndToken bool
 }
@@ -189,6 +300,13 @@ type BMC struct {
 	handler http.HandlerFunc
 	// hold, if set, makes logins wait until it is closed.
 	hold chan struct{}
+	// model is what PathDetect answers; detectDown answers it 500.
+	model      string
+	detectDown bool
+	detects    int
+	// launch, if set, replaces the launch data: content type, encoding
+	// and body.
+	launch *[3]string
 }
 
 // HoldLogins makes logins wait until release is called.
@@ -210,7 +328,7 @@ func (b *BMC) HoldLogins() (release func()) {
 
 // NewBMC returns a fake BMC for user and password.
 func NewBMC(user, password string) *BMC {
-	return &BMC{User: user, Password: password, sessions: map[string]string{}, maxSessions: 4}
+	return &BMC{User: user, Password: password, sessions: map[string]string{}, maxSessions: 4, model: Model}
 }
 
 func randHex() string {
@@ -229,10 +347,39 @@ func (b *BMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tok := r.Header.Get(TokenHeader)
 	want, live := b.sessions[cookie]
 	authed := live && subtle.ConstantTimeCompare([]byte(want), []byte(tok)) == 1
-	b.seen = append(b.seen, Seen{Path: r.URL.Path, Cookie: cookie, Token: tok, Authenticated: authed,
-		CookieAndToken: cookie != "" && tok != ""})
+	b.seen = append(b.seen, Seen{Path: r.URL.Path, Method: r.Method, Cookie: cookie, Token: tok,
+		Authorization: r.Header.Get("Authorization"), Authenticated: authed, CookieAndToken: cookie != "" && tok != ""})
 	h := b.handler
 	switch r.URL.Path {
+	case PathDetect:
+		b.detects++
+		model, down := b.model, b.detectDown
+		b.mu.Unlock()
+		if down {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"Model": model, "Firmware": "1.2.3"})
+		return
+	case PathLaunch:
+		launch := b.launch
+		b.mu.Unlock()
+		if !authed {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if launch != nil {
+			w.Header().Set("Content-Type", launch[0])
+			if launch[1] != "" {
+				w.Header().Set("Content-Encoding", launch[1])
+			}
+			_, _ = io.WriteString(w, launch[2])
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ip":"`+Addr+`","port":443}`)
+		return
 	case PathLogin:
 		b.logins++
 		if hold := b.hold; hold != nil {
@@ -286,6 +433,10 @@ func (b *BMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !authed {
+		if cookie != "" && !live {
+			// A session the BMC no longer knows.
+			w.Header().Set(GoneHeader, "1")
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -298,6 +449,20 @@ func (b *BMC) Set(fail, full, down bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.fail, b.full, b.down = fail, full, down
+}
+
+// SetModel sets the model PathDetect answers; down answers it 500.
+func (b *BMC) SetModel(model string, down bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.model, b.detectDown = model, down
+}
+
+// Detects returns how many detect requests the BMC got.
+func (b *BMC) Detects() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.detects
 }
 
 // Serve sets a handler for requests outside the protocol.
@@ -564,4 +729,11 @@ func (e *Env) AllEvents(t testing.TB) string {
 		b.WriteString(a + " " + d + "\n")
 	}
 	return b.String()
+}
+
+// SetLaunch replaces the launch data's content type, encoding and body.
+func (b *BMC) SetLaunch(contentType, encoding, body string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.launch = &[3]string{contentType, encoding, body}
 }

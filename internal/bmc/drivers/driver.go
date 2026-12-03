@@ -96,6 +96,92 @@ type Driver interface {
 	// is for WebSocket upgrades; any other console request is
 	// ConsolePage, refused while another session holds the console.
 	Console(r *http.Request) ConsoleKind
+
+	// Detect reports whether the BMC at t is this driver's card (T4.4).
+	// c has no jar and t carries no session, so Detect sends no
+	// credential and no cookie (T31); the pool runs it only behind a
+	// confirmed pin (G7). It reads only unauthenticated pages, makes at
+	// most 2 requests and reads at most MaxDetectBody bytes of each.
+	Detect(ctx context.Context, c *http.Client, t Target) (Detection, error)
+	// Dropped reports whether the BMC's answer to r means it no longer
+	// knows the session, such as a 401 on its API or a redirect to its
+	// login page. It reads only the status and headers, never the body.
+	Dropped(r *http.Request, resp *http.Response) bool
+	// PanelLogin matches the panel's own login request, which the proxy
+	// answers with the returned Answer and never forwards (T47). The
+	// Answer holds no secret: the session's own headers are added to
+	// upstream requests by the pool, never given to the browser (G5).
+	PanelLogin(r *http.Request) (Answer, bool)
+	// Rewrites reports whether the answer to r goes through
+	// RewriteResponse; only those are buffered. It matches exact paths
+	// of GET requests.
+	Rewrites(r *http.Request) bool
+	// RewriteResponse returns the new body of an answer Rewrites chose,
+	// at most MaxRewriteOut bytes. It changes the body only: the status
+	// and headers stay the proxy's (G5, G6).
+	RewriteResponse(r *http.Request, in Rewrite) ([]byte, error)
+}
+
+// Bounds on what drivers read and return (T30, T48).
+const (
+	// MaxDetectBody bounds each response Detect reads.
+	MaxDetectBody = 64 << 10
+	// MaxAnswerBody and MaxAnswerHeaders bound a PanelLogin Answer.
+	MaxAnswerBody    = 4 << 10
+	MaxAnswerHeaders = 4
+	// MaxRewriteIn bounds a body the proxy buffers for RewriteResponse,
+	// and MaxRewriteOut the body it returns.
+	MaxRewriteIn  = 1 << 20
+	MaxRewriteOut = MaxRewriteIn + 64<<10
+	// maxDetected bounds Detection's strings.
+	maxDetected = 64
+)
+
+// Detection is what an unauthenticated look at a BMC found. Model and
+// Firmware come from the BMC, which may be hostile (X4): they are for
+// audit only, and Clean bounds them.
+type Detection struct {
+	Match           bool
+	Model, Firmware string
+}
+
+// Clean returns d with Model and Firmware cut to printable ASCII of at
+// most 64 bytes.
+func (d Detection) Clean() Detection {
+	d.Model, d.Firmware = cleanText(d.Model), cleanText(d.Firmware)
+	return d
+}
+
+func cleanText(s string) string {
+	b := make([]byte, 0, min(len(s), maxDetected))
+	for i := 0; i < len(s) && len(b) < maxDetected; i++ {
+		if c := s[i]; c >= 0x20 && c < 0x7f {
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+// Answer is the proxy's own reply to a panel's login request. It holds
+// constants only: never a credential, cookie or session header.
+type Answer struct {
+	Status      int
+	ContentType string
+	Body        []byte
+	// Header holds at most MaxAnswerHeaders headers the panel's script
+	// reads, such as a placeholder token. The proxy refuses security,
+	// cookie, redirect and CORS headers.
+	Header http.Header
+}
+
+// Rewrite is a buffered answer for RewriteResponse. It holds nothing
+// secret: no Auth, no cookie, no credential.
+type Rewrite struct {
+	ContentType string
+	Body        []byte
+	// Origin is the proxy's own origin (scheme, host, port) the browser
+	// sees, to put in place of the BMC's address.
+	Origin *url.URL
 }
 
 // ConsoleKind is what a browser request is to a BMC's single-user console.
@@ -110,12 +196,14 @@ const (
 	ConsolePage
 )
 
-// Registry maps endpoint driver names to drivers. It is built once at
-// startup and read-only afterwards.
-type Registry map[string]Driver
+// Registry maps an endpoint's driver name, such as "idrac", to its
+// family: the drivers of that vendor's generations, in the order Detect
+// tries them (T4.4 Decision 1). A family never holds another vendor's
+// driver. It is built once at startup and read-only afterwards.
+type Registry map[string][]Driver
 
-// Lookup returns the driver for an endpoint's driver name, or nil.
-func (r Registry) Lookup(name string) Driver {
+// Lookup returns the family for an endpoint's driver name, or nil.
+func (r Registry) Lookup(name string) []Driver {
 	if name == "" {
 		return nil
 	}

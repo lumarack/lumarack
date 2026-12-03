@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,8 +112,16 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return
 	}
-	if s.panelLogout(r.Context(), w, r, ps, up) || s.consolePage(r.Context(), w, r, ps, up) {
+	if s.panelLogout(r.Context(), w, r, ps, up) || s.panelLogin(w, r, up) ||
+		s.consolePage(r.Context(), w, r, ps, up) {
 		return
+	}
+	if _, ok := rewrites(up, r); ok {
+		// A rewritten answer is always whole: no part or cached copy of
+		// the BMC's own bytes (T4.4 item 6).
+		for _, k := range noRewriteConditionals {
+			h.Del(k)
+		}
 	}
 
 	x := newExchange(r.Context(), w, s.bounds)
@@ -154,6 +163,25 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	hd, ok := t.downHeader(resp, up.ResponseHeaders(), origin, r.Method == http.MethodHead)
 	if !ok {
 		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
+		return
+	}
+	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK {
+		// Buffered and rewritten by the driver; never passed unrewritten.
+		out, ok := s.rewrite(x, r, resp, up, rw, origin)
+		if !ok {
+			s.page(w, http.StatusBadGateway, msgDriver, "")
+			return
+		}
+		for _, k := range []string{"Accept-Ranges", "Content-Range", "Etag", "Last-Modified"} {
+			hd.Del(k)
+		}
+		hd.Set("Content-Length", strconv.Itoa(len(out)))
+		for k, v := range hd {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(resp.StatusCode)
+		ps.bytesDown.Add(int64(len(out)))
+		_, _ = w.Write(out)
 		return
 	}
 	for k, v := range hd {
@@ -208,7 +236,7 @@ func (s *Service) upstream(ctx context.Context, ps *session) (Upstream, error) {
 	ps.opening = ch
 	ps.upMu.Unlock()
 
-	up, err := s.cfg.Upstreams.Open(ctx, ps.public())
+	up, err := s.openUpstream(ctx, ps)
 
 	ps.upMu.Lock()
 	defer ps.upMu.Unlock()
@@ -232,7 +260,22 @@ func (s *Service) upstream(ctx context.Context, ps *session) (Upstream, error) {
 	return up, nil
 }
 
-var errNoUpstreams = errors.New("the BMC proxy has no upstreams")
+var (
+	errNoUpstreams   = errors.New("the BMC proxy has no upstreams")
+	errUpstreamPanic = errors.New("opening the BMC side failed")
+)
+
+// openUpstream opens the session's upstream. A panic in it, such as a
+// driver's on a hostile BMC's answer (T48), is an error, so the session's
+// waiters are always released.
+func (s *Service) openUpstream(ctx context.Context, ps *session) (up Upstream, err error) {
+	defer func() {
+		if recover() != nil {
+			up, err = nil, errUpstreamPanic
+		}
+	}()
+	return s.cfg.Upstreams.Open(ctx, ps.public())
+}
 
 // dialReasons are the constant reasons of tlslegacy refusals, in order of
 // precedence (T29); pin refusals end the session.
