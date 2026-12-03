@@ -106,7 +106,12 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.upstreamFailed(w, r, ps, err)
 		return
 	}
-	if s.panelLogout(r.Context(), w, r, ps, up) {
+	// Driver matchers compare one spelling of a path (T47).
+	if driverMatched(up) && !canonicalPath(r) {
+		s.page(w, http.StatusBadRequest, msgBadTarget, "")
+		return
+	}
+	if s.panelLogout(r.Context(), w, r, ps, up) || s.consolePage(r.Context(), w, r, ps, up) {
 		return
 	}
 
@@ -409,10 +414,13 @@ type bounds struct {
 	// Relays (T4.2c): the wait for the BMC's upgrade, the idle limit, and
 	// pings.
 	handshake, relayIdle, ping, pong time.Duration
+	// consoleGrace keeps a console's lock after its last relay (T4.3b).
+	consoleGrace time.Duration
 }
 
 var defaultBounds = bounds{upload: maxRequestBytes, response: maxResponseBytes, stall: stallMax,
-	exchange: exchangeMax, handshake: relayHandshake, relayIdle: relayIdleMax, ping: relayPing, pong: relayPong}
+	exchange: exchangeMax, handshake: relayHandshake, relayIdle: relayIdleMax, ping: relayPing, pong: relayPong,
+	consoleGrace: consoleGrace}
 
 func (b *upBody) Read(p []byte) (int, error) {
 	if b.left < 0 {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/lumarack/lumarack/internal/bmc/drivers/drivertest"
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -193,4 +195,120 @@ func TestProxyEndDuringLogin(t *testing.T) {
 		t.Fatal("request still waiting after its session ended")
 	}
 	release()
+}
+
+// TestProxyConsole: with the pool, a second user's console stream is
+// refused before the BMC is contacted, and the hold ends when the shared
+// BMC session does (T4.3b).
+func TestProxyConsole(t *testing.T) {
+	t.Parallel()
+	e := newProxy(t)
+	e.BMC.Serve(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true,
+			CompressionMode: websocket.CompressionDisabled})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for {
+			if _, _, err := c.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	})
+	srv := httptest.NewServer(e.svc)
+	t.Cleanup(srv.Close)
+	dial := func(cookie string) (*websocket.Conn, int) {
+		h := http.Header{}
+		h.Set("Origin", "https://"+e.host())
+		h.Set("Sec-Fetch-Site", "same-origin")
+		h.Set("Cookie", proxy.CookieName+"="+cookie)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c, resp, _ := websocket.Dial(ctx, "ws://"+srv.Listener.Addr().String()+drivertest.PathConsoleStream,
+			&websocket.DialOptions{Host: e.host(), HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
+		if c != nil {
+			t.Cleanup(func() { _ = c.CloseNow() })
+		}
+		return c, status
+	}
+	streams := func() int {
+		n := 0
+		for _, s := range e.BMC.Requests() {
+			if s.Path == drivertest.PathConsoleStream {
+				n++
+			}
+		}
+		return n
+	}
+	a, b := e.redeem(t, e.Oper), e.redeem(t, e.Member(t, rbac.RoleOperator))
+	c, _ := dial(a)
+	if c == nil {
+		t.Fatal("holder's console refused")
+	}
+	go func() {
+		for {
+			if _, _, err := c.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	if _, status := dial(b); status != http.StatusLocked || streams() != 1 {
+		t.Fatalf("second user's console: %d, %d upgrades at the BMC", status, streams())
+	}
+	if rec := e.get(t, b, drivertest.PathConsole); rec.Code != http.StatusLocked {
+		t.Fatalf("second user's viewer: %d", rec.Code)
+	}
+
+	// A rotated credential ends the shared session, its relays and then,
+	// after the grace, the hold.
+	if _, err := e.Creds.UpdateProfile(context.Background(), e.Admin, e.WS, e.Profile.ID,
+		credential.ProfileUpdate{Secret: []byte(drivertest.Password)}); err != nil {
+		t.Fatal(err)
+	}
+	e.pool.sweep(context.Background())
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var relayEnd, consoleEnd map[string]any
+		for _, ev := range e.Events(t, proxy.ActionRelay) {
+			if ev["phase"] == "end" {
+				relayEnd = ev
+			}
+		}
+		var bmcSession string
+		for _, ev := range e.Events(t, proxy.ActionConsole) {
+			switch ev["phase"] {
+			case "start":
+				bmcSession, _ = ev["bmc_session"].(string)
+			case "end":
+				consoleEnd = ev
+			}
+		}
+		if relayEnd != nil && consoleEnd != nil {
+			if relayEnd["reason"] != "bmc_session" || consoleEnd["reason"] != "session_ended" || bmcSession == "" ||
+				consoleEnd["bmc_session"] != bmcSession {
+				t.Fatalf("relay end %v, console end %v", relayEnd, consoleEnd)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no console end event")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The other user's upstream was on the ended session: one constant
+	// page, then a new login and the console.
+	if _, status := dial(b); status != http.StatusServiceUnavailable {
+		t.Fatalf("console on the ended session: %d", status)
+	}
+	if c, status := dial(b); c == nil {
+		t.Fatalf("console after the release: %d", status)
+	}
 }

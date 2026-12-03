@@ -49,8 +49,12 @@ const (
 	PathLogin     = "/login"
 	PathKeepAlive = "/keepalive"
 	PathLogout    = "/logout"
-	CookieName    = "BMCSESSION"
-	TokenHeader   = "X-Auth-Token" // #nosec G101 -- a header name
+	// PathConsole is the console viewer's page and PathConsoleStream its
+	// WebSocket.
+	PathConsole       = "/console"
+	PathConsoleStream = "/console/ws"
+	CookieName        = "BMCSESSION"
+	TokenHeader       = "X-Auth-Token" // #nosec G101 -- a header name
 )
 
 // Driver is a fake driver for the fake BMC. Login posts the username and
@@ -143,6 +147,17 @@ func (d *Driver) Logout(ctx context.Context, c *http.Client, t drivers.Target, a
 
 // LogoutRequest implements drivers.Driver.
 func (*Driver) LogoutRequest(r *http.Request) bool { return r.URL.Path == PathLogout }
+
+// Console implements drivers.Driver.
+func (*Driver) Console(r *http.Request) drivers.ConsoleKind {
+	switch r.URL.Path {
+	case PathConsoleStream:
+		return drivers.ConsoleStream
+	case PathConsole:
+		return drivers.ConsolePage
+	}
+	return drivers.ConsoleNone
+}
 
 // Seen is one request the fake BMC got: its path and whether it carried
 // a live session's cookie and token.
