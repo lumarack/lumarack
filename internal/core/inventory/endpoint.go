@@ -331,3 +331,48 @@ func endpoint(ctx context.Context, q queryRower, workspaceID, hostID, endpointID
 	}
 	return e, nil
 }
+
+// BMCEndpoint is a BMC endpoint with its workspace, for the Redfish
+// collector.
+type BMCEndpoint struct {
+	WorkspaceID, HostID, EndpointID string
+	Address                         string
+	Port                            int
+}
+
+// MaxBMCEndpoints bounds BMCEndpoints, so a runaway inventory cannot grow
+// the collector's cache without limit.
+const MaxBMCEndpoints = 100_000
+
+// MaxWorkspaceBMCEndpoints bounds one workspace's share of BMCEndpoints.
+const MaxWorkspaceBMCEndpoints = 10_000
+
+// BMCEndpoints lists every BMC endpoint of every workspace, for the Redfish
+// collector, which acts for no user (T5.1 item 7). It is read-only and
+// returns each row with its own workspace, read from its host; every
+// later read the collector makes is scoped to that workspace (T12).
+func (s *Service) BMCEndpoints(ctx context.Context) ([]BMCEndpoint, error) {
+	// Each workspace gets at most MaxWorkspaceBMCEndpoints, so one cannot
+	// push the others out of the set.
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id, host_id, id, address, port FROM (
+		SELECT h.workspace_id, e.host_id, e.id, e.address, e.port,
+			row_number() OVER (PARTITION BY h.workspace_id ORDER BY e.host_id, e.id) AS n
+		FROM endpoints e JOIN hosts h ON h.id = e.host_id WHERE e.kind = 'bmc')
+		WHERE n <= ? ORDER BY workspace_id, host_id, id LIMIT ?`, MaxWorkspaceBMCEndpoints, MaxBMCEndpoints)
+	if err != nil {
+		return nil, fmt.Errorf("listing BMC endpoints: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []BMCEndpoint{}
+	for rows.Next() {
+		var e BMCEndpoint
+		if err := rows.Scan(&e.WorkspaceID, &e.HostID, &e.EndpointID, &e.Address, &e.Port); err != nil {
+			return nil, fmt.Errorf("listing BMC endpoints: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing BMC endpoints: %w", err)
+	}
+	return out, nil
+}

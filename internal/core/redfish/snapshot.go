@@ -39,6 +39,11 @@ var (
 	// ErrPin: the endpoint has no confirmed pin, or its device no longer
 	// matches it (G7, T44).
 	ErrPin = errors.New("the endpoint's certificate is not confirmed")
+	// ErrPinUnconfirmed: the endpoint has no confirmed pin (PinReader).
+	ErrPinUnconfirmed = errors.New("the endpoint's certificate is not confirmed yet")
+	// ErrPinChanged: the endpoint's device showed another certificate
+	// since its pin was confirmed (PinReader).
+	ErrPinChanged = errors.New("the endpoint's certificate changed")
 	// ErrNotBMC: the endpoint is missing or not a BMC.
 	ErrNotBMC = errors.New("the endpoint is not a BMC")
 	// ErrAuth: the BMC refused the credential (401 or 403).
@@ -125,4 +130,12 @@ type Reader interface {
 	// Reset sends ComputerSystem.Reset to system as actorID, over the
 	// actor's own pinned client and credential. The caller checks power.
 	Reset(ctx context.Context, actorID string, t Target, system, resetType string) error
+}
+
+// PinReader reads an endpoint's pin with no user present, for the
+// collector. internal/bmc/redfish implements it.
+type PinReader interface {
+	// PinState returns the confirmed pin's fingerprint, or
+	// ErrPinUnconfirmed, ErrPinChanged or ErrNotBMC.
+	PinState(ctx context.Context, workspaceID, hostID, endpointID string) (string, error)
 }

@@ -47,3 +47,33 @@ func (s *PinService) Ready(ctx context.Context, actorID, workspaceID, hostID, en
 	return Ready{HostName: t.host.Name, EndpointID: t.ep.ID, Kind: t.ep.Kind, Driver: t.ep.Driver,
 		Address: t.ep.Address, Port: t.ep.Port, Fingerprint: p.pinned.Fingerprint, Profile: p.pinned.Profile}, nil
 }
+
+// PinState returns the fingerprint of a BMC endpoint's confirmed pin, for
+// the Redfish collector, which acts for no user (T5.1, T49). It checks no
+// permission and reads only: it dials nothing, reads no credential and
+// writes no pending certificate or event. An endpoint with no confirmed pin
+// is ErrPinUnconfirmed; one whose device has since shown another
+// certificate is ErrPinChanged; another workspace's endpoint, or one that
+// is not a BMC, is ErrNotFound (T12). A fingerprint is not a secret, so no
+// caller allowlist applies; using the endpoint still needs
+// CollectorClient, which re-checks the seal and the pin.
+func (s *PinService) PinState(ctx context.Context, workspaceID, hostID, endpointID string) (string, error) {
+	t, err := s.target(ctx, workspaceID, hostID, endpointID)
+	if err != nil {
+		return "", err
+	}
+	if t.ep.Kind != "bmc" {
+		return "", ErrNotFound
+	}
+	p, err := loadPins(ctx, s.db, workspaceID, endpointID)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case p.pinned == nil:
+		return "", ErrPinUnconfirmed
+	case p.pending != nil:
+		return "", ErrPinChanged
+	}
+	return p.pinned.Fingerprint, nil
+}
