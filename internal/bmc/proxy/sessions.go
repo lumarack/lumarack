@@ -64,6 +64,8 @@ type session struct {
 
 	// bytesUp and bytesDown count body bytes to and from the BMC.
 	bytesUp, bytesDown atomic.Int64
+	// relays counts the WebSocket relays started (T4.2c).
+	relays atomic.Int64
 
 	// ctx ends when the session ends, aborting its exchanges in flight.
 	ctx    context.Context
@@ -81,6 +83,10 @@ type session struct {
 	requests int64
 	inflight int
 	ended    bool
+	// endReason is why the session ended, for its relays.
+	endReason string
+	// openRelays counts the session's relays running now.
+	openRelays int
 }
 
 // public describes ps to its upstream.
@@ -99,6 +105,35 @@ func (ps *session) touch(now time.Time) bool {
 	ps.lastUsed = now
 	ps.requests++
 	return true
+}
+
+// active records relay traffic: it keeps the session from going idle,
+// but is not a request.
+func (ps *session) active(now time.Time) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if !ps.ended {
+		ps.lastUsed = now
+	}
+}
+
+// addRelay counts a relay in the session's end event; it reports false
+// once the session ended, so the count and the end event agree.
+func (ps *session) addRelay() bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.ended {
+		return false
+	}
+	ps.relays.Add(1)
+	return true
+}
+
+// reason returns why the session ended, or "".
+func (ps *session) reason() string {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.endReason
 }
 
 // expiry returns endIdle or endExpired once the session is past its idle
@@ -127,6 +162,10 @@ type sessions struct {
 	now    func() time.Time
 	// inflight counts each user's requests in flight.
 	inflight map[string]int
+	// relaysUser and relaysEndpoint count the relays running per user
+	// and per endpoint, relays all of them.
+	relaysUser, relaysEndpoint map[string]int
+	relays                     int
 }
 
 // endedAppMemory is how long a logout is remembered: longer than any
@@ -135,7 +174,41 @@ const endedAppMemory = time.Minute
 
 func newSessions(now func() time.Time) *sessions {
 	return &sessions{open: map[[sha256.Size]byte]*session{}, endedApps: map[string]time.Time{}, now: now,
-		inflight: map[string]int{}}
+		inflight: map[string]int{}, relaysUser: map[string]int{}, relaysEndpoint: map[string]int{}}
+}
+
+// enterRelay counts a relay, unless its session, user or endpoint is at
+// the limit (T30). The endpoint limit is shared by all users.
+func (ss *sessions) enterRelay(ps *session) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.ended || ps.openRelays >= maxRelaysSession || ss.relaysUser[ps.userID] >= maxRelaysUser ||
+		ss.relaysEndpoint[ps.endpoint] >= maxRelaysEndpoint || ss.relays >= maxRelays {
+		return false
+	}
+	ss.relays++
+	ps.openRelays++
+	ss.relaysUser[ps.userID]++
+	ss.relaysEndpoint[ps.endpoint]++
+	return true
+}
+
+// leaveRelay ends a relay enterRelay counted.
+func (ss *sessions) leaveRelay(ps *session) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.openRelays--
+	ss.relays--
+	if ss.relaysUser[ps.userID]--; ss.relaysUser[ps.userID] <= 0 {
+		delete(ss.relaysUser, ps.userID)
+	}
+	if ss.relaysEndpoint[ps.endpoint]--; ss.relaysEndpoint[ps.endpoint] <= 0 {
+		delete(ss.relaysEndpoint, ps.endpoint)
+	}
 }
 
 // enter counts a request in flight, unless its session or user is at the
@@ -262,9 +335,9 @@ func (ss *sessions) get(value string) *session {
 	return nil
 }
 
-// remove takes ps out of the store; it reports false if another call
-// already did.
-func (ss *sessions) remove(ps *session) bool {
+// remove takes ps out of the store for reason; it reports false if
+// another call already did.
+func (ss *sessions) remove(ps *session, reason string) bool {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if ss.open[ps.hash] != ps {
@@ -273,6 +346,7 @@ func (ss *sessions) remove(ps *session) bool {
 	delete(ss.open, ps.hash)
 	ps.mu.Lock()
 	ps.ended = true
+	ps.endReason = reason
 	if ps.cancel != nil {
 		ps.cancel()
 	}
@@ -294,7 +368,7 @@ func (ss *sessions) all() []*session {
 
 // end removes ps, closes its upstream and writes its end event, once.
 func (s *Service) end(ctx context.Context, ps *session, reason string) {
-	if !s.sessions.remove(ps) {
+	if !s.sessions.remove(ps, reason) {
 		return
 	}
 	ps.upMu.Lock()

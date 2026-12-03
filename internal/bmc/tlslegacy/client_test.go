@@ -57,6 +57,22 @@ func newBMCServer(t *testing.T, cert tls.Certificate) *bmcServer {
 	mux.HandleFunc("/silent", func(http.ResponseWriter, *http.Request) {
 		<-release
 	})
+	// /upgrade answers 101 with the Upgrade value the query names and then
+	// echoes what it reads.
+	mux.HandleFunc("/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		c, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " +
+			r.URL.Query().Get("as") + "\r\n\r\n")
+		_ = rw.Flush()
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(rw, buf); err == nil {
+			_, _ = c.Write(buf)
+		}
+	})
 	mux.HandleFunc("/bigheader", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Big", strings.Repeat("a", 70<<10))
 	})
@@ -354,5 +370,53 @@ func TestLimitedBody(t *testing.T) {
 		if errors.Is(err, ErrBodyTooLarge) != wantErr || len(got) > 5 {
 			t.Errorf("%q: read %q, err %v", data, got, err)
 		}
+	}
+}
+
+// TestClientUpgrade: a 101 passes only for a WebSocket upgrade the request
+// asked for, as a connection to write to (T4.2c).
+func TestClientUpgrade(t *testing.T) {
+	t.Parallel()
+	a, _, _ := rsaKeys(t)
+	cert := selfSigned(t, a, 1)
+	srv := newBMCServer(t, cert)
+	c := srv.client(t, Fingerprint(cert.Leaf), 1024)
+	// do returns the upgraded connection, or the client's error.
+	do := func(upgrade, as string) (io.ReadWriteCloser, error) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://bmc.test/upgrade?as="+as, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if upgrade != "" {
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", upgrade)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		rwc, ok := resp.Body.(io.ReadWriteCloser)
+		if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
+			_ = resp.Body.Close()
+			t.Fatalf("status %d, body %T", resp.StatusCode, resp.Body)
+		}
+		t.Cleanup(func() { _ = rwc.Close() })
+		return rwc, nil
+	}
+	for _, tc := range []struct{ upgrade, as string }{{"", "websocket"}, {"websocket", "h2c"}, {"h2c", "h2c"}} {
+		if _, err := do(tc.upgrade, tc.as); !errors.Is(err, ErrHTTP) {
+			t.Errorf("upgrade %q answered as %q: %v", tc.upgrade, tc.as, err)
+		}
+	}
+	rwc, err := do("websocket", "websocket")
+	if err != nil {
+		t.Fatalf("websocket upgrade: %v", err)
+	}
+	if _, err := rwc.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(rwc, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo %q %v", buf, err)
 	}
 }

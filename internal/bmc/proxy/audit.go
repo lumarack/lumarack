@@ -58,6 +58,7 @@ func (s *Service) auditEnd(ctx context.Context, ps *session, reason string) {
 	ev.Details["requests"] = requests
 	ev.Details["bytes_up"] = ps.bytesUp.Load()
 	ev.Details["bytes_down"] = ps.bytesDown.Load()
+	ev.Details["relays"] = ps.relays.Load()
 	actx, cancel := detach(ctx)
 	defer cancel()
 	if err := s.cfg.Audit.Append(actx, ev); err != nil {
@@ -181,4 +182,44 @@ func (g *gate) pass(key string) (bool, int) {
 	n := e.suppressed
 	e.start, e.suppressed = now, 0
 	return true, n
+}
+
+// ActionRelay is the audit action of WebSocket relays (T4.2c).
+const ActionRelay = "bmc.proxy.relay"
+
+// relayEvent is a relay's event, linked to its proxy session's start
+// event. It never holds a URL, path, protocol value or content.
+func relayEvent(rl *relay, phase string) audit.Event {
+	ps := rl.ps
+	ev := event(ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, "success")
+	ev.Action = ActionRelay
+	ev.Details["phase"] = phase
+	ev.Details["session"] = ps.id
+	ev.Details["relay"] = rl.id
+	return ev
+}
+
+// auditRelayStart writes a relay's start event; a relay whose start is
+// not recorded does not run.
+func (s *Service) auditRelayStart(ctx context.Context, rl *relay) error {
+	actx, cancel := detach(ctx)
+	defer cancel()
+	return s.cfg.Audit.Append(actx, relayEvent(rl, "start"))
+}
+
+// auditRelayEnd writes a relay's end event: why it ended, how long it ran,
+// and the messages and bytes each way.
+func (s *Service) auditRelayEnd(ctx context.Context, rl *relay, reason string) {
+	ev := relayEvent(rl, "end")
+	ev.Details["reason"] = reason
+	ev.Details["duration_ms"] = s.cfg.Now().Sub(rl.started).Milliseconds()
+	ev.Details["messages_up"] = rl.msgsUp.Load()
+	ev.Details["messages_down"] = rl.msgsDown.Load()
+	ev.Details["bytes_up"] = rl.bytesUp.Load()
+	ev.Details["bytes_down"] = rl.bytesDown.Load()
+	actx, cancel := detach(ctx)
+	defer cancel()
+	if err := s.cfg.Audit.Append(actx, ev); err != nil {
+		s.cfg.Logger.Error("writing BMC relay end event", "session", rl.ps.id, "err", err)
+	}
 }

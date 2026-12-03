@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 )
 
@@ -28,12 +30,15 @@ type Upstreams interface {
 }
 
 // Upstream is the BMC side of one proxy session. Only tlslegacy
-// connections carry anything to a BMC (G7). DialWebSocket arrives with the
-// relay (T4.2c).
+// connections carry anything to a BMC (G7).
 type Upstream interface {
 	// RoundTrip sends one rewritten request; the upstream adds the BMC's
 	// cookies and stores the BMC's Set-Cookie server-side.
 	RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error)
+	// DialWebSocket opens a WebSocket to the BMC for a rewritten upgrade
+	// request: r's URL, Host and headers, with the browser's offered
+	// protocols in Sec-WebSocket-Protocol. Compression is off (T4.2c).
+	DialWebSocket(ctx context.Context, r *http.Request) (*websocket.Conn, *http.Response, error)
 	// ResponseHeaders names extra BMC response headers the browser may
 	// see.
 	ResponseHeaders() []string
@@ -68,6 +73,16 @@ type directUpstream struct{ c *http.Client }
 
 func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
 	return u.c.Do(r.WithContext(ctx))
+}
+
+// DialWebSocket upgrades over the session's pinned client, so the relay's
+// BMC side is a tracked pool connection that retiring closes (G7).
+func (u *directUpstream) DialWebSocket(ctx context.Context, r *http.Request) (*websocket.Conn, *http.Response, error) {
+	h := r.Header.Clone()
+	protocols := offeredProtocols(h)
+	h.Del("Sec-WebSocket-Protocol")
+	return websocket.Dial(ctx, r.URL.String(), &websocket.DialOptions{HTTPClient: u.c, HTTPHeader: h, Host: r.Host,
+		Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
 }
 
 func (*directUpstream) ResponseHeaders() []string { return nil }

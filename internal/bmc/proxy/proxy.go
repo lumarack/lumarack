@@ -79,6 +79,9 @@ type Service struct {
 	// redeems limits redemptions per client address.
 	redeems *addrLimiter
 	bounds  bounds
+	// running tracks the relays, so shutdown can wait for their end
+	// events.
+	running tracker
 }
 
 // New returns a proxy service for cfg.
@@ -196,6 +199,9 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Wait waits until every relay has written its end event, or ctx ends.
+func (s *Service) Wait(ctx context.Context) { s.running.wait(ctx) }
 
 // Close ends every session, at shutdown, and writes their end events. A
 // redemption still running ends its session instead of publishing it.

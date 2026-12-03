@@ -342,6 +342,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if s.cfg.BMC != nil {
 		stopBMC()
 		s.cfg.BMC.Close(shutdownCtx)
+		defer s.cfg.BMC.Wait(shutdownCtx)
 	}
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()
