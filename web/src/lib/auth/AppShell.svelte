@@ -13,6 +13,7 @@
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Button from '../components/Button.svelte';
   import { applyStoredTheme, setShell } from '../shell';
+  import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
   import SetupForm from './SetupForm.svelte';
@@ -29,6 +30,8 @@
   /** Confirms a finished action, such as a password change. */
   let notice = $state('');
   let loggingOut = $state(false);
+  /** Whether the user may run discovery in some workspace; viewers get no link (T5.3c). */
+  let canDiscover = $state(false);
 
   /** setTimeout's largest delay; a longer session is checked again then. */
   const maxTimerMs = 2 ** 31 - 1;
@@ -53,6 +56,7 @@
     clearTimeout(expiryTimer);
     session = null;
     vault = null;
+    canDiscover = false;
     error = message;
     notice = '';
     view = 'login';
@@ -80,6 +84,14 @@
     }
     view = 'workspace';
     void refreshVault();
+    void refreshDiscover();
+  }
+
+  async function refreshDiscover() {
+    const gen = generation;
+    const res = await listWorkspaces(api);
+    if (gen !== generation || !session) return;
+    canDiscover = res.ok && res.data.some((w) => canEdit(w.role));
   }
 
   /**
@@ -200,7 +212,7 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace'}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles']] as [href, text] (href)}
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : [])] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
         {/each}
       </nav>
