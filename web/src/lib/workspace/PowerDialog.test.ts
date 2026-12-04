@@ -155,7 +155,8 @@ describe('PowerDialog', () => {
 
     release(new Response(JSON.stringify({ status: 'accepted' }), { status: 202, headers: { 'Content-Type': 'application/json' } }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(screen.getByRole('status')).toHaveTextContent(/Shut down sent at \d\d:\d\d\. Waiting for the BMC to report…/);
+    // The time is in the browser's locale ("14:02" or "02:02 PM"); a minute may pass meanwhile.
+    expect(screen.getByRole('status')).toHaveTextContent(/^Shut down sent at \d\d:\d\d(\s[AP]M)?\. Waiting for the BMC to report…$/);
     // No optimistic state: the cache still says On.
     expect(screen.getByText('Power: On')).toBeInTheDocument();
   });
