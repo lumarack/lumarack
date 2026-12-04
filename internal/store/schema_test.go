@@ -23,7 +23,7 @@ func TestInitialSchemaTables(t *testing.T) {
 	for _, table := range []string{
 		"workspaces", "folders", "hosts", "endpoints", "tags", "host_tags",
 		"smart_folders", "credential_profiles", "secrets", "vault_keys", "users",
-		"memberships", "sessions", "redfish_cache", "discovery_runs", "audit_events",
+		"memberships", "sessions", "redfish_cache", "discovery_runs", "discovery_ranges", "audit_events",
 	} {
 		if !tableExists(t, db.DB, table) {
 			t.Errorf("table %s is missing", table)
@@ -53,6 +53,7 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		 VALUES ('ev-1', 1, '2026-11-30T00:00:00Z', 'h-a', 'connect', 'ok', '', 'hash-1')`,
 		`INSERT INTO audit_events (id, seq, ts, target, action, result, prev_hash, hash)
 		 VALUES ('ev-2', 2, '2026-11-30T00:00:01Z', 'h-a', 'connect', 'ok', 'hash-1', 'hash-2')`,
+		`INSERT INTO discovery_ranges (workspace_id, cidr, created_at, created_by) VALUES ('ws-a', '10.0.0.0/24', 't', 'u-1')`,
 	}
 	for _, q := range setup {
 		if _, err := db.ExecContext(ctx, q); err != nil {
@@ -111,6 +112,12 @@ func TestInitialSchemaConstraints(t *testing.T) {
 		{"profile kind changed to unknown", `UPDATE credential_profiles SET kind = 'api' WHERE id = 'p-a'`, "kind or secret type"},
 		{"unknown secret type", `INSERT INTO credential_profiles (id, workspace_id, name, kind, secret_type) VALUES ('p-x', 'ws-a', 'x', 'ssh', 'token')`, check},
 		{"nonce not 12 bytes", `INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES ('s-x', x'00', zeroblob(8), '2026-11-30T00:00:00Z')`, check},
+		{"duplicate discovery range", `INSERT INTO discovery_ranges (workspace_id, cidr, created_at, created_by)
+			VALUES ('ws-a', '10.0.0.0/24', 't', 'u-1')`, unique},
+		{"discovery range in unknown workspace", `INSERT INTO discovery_ranges (workspace_id, cidr, created_at, created_by)
+			VALUES ('ws-none', '10.0.0.0/24', 't', 'u-1')`, fk},
+		{"discovery run counts above 1,024", `INSERT INTO discovery_runs (id, workspace_id, cidr, status, total)
+			VALUES ('r-x', 'ws-a', '10.0.0.0/21', 'done', 2048)`, check},
 		{"passphrase key without KDF params", `INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-x', 'passphrase', x'00')`, check},
 	}
 	for _, tc := range rejected {

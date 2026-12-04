@@ -183,6 +183,11 @@ func TestWorkspaceRefusals(t *testing.T) {
 		}
 	}
 
+	// An allowed discovery range alone keeps the workspace (T5.3b).
+	e.exec(t, `INSERT INTO discovery_ranges (workspace_id, cidr, created_at, created_by) VALUES (?, '10.0.0.0/24', 't', 'u')`, a.ID)
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("delete with a discovery range: %v", err)
+	}
 	e.folder(t, a.ID, "", "DC1")
 	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with folders: %v", err)

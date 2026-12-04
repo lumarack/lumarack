@@ -288,6 +288,32 @@ func (s *Service) Endpoints(ctx context.Context, workspaceID, hostID string) ([]
 	return endpoints(ctx, s.db, workspaceID, hostID)
 }
 
+// EndpointAddresses returns the IP addresses of every endpoint of the
+// workspace, unmapped and without zones; DNS names are left out. Discovery
+// marks results already in inventory with it (T5.3).
+func (s *Service) EndpointAddresses(ctx context.Context, workspaceID string) (map[netip.Addr]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT e.address FROM endpoints e JOIN hosts h ON h.id = e.host_id
+		WHERE h.workspace_id = ?`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("listing endpoint addresses: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[netip.Addr]bool{}
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, fmt.Errorf("listing endpoint addresses: %w", err)
+		}
+		if ip, err := netip.ParseAddr(a); err == nil {
+			out[ip.WithZone("").Unmap()] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing endpoint addresses: %w", err)
+	}
+	return out, nil
+}
+
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
