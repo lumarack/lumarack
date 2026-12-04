@@ -74,7 +74,7 @@ export interface System {
   healthRollup: Health;
   conditions: Condition[];
   /** Only for callers with power; absent when hidden or when the BMC offers none. */
-  allowedResetTypes?: string[];
+  allowedResetTypes?: ResetType[];
 }
 
 export interface Chassis {
@@ -117,7 +117,9 @@ const maxConditions = 32;
 /** The workspace's BMC endpoints (inventory.MaxWorkspaceBMCEndpoints). */
 const maxRows = 10_000;
 
-const resetTypes: readonly string[] = ['On', 'GracefulShutdown', 'ForceOff', 'GracefulRestart'];
+/** The reset types Lumarack offers (T5.1 Decision 9), in the order the buttons show them. */
+export type ResetType = 'On' | 'GracefulShutdown' | 'ForceOff' | 'GracefulRestart';
+export const resetTypes: readonly ResetType[] = ['On', 'GracefulShutdown', 'ForceOff', 'GracefulRestart'];
 
 type Obj = Record<string, unknown>;
 
@@ -334,4 +336,21 @@ export async function getEndpointStatus(api: Api, ws: string, host: string, ep: 
   const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/redfish`;
   const res = await api.send('GET', path, undefined, (d): d is unknown => endpointStatusOf(d) !== null);
   return res.ok ? { ...res, data: endpointStatusOf(res.data)! } : res;
+}
+
+/**
+ * Asks the server to reset one System (T5.1c2). Success means the BMC took
+ * the reset, not that it finished; the cache shows the outcome later. The
+ * server re-checks power and the BMC's allowed values on every call (T50).
+ */
+export async function power(
+  api: Api,
+  ws: string,
+  host: string,
+  ep: string,
+  system: string,
+  resetType: ResetType,
+): Promise<ApiResult<unknown>> {
+  const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/redfish/power`;
+  return api.send('POST', path, { system, reset_type: resetType });
 }

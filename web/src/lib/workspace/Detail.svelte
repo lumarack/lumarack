@@ -68,9 +68,11 @@
     focusEndpoint?: string | null;
     /** Opens the fleet status table of a folder (T5.2b). */
     onFleet?: () => void;
+    /** Reads the workspace's Redfish status list again, after a power action (T5.2c). */
+    onRedfishChanged?: () => void;
   }
 
-  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null, onFleet }: Props = $props();
+  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null, onFleet, onRedfishChanged }: Props = $props();
 
   type Open =
     | { kind: 'notes' }
@@ -327,7 +329,15 @@
                   {#if e.kind === 'bmc'}
                     <!-- A new address or port drops the cached status on the server; read it again. -->
                     {#key addr(e)}
-                      <RedfishStatus {workspace} hostId={row.host!.id} endpointId={e.id} />
+                      <RedfishStatus
+                        {workspace}
+                        hostId={row.host!.id}
+                        endpointId={e.id}
+                        hostName={row.label}
+                        {environment}
+                        address={addr(e)}
+                        refreshList={onRedfishChanged}
+                      />
                     {/key}
                   {/if}
                 {/if}

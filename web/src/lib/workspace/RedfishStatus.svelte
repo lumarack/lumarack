@@ -5,23 +5,36 @@
   the server's cache every 30 s and when the window gets focus; it never
   makes a BMC poll happen. Every string from the BMC is shown as text only,
   after the client cleaned it again (T21).
+
+  Members with power see, per System, the actions the BMC offers (T5.2c,
+  T50); viewers never receive the list, so they see none. A sent action
+  changes nothing here until the cache reports it: no optimistic state.
 -->
 <script lang="ts">
   import { errorText, getApi } from '../api';
   import Badge from '../components/Badge.svelte';
-  import { getEndpointStatus, type Condition, type EndpointStatus, type Reading } from '../redfish/api';
+  import Button from '../components/Button.svelte';
+  import { getEndpointStatus, power, type Condition, type EndpointStatus, type Reading, type ResetType, type System } from '../redfish/api';
+  import { resetLabel, resetSent } from '../redfish/power';
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
   import { relativeTime } from '../time';
-  import type { Health } from '../types';
+  import type { Environment, Health } from '../types';
   import type { Workspace } from './api';
+  import PowerDialog from './PowerDialog.svelte';
 
   interface Props {
     workspace: Workspace;
     hostId: string;
     endpointId: string;
+    /** For the power confirmation: the host's name, environment and the endpoint's address. */
+    hostName: string;
+    environment?: Environment | null;
+    address?: string;
+    /** Reads the workspace's status list again, after a power action. */
+    refreshList?: () => void;
   }
 
-  let { workspace, hostId, endpointId }: Props = $props();
+  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList }: Props = $props();
 
   /** The cache changes in the background; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -42,6 +55,42 @@
   let opened = $state<Record<string, boolean>>({});
   let inFlight = false;
 
+  /** Re-reads after a sent action, just after the collector's 15 s and 60 s follow-up polls. */
+  const FOLLOW_UP_MS = [20_000, 65_000];
+  /** After this long without a new report, the note says it will show at the next poll. */
+  const LATE_MS = 70_000;
+
+  /** The action being confirmed. */
+  let asking = $state<{ system: System; type: ResetType } | null>(null);
+  /** The last action the BMC took, until the cache reports a poll after it. */
+  let sent = $state<{ systemId: string; type: ResetType; at: Date; base: Date | null; late: boolean } | null>(null);
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  /** Set when the panel goes away; a late 202 then starts no follow-up. */
+  let destroyed = false;
+
+  function clearTimers() {
+    for (const t of timers) clearTimeout(t);
+    timers = [];
+  }
+
+  /** "14:02" */
+  const clock = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  function onSent(system: System, type: ResetType) {
+    asking = null;
+    if (destroyed) return;
+    clearTimers();
+    // base is the server's time of the poll shown when sending: the browser's clock may differ.
+    sent = { systemId: system.id, type, at: new Date(), base: status?.collectedAt ?? null, late: false };
+    for (const ms of FOLLOW_UP_MS) timers.push(setTimeout(() => void load(), ms));
+    timers.push(setTimeout(() => refreshList?.(), FOLLOW_UP_MS[FOLLOW_UP_MS.length - 1]));
+    timers.push(
+      setTimeout(() => {
+        if (sent) sent = { ...sent, late: true };
+      }, LATE_MS),
+    );
+  }
+
   async function load() {
     if (inFlight) return;
     inFlight = true;
@@ -52,6 +101,12 @@
         status = res.data;
         missing = false;
         error = '';
+        // The note ends once the cache holds a poll from after the action.
+        const at = res.data.collectedAt;
+        if (sent && at && (sent.base === null || at.getTime() > sent.base.getTime())) {
+          sent = null;
+          clearTimers();
+        }
       } else if (res.status === 404) {
         status = null;
         missing = true;
@@ -99,6 +154,9 @@
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      // The panel closed or shows another host: no follow-up reads.
+      destroyed = true;
+      clearTimers();
     };
   });
   void load();
@@ -165,6 +223,19 @@
             <Badge status={powerStatus[s.power]} label="Power: {powerWords[s.power]}" />
             <Badge status={healthStatus[worse(s.health, s.healthRollup)]} label="Health: {healthWords[worse(s.health, s.healthRollup)]}" />
           </p>
+          {#if s.allowedResetTypes && s.allowedResetTypes.length > 0}
+            <div class="power" role="group" aria-label="Power actions for System {s.id}">
+              {#each s.allowedResetTypes as t (t)}
+                <Button onclick={() => (asking = { system: s, type: t })}>{resetLabel[t]}</Button>
+              {/each}
+            </div>
+          {/if}
+          {#if sent && sent.systemId === s.id}
+            <p class="small help" role="status">
+              {resetSent[sent.type]} at {clock(sent.at)}.
+              {sent.late ? 'The BMC has not reported a new state yet. It will show at the next poll.' : 'Waiting for the BMC to report…'}
+            </p>
+          {/if}
           {@render conditions(`s${i}`, s.conditions)}
         </div>
       {/each}
@@ -188,6 +259,25 @@
   {/if}
   {#if error}<p class="small lr-field__error">Could not refresh the Redfish status: {error}</p>{/if}
 </section>
+
+<!-- Kept while a request is pending even if the status goes away, so its answer is shown. -->
+{#if asking}
+  {@const a = asking}
+  <PowerDialog
+    {hostName}
+    {environment}
+    {address}
+    systemId={a.system.id}
+    type={a.type}
+    power={status?.snapshot?.systems.find((x) => x.id === a.system.id)?.power ?? a.system.power}
+    collectedAt={status?.collectedAt ?? null}
+    stale={status?.stale ?? false}
+    send={() => power(api, workspace.id, hostId, endpointId, a.system.id, a.type)}
+    onSent={() => onSent(a.system, a.type)}
+    onNotAllowed={() => void load()}
+    onClose={() => (asking = null)}
+  />
+{/if}
 
 <style>
   .redfish {
@@ -219,6 +309,12 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: var(--space-2);
+  }
+
+  .power {
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
   }
 
