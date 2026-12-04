@@ -69,7 +69,9 @@ func newEnv(t *testing.T) *env {
 	e.BMC.Serve(fake.ServeHTTP)
 	k := &keeper{Credentials: e.Creds}
 	r := New(e.Pins, e.Inventory, k)
-	r.request, r.poll, r.reset = 500*time.Millisecond, 3*time.Second, 3*time.Second
+	// The poll bound leaves room for a loaded -race run of the whole
+	// module; every hostile case ends on the request bound well before it.
+	r.request, r.poll, r.reset = 500*time.Millisecond, 10*time.Second, 3*time.Second
 	return &env{Env: e, fake: fake, creds: k, r: r}
 }
 
@@ -199,12 +201,25 @@ func write(status int, ctype, body string) http.HandlerFunc {
 	}
 }
 
+// notFollowed fails if any requested path contains one of parts.
+func notFollowed(t *testing.T, paths []string, parts ...string) {
+	t.Helper()
+	for _, p := range paths {
+		for _, part := range parts {
+			if strings.Contains(p, part) {
+				t.Fatalf("followed %s", p)
+			}
+		}
+	}
+}
+
 // TestHostile: each hostile answer ends within its bounds, with a
 // constant error or a dropped or skipped item, and no confined-out path
 // is requested.
 func TestHostile(t *testing.T) {
 	t.Parallel()
 	sysCol := "/redfish/v1/Systems"
+	enc2 := "/redfish/v1/Chassis/Enclosure.2"
 	big := `{"a":"` + strings.Repeat("x", maxBodyBytes) + `"}`
 	members := func(n int) string {
 		var b strings.Builder
@@ -291,6 +306,44 @@ func TestHostile(t *testing.T) {
 					t.Fatal("not counted")
 				}
 			}},
+		{name: "thermal metrics outside chassis", path: enc2 + "/ThermalSubsystem",
+			body: `{"ThermalMetrics":{"@odata.id":"/redfish/v1/Chassis/Other/ThermalSubsystem/ThermalMetrics"},
+				"Fans":{"@odata.id":"` + enc2 + `/ThermalSubsystem/Fans"}}`,
+			check: func(t *testing.T, s rf.Snapshot, paths []string) {
+				ch := s.Chassis[1]
+				if len(ch.Temperatures) != 0 || len(ch.Fans) != 1 || s.Skipped != 1 {
+					t.Fatalf("chassis %+v skipped %d", ch, s.Skipped)
+				}
+				notFollowed(t, paths, "Other")
+			}},
+		{name: "fans outside chassis", path: enc2 + "/ThermalSubsystem",
+			body: `{"ThermalMetrics":{"@odata.id":"` + enc2 + `/ThermalSubsystem/ThermalMetrics"},
+				"Fans":{"@odata.id":"/redfish/v1/Chassis/Other/ThermalSubsystem/Fans"}}`,
+			check: func(t *testing.T, s rf.Snapshot, paths []string) {
+				ch := s.Chassis[1]
+				if len(ch.Temperatures) != 1 || len(ch.Fans) != 0 || s.Skipped != 1 {
+					t.Fatalf("chassis %+v skipped %d", ch, s.Skipped)
+				}
+				notFollowed(t, paths, "Other")
+			}},
+		{name: "fan member outside fans", path: enc2 + "/ThermalSubsystem/Fans",
+			body: `{"Members":[{"@odata.id":"` + enc2 + `/Fans/9"},{"@odata.id":"/redfish/v1/Chassis/Other/Fans/1"},
+				{"@odata.id":"` + enc2 + `/ThermalSubsystem/Fans/../../Sensors"},{"@odata.id":"` + enc2 + `/ThermalSubsystem/Fans/1"}]}`,
+			check: func(t *testing.T, s rf.Snapshot, paths []string) {
+				if ch := s.Chassis[1]; len(ch.Fans) != 1 || s.Skipped != 3 {
+					t.Fatalf("chassis %+v skipped %d", ch, s.Skipped)
+				}
+				notFollowed(t, paths, "Other", enc2+"/Fans/", "Sensors")
+			}},
+		{name: "system redirect", path: redfishtest.SysPath, h: func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://evil.test"+redfishtest.SysPath, http.StatusTemporaryRedirect)
+		}, check: func(t *testing.T, s rf.Snapshot, _ []string) {
+			if len(s.Systems) != 0 || s.Dropped != 1 || len(s.Chassis) != 2 {
+				t.Fatalf("snapshot %+v", s)
+			}
+		}},
+		{name: "system 401", path: redfishtest.SysPath, h: write(401, "application/json", "{}"), wantErr: rf.ErrAuth},
+		{name: "fan 403", path: enc2 + "/ThermalSubsystem/Fans/1", h: write(403, "", ""), wantErr: rf.ErrAuth},
 		{name: "hostile values", path: redfishtest.SysPath,
 			body: `{"PowerState":"<script>","Status":{"Health":"Fine","Conditions":[{"Severity":"Critical",
 				"Message":"a\u0000b` + rlo + `c` + strings.Repeat("m", 400) + `","MessageId":7},{"Severity":"Critical","Message":"ok"}]}}`,

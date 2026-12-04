@@ -17,6 +17,7 @@ Lumarack reads its settings from command-line flags, `LUMARACK_` environment var
 | `bmc.domain` | `--bmc-domain` | `LUMARACK_BMC_DOMAIN` | none (BMC proxy off) |
 | `bmc.tls.cert_file` | `--bmc-tls-cert-file` | `LUMARACK_BMC_TLS_CERT_FILE` | none |
 | `bmc.tls.key_file` | `--bmc-tls-key-file` | `LUMARACK_BMC_TLS_KEY_FILE` | none |
+| `redfish.interval` | `--redfish-interval` | `LUMARACK_REDFISH_INTERVAL` | `5m` |
 
 The config file is `lumarack.yaml` in the data directory if it exists, or the file named by `--config` / `LUMARACK_CONFIG`, which must exist. Unknown keys are an error. `data_dir` can only be set in a file passed with `--config`.
 
@@ -74,6 +75,22 @@ bmc:
 - **Development:** on a loopback listener without TLS or a trusted proxy, `bmc.domain` must end in `.localhost` (for example `bmc.localhost`), which browsers resolve to loopback.
 
 Without `bmc.domain`, opening a panel answers that the BMC proxy is not configured.
+
+## Redfish collector
+
+The server reads power state, health, temperatures, fans and alerts from every BMC endpoint through Redfish, in the background, and keeps them in memory. The web UI reads only that cache and never makes a BMC query happen.
+
+```yaml
+redfish:
+  interval: 5m   # 1m to 24h; 0 turns the collector off
+```
+
+- `redfish.interval` is a Go duration (`90s`, `5m`, `1h30m`) from `1m` to `24h`, or `0` to turn the collector off. Each endpoint is polled about once per interval, ± 10 %.
+- An endpoint is polled only when its certificate pin is confirmed, with no changed certificate pending, and its host resolves a BMC credential profile. The collector never confirms a first certificate.
+- It polls only while the vault is unsealed. After a start or an unseal, the first polls are spread over the first minute, and every status reads `unknown` until then. Sealing, or stopping the server, clears the cache.
+- Each poll uses HTTP Basic over the pinned connection, at most 32 requests, and opens no Redfish session. A BMC that refuses the credential (`auth_failed`) is retried once an hour, or once per interval if longer, until it succeeds or the profile, its secret or the endpoint changes, which starts the schedule afresh. That is at most 24 failed logins a day per BMC; set the BMC's lockout policy accordingly, or fix the profile. Other failures back off to at most an hour, and a BMC without Redfish is retried every 6 hours.
+- When the server stops, it waits up to a minute for polls in flight.
+- At most 16 endpoints are polled at once. A changed collection state of an endpoint writes a `redfish.collect` audit event; single polls write none.
 
 ## Unseal key file
 
