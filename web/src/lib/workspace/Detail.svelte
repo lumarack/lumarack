@@ -5,6 +5,7 @@
   only. Every write is checked by the server, whose message is shown.
 -->
 <script lang="ts">
+  import Activity from '@lucide/svelte/icons/activity';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -65,9 +66,11 @@
     onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
     /** An SSH endpoint whose host key section takes the focus once loaded. */
     focusEndpoint?: string | null;
+    /** Opens the fleet status table of a folder (T5.2b). */
+    onFleet?: () => void;
   }
 
-  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null }: Props = $props();
+  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null, onFleet }: Props = $props();
 
   type Open =
     | { kind: 'notes' }
@@ -251,6 +254,9 @@
 </p>
 {#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}
 {#if row.kind === 'folder'}<p class="small muted">{hostCount}</p>{/if}
+{#if row.kind === 'folder' && onFleet}
+  <div class="actions"><Button onclick={onFleet}>{#snippet icon()}<Activity />{/snippet}Fleet status</Button></div>
+{/if}
 {#if editable}
   <div class="actions">
     <Button onclick={() => onRename(row)}>{#snippet icon()}<Pencil />{/snippet}Rename</Button>

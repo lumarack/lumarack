@@ -48,10 +48,18 @@
 /* Host row */
 .lr-hosttable { width: 100%; border-collapse: collapse; background: var(--bg-100); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-hosttable th { text-align: left; font-weight: 600; font-size: 12px; line-height: 16px; color: var(--ink-200); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border-100); }
+.lr-hosttable__sort { display: inline-flex; align-items: center; gap: var(--space-1); border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.lr-hosttable__sort:hover { color: var(--ink-100); }
+.lr-hosttable__sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lr-hostrow td { height: 36px; padding: 0 var(--space-3); border-bottom: 1px solid var(--border-100); white-space: nowrap; }
 .lr-hostrow:hover td { background: var(--bg-200); }
-.lr-hostrow[aria-selected="true"] td { background: var(--accent-subtle); }
-.lr-hostrow__name { font-family: var(--font-mono); font-size: 12px; }
+.lr-hostrow[aria-selected="true"] td, .lr-hostrow[aria-current="true"] td { background: var(--accent-subtle); }
+.lr-hostrow__host { display: inline-flex; align-items: center; gap: var(--space-2); }
+.lr-hostrow__name { font-family: var(--font-mono); font-size: 12px; max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-hostrow__pick { border: 0; padding: 0; background: none; color: var(--ink-100); text-align: left; cursor: pointer; }
+.lr-hostrow__pick:hover { text-decoration: underline; }
+.lr-hostrow__pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lr-hostrow__num { font-variant-numeric: tabular-nums; }
 .lr-hostrow__addr { font-family: var(--font-mono); font-size: 12px; color: var(--ink-200); }
 .lr-hostrow__meta { color: var(--ink-200); font-size: 12px; }
 

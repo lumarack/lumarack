@@ -529,3 +529,52 @@ describe('split panes', () => {
     expect(panes('db-01')).toHaveLength(1);
   });
 });
+
+describe('fleet status view', () => {
+  it('shows over the tabs without closing a terminal, selects a host, and goes back', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    routes[`POST ${ws}/hosts/filter?limit=1000`] = { status: 200, body: { hosts: [host('h1', 'db-01', 'prod'), host('h3', 'lab-01', 'lab')], next: null } };
+    await fireEvent.click(screen.getByRole('treeitem', { name: /^Frankfurt/ }));
+    await fireEvent.click(await within(aside()).findByRole('button', { name: 'Fleet status' }));
+
+    const fleet = await screen.findByRole('region', { name: 'Fleet status' });
+    await within(fleet).findByRole('table');
+    // The tabs are hidden, not destroyed: the terminal stays connected.
+    expect(screen.queryByRole('region', { name: 'Terminal on db-01' })).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-label="Terminal on db-01"]')).not.toBeNull();
+    expect(sock.readyState).toBe(FakeSocket.OPEN);
+    expect(sock.closedWith).toBeUndefined();
+    expect(xt.all[0].dispose).not.toHaveBeenCalled();
+
+    // A row selects its host in the tree and opens its detail; the table stays.
+    await fireEvent.click(within(fleet).getByRole('button', { name: 'lab-01' }));
+    await within(aside()).findByText('10.0.3.5:22');
+    expect(screen.getByRole('treeitem', { name: /lab-01/ })).toHaveAttribute('aria-selected', 'true');
+    expect(within(fleet).getByRole('button', { name: 'lab-01' }).closest('tr')).toHaveAttribute('aria-current', 'true');
+
+    await fireEvent.click(within(fleet).getByRole('button', { name: 'Back to tabs' }));
+    expect(screen.queryByRole('region', { name: 'Fleet status' })).not.toBeInTheDocument();
+    expect(pane('db-01')).toBeInTheDocument();
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('gives way to a new terminal, so every pane shows its environment, and ignores pane shortcuts meanwhile', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    routes[`POST ${ws}/hosts/filter?limit=1000`] = { status: 200, body: { hosts: [host('h3', 'lab-01', 'lab')], next: null } };
+    await fireEvent.click(screen.getByRole('treeitem', { name: /^Frankfurt/ }));
+    await fireEvent.click(await within(aside()).findByRole('button', { name: 'Fleet status' }));
+    const fleet = await screen.findByRole('region', { name: 'Fleet status' });
+    expect(within(fleet).getByRole('heading', { name: /Fleet status/ })).toHaveFocus();
+
+    await shortcut('KeyW');
+    expect(document.querySelector('[aria-label="Terminal on db-01"]')).not.toBeNull();
+
+    await fireEvent.click(await within(fleet).findByRole('button', { name: 'lab-01' }));
+    await within(aside()).findByText('10.0.3.5:22');
+    await openFromDetail('10.0.3.5');
+    expect(screen.queryByRole('region', { name: 'Fleet status' })).not.toBeInTheDocument();
+    expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
+  });
+});
