@@ -649,6 +649,7 @@
     if (src) out.push({ id: 'fleet', label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
     if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: 'Log out', run: shell.logout });
     for (const w of workspaces) {

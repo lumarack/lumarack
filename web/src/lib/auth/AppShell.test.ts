@@ -635,3 +635,22 @@ describe('password change', () => {
     });
   });
 });
+
+describe('discovery link', () => {
+  const session = { 'GET /api/setup': setupDone, 'GET /api/session': { status: 200, body: operator }, 'GET /api/vault/status': unsealed };
+  const member = (role: string): Reply => ({ status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', role }] } });
+
+  it('is shown to an operator', async () => {
+    fakeServer({ ...session, 'GET /api/workspaces': member('operator') });
+    start();
+    expect(await screen.findByRole('link', { name: 'Discover devices' })).toHaveAttribute('href', '/discovery');
+  });
+
+  it('is not shown to a viewer', async () => {
+    const server = fakeServer({ ...session, 'GET /api/workspaces': member('viewer') });
+    start();
+    await screen.findByRole('link', { name: 'Hosts' });
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/api/workspaces')).toBe(true));
+    expect(screen.queryByRole('link', { name: 'Discover devices' })).not.toBeInTheDocument();
+  });
+});

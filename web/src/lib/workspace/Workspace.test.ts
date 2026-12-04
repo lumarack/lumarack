@@ -315,4 +315,15 @@ describe('workspace', () => {
     await waitFor(() => expect(server.calls.some((c) => c.path === `${ws}/smart-folders/s1/hosts?limit=1000`)).toBe(true));
     expect(await screen.findByRole('button', { name: 'db-01' })).toBeInTheDocument();
   });
+  it.each([
+    ['operator', true],
+    ['viewer', false],
+  ])('offers Discover devices in the palette to an %s: %s', async (role, shown) => {
+    routes(role as string);
+    start();
+    await tree();
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByRole('option', { name: 'Toggle light and dark theme' });
+    expect(!!screen.queryByRole('option', { name: 'Discover devices' })).toBe(shown);
+  });
 });

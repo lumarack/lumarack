@@ -25,7 +25,7 @@ describe('design rules', () => {
 
 // Screens may lay out their panes in a <style> block, but colours come from
 // tokens and nothing sets an inline style, which the page CSP would block.
-const screens = ['workspace', 'credentials', 'auth', 'terminal', 'redfish'].flatMap((d) =>
+const screens = ['workspace', 'credentials', 'auth', 'terminal', 'redfish', 'discovery'].flatMap((d) =>
   readdirSync(join(process.cwd(), 'src', 'lib', d))
     .filter((f) => f.endsWith('.svelte'))
     .map((f) => join(d, f)),
