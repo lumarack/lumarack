@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path"
 	"strings"
 	"testing"
 
@@ -357,6 +358,91 @@ func TestFilesCloseAbortsTransfer(t *testing.T) {
 	}
 	if _, err := f.List(t.Context(), ""); !errors.Is(err, ErrFilesClosed) {
 		t.Errorf("after close: %v", err)
+	}
+}
+
+// lostReply creates the files it is asked to open for writing, then holds
+// the reply to an open of lostName until release closes.
+type lostReply struct {
+	sftp.FileWriter
+	created, release chan struct{}
+	content          string // written to the file before the reply is held
+}
+
+const lostName = "lost"
+
+func (l lostReply) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	w, err := l.FileWriter.Filewrite(r)
+	if path.Base(r.Filepath) == lostName {
+		if err == nil && l.content != "" {
+			_, _ = w.WriteAt([]byte(l.content), 0)
+		}
+		close(l.created)
+		<-l.release
+	}
+	return w, err
+}
+
+// An upload whose open created the file but whose reply was lost treats
+// the file as a failed transfer's: removed while the connection runs,
+// kept once it closed or once it is no longer empty, and recorded either
+// way.
+func TestFilesUploadLostOpenReply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		closeConn, kept bool
+		content         string
+	}{
+		{"running", false, false, ""},
+		{"closed", true, true, ""},
+		{"not empty", false, true, "someone else's"},
+	} {
+		closeConn := tc.closeConn
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := sftp.InMemHandler()
+			seed := direct(t, h)
+			for _, d := range []string{"/home", filesHome} {
+				if err := seed.Mkdir(d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l := lostReply{FileWriter: h.FilePut, created: make(chan struct{}), release: make(chan struct{}), content: tc.content}
+			t.Cleanup(func() { close(l.release) })
+			dh := h
+			dh.FilePut = l
+			e, _ := terminalEnv(t, &device{files: &dh, home: filesHome})
+			f := e.files(t, e.oper)
+			seq := e.lastSeq(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := f.Upload(ctx, filesHome, lostName, 1, false, strings.NewReader("x"))
+				done <- err
+			}()
+			<-l.created
+			want := "cancelled"
+			if closeConn {
+				want = string(EndAccessRevoked)
+				if err := f.Close(EndAccessRevoked); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cancel()
+			}
+			if err := <-done; err == nil {
+				t.Fatal("upload succeeded")
+			}
+			ev := e.eventsAfter(t, seq)[0]
+			if ev.action != ActionUpload || ev.details["error"] != want || ev.details["removed"] != !tc.kept {
+				t.Errorf("event %v", ev.details)
+			}
+			if _, err := seed.Lstat(filesHome + "/" + lostName); (err == nil) != tc.kept {
+				t.Errorf("file left %v, want %v", err == nil, tc.kept)
+			}
+		})
 	}
 }
 

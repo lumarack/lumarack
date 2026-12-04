@@ -609,8 +609,19 @@ func (f *Files) Upload(ctx context.Context, dir, name string, size int64, overwr
 	}
 	fh, err := sc.OpenFile(full, flags)
 	if err != nil {
-		if _, serr := sc.Lstat(full); !exists && serr == nil {
-			err = ErrExists // created meanwhile
+		if !exists {
+			if replied(err) {
+				if _, serr := sc.Lstat(full); serr == nil {
+					err = ErrExists // created meanwhile
+				}
+				ev.Details["removed"] = false
+			} else {
+				// The reply was lost, so the device may have created the
+				// file: remove it as a failed transfer's, but only while it
+				// is still empty. Another writer's file created in the same
+				// instant cannot be told apart; at worst an empty one goes.
+				ev.Details["removed"] = f.remove(full, true)
+			}
 		}
 		return "", 0, f.fail(ctx, octx, ev, err)
 	}
@@ -625,7 +636,7 @@ func (f *Files) Upload(ctx context.Context, dir, name string, size int64, overwr
 	ev.Details["duration_ms"] = f.s.now().Sub(start).Milliseconds()
 	if err != nil {
 		if !exists {
-			ev.Details["removed"] = f.remove(full)
+			ev.Details["removed"] = f.remove(full, false)
 		}
 		return "", n, f.fail(ctx, octx, ev, err)
 	}
@@ -649,10 +660,20 @@ func abortable(ctx context.Context, r io.Reader) io.Reader {
 	return pr
 }
 
+// replied reports whether err is the device's answer to a request, rather
+// than the session ending before the answer arrived.
+func replied(err error) bool {
+	var st *sftp.StatusError
+	return errors.As(err, &st) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)
+}
+
 // remove deletes a partial upload in a session of its own, since the
-// upload's session may have closed with its context.
-func (f *Files) remove(p string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), HandshakeTimeout)
+// upload's session may have closed with its context. With onlyEmpty, it
+// deletes only an empty regular file.
+func (f *Files) remove(p string, onlyEmpty bool) bool {
+	// Close ends the removal too: a closed connection acts on the device
+	// no further.
+	ctx, cancel := context.WithTimeout(f.life, HandshakeTimeout)
 	defer cancel()
 	if f.life.Err() != nil {
 		return false
@@ -662,6 +683,11 @@ func (f *Files) remove(p string) bool {
 		return false
 	}
 	defer release()
+	if onlyEmpty {
+		if st, err := sc.Lstat(p); err != nil || !st.Mode().IsRegular() || st.Size() != 0 {
+			return false
+		}
+	}
 	return sc.Remove(p) == nil
 }
 
@@ -676,8 +702,16 @@ func (f *Files) fail(ctx, octx context.Context, ev auditEvent, err error) error 
 	if errors.As(context.Cause(octx), &abort) && validAbort(abort) {
 		err = abort
 	}
+	code := errorCode(octx, err)
+	if a := Abort(f.EndReason()); f.life.Err() != nil && validAbort(a) &&
+		(code == "internal" || code == "cancelled" || code == "refused") {
+		// Close started, and its closed connection failed the operation
+		// before begin named the reason as the cause: the reason still wins
+		// over what the torn-down session made the client return.
+		err, code = a, string(a)
+	}
 	ev.Result = "failure"
-	ev.Details["error"] = errorCode(octx, err)
+	ev.Details["error"] = code
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
 	defer cancel()
 	if aerr := f.s.audit.Append(actx, ev); aerr != nil {
@@ -714,7 +748,7 @@ func fileError(err error) error {
 // errorCode is the constant code audited for a failed operation.
 func errorCode(octx context.Context, err error) string {
 	var a Abort
-	if errors.As(context.Cause(octx), &a) && validAbort(a) {
+	if (errors.As(context.Cause(octx), &a) || errors.As(err, &a)) && validAbort(a) {
 		return string(a)
 	}
 	codes := []struct {
