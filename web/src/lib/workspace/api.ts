@@ -134,11 +134,12 @@ export async function listHosts(
   ws: string,
   group: HostGroup,
   cursor: string | null,
+  limit = hostPageSize,
 ): Promise<ApiResult<HostPage>> {
   const q = new URLSearchParams();
   if ('folder' in group) q.set('folder', group.folder);
   else q.set('unfiled', 'true');
-  q.set('limit', String(hostPageSize));
+  q.set('limit', String(limit));
   if (cursor) q.set('cursor', cursor);
   return mapped(await api.send('GET', `${base(ws)}/hosts?${q}`, undefined, isHostPage), toPage);
 }
@@ -153,8 +154,9 @@ export async function smartFolderHosts(
   ws: string,
   id: string,
   cursor: string | null,
+  limit = hostPageSize,
 ): Promise<ApiResult<HostPage>> {
-  const q = new URLSearchParams({ limit: String(hostPageSize) });
+  const q = new URLSearchParams({ limit: String(limit) });
   if (cursor) q.set('cursor', cursor);
   const path = `${base(ws)}/smart-folders/${enc(id)}/hosts?${q}`;
   return mapped(await api.send('GET', path, undefined, isHostPage), toPage);
@@ -393,6 +395,15 @@ export async function listProfileNames(api: Api, ws: string): Promise<ApiResult<
 /** Whether a role may create, rename, delete and move. The server decides; this only hides controls. */
 export function canEdit(role: Role): boolean {
   return role === 'admin' || role === 'operator';
+}
+
+/** Hosts the fleet table lists at most: one page (T5.2 Decision 3). */
+export const fleetLimit = 1000;
+
+/** The first fleetLimit hosts of a folder's whole subtree, through the filter engine. */
+export async function subtreeHosts(api: Api, ws: string, folder: string): Promise<ApiResult<HostPage>> {
+  const body = { filter: { field: 'folder', op: 'under', value: folder } };
+  return mapped(await api.send('POST', `${base(ws)}/hosts/filter?limit=${fleetLimit}`, body, isHostPage), toPage);
 }
 
 /** Hosts a palette search answers at most. */

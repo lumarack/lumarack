@@ -2,7 +2,7 @@
 // the detail panel and (T5.2b) the fleet table. Colour never carries the
 // meaning alone: every case has its own icon and words (T5.2 Decision 1).
 import { relativeTime } from '../time';
-import type { Health, PowerState, Status } from '../types';
+import type { BmcSummary, Health, PowerState, Status } from '../types';
 import type { CollectState, StatusRow } from './api';
 
 export const powerWords: Record<PowerState, string> = {
@@ -40,6 +40,11 @@ export const healthStatus: Record<Health, Status> = {
 /** States in which polls fail: the BMC or its answer is the problem. */
 const failing: readonly CollectState[] = ['auth_failed', 'unreachable', 'timeout', 'invalid', 'error', 'pin_changed'];
 
+/** A collection state's badge colour: OK, failing, or neither yet. */
+export function stateStatus(s: CollectState): Status {
+  return s === 'ok' ? 'ok' : failing.includes(s) ? 'crit' : 'unknown';
+}
+
 /** A state in a few words, for the tree and the table. */
 export const stateShort: Record<CollectState, string> = {
   unknown: 'not collected yet',
@@ -73,7 +78,7 @@ export const stateHelp: Record<CollectState, string> = {
 /** The tree's indicator cases, worst first (T5.2 Decision 1). */
 export type Indicator = 'failing' | 'critical' | 'warning' | 'stale' | 'pending' | 'off' | 'on';
 
-const rank: Record<Indicator, number> = { failing: 7, critical: 6, warning: 5, stale: 4, pending: 3, off: 2, on: 1 };
+export const indicatorRank: Record<Indicator, number> = { failing: 7, critical: 6, warning: 5, stale: 4, pending: 3, off: 2, on: 1 };
 
 export const indicatorStatus: Record<Indicator, Status> = {
   failing: 'crit',
@@ -115,13 +120,27 @@ function textOf(r: StatusRow, ind: Indicator, now: Date): string {
   return parts.join(', ');
 }
 
-/** The worst status over a host's BMC endpoint rows; null without any. */
-export function hostStatus(rows: readonly StatusRow[], now: Date): HostStatus | null {
+function worstOf(rows: readonly StatusRow[]): { r: StatusRow; ind: Indicator } | null {
   let worst: { r: StatusRow; ind: Indicator } | null = null;
   for (const r of rows) {
     const ind = indicatorOf(r);
-    if (!worst || rank[ind] > rank[worst.ind]) worst = { r, ind };
+    if (!worst || indicatorRank[ind] > indicatorRank[worst.ind]) worst = { r, ind };
   }
+  return worst;
+}
+
+/** A host's status for a table row: its worst endpoint, with alerts summed; null without any. */
+export function bmcSummary(rows: readonly StatusRow[]): BmcSummary | null {
+  const worst = worstOf(rows);
+  if (!worst) return null;
+  const { r, ind } = worst;
+  const alerts = rows.reduce((n, x) => n + x.alerts, 0);
+  return { indicator: ind, state: r.state, power: r.power, health: r.health, alerts, collectedAt: r.collectedAt, stale: r.stale, endpoints: rows.length };
+}
+
+/** The worst status over a host's BMC endpoint rows; null without any. */
+export function hostStatus(rows: readonly StatusRow[], now: Date): HostStatus | null {
+  const worst = worstOf(rows);
   if (!worst) return null;
   let text = textOf(worst.r, worst.ind, now);
   if (rows.length > 1) text += ` (worst of ${rows.length} BMCs)`;

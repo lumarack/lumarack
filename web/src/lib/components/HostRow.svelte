@@ -1,46 +1,54 @@
 <!--
-  One host in a table. Render it inside a <tbody>; when rows are selectable the
-  table needs role="grid" so aria-selected is valid.
+  One host in a table: name, environment, Redfish power, health, alerts,
+  collection state and last poll. Render it inside a <tbody>. With onSelect
+  the name is a button that selects the host; the current host is marked
+  with aria-current. Every value is rendered as text.
 -->
 <script lang="ts">
+  import { healthStatus, healthWords, powerStatus, powerWords, stateShort, stateStatus } from '../redfish/summary';
   import { relativeTime } from '../time';
-  import type { Health, HostSummary, PowerState, Status } from '../types';
+  import type { HostSummary } from '../types';
   import Badge from './Badge.svelte';
   import EnvironmentTag from './EnvironmentTag.svelte';
 
   interface Props {
     host: HostSummary;
-    selected?: boolean;
+    /** Marks the host the detail panel shows. */
+    current?: boolean;
+    onSelect?: (host: HostSummary) => void;
     /** The current time; injectable for tests. */
     now?: Date;
   }
 
-  let { host, selected = false, now = new Date() }: Props = $props();
+  let { host, current = false, onSelect, now = new Date() }: Props = $props();
 
-  const power: Record<PowerState, { status: Status; label: string }> = {
-    on: { status: 'ok', label: 'On' },
-    off: { status: 'unknown', label: 'Off' },
-    poweringOn: { status: 'unknown', label: 'Turning on' },
-    poweringOff: { status: 'unknown', label: 'Turning off' },
-    paused: { status: 'warn', label: 'Paused' },
-    unknown: { status: 'unknown', label: 'Unknown' },
-  };
-
-  const health: Record<Health, { status: Status; label: string }> = {
-    ok: { status: 'ok', label: 'Healthy' },
-    warning: { status: 'warn', label: 'Warning' },
-    critical: { status: 'crit', label: 'Critical' },
-    unknown: { status: 'unknown', label: 'Unknown' },
-  };
-
-  const polled = $derived(host.polledAt ? `Polled ${relativeTime(host.polledAt, now)}` : 'Not polled yet');
+  const bmc = $derived(host.bmc);
+  const stateLabel = $derived(bmc ? (bmc.state === 'ok' ? 'OK' : stateShort[bmc.state][0].toUpperCase() + stateShort[bmc.state].slice(1)) : '');
+  const polled = $derived(bmc?.collectedAt ? relativeTime(bmc.collectedAt, now) : 'Never');
 </script>
 
-<tr class="lr-hostrow" aria-selected={selected ? 'true' : 'false'}>
-  <td class="lr-hostrow__name">{host.name}</td>
-  <td class="lr-hostrow__addr">{host.address}</td>
-  <td><EnvironmentTag environment={host.environment} /></td>
-  <td><Badge {...power[host.power]} /></td>
-  <td><Badge {...health[host.health]} /></td>
-  <td class="lr-hostrow__meta">{polled}</td>
+<tr class="lr-hostrow" aria-current={current ? 'true' : undefined}>
+  <td>
+    <span class="lr-hostrow__host">
+      {#if onSelect}
+        <button type="button" class="lr-hostrow__name lr-hostrow__pick" onclick={() => onSelect(host)}>{host.name}</button>
+      {:else}
+        <span class="lr-hostrow__name">{host.name}</span>
+      {/if}
+      <EnvironmentTag environment={host.environment} />
+      {#if bmc && bmc.endpoints > 1}<span class="lr-hostrow__meta">{bmc.endpoints} BMCs</span>{/if}
+    </span>
+  </td>
+  {#if host.address !== undefined}<td class="lr-hostrow__addr">{host.address}</td>{/if}
+  {#if bmc}
+    <td><Badge status={powerStatus[bmc.power]} label={powerWords[bmc.power]} /></td>
+    <td><Badge status={healthStatus[bmc.health]} label={healthWords[bmc.health]} /></td>
+    <td class="lr-hostrow__num">{bmc.alerts}</td>
+    <td><Badge status={stateStatus(bmc.state)} label={stateLabel} /></td>
+    <td class="lr-hostrow__meta">
+      {polled}{#if bmc.stale && bmc.collectedAt}{' '}<Badge status="warn" label="stale" />{/if}
+    </td>
+  {:else}
+    <td class="lr-hostrow__meta" colspan="5">No BMC</td>
+  {/if}
 </tr>

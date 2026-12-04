@@ -1,3 +1,6 @@
+import type { CollectState } from './redfish/api';
+import type { Indicator } from './redfish/summary';
+
 /** Risk level of a host, inherited from its folder. */
 export type Environment = 'prod' | 'staging' | 'lab';
 
@@ -10,13 +13,31 @@ export type PowerState = 'on' | 'off' | 'poweringOn' | 'poweringOff' | 'paused' 
 /** Overall health from the Redfish cache. */
 export type Health = 'ok' | 'warning' | 'critical' | 'unknown';
 
-/** What a host row shows: resolved settings plus the latest Redfish cache entry. */
-export interface HostSummary {
-  name: string;
-  address: string;
-  environment: Environment;
+/** A host's Redfish status in a table row: the worst of its BMC endpoints. */
+export interface BmcSummary {
+  /** The tree's indicator case for the worst endpoint. */
+  indicator: Indicator;
+  /** The worst endpoint's collection state. */
+  state: CollectState;
   power: PowerState;
   health: Health;
-  /** When the Redfish collector last polled the host; null if never. */
-  polledAt: Date | null;
+  /** Active alerts over all the host's BMC endpoints. */
+  alerts: number;
+  /** When the worst endpoint's last good poll ran; null before the first. */
+  collectedAt: Date | null;
+  stale: boolean;
+  /** How many BMC endpoints the status list holds for the host. */
+  endpoints: number;
+}
+
+/** What a host row shows: resolved settings plus the latest Redfish cache entry. */
+export interface HostSummary {
+  id: string;
+  name: string;
+  /** The resolved environment; null when no level sets one. */
+  environment: Environment | null;
+  /** Shown only when the consumer has one; the status list carries none. */
+  address?: string;
+  /** Null when the host has no BMC endpoint in the status list ("No BMC"). */
+  bmc: BmcSummary | null;
 }

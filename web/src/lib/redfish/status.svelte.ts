@@ -5,7 +5,8 @@
 // again. It never asks for a BMC poll.
 import { errorText, type Api } from '../api';
 import { listStatus, type StatusRow } from './api';
-import { hostStatus, type HostStatus } from './summary';
+import type { BmcSummary } from '../types';
+import { bmcSummary, hostStatus, type HostStatus } from './summary';
 
 /** How often the list is read while the page is visible. */
 export const statusRefreshMs = 60_000;
@@ -36,6 +37,11 @@ export class RedfishStatus {
     const rows = this.#byHost.get(hostId);
     // loadedAt is read so the relative times follow each read.
     return rows ? hostStatus(rows, this.loadedAt ?? this.#now()) : null;
+  }
+
+  /** The host's status for a table row; null when it has no BMC endpoint in the list. */
+  summaryOf(hostId: string): BmcSummary | null {
+    return bmcSummary(this.#byHost.get(hostId) ?? []);
   }
 
   /** The host's endpoint rows, as the last read listed them. */

@@ -44,6 +44,9 @@
   import PanelDialog from './PanelDialog.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
+  import Activity from '@lucide/svelte/icons/activity';
+  import type { FleetSource } from '../redfish/fleet';
+  import Fleet from '../redfish/Fleet.svelte';
   import { RedfishStatus } from '../redfish/status.svelte';
   import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
@@ -68,6 +71,8 @@
   let selected = $state<Row | null>(null);
   /** The open workspace's Redfish status list, read from the server's cache (T5.2a). */
   let redfish = $state<RedfishStatus | null>(null);
+  /** The fleet status table shown in the centre pane over the tabs (T5.2b); null shows the tabs. */
+  let fleet = $state<FleetSource | null>(null);
   /** Set when the screen goes away, so a late open() starts no status store. */
   let destroyed = false;
   /** The tree being loaded; an older one that answers late is dropped. */
@@ -93,6 +98,22 @@
   /** Operators and admins hold connect; viewers see no terminal action. */
   const canConnect = $derived(!!current && canEdit(current.role));
   const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
+
+  /** The fleet table's source for a selected folder, smart folder or Unfiled; null for anything else. */
+  function fleetSourceOf(r: Row | null): FleetSource | null {
+    if (r?.kind === 'folder' && r.folder) return { kind: 'folder', id: r.folder.id, name: r.folder.name };
+    if (r?.kind === 'smart' && r.smart) return { kind: 'smart', id: r.smart.id, name: r.smart.name };
+    if (r?.kind === 'unfiled') return { kind: 'unfiled' };
+    return null;
+  }
+  const selectedFleet = $derived(fleetSourceOf(selected));
+
+  /** Leaves the fleet view; focus goes to the active tab, if any. */
+  async function backToTabs() {
+    fleet = null;
+    await tick();
+    if (tabs.active !== null) document.querySelector<HTMLElement>(`[data-tab="${tabs.active}"]`)?.focus();
+  }
 
   /**
    * Keeps the workspace and the selected host or folder in the URL (IDs
@@ -160,6 +181,8 @@
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
     if (!current || !canConnect) return;
+    // A new pane must show with its environment: the fleet view gives way.
+    fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
   }
 
@@ -269,6 +292,8 @@
   function tabKey(event: KeyboardEvent) {
     event.preventDefault();
     if (event.code === 'KeyT') terminalFromSelection();
+    // The panes are hidden under the fleet view: nothing acts on them unseen.
+    else if (fleet) return;
     else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
     else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
       void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
@@ -371,6 +396,7 @@
     moving = null;
     moveError = '';
     paletteOpen = false;
+    fleet = null;
     if (!keep) writeURL(ws.id, null);
     model = null;
     redfish?.stop();
@@ -602,7 +628,14 @@
           const ws = current.id;
           const label = `Open terminal on ${h.name}${selectedSsh.length === 1 ? '' : ` (${addr(e)})`} beside ${at.hostName}`;
           const target = { workspace: ws, hostId: h.id, hostName: h.name, environment: env, endpointId: e.id, endpoint: addr(e) };
-          out.push({ id: `split:${e.id}`, label, run: () => void tabs.split(at.id, 'right', target) });
+          out.push({
+            id: `split:${e.id}`,
+            label,
+            run: () => {
+              fleet = null;
+              void tabs.split(at.id, 'right', target);
+            },
+          });
         }
       }
     }
@@ -612,6 +645,8 @@
       const r = selected;
       if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
+    const src = selectedFleet;
+    if (src) out.push({ id: 'fleet', label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
     if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
@@ -777,7 +812,23 @@
     {/if}
   </nav>
 
-  <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs">
+  {#if fleet && current}
+    {@const src = fleet}
+    <section class="pane fleet" aria-label="Fleet status">
+      {#key `${current.id}:${src.kind}:${src.kind === 'unfiled' ? '' : src.id}`}
+        <Fleet
+          workspace={current.id}
+          source={src}
+          status={redfish}
+          currentHost={selected?.kind === 'host' ? (selected.host?.id ?? null) : null}
+          onSelect={(h) => void goToHost(h)}
+          onBack={backToTabs}
+        />
+      {/key}
+    </section>
+  {/if}
+  <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
+  <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet}>
     {#if tabs.tabs.length > 0}
       <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} onSplit={splitPane} {dragHost} onDropHost={dropHost} />
     {:else}
@@ -803,10 +854,15 @@
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
+          onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}
         />
       {/key}
     {:else if selected}
       <h2 class="display detail-name">{selected.label}</h2>
+      {#if selectedFleet}
+        {@const src = selectedFleet}
+        <Button onclick={() => (fleet = src)}>{#snippet icon()}<Activity />{/snippet}Fleet status</Button>
+      {/if}
     {:else}
       <h2 class="pane-title label">Detail</h2>
       <p class="empty small">Nothing selected.</p>
@@ -943,6 +999,15 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    background: var(--bg-000);
+  }
+
+  .tabs[hidden] {
+    display: none;
+  }
+
+  .fleet {
+    padding: 0;
     background: var(--bg-000);
   }
 
