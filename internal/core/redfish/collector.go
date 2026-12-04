@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,10 @@ const (
 	// auditTimeout bounds one audit write, which outlives a shutdown.
 	auditTimeout = 5 * time.Second
 )
+
+// followUps are the delays of the extra polls after a power action (T5.1
+// item 14), outside the endpoint's schedule.
+var followUps = [...]time.Duration{15 * time.Second, 60 * time.Second}
 
 // ValidInterval reports whether d is 0 (off) or within [MinInterval,
 // MaxInterval].
@@ -88,6 +93,9 @@ type Config struct {
 	Vault     VaultStatus
 	Audit     Auditor
 	Logger    *slog.Logger
+	// Rand returns a uniform value in [0, n) for first-poll offsets and
+	// jitter; nil means crypto/rand. Tests only.
+	Rand func(n int64) int64
 }
 
 // ErrInterval refuses an interval outside ValidInterval.
@@ -137,8 +145,12 @@ func New(c Config) (*Collector, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	rnd := c.Rand
+	if rnd == nil {
+		rnd = cryptoRand
+	}
 	return &Collector{interval: c.Interval, reader: c.Reader, pins: c.Pins, eps: c.Endpoints, profiles: c.Profiles,
-		vault: c.Vault, audit: c.Audit, log: log, now: time.Now, rnd: cryptoRand,
+		vault: c.Vault, audit: c.Audit, log: log, now: time.Now, rnd: rnd,
 		sem: make(chan struct{}, maxConcurrent), sealed: true,
 		entries: map[entryID]*entry{}, busy: map[entryID]bool{}}, nil
 }
@@ -356,7 +368,7 @@ func (c *Collector) dispatch(ctx context.Context, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for id, e := range c.entries {
-		if !e.pollable() || c.busy[id] || now.Before(e.next) {
+		if !e.pollable() || c.busy[id] || now.Before(e.due()) {
 			continue
 		}
 		select {
@@ -364,6 +376,7 @@ func (c *Collector) dispatch(ctx context.Context, now time.Time) {
 		default:
 			return
 		}
+		e.extra = slices.DeleteFunc(e.extra, func(t time.Time) bool { return !now.Before(t) })
 		c.busy[id] = true
 		c.wg.Add(1)
 		go c.poll(ctx, id, e.key)
@@ -425,6 +438,55 @@ func (c *Collector) poll(ctx context.Context, id entryID, k key) {
 	}
 	c.mu.Unlock()
 	c.write(ctx, events)
+}
+
+// followUp asks for extra polls of an endpoint 15 s and 60 s after a power
+// action (T5.1 item 14), replacing any still queued, so an endpoint never
+// holds more than two. An endpoint held after auth_failed or no_redfish
+// keeps its wait: a power action never brings a lockout-prone poll forward
+// (T49). The cache must hold the endpoint under the same workspace.
+func (c *Collector) followUp(workspaceID, hostID, endpointID string) {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[entryID{ws: workspaceID, host: hostID, ep: endpointID}]
+	if e == nil || !e.pollable() || e.state == StateAuthFailed || e.state == StateNoRedfish {
+		return
+	}
+	e.extra = e.extra[:0]
+	for _, d := range followUps {
+		e.extra = append(e.extra, now.Add(d))
+	}
+}
+
+// authHeld reports whether the endpoint is held after auth_failed: its
+// host's credential failed and the key has not changed since, so a power
+// action must not send it again (T49).
+func (c *Collector) authHeld(id entryID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[id]
+	return e != nil && e.state == StateAuthFailed
+}
+
+// authFailed records that a power action's reset met auth_failed: the
+// endpoint is held for an hour, as after a poll, until its key changes.
+// An endpoint the cache does not poll is left alone.
+func (c *Collector) authFailed(id entryID) {
+	now := c.now()
+	var events []audit.Event
+	c.mu.Lock()
+	e := c.entries[id]
+	if e != nil && e.pollable() && e.state != StateAuthFailed {
+		e.failures++
+		e.next = now.Add(c.jitter(c.wait(StateAuthFailed, e.failures)))
+		e.extra = nil
+		if ev, ok := c.setState(id, e, StateAuthFailed); ok {
+			events = append(events, ev)
+		}
+	}
+	c.mu.Unlock()
+	c.write(context.Background(), events)
 }
 
 // wait is the backoff after the n-th failure in a row (T5.1 item 8):

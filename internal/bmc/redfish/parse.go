@@ -3,7 +3,6 @@ package redfish
 import (
 	"encoding/json"
 	"math"
-	"regexp"
 	"strings"
 
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
@@ -22,12 +21,10 @@ const (
 	maxMessage      = 256
 )
 
-// systemID is the shape of a System's short ID, the last segment of its
-// confined path, which power actions name.
-var systemID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-
-// ValidSystemID reports whether s can name a System.
-func ValidSystemID(s string) bool { return systemID.MatchString(s) }
+// ValidSystemID reports whether s can name a System: the shape of its
+// short ID, the last segment of its confined path, which power actions
+// name.
+func ValidSystemID(s string) bool { return rf.ValidSystemID(s) }
 
 type link struct {
 	ID string `json:"@odata.id"`
