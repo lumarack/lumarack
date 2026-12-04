@@ -28,6 +28,9 @@ var unattended = map[string][]string{
 	// with no permission check.
 	"BMCEndpoints": {collectorGo},
 	"PinState":     {collectorGo, "internal/bmc/redfish"},
+	// ProbeTLS talks to an unpinned device; only discovery's fixed,
+	// credential-free probes may use it (T5.3 Decision 2, T31, T44).
+	"ProbeTLS": {"internal/bmc/discovery"},
 }
 
 // collectorOnly are the collector's own poll paths: inside
