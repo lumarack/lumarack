@@ -203,7 +203,7 @@ func (h *harness) at(d time.Duration) {
 
 func (h *harness) status(t *testing.T, ws, host, ep string) Status {
 	t.Helper()
-	st, err := h.Status(ws, host, ep)
+	st, err := h.lookup(ws, host, ep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestIntervalZero(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return")
 	}
-	if h.w.ncalls() != 0 || len(h.Statuses("ws")) != 0 {
+	if h.w.ncalls() != 0 || len(h.statuses("ws")) != 0 {
 		t.Fatal("polled with interval 0")
 	}
 }
@@ -257,7 +257,7 @@ func TestJitter(t *testing.T) {
 	}
 	h.at(0)
 	seen := map[time.Time]bool{}
-	for _, st := range h.Statuses("ws") {
+	for _, st := range h.statuses("ws") {
 		if st.NextDue.Before(t0) || !st.NextDue.Before(t0.Add(time.Minute)) {
 			t.Fatalf("first poll at %v", st.NextDue.Sub(t0))
 		}
@@ -274,7 +274,7 @@ func TestJitter(t *testing.T) {
 	if h.w.ncalls() != 20 {
 		t.Fatalf("%d polls in the first minute", h.w.ncalls())
 	}
-	for _, st := range h.Statuses("ws") {
+	for _, st := range h.statuses("ws") {
 		d := st.NextDue.Sub(st.LastAttempt)
 		if d < 270*time.Second || d > 330*time.Second {
 			t.Fatalf("next poll after %v", d)
@@ -390,7 +390,7 @@ func TestSealed(t *testing.T) {
 	h.w.set(func() { h.w.sealed = true })
 	h.at(0)
 	h.at(time.Hour)
-	if h.w.ncalls() != 0 || len(h.Statuses("ws")) != 0 {
+	if h.w.ncalls() != 0 || len(h.statuses("ws")) != 0 {
 		t.Fatal("collected while sealed")
 	}
 	h.w.set(func() { h.w.sealed = false })
@@ -404,7 +404,7 @@ func TestSealed(t *testing.T) {
 	}
 	h.w.set(func() { h.w.sealed = true })
 	h.at(3 * time.Hour)
-	if len(h.Statuses("ws")) != 0 {
+	if len(h.statuses("ws")) != 0 {
 		t.Fatal("cache kept while sealed")
 	}
 	if h.w.ncalls() != 1 {
@@ -488,7 +488,7 @@ func TestPinAndEndpointChanges(t *testing.T) {
 	}
 	h.w.set(func() { h.w.eps = h.w.eps[1:] })
 	h.at(11 * time.Hour)
-	if _, err := h.Status("ws", "h", "e"); !errors.Is(err, ErrNotFound) {
+	if _, err := h.lookup("ws", "h", "e"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removed endpoint: %v", err)
 	}
 }
@@ -590,14 +590,14 @@ func TestWorkspaceScoping(t *testing.T) {
 	h.w.add("B", "hB", "eB")
 	h.at(0)
 	h.at(time.Minute)
-	if sts := h.Statuses("A"); len(sts) != 1 || sts[0].EndpointID != "eA" {
+	if sts := h.statuses("A"); len(sts) != 1 || sts[0].EndpointID != "eA" {
 		t.Fatalf("A sees %+v", sts)
 	}
-	if sts := h.Statuses("C"); len(sts) != 0 {
+	if sts := h.statuses("C"); len(sts) != 0 {
 		t.Fatalf("C sees %+v", sts)
 	}
 	for _, q := range [][3]string{{"B", "hA", "eA"}, {"A", "hB", "eA"}, {"A", "hA", "eB"}, {"B", "hB", "eA"}} {
-		if _, err := h.Status(q[0], q[1], q[2]); !errors.Is(err, ErrNotFound) {
+		if _, err := h.lookup(q[0], q[1], q[2]); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%v: %v", q, err)
 		}
 	}
@@ -759,10 +759,22 @@ func TestReadSetTimeout(t *testing.T) {
 	if !h.readSet(ctx, h.t) {
 		t.Fatal("the list was read")
 	}
-	if _, err := h.Status("A", "hA", "eA"); err != nil {
+	if _, err := h.lookup("A", "hA", "eA"); err != nil {
 		t.Fatalf("eA dropped: %v", err)
 	}
-	if _, err := h.Status("A", "hA", "eB"); !errors.Is(err, ErrNotFound) {
+	if _, err := h.lookup("A", "hA", "eB"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("eB observed after the deadline: %v", err)
 	}
+}
+
+// statuses returns the full status of every endpoint of ws, by host and
+// endpoint.
+func (h *harness) statuses(ws string) []Status {
+	out := []Status{}
+	for _, r := range h.rows(ws) {
+		if st, err := h.lookup(ws, r.HostID, r.EndpointID); err == nil {
+			out = append(out, st)
+		}
+	}
+	return out
 }

@@ -98,7 +98,7 @@ type System struct {
 	Health       string      `json:"health"`
 	HealthRollup string      `json:"health_rollup"`
 	Conditions   []Condition `json:"conditions"`
-	ResetTypes   []string    `json:"reset_types"`
+	ResetTypes   []string    `json:"allowed_reset_types,omitempty"`
 }
 
 // Chassis is one Chassis with its thermal readings.

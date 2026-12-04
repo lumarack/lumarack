@@ -14,20 +14,32 @@ import (
 )
 
 // unattended are the methods that act or read with no user and across
-// workspaces (T49), each with the only directories whose non-test files
-// may name it, as a call, a method value or a method expression; a
+// workspaces (T49), each with the only directories or files whose non-test
+// files may name it, as a call, a method value or a method expression; a
 // subpackage is not its parent. tlslegacy, credential and inventory define
-// them and never name them.
+// them and never name them. In internal/core/redfish only the collector
+// may: its request path (service.go and later files) never polls (T5.1c).
 var unattended = map[string][]string{
 	"CollectorClient": {"internal/bmc/redfish"},
 	"UseUnattended":   {"internal/bmc/redfish"},
 	// Reader.Collect polls with the host's credential and no user.
-	"Collect": {"internal/core/redfish"},
+	"Collect": {collectorGo},
 	// BMCEndpoints lists every workspace's BMCs; PinState reads a pin
 	// with no permission check.
-	"BMCEndpoints": {"internal/core/redfish"},
-	"PinState":     {"internal/core/redfish", "internal/bmc/redfish"},
+	"BMCEndpoints": {collectorGo},
+	"PinState":     {collectorGo, "internal/bmc/redfish"},
 }
+
+// collectorOnly are the collector's own poll paths: inside
+// internal/core/redfish only collector.go may name them, so request-path
+// code there cannot start a poll without naming Collect (T5.1 Decision 8).
+// Other packages may use these common names freely.
+var collectorOnly = []string{"poll", "dispatch", "readSet", "observe", "step", "refresh"}
+
+const (
+	coreRedfish = "internal/core/redfish"
+	collectorGo = coreRedfish + "/collector.go"
+)
 
 // TestUnattendedCallers: no non-test file outside its allowed directories
 // names one of the unattended methods, as a selector or a string (reflect),
@@ -81,8 +93,13 @@ func TestUnattendedCallers(t *testing.T) {
 			}
 		}
 		check := func(pos token.Pos, name string) {
-			if allowed, guarded := unattended[name]; guarded && !slices.Contains(allowed, dir) {
+			if allowed, guarded := unattended[name]; guarded && !slices.Contains(allowed, dir) &&
+				!slices.Contains(allowed, rel) {
 				t.Errorf("%s: %s names %s; only %v may (T49)", fset.Position(pos), rel, name, allowed)
+			}
+			if dir == coreRedfish && rel != collectorGo && slices.Contains(collectorOnly, name) {
+				t.Errorf("%s: %s names %s; in %s only %s may (T5.1 Decision 8)", fset.Position(pos), rel, name,
+					coreRedfish, collectorGo)
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {

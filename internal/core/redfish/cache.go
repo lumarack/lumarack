@@ -91,27 +91,47 @@ type Status struct {
 	Stale bool
 }
 
-// Statuses returns the cached status of every BMC endpoint of the
-// workspace, by host and endpoint. The caller checks view (T5.1c).
-func (c *Collector) Statuses(workspaceID string) []Status {
+// Row is an endpoint's compact cached status for the fleet table (T5.1
+// item 13): power and health are the worst over its snapshot, Unknown
+// without one.
+type Row struct {
+	HostID, EndpointID string
+	State              State
+	Power, Health      string
+	Alerts             int
+	// CollectedAt is zero without a snapshot.
+	CollectedAt time.Time
+	Stale       bool
+}
+
+// rows returns the compact status of every BMC endpoint of the workspace,
+// by host and endpoint. It copies no snapshot, so a list costs little
+// under mu. Service.Statuses checks view.
+func (c *Collector) rows(workspaceID string) []Row {
 	now := c.now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := []Status{}
+	out := []Row{}
 	for id, e := range c.entries {
-		if id.ws == workspaceID {
-			out = append(out, c.status(e, now))
+		if id.ws != workspaceID {
+			continue
 		}
+		r := Row{HostID: id.host, EndpointID: id.ep, State: e.state}
+		if e.snap != nil {
+			r.Power, r.Health, r.Alerts = e.snap.Summary()
+			r.CollectedAt, r.Stale = e.collectedAt, c.stale(e, now)
+		}
+		out = append(out, r)
 	}
-	slices.SortFunc(out, func(a, b Status) int {
+	c.mu.Unlock()
+	slices.SortFunc(out, func(a, b Row) int {
 		return cmp.Or(cmp.Compare(a.HostID, b.HostID), cmp.Compare(a.EndpointID, b.EndpointID))
 	})
 	return out
 }
 
-// Status returns one endpoint's cached status; another workspace's or
-// host's endpoint is ErrNotFound (G3, T12). The caller checks view.
-func (c *Collector) Status(workspaceID, hostID, endpointID string) (Status, error) {
+// lookup returns one endpoint's cached status; another workspace's or
+// host's endpoint is ErrNotFound (G3, T12). Service.Status checks view.
+func (c *Collector) lookup(workspaceID, hostID, endpointID string) (Status, error) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -127,9 +147,15 @@ func (c *Collector) status(e *entry, now time.Time) Status {
 	st := Status{HostID: e.key.id.host, EndpointID: e.key.id.ep, State: e.state, Snapshot: clone(e.snap),
 		CollectedAt: e.collectedAt, LastAttempt: e.attempt, NextDue: e.next}
 	if e.snap != nil {
-		st.Stale = now.Sub(e.collectedAt) > 2*c.interval+staleSlack
+		st.Stale = c.stale(e, now)
 	}
 	return st
+}
+
+// stale reports whether e's snapshot is older than twice the interval plus
+// a minute. The caller holds mu.
+func (c *Collector) stale(e *entry, now time.Time) bool {
+	return now.Sub(e.collectedAt) > 2*c.interval+staleSlack
 }
 
 // clone deep-copies s, so no reader shares the cache's memory.

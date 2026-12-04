@@ -70,6 +70,9 @@ type Config struct {
 	// TLSPins manages the certificate pins of BMC and HTTPS endpoints;
 	// nil answers 500 on its routes (tests).
 	TLSPins TLSPins
+	// Redfish reads the Redfish collector's cache; nil answers 500 on its
+	// routes (tests).
+	Redfish Redfish
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
@@ -225,6 +228,7 @@ func (s *Server) routes() http.Handler {
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
+	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval

@@ -32,6 +32,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	rf.SetRand(c, func(int64) int64 { return 0 }) // the first poll is due at once
+	svc := rf.NewService(c, e.RBAC)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -40,7 +41,7 @@ func TestEndToEnd(t *testing.T) {
 	}()
 	var st rf.Status
 	for deadline := time.Now().Add(10 * time.Second); ; {
-		if st, err = c.Status(e.WS, e.Host.ID, e.Endpoint.ID); err == nil && st.State == rf.StateOK {
+		if st, err = svc.Status(ctx, e.Admin, e.WS, e.Host.ID, e.Endpoint.ID); err == nil && st.State == rf.StateOK {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -59,7 +60,7 @@ func TestEndToEnd(t *testing.T) {
 		st.Snapshot.Systems[0].Health != rf.HealthWarning || len(st.Snapshot.Chassis) != 2 || st.Stale {
 		t.Fatalf("status %+v", st)
 	}
-	if _, err := c.Status("other", e.Host.ID, e.Endpoint.ID); err == nil {
+	if _, err := svc.Status(context.Background(), e.Admin, "other", e.Host.ID, e.Endpoint.ID); err == nil {
 		t.Fatal("another workspace reads the cache")
 	}
 

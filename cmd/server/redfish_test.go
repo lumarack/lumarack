@@ -17,7 +17,8 @@ import (
 
 // TestStartCollector: the collector starts with the server and its stop
 // function returns promptly, before the database closes; an interval of 0
-// starts nothing.
+// starts nothing but still returns the collector, whose cache the API
+// reads.
 func TestStartCollector(t *testing.T) {
 	t.Parallel()
 	db, err := openStore(t.Context(), t.TempDir())
@@ -37,10 +38,13 @@ func TestStartCollector(t *testing.T) {
 		want     string
 	}{{0, "Redfish collector off"}, {time.Minute, "Redfish collector on"}} {
 		var logs bytes.Buffer
-		stop, err := startCollector(t.Context(), tc.interval, pins, inv, creds, vlt, lg,
+		c, stop, err := startCollector(t.Context(), tc.interval, pins, inv, creds, vlt, lg,
 			slog.New(slog.NewTextHandler(&logs, nil)))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if c == nil || c.Interval() != tc.interval {
+			t.Fatalf("interval %v: collector %v", tc.interval, c)
 		}
 		done := make(chan struct{})
 		go func() { stop(); close(done) }()

@@ -177,7 +177,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
-	stopCollector, err := startCollector(ctx, cfg.redfishInterval, pins, inv, creds, vlt, auditLog, logger)
+	collector, stopCollector, err := startCollector(ctx, cfg.redfishInterval, pins, inv, creds, vlt, auditLog, logger)
 	if err != nil {
 		return err
 	}
@@ -215,6 +215,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Credentials:    creds,
 		HostKeys:       ssh,
 		TLSPins:        pins,
+		Redfish:        rf.NewService(collector, authz),
 		Terminals:      ssh,
 		Files:          ssh,
 		BMC:            bmc,
@@ -226,20 +227,23 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}).Run(ctx)
 }
 
-// startCollector starts the Redfish collector (T5.1) and returns the
-// function that stops it and waits for its polls. It polls only while the
-// vault is unsealed, so a later unseal needs no wiring here.
+// startCollector starts the Redfish collector (T5.1) and returns it, for
+// the API to read its cache, with the function that stops it and waits for
+// its polls. It polls only while the vault is unsealed, so a later unseal
+// needs no wiring here. With an interval of 0 it is returned unstarted, its
+// cache empty.
 func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
-	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger) (func(), error) {
+	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger,
+) (*rf.Collector, func(), error) {
+	reader := bmcredfish.New(pins, inv, creds)
+	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds,
+		Vault: vlt, Audit: auditLog, Logger: logger})
+	if err != nil {
+		return nil, nil, err
+	}
 	if interval == 0 {
 		logger.Info("Redfish collector off", "redfish_interval", "0")
-		return func() {}, nil
-	}
-	reader := bmcredfish.New(pins, inv, creds)
-	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds, Vault: vlt, Audit: auditLog,
-		Logger: logger})
-	if err != nil {
-		return nil, err
+		return c, func() {}, nil
 	}
 	logger.Info("Redfish collector on", "redfish_interval", interval.String())
 	cctx, cancel := context.WithCancel(ctx)
@@ -248,7 +252,7 @@ func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy
 		defer close(done)
 		c.Run(cctx)
 	}()
-	return func() {
+	return c, func() {
 		cancel()
 		select {
 		case <-done:
