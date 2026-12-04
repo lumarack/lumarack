@@ -855,6 +855,7 @@
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}
+          onRedfishChanged={() => void redfish?.refresh()}
         />
       {/key}
     {:else if selected}

@@ -120,7 +120,7 @@ describe('RedfishStatus', () => {
   const workspace = { id: 'w1', name: 'Client A', role: 'viewer' as const };
 
   function show() {
-    return render(RedfishStatus, { context: apiContext(new Api(() => {})), props: { workspace, hostId: 'h1', endpointId: 'e1' } });
+    return render(RedfishStatus, { context: apiContext(new Api(() => {})), props: { workspace, hostId: 'h1', endpointId: 'e1', hostName: 'db-01' } });
   }
 
   const section = () => screen.getByRole('region', { name: 'Redfish status' });

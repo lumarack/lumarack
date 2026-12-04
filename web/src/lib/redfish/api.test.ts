@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from '../api';
-import { fakeServer } from '../fake-server.test-util';
-import { clean, getEndpointStatus, listStatus, maxMessage, maxName } from './api';
+import { fakeServer, operator } from '../fake-server.test-util';
+import { clean, getEndpointStatus, listStatus, maxMessage, maxName, power } from './api';
 import { hostStatus } from './summary';
 
 const ws = '/api/workspaces/w1';
@@ -232,5 +232,31 @@ describe('hostStatus', () => {
 
   it('has nothing for a host without rows', () => {
     expect(hostStatus([], now)).toBeNull();
+  });
+});
+
+describe('power', () => {
+  const path = `${ws}/hosts/h%2F1/endpoints/e1/redfish/power`;
+
+  it('posts the System and reset type once, with the session CSRF token', async () => {
+    const srv = fakeServer({
+      'GET /api/session': { status: 200, body: operator },
+      [`POST ${path}`]: { status: 202, body: { status: 'accepted' } },
+    });
+    const api = new Api(() => {});
+    await api.session();
+    const res = await power(api, 'w1', 'h/1', 'e1', 'System.Embedded.1', 'GracefulRestart');
+    expect(res.ok).toBe(true);
+    expect(srv.writes()).toHaveLength(1);
+    expect(srv.bodyOf('POST', path)).toEqual({ system: 'System.Embedded.1', reset_type: 'GracefulRestart' });
+    expect(new Headers(srv.writes()[0].init.headers).get('X-CSRF-Token')).toBe('csrf-operator');
+  });
+
+  it('keeps the refusal code and the Retry-After wait', async () => {
+    fakeServer({
+      [`POST ${path}`]: { status: 429, body: { error: 'x', code: 'rate_limited' }, headers: { 'Retry-After': '7' } },
+    });
+    const res = await power(new Api(() => {}), 'w1', 'h/1', 'e1', 'S1', 'On');
+    expect(res).toMatchObject({ ok: false, kind: 'throttled', code: 'rate_limited', retryAfter: 7 });
   });
 });
