@@ -745,3 +745,24 @@ func (c countingEndpoints) BMCEndpoints(ctx context.Context) ([]inventory.BMCEnd
 	*c.n++
 	return c.world.BMCEndpoints(ctx)
 }
+
+// TestReadSetTimeout: a read of the polled set that runs out of time stops
+// observing at once and drops no entry it did not reach.
+func TestReadSetTimeout(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 5*time.Minute)
+	h.w.add("A", "hA", "eA")
+	h.at(0)
+	h.w.add("A", "hA", "eB")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !h.readSet(ctx, h.t) {
+		t.Fatal("the list was read")
+	}
+	if _, err := h.Status("A", "hA", "eA"); err != nil {
+		t.Fatalf("eA dropped: %v", err)
+	}
+	if _, err := h.Status("A", "hA", "eB"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("eB observed after the deadline: %v", err)
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
+	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
 	bmcsession "github.com/lumarack/lumarack/internal/bmc/session"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -32,6 +33,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -175,6 +177,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
+	stopCollector, err := startCollector(ctx, cfg.redfishInterval, pins, inv, creds, vlt, auditLog, logger)
+	if err != nil {
+		return err
+	}
+	// Deferred after the audit head, so it runs first: the collector's
+	// last events are written, and its polls have ended, before the final
+	// head and before the database closes.
+	defer stopCollector()
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	var bmc api.BMCProxy // nil interface: the proxy is off
 	if cfg.bmcDomain != "" {
@@ -215,6 +225,43 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UsernameKey:    userKey,
 	}).Run(ctx)
 }
+
+// startCollector starts the Redfish collector (T5.1) and returns the
+// function that stops it and waits for its polls. It polls only while the
+// vault is unsealed, so a later unseal needs no wiring here.
+func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
+	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger) (func(), error) {
+	if interval == 0 {
+		logger.Info("Redfish collector off", "redfish_interval", "0")
+		return func() {}, nil
+	}
+	reader := bmcredfish.New(pins, inv, creds)
+	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds, Vault: vlt, Audit: auditLog,
+		Logger: logger})
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("Redfish collector on", "redfish_interval", interval.String())
+	cctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(cctx)
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(collectorStopTimeout):
+			// Polls end within 45 s and audit writes within 5 s; past
+			// that, shutdown goes on rather than hang.
+			logger.Error("Redfish collector did not stop in time", "timeout", collectorStopTimeout.String())
+		}
+	}, nil
+}
+
+// collectorStopTimeout bounds the wait for the collector at shutdown.
+const collectorStopTimeout = time.Minute
 
 // sessionPurgeInterval is how often expired sessions are deleted.
 const sessionPurgeInterval = 15 * time.Minute

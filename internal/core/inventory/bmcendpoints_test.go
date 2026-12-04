@@ -1,0 +1,55 @@
+package inventory
+
+import "testing"
+
+// TestBMCEndpointsCaps: each workspace keeps at most its share of the
+// polled set, so a large one cannot push the others out, and the whole set
+// is capped; SSH and HTTPS endpoints never count. The caps are small here;
+// the production values are the constants.
+func TestBMCEndpointsCaps(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	big, small := e.workspace(t, "big"), e.workspace(t, "small")
+	add := func(ws string, n int, kind string) {
+		h := e.host(t, ws, "", kind+"-"+ws)
+		for i := range n {
+			if _, err := e.s.CreateEndpoint(t.Context(), "u", ws, h.ID,
+				NewEndpoint{Kind: kind, Address: "10.0.0." + string(rune('1'+i))}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(big, 5, "bmc")
+	add(big, 3, "ssh")
+	add(small, 2, "bmc")
+	add(small, 1, "https")
+
+	count := func(list []BMCEndpoint) map[string]int {
+		n := map[string]int{}
+		for _, ep := range list {
+			n[ep.WorkspaceID]++
+		}
+		return n
+	}
+	all, err := e.s.BMCEndpoints(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(all); len(all) != 7 || n[big] != 5 || n[small] != 2 {
+		t.Fatalf("uncapped: %v", n)
+	}
+	per, err := e.s.bmcEndpoints(t.Context(), 3, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(per); n[big] != 3 || n[small] != 2 {
+		t.Fatalf("per-workspace cap: %v", n)
+	}
+	total, err := e.s.bmcEndpoints(t.Context(), 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(total) != 4 {
+		t.Fatalf("total cap: %d", len(total))
+	}
+}

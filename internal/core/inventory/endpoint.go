@@ -352,13 +352,18 @@ const MaxWorkspaceBMCEndpoints = 10_000
 // returns each row with its own workspace, read from its host; every
 // later read the collector makes is scoped to that workspace (T12).
 func (s *Service) BMCEndpoints(ctx context.Context) ([]BMCEndpoint, error) {
-	// Each workspace gets at most MaxWorkspaceBMCEndpoints, so one cannot
-	// push the others out of the set.
+	return s.bmcEndpoints(ctx, MaxWorkspaceBMCEndpoints, MaxBMCEndpoints)
+}
+
+// bmcEndpoints is BMCEndpoints with its caps as parameters, for tests.
+func (s *Service) bmcEndpoints(ctx context.Context, perWorkspace, total int) ([]BMCEndpoint, error) {
+	// Each workspace gets at most perWorkspace, so one cannot push the
+	// others out of the set.
 	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id, host_id, id, address, port FROM (
 		SELECT h.workspace_id, e.host_id, e.id, e.address, e.port,
 			row_number() OVER (PARTITION BY h.workspace_id ORDER BY e.host_id, e.id) AS n
 		FROM endpoints e JOIN hosts h ON h.id = e.host_id WHERE e.kind = 'bmc')
-		WHERE n <= ? ORDER BY workspace_id, host_id, id LIMIT ?`, MaxWorkspaceBMCEndpoints, MaxBMCEndpoints)
+		WHERE n <= ? ORDER BY workspace_id, host_id, id LIMIT ?`, perWorkspace, total)
 	if err != nil {
 		return nil, fmt.Errorf("listing BMC endpoints: %w", err)
 	}
