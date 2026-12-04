@@ -202,7 +202,11 @@ func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *
 	ended := make(chan sshx.EndReason, 3)
 	go func() { ended <- h.input(connCtx, conn, term, &active) }()
 	go func() { ended <- h.output(connCtx, conn, term) }()
-	go func() { ended <- h.ping(ctx, connCtx, conn) }()
+	go func() {
+		if r := h.ping(ctx, connCtx, conn); r != "" {
+			ended <- r
+		}
+	}()
 
 	check := time.NewTicker(h.checkIn)
 	defer check.Stop()
@@ -211,6 +215,11 @@ func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *
 	for {
 		select {
 		case r := <-ended:
+			// A logout or shutdown at the same moment wins: its reason is
+			// the one the audit event must carry.
+			if sr := lt.stopReason(); sr != "" {
+				return sr
+			}
 			return r
 		case <-ctx.Done():
 			if r := lt.stopReason(); r != "" {
@@ -313,15 +322,18 @@ func (h *terminalHandlers) output(ctx context.Context, conn *websocket.Conn, ter
 }
 
 // ping ends the terminal when the browser stops answering pings. It stops
-// when ctx ends; each ping uses connCtx, so that ending the terminal
-// during a ping does not cut the connection before its close frame.
+// when ctx ends and then returns "": the terminal ended for a reason run
+// reads from the registry, and a reason from ping would race it in run's
+// select, so a logout could be recorded as a shutdown. Each ping uses
+// connCtx, so that ending the terminal during a ping does not cut the
+// connection before its close frame.
 func (h *terminalHandlers) ping(ctx, connCtx context.Context, conn *websocket.Conn) sshx.EndReason {
 	t := time.NewTicker(h.pingIn)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return sshx.EndShutdown
+			return ""
 		case <-t.C:
 		}
 		pctx, cancel := context.WithTimeout(connCtx, terminalPongTimeout)
