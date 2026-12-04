@@ -17,6 +17,7 @@
 !.env.example
 
 # Go
+*.exe
 *.test
 *.out
 coverage.*

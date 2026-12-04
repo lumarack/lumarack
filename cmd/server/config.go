@@ -12,10 +12,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
+	rf "github.com/lumarack/lumarack/internal/core/redfish"
 )
 
 type config struct {
@@ -36,6 +38,9 @@ type config struct {
 	// bmcCertFile and bmcKeyFile are an optional certificate for the BMC
 	// proxy hosts, chosen by SNI.
 	bmcCertFile, bmcKeyFile string
+	// redfishInterval is the Redfish collector's interval; 0 turns it
+	// off.
+	redfishInterval time.Duration
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -87,6 +92,9 @@ type fileConfig struct {
 			KeyFile  string `yaml:"key_file"`
 		} `yaml:"tls"`
 	} `yaml:"bmc"`
+	Redfish struct {
+		Interval string `yaml:"interval"`
+	} `yaml:"redfish"`
 }
 
 // setting is one config value, settable by flag, environment and file.
@@ -116,6 +124,7 @@ type rawConfig struct {
 	allowedHosts   string
 	trustedProxies string
 	bmcDomain      string
+	redfish        string
 }
 
 var settings = []setting{
@@ -146,6 +155,9 @@ var settings = []setting{
 		file: func(f *fileConfig) string { return f.BMC.TLS.CertFile }, dst: func(c *rawConfig) *string { return &c.bmcCertFile }},
 	{key: "bmc.tls.key_file", usage: "PEM private key for --bmc-tls-cert-file (mode 0600)",
 		file: func(f *fileConfig) string { return f.BMC.TLS.KeyFile }, dst: func(c *rawConfig) *string { return &c.bmcKeyFile }},
+	{key: "redfish.interval", usage: "how often the Redfish collector polls each BMC, between 1m and 24h; 0 turns it off",
+		def:  rf.DefaultInterval.String(),
+		file: func(f *fileConfig) string { return f.Redfish.Interval }, dst: func(c *rawConfig) *string { return &c.redfish }},
 }
 
 // parseConfig merges, for each setting, the flag, the LUMARACK_ environment
@@ -281,6 +293,12 @@ func (raw rawConfig) validate() (config, error) {
 	if err := cfg.setBMC(raw.bmcDomain); err != nil {
 		return config{}, err
 	}
+	d, err := time.ParseDuration(raw.redfish)
+	if err != nil || !rf.ValidInterval(d) {
+		return config{}, fmt.Errorf("invalid redfish.interval %q: want 0 (off) or a duration from 1m to 24h, such as 5m",
+			raw.redfish)
+	}
+	cfg.redfishInterval = d
 	return cfg, nil
 }
 

@@ -248,10 +248,17 @@ func (c *Collector) readSet(ctx context.Context, now time.Time) bool {
 			"limit", inventory.MaxBMCEndpoints)
 	}
 	seen := make(map[entryID]bool, len(list))
-	var obs []observed
 	for _, e := range list {
-		id := entryID{ws: e.WorkspaceID, host: e.HostID, ep: e.EndpointID}
-		seen[id] = true
+		seen[entryID{ws: e.WorkspaceID, host: e.HostID, ep: e.EndpointID}] = true
+	}
+	var obs []observed
+	for i, e := range list {
+		if ctx.Err() != nil {
+			// Out of time: one line, not one per endpoint. The rest keep
+			// their entries until the next read.
+			c.log.Warn("redfish: reading the polled set timed out", "read", i, "endpoints", len(list))
+			break
+		}
 		o, ok := c.observe(ctx, e)
 		if !ok {
 			// A read error: keep the entry as it is until the next read.
