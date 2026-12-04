@@ -69,6 +69,7 @@
 .lr-tree__icon { display: inline-flex; flex: none; color: var(--ink-200); }
 .lr-tree__label { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
 .lr-tree__label--host { font-family: var(--font-mono); font-size: 12px; }
+.lr-tree__item .lr-status { flex: none; }
 .lr-tree__item svg { width: 16px; height: 16px; }
 .lr-tree__item[aria-level="2"] { padding-left: calc(var(--space-2) + 1 * var(--space-4)); }
 .lr-tree__item[aria-level="3"] { padding-left: calc(var(--space-2) + 2 * var(--space-4)); }
@@ -118,3 +119,12 @@
 .lr-palette__detail { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--ink-200); font-size: 12px; line-height: 16px; }
 .lr-palette__status { margin: 0; color: var(--ink-200); font-size: 12px; line-height: 16px; }
 .lr-palette__status:empty { display: none; }
+
+/* Status indicator: a host's Redfish status as one 16px icon. The icon's shape names the case and the hidden words say it; colour only adds to them. */
+.lr-status { display: inline-flex; align-items: center; flex: none; color: var(--status-unknown); }
+.lr-status__icon { display: inline-flex; }
+.lr-status svg { width: 16px; height: 16px; }
+.lr-status--ok { color: var(--status-ok); }
+.lr-status--warn { color: var(--status-warn); }
+.lr-status--crit { color: var(--status-crit); }
+.lr-status--unknown { color: var(--status-unknown); }

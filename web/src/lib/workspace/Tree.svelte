@@ -4,7 +4,8 @@
   to select, F2 to rename, Delete to delete and Ctrl+Shift+M to move.
   Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
   the tree's free space (the top level); hosts also drag onto a terminal
-  pane's edge. Every host shows its environment.
+  pane's edge. Every host shows its environment and, when it has a BMC,
+  its Redfish status (T5.2a).
 -->
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -16,6 +17,8 @@
   import Server from '@lucide/svelte/icons/server';
   import { tick } from 'svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import StatusIndicator from '../components/StatusIndicator.svelte';
+  import type { HostStatus } from '../redfish/summary';
   import type { Row, TreeModel } from './tree-model.svelte';
 
   interface Props {
@@ -31,9 +34,11 @@
     onDrop?: (row: Row, dest: string | null) => void;
     /** A host drag starts (the host) or ends (null), for terminal panes to take. */
     onDragHost?: (host: { id: string; name: string } | null) => void;
+    /** A host's Redfish status, or null when it has no BMC in the status list (T5.2a). */
+    status?: (hostId: string) => HostStatus | null;
   }
 
-  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop, onDragHost }: Props = $props();
+  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop, onDragHost, status }: Props = $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
   let dragging = $state<Row | null>(null);
@@ -239,7 +244,11 @@
         </span>
       {/if}
       <span class="lr-tree__label" class:lr-tree__label--host={r.kind === 'host'}>{r.label}</span>
-      {#if r.host}<EnvironmentTag environment={r.host.environment} />{/if}
+      {#if r.host}
+        {@const st = status?.(r.host.id)}
+        {#if st}<StatusIndicator status={st} />{/if}
+        <EnvironmentTag environment={r.host.environment} />
+      {/if}
     </div>
   {/each}
 </div>

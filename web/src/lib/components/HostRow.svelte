@@ -20,6 +20,9 @@
   const power: Record<PowerState, { status: Status; label: string }> = {
     on: { status: 'ok', label: 'On' },
     off: { status: 'unknown', label: 'Off' },
+    poweringOn: { status: 'unknown', label: 'Turning on' },
+    poweringOff: { status: 'unknown', label: 'Turning off' },
+    paused: { status: 'warn', label: 'Paused' },
     unknown: { status: 'unknown', label: 'Unknown' },
   };
 

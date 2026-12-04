@@ -44,6 +44,7 @@
   import PanelDialog from './PanelDialog.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
+  import { RedfishStatus } from '../redfish/status.svelte';
   import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import type { Environment } from '../types';
@@ -65,6 +66,10 @@
   let loadError = $state('');
   let treeError = $state('');
   let selected = $state<Row | null>(null);
+  /** The open workspace's Redfish status list, read from the server's cache (T5.2a). */
+  let redfish = $state<RedfishStatus | null>(null);
+  /** Set when the screen goes away, so a late open() starts no status store. */
+  let destroyed = false;
   /** The tree being loaded; an older one that answers late is dropped. */
   let opening: TreeModel | null = null;
 
@@ -334,7 +339,11 @@
       else if (model) void restore(model);
     };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      destroyed = true;
+      redfish?.stop();
+    };
   });
 
   async function start() {
@@ -364,6 +373,11 @@
     paletteOpen = false;
     if (!keep) writeURL(ws.id, null);
     model = null;
+    redfish?.stop();
+    redfish = null;
+    if (destroyed) return;
+    redfish = new RedfishStatus(api, ws.id);
+    redfish.start();
     const m = new TreeModel(api, ws.id);
     opening = m;
     const err = await m.load();
@@ -757,6 +771,7 @@
           onMove={editable ? startMove : undefined}
           onDrop={editable ? dropMove : undefined}
           onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
+          status={redfish ? (id) => redfish!.byHost(id) : undefined}
         />
       {/if}
     {/if}
