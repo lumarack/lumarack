@@ -5,7 +5,7 @@ export type Environment = 'prod' | 'staging' | 'lab';
 export type Status = 'ok' | 'warn' | 'crit' | 'unknown';
 
 /** Power state from the Redfish cache. */
-export type PowerState = 'on' | 'off' | 'unknown';
+export type PowerState = 'on' | 'off' | 'poweringOn' | 'poweringOff' | 'paused' | 'unknown';
 
 /** Overall health from the Redfish cache. */
 export type Health = 'ok' | 'warning' | 'critical' | 'unknown';

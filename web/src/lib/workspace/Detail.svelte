@@ -41,6 +41,7 @@
   import EndpointDialog from './EndpointDialog.svelte';
   import HostKey from './HostKey.svelte';
   import ConsoleLock from './ConsoleLock.svelte';
+  import RedfishStatus from './RedfishStatus.svelte';
   import TLSPin from './TLSPin.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { folderKey, type Row, type TreeModel } from './tree-model.svelte';
@@ -316,6 +317,12 @@
                   {#if onOpenPanel && e.driver}
                     <!-- Only a driver's shared session has a console lock (T4.3b). -->
                     <ConsoleLock {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                  {/if}
+                  {#if e.kind === 'bmc'}
+                    <!-- A new address or port drops the cached status on the server; read it again. -->
+                    {#key addr(e)}
+                      <RedfishStatus {workspace} hostId={row.host!.id} endpointId={e.id} />
+                    {/key}
                   {/if}
                 {/if}
               </div>
