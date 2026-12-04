@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
@@ -14,16 +15,22 @@ type Authorizer interface {
 }
 
 // Service is the request-path side of Redfish (T5.1c): it reads the
-// collector's cache as a user, after rbac.Authorize. It never polls: only
-// the collector calls Reader.Collect (TestUnattendedCallers).
+// collector's cache and resets Systems as a user, after rbac.Authorize. It
+// never polls: only the collector calls Reader.Collect
+// (TestUnattendedCallers); a power action only asks for follow-up polls.
 type Service struct {
 	c     *Collector
 	authz Authorizer
+	lim   *limits
+
+	mu      sync.Mutex
+	closing bool
+	wg      sync.WaitGroup
 }
 
 // NewService returns a Service reading c's cache.
 func NewService(c *Collector, authz Authorizer) *Service {
-	return &Service{c: c, authz: authz}
+	return &Service{c: c, authz: authz, lim: newLimits()}
 }
 
 // Statuses returns the compact cached status of every BMC endpoint of the

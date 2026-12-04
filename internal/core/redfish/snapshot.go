@@ -3,6 +3,7 @@ package redfish
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 )
 
@@ -12,6 +13,12 @@ var ResetTypes = []string{"On", "GracefulShutdown", "ForceOff", "GracefulRestart
 
 // ValidResetType reports whether v is one of ResetTypes.
 func ValidResetType(v string) bool { return slices.Contains(ResetTypes, v) }
+
+// systemID is the shape of a System's short ID.
+var systemID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// ValidSystemID reports whether s can name a System: its short ID.
+func ValidSystemID(s string) bool { return systemID.MatchString(s) }
 
 // Power states and health values. Anything a BMC sends outside them is
 // stored as Unknown.
@@ -129,7 +136,9 @@ type Reader interface {
 	Collect(ctx context.Context, t Target) (Snapshot, error)
 	// Reset sends ComputerSystem.Reset to system as actorID, over the
 	// actor's own pinned client and credential. The caller checks power.
-	Reset(ctx context.Context, actorID string, t Target, system, resetType string) error
+	// It returns the BMC profile it resolved for the host, once known, so
+	// the caller's audit names it.
+	Reset(ctx context.Context, actorID string, t Target, system, resetType string) (profileID string, err error)
 }
 
 // PinReader reads an endpoint's pin with no user present, for the

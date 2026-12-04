@@ -185,6 +185,17 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// last events are written, and its polls have ended, before the final
 	// head and before the database closes.
 	defer stopCollector()
+	// Deferred after the collector, so it runs first: power actions in
+	// flight finish and are audited before the collector stops and the
+	// database closes (T18).
+	redfish := rf.NewService(collector, authz)
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
+		defer cancel()
+		if err := redfish.Close(cctx); err != nil {
+			logger.Error("stopping Redfish power actions", "err", err)
+		}
+	}()
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	var bmc api.BMCProxy // nil interface: the proxy is off
 	if cfg.bmcDomain != "" {
@@ -215,7 +226,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Credentials:    creds,
 		HostKeys:       ssh,
 		TLSPins:        pins,
-		Redfish:        rf.NewService(collector, authz),
+		Redfish:        redfish,
 		Terminals:      ssh,
 		Files:          ssh,
 		BMC:            bmc,

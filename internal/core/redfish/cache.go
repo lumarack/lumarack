@@ -71,6 +71,25 @@ type entry struct {
 	attempt     time.Time
 	next        time.Time
 	failures    int
+	// extra are follow-up polls a power action asked for, due on top of
+	// next; a new key starts without them.
+	extra []time.Time
+}
+
+// due returns when the entry's next poll is due: its schedule, or an
+// earlier follow-up. An auth_failed or no_redfish hold ignores follow-ups,
+// also those queued before a follow-up poll ended in it (T49).
+func (e *entry) due() time.Time {
+	d := e.next
+	if e.state == StateAuthFailed || e.state == StateNoRedfish {
+		return d
+	}
+	for _, t := range e.extra {
+		if t.Before(d) {
+			d = t
+		}
+	}
+	return d
 }
 
 // pollable reports whether the entry is due for polls at all.

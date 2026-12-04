@@ -37,6 +37,13 @@ type world struct {
 	inFlight map[string]int
 	maxConc  int
 	overlap  bool
+
+	// Reset behaviour.
+	resetErr    error
+	resetBlock  chan struct{}
+	resets      []string
+	resetCtxErr []error
+	auditErr    error
 }
 
 func newWorld() *world {
@@ -109,6 +116,9 @@ func (w *world) Status(context.Context) (vault.Status, error) {
 func (w *world) Append(_ context.Context, e audit.Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.auditErr != nil {
+		return w.auditErr
+	}
 	w.events = append(w.events, e)
 	return nil
 }
@@ -148,8 +158,31 @@ func (w *world) Collect(ctx context.Context, t Target) (Snapshot, error) {
 		Chassis: []Chassis{{ID: "C1", Temperatures: []Reading{{Name: "Inlet", Value: &v}}}}}, nil
 }
 
-func (w *world) Reset(context.Context, string, Target, string, string) error {
-	return errors.New("unused")
+// Reset acts like the real reader after its connect check: an endpoint
+// the inventory does not hold under the target's workspace and host is
+// ErrNotBMC.
+func (w *world) Reset(ctx context.Context, _ string, t Target, system, resetType string) (string, error) {
+	w.mu.Lock()
+	found := false
+	for _, e := range w.eps {
+		found = found || (e.WorkspaceID == t.WorkspaceID && e.HostID == t.HostID && e.EndpointID == t.EndpointID)
+	}
+	w.resetCtxErr = append(w.resetCtxErr, ctx.Err())
+	block, err, profile := w.resetBlock, w.resetErr, w.assigned[t.HostID]
+	w.mu.Unlock()
+	if !found {
+		return "", ErrNotBMC
+	}
+	if block != nil {
+		<-block
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err != nil {
+		return profile, err
+	}
+	w.resets = append(w.resets, t.EndpointID+":"+system+":"+resetType)
+	return profile, nil
 }
 
 func (w *world) set(fn func()) {

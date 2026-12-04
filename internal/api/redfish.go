@@ -9,15 +9,21 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
 // Redfish is what the HTTP layer needs from the Redfish service (T5.1c).
-// It reads the collector's cache only, never a BMC (T5.1 Decision 8), and
-// checks view itself.
+// Reads use the collector's cache only, never a BMC (T5.1 Decision 8).
+// The service checks view, and power for Power, itself, and audits every
+// power attempt.
 type Redfish interface {
 	Statuses(ctx context.Context, actorID, workspaceID string) ([]rf.Row, error)
 	Status(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (rf.Status, error)
+	Power(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, resetType string) error
 }
+
+// maxPowerBody bounds a power request's body (T5.1 item 14).
+const maxPowerBody = 1 << 10
 
 // msgNoRedfish answers a lookup of an endpoint the cache does not hold.
 const msgNoRedfish = "No Redfish status for this endpoint."
@@ -37,6 +43,10 @@ func (h *redfishHandlers) register(rt *router) {
 	view := workspace(rbac.PermView)
 	rt.handle("GET /api/workspaces/{workspace}/redfish/status", view, h.with(h.statuses))
 	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish", view, h.with(h.status))
+	// The router admits members only; the service checks power itself, so
+	// that every refused attempt is audited as redfish.power naming the
+	// endpoint (T50). A write: CSRF and Origin apply (T19).
+	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/power", view, h.with(h.power))
 }
 
 // with answers 500 when the server was built without a Redfish service
@@ -122,6 +132,79 @@ func (h *redfishHandlers) status(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, redfishStatusJSON{HostID: st.HostID, EndpointID: st.EndpointID,
 		State: string(st.State), CollectedAt: timeOrNil(at), Stale: st.Stale, Snapshot: st.Snapshot})
+}
+
+// powerRequest is a power action's body.
+type powerRequest struct {
+	System    string `json:"system"`
+	ResetType string `json:"reset_type"`
+}
+
+func (h *redfishHandlers) power(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	host, ok := pathID(w, r, "host")
+	if !ok {
+		return
+	}
+	ep, ok := pathID(w, r, "endpoint")
+	if !ok {
+		return
+	}
+	var body powerRequest
+	if !decodeJSONMax(w, r, &body, maxPowerBody) {
+		return
+	}
+	if err := h.rf.Power(r.Context(), actor(r), ws, host, ep, body.System, body.ResetType); err != nil {
+		h.powerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// powerError answers a failed power action with a constant code and
+// message; nothing from the BMC is quoted.
+func (h *redfishHandlers) powerError(w http.ResponseWriter, err error) {
+	if errors.Is(err, rf.ErrNotAudited) {
+		h.internalError(w, "writing power audit event", err)
+		return
+	}
+	code, status, msg := "", 0, ""
+	switch {
+	case errors.Is(err, rf.ErrNotFound), errors.Is(err, rbac.ErrNotMember):
+		writeError(w, http.StatusNotFound, "No such BMC endpoint.")
+		return
+	case errors.Is(err, rbac.ErrForbidden):
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+		return
+	case errors.Is(err, rf.ErrInvalidPower):
+		writeError(w, http.StatusBadRequest,
+			"The system must be a System ID and reset_type one of On, GracefulShutdown, ForceOff or GracefulRestart.")
+		return
+	case errors.Is(err, rf.ErrBusy):
+		code, status, msg = "busy", http.StatusConflict, "A power action is already running on this endpoint."
+	case errors.Is(err, rf.ErrRateLimited):
+		code, status, msg = "rate_limited", http.StatusTooManyRequests, "Too many power actions. Try again shortly."
+	case errors.Is(err, vault.ErrSealed):
+		code, status, msg = "sealed", http.StatusServiceUnavailable, "The vault is sealed."
+	case errors.Is(err, rf.ErrClosing):
+		code, status, msg = "closing", http.StatusServiceUnavailable, "The server is shutting down."
+	case errors.Is(err, rf.ErrPin):
+		code, status, msg = "pin_unconfirmed", http.StatusConflict, "The endpoint's certificate is not confirmed."
+	case errors.Is(err, rf.ErrNotAllowed):
+		code, status, msg = "not_allowed", http.StatusConflict, "The BMC does not offer this reset type for this system."
+	case errors.Is(err, rf.ErrNoProfile), errors.Is(err, rf.ErrCredential):
+		code, status, msg = "no_profile", http.StatusConflict, "The host has no usable BMC credential profile."
+	case errors.Is(err, rf.ErrAuth):
+		code, status, msg = "auth_failed", http.StatusBadGateway, "The BMC refused the credential."
+	case errors.Is(err, rf.ErrResetRefused), errors.Is(err, rf.ErrBMC):
+		code, status, msg = "refused", http.StatusBadGateway, "The BMC refused the reset."
+	case errors.Is(err, rf.ErrUnreachable), errors.Is(err, rf.ErrTimeout), errors.Is(err, rf.ErrInvalid):
+		code, status, msg = "unreachable", http.StatusBadGateway, "The BMC could not be reached or answered badly."
+	default:
+		h.internalError(w, "running power action", err)
+		return
+	}
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
 }
 
 // redfishError answers a refusal with its status and a constant message,

@@ -330,32 +330,33 @@ func mustConfine(parent, ref string) string {
 // short ID is system, as actorID: over the actor's own pinned client and
 // credential, so connect, the seal and the pin are checked (T14, G7). It
 // re-reads the System first and refuses a value the BMC does not allow
-// without posting (T5.1 Decision 6). The caller checks power.
-func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system, resetType string) error {
+// without posting (T5.1 Decision 6). The caller checks power. It returns
+// the host's resolved BMC profile once read, on success or failure.
+func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system, resetType string) (string, error) {
 	if !rf.ValidResetType(resetType) || !ValidSystemID(system) {
-		return rf.ErrNotAllowed
+		return "", rf.ErrNotAllowed
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.reset)
 	defer cancel()
 	base, profile, err := r.endpoint(ctx, t)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := r.pins.Ready(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID); err != nil {
-		return mapErr(err)
+		return profile, mapErr(err)
 	}
 	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.config())
 	if err != nil {
-		return mapErr(err)
+		return profile, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
 	cred, err := r.creds.Use(ctx, actorID, t.WorkspaceID, profile, credential.KindBMC)
 	if err := password(&cred, err); err != nil {
-		return err
+		return profile, err
 	}
 	defer cred.Clear()
 	cn := &conn{c: c, base: base, cred: &cred, left: maxRequests, timeout: r.request}
-	return cn.reset(ctx, system, resetType)
+	return profile, cn.reset(ctx, system, resetType)
 }
 
 func (c *conn) reset(ctx context.Context, systemID, resetType string) error {

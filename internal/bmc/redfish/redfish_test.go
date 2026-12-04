@@ -523,8 +523,9 @@ func TestReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t)
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "GracefulShutdown"); err != nil {
-		t.Fatal(err)
+	if p, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "GracefulShutdown"); err != nil ||
+		p != e.target().ProfileID {
+		t.Fatalf("%q %v", p, err)
 	}
 	if got := e.fake.Resets(); len(got) != 1 || got[0] != "GracefulShutdown" {
 		t.Fatalf("resets %v", got)
@@ -533,7 +534,7 @@ func TestReset(t *testing.T) {
 
 	viewer := e.Member(t, rbac.RoleViewer)
 	n := len(e.BMC.Requests())
-	if err := e.r.Reset(ctx, viewer, e.target(), redfishtest.System, "On"); !errors.Is(err, rbac.ErrForbidden) {
+	if _, err := e.r.Reset(ctx, viewer, e.target(), redfishtest.System, "On"); !errors.Is(err, rbac.ErrForbidden) {
 		t.Fatalf("viewer: %v", err)
 	}
 	if len(e.BMC.Requests()) != n {
@@ -544,22 +545,22 @@ func TestReset(t *testing.T) {
 		{"bad system id", "../x", "On"},
 		{"unknown system", "System.Embedded.9", "On"},
 	} {
-		if err := e.r.Reset(ctx, e.Oper, e.target(), tc.system, tc.reset); !errors.Is(err, rf.ErrNotAllowed) {
+		if _, err := e.r.Reset(ctx, e.Oper, e.target(), tc.system, tc.reset); !errors.Is(err, rf.ErrNotAllowed) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 	e.fake.Set(redfishtest.SysPath, `{"Actions":{"#ComputerSystem.Reset":{"target":"`+redfishtest.ResetPath+
 		`","ResetType@Redfish.AllowableValues":["On"]}}}`)
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "ForceOff"); !errors.Is(err, rf.ErrNotAllowed) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "ForceOff"); !errors.Is(err, rf.ErrNotAllowed) {
 		t.Fatalf("not allowed by the BMC: %v", err)
 	}
 	e.fake.Set(redfishtest.SysPath, `{"Actions":{"#ComputerSystem.Reset":{"target":"/redfish/v1/Systems/Other/Actions/ComputerSystem.Reset"}}}`)
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrNotAllowed) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrNotAllowed) {
 		t.Fatalf("target outside the system: %v", err)
 	}
 	e.fake.Set(redfishtest.SysPath, `{"Actions":{"#ComputerSystem.Reset":{"target":"`+redfishtest.ResetPath+`"}}}`)
 	e.fake.Override(redfishtest.ResetPath, write(400, "application/json", `{"error":"evil text"}`))
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrResetRefused) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrResetRefused) {
 		t.Fatalf("refused by the BMC: %v", err)
 	}
 	if got := e.fake.Resets(); len(got) != 1 {
@@ -621,7 +622,7 @@ func TestResetRefusals(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
 	e.fake.Override(redfishtest.ResetPath, write(500, "", ""))
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrResetRefused) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrResetRefused) {
 		t.Fatalf("refused: %v", err)
 	}
 	e.creds.cleared(t)
@@ -629,7 +630,7 @@ func TestResetRefusals(t *testing.T) {
 	if err := e.Pins.ResetPin(ctx, e.Admin, e.WS, e.Host.ID, e.Endpoint.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrPin) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, rf.ErrPin) {
 		t.Fatalf("pin reset: %v", err)
 	}
 	if len(e.BMC.Requests()) != n {
@@ -638,7 +639,7 @@ func TestResetRefusals(t *testing.T) {
 	e.ConfirmPin(t)
 	n = len(e.BMC.Requests())
 	e.Vault.Seal()
-	if err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, vault.ErrSealed) {
+	if _, err := e.r.Reset(ctx, e.Oper, e.target(), redfishtest.System, "On"); !errors.Is(err, vault.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 	if len(e.BMC.Requests()) != n {
