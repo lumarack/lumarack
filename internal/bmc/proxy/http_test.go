@@ -794,6 +794,16 @@ func TestProxyEndAborts(t *testing.T) {
 		done <- aborted
 	}()
 	<-started
+	// The BMC's flush does not mean the proxy has its answer yet: ended
+	// before the status is sent, the request gets an error page, not an
+	// abort. Wait until the body is streaming to the browser.
+	deadline := time.Now().Add(5 * time.Second)
+	for ps.bytesDown.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("the body never reached the browser")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	e.svc.EndAppSession(t.Context(), "app-1")
 	select {
 	case aborted := <-done:
@@ -804,7 +814,7 @@ func TestProxyEndAborts(t *testing.T) {
 		t.Fatal("a request outlived its session")
 	}
 	ev := e.events(t, ActionProxy)
-	if last := ev[len(ev)-1]; last["reason"] != endLogout || ps.ctx.Err() == nil {
+	if last := ev[len(ev)-1]; last["reason"] != endLogout || last["bytes_down"] != float64(3) || ps.ctx.Err() == nil {
 		t.Fatalf("end event %v", last)
 	}
 }
