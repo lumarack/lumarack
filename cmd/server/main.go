@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/lumarack/lumarack/internal/api"
+	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
 	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
@@ -30,6 +33,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/discovery"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -196,6 +200,20 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping Redfish power actions", "err", err)
 		}
 	}()
+	disc, err := startDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
+	if err != nil {
+		return err
+	}
+	// Deferred after the audit head, so it runs first: scans in flight are
+	// cancelled and their final rows and events written before the
+	// database closes (T18).
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discovery.CloseTimeout)
+		defer cancel()
+		if err := disc.Close(cctx); err != nil {
+			logger.Error("stopping discovery scans", "err", err)
+		}
+	}()
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	var bmc api.BMCProxy // nil interface: the proxy is off
 	if cfg.bmcDomain != "" {
@@ -227,6 +245,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		HostKeys:       ssh,
 		TLSPins:        pins,
 		Redfish:        redfish,
+		Discovery:      disc,
 		Terminals:      ssh,
 		Files:          ssh,
 		BMC:            bmc,
@@ -236,6 +255,50 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Audit:          auditLog,
 		UsernameKey:    userKey,
 	}).Run(ctx)
+}
+
+// startDiscovery builds the discovery service (T5.3b) over the real
+// prober, and marks runs a previous process left running as interrupted.
+func startDiscovery(ctx context.Context, db *sql.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
+	logger *slog.Logger) (*discovery.Service, error) {
+	d := discovery.New(discovery.Config{DB: db, Audit: log, Authz: authz, Inventory: inv,
+		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: ownPrefixes, Logger: logger})
+	n, err := d.MarkInterrupted(ctx)
+	if err != nil {
+		_ = d.Close(ctx)
+		return nil, err
+	}
+	if n > 0 {
+		logger.Info("discovery runs interrupted by the last shutdown", "runs", n)
+	}
+	return d, nil
+}
+
+// ownPrefixes returns the server's interface addresses with their prefix
+// lengths, so a scan skips them and the broadcast addresses of their
+// subnets (T5.3 Decision 3).
+func ownPrefixes() ([]netip.Prefix, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("listing interface addresses: %w", err)
+	}
+	var out []netip.Prefix
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		ones, _ := n.Mask.Size()
+		if ok {
+			ip = ip.Unmap()
+			if ip.Is4() && ones > 32 {
+				ones -= 96
+			}
+			out = append(out, netip.PrefixFrom(ip, ones))
+		}
+	}
+	return out, nil
 }
 
 // startCollector starts the Redfish collector (T5.1) and returns it, for

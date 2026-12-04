@@ -126,7 +126,8 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 			EXISTS (SELECT 1 FROM credential_profiles WHERE workspace_id = ?1) OR
 			EXISTS (SELECT 1 FROM tags WHERE workspace_id = ?1) OR
 			EXISTS (SELECT 1 FROM smart_folders WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM discovery_runs WHERE workspace_id = ?1)`, w.ID).Scan(&used); err != nil {
+			EXISTS (SELECT 1 FROM discovery_runs WHERE workspace_id = ?1) OR
+			EXISTS (SELECT 1 FROM discovery_ranges WHERE workspace_id = ?1)`, w.ID).Scan(&used); err != nil {
 			return fmt.Errorf("checking workspace contents: %w", err)
 		}
 		if used {
