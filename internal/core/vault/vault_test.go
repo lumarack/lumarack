@@ -26,7 +26,7 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
-func newTestVault(t *testing.T) (*Service, *store.DB) {
+func newTestVault(t testing.TB) (*Service, *store.DB) {
 	t.Helper()
 	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -38,6 +38,7 @@ func newTestVault(t *testing.T) (*Service, *store.DB) {
 	}
 	s := New(db.DB)
 	s.cost, s.floor = testCost, testCost
+	s.backupGap = 0
 	return s, db
 }
 
