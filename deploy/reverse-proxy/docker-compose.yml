@@ -4,15 +4,18 @@
 # only. Nothing of Lumarack is published on the host.
 #
 #   cd deploy/reverse-proxy
-#   cp ../../.env.example .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+#   cp ../../.env.example .env   # set LUMARACK_IMAGE, LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 #   # put cert.pem and key.pem for nginx in ./certs (key: owner 101, mode 0600)
-#   docker compose up -d --build
+#   docker compose up -d
+#
+# To build Lumarack from this checkout instead of running the signed release
+# image, set LUMARACK_IMAGE=lumarack:local and add the override:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 name: lumarack
 
 services:
   lumarack:
-    build: ../..
-    image: lumarack:local
+    image: ${LUMARACK_IMAGE:?set LUMARACK_IMAGE in .env (docs/INSTALL.md)}
     container_name: lumarack
     restart: unless-stopped
     user: "65532:65532"

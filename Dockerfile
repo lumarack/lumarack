@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Lumarack container image, built from source (T6.2). Signed release images
-# are published by T6.4. See docs/INSTALL.md.
+# are built from Dockerfile.release with the release binaries (T6.4). See
+# docs/INSTALL.md, "Building from source".
 #
 # Base images are pinned by digest; Dependabot bumps them. The runtime image
 # has no shell and no package manager, runs as uid/gid 65532, and holds no
