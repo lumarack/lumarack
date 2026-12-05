@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +51,25 @@ func (s snap) BackupFiles() ([]BackupFile, error) {
 		out = append(out, BackupFile{Name: f.Name, Size: f.Size})
 	}
 	return out, err
+}
+
+func (s snap) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (BackupFile, error) {
+	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
+	if errors.Is(err, store.ErrBackupExists) {
+		err = fmt.Errorf("%w: %w", ErrBackupExists, err)
+	}
+	return BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
+}
+
+func (s snap) OpenBackupFile(name string) (io.ReadCloser, BackupFile, error) {
+	f, i, err := s.DB.OpenBackupFile(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%w: %w", ErrBackupNotFound, err)
+		}
+		return nil, BackupFile{}, err
+	}
+	return f, BackupFile{Name: i.Name, Size: i.Size}, nil
 }
 
 func newBackups(e svcEnv, s snap, now string) *Backups {

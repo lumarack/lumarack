@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -96,7 +97,7 @@ func (db *DB) EnsureBackupDir() (string, error) {
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), partialSuffix) || !e.Type().IsRegular() {
+			if (!strings.HasSuffix(e.Name(), partialSuffix) && !strings.Contains(e.Name(), partialSuffix+"-")) || !e.Type().IsRegular() {
 				continue
 			}
 			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > stalePartial {
@@ -313,4 +314,199 @@ func prunePreMigration(dir, current string, keep int) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// SealFunc writes an encrypted form of snapshot, a consistent copy of the
+// database, to w.
+type SealFunc func(ctx context.Context, w io.Writer, snapshot io.Reader) error
+
+// snapshotPrefix names the plaintext snapshot an encrypted backup is made
+// from. It ends in partialSuffix, so a crash leaves nothing that is listed
+// as a backup, and EnsureBackupDir deletes it later.
+const snapshotPrefix = "snapshot-*"
+
+// SealedBackup writes an encrypted backup of the live database to path
+// (T6.1 Decision 5). The plaintext snapshot is taken with VACUUM INTO into
+// a 0600 temporary file in the backup directory (0700), never beside path;
+// the copy's sessions are deleted and the copy vacuumed again so that no
+// session hash survives in free pages. seal encrypts it into
+// path+".partial" (0600, O_EXCL), which is hashed, flushed and hard-linked
+// to path only when complete; an existing path is never replaced
+// (ErrBackupExists). The snapshot is deleted on success and on failure,
+// and so is the partial file.
+func (db *DB) SealedBackup(ctx context.Context, path string, seal SealFunc) (BackupInfo, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return BackupInfo{}, fmt.Errorf("backup path: %w", err)
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return BackupInfo{}, fmt.Errorf("%s: %w", abs, ErrBackupExists)
+	}
+	snap, err := db.scrubbedSnapshot(ctx)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	defer removeSnapshot(snap)
+
+	in, err := os.Open(snap) // #nosec G304 -- a temporary file this process created in the backup directory
+	if err != nil {
+		return BackupInfo{}, fmt.Errorf("reading snapshot: %w", err)
+	}
+	defer func() { _ = in.Close() }()
+	if fi, err := in.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return BackupInfo{}, errors.New("reading snapshot: not a regular file")
+	}
+
+	tmp := abs + partialSuffix
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- server-chosen name or the local admin's --out
+	if errors.Is(err, fs.ErrExist) {
+		return BackupInfo{}, fmt.Errorf("%w: %w", ErrBackupExists, err)
+	}
+	if err != nil {
+		return BackupInfo{}, fmt.Errorf("creating backup file: %w", err)
+	}
+	h := sha256.New()
+	cw := &countWriter{w: io.MultiWriter(out, h)}
+	err = seal(ctx, cw, in)
+	if err == nil {
+		if err = out.Sync(); err != nil {
+			err = fmt.Errorf("syncing backup: %w", err)
+		}
+	}
+	if cerr := out.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("closing backup: %w", cerr)
+	}
+	if err == nil {
+		if err = os.Link(tmp, abs); errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%w: %w", ErrBackupExists, err)
+		} else if err != nil {
+			err = fmt.Errorf("naming backup: %w", err)
+		}
+	}
+	_ = os.Remove(tmp)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	return BackupInfo{Path: abs, Name: filepath.Base(abs), Size: cw.n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// SealedBackupNamed writes an encrypted backup as name in the backup
+// directory. name must be a plain file name.
+func (db *DB) SealedBackupNamed(ctx context.Context, name string, seal SealFunc) (BackupInfo, error) {
+	if !plainName(name) {
+		return BackupInfo{}, fmt.Errorf("backup name %q is not a plain file name", name)
+	}
+	dir, err := db.EnsureBackupDir()
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	return db.SealedBackup(ctx, filepath.Join(dir, name), seal)
+}
+
+// scrubbedSnapshot copies the database into a new 0600 file in the backup
+// directory and deletes the copy's sessions. It returns the file's path;
+// the caller removes it with removeSnapshot.
+func (db *DB) scrubbedSnapshot(ctx context.Context) (string, error) {
+	dir, err := db.EnsureBackupDir()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, snapshotPrefix+partialSuffix) // 0600, O_EXCL
+	if err != nil {
+		return "", fmt.Errorf("creating snapshot: %w", err)
+	}
+	snap := f.Name()
+	created, err := f.Stat()
+	_ = f.Close()
+	if err == nil {
+		err = db.snapshotInto(ctx, snap, created)
+	}
+	if err != nil {
+		removeSnapshot(snap)
+		return "", err
+	}
+	return snap, nil
+}
+
+func (db *DB) snapshotInto(ctx context.Context, snap string, created fs.FileInfo) error {
+	vacuum := db.vacuum
+	if vacuum == nil {
+		vacuum = db.vacuumInto
+	}
+	if err := vacuum(ctx, snap); err != nil {
+		return fmt.Errorf("writing snapshot: %w", err)
+	}
+	if now, err := os.Lstat(snap); err != nil || !now.Mode().IsRegular() || !os.SameFile(created, now) {
+		return errors.New("writing snapshot: the snapshot file was replaced while it was written")
+	}
+	if strings.ContainsAny(snap, "?#%") {
+		return fmt.Errorf("snapshot path: %w", ErrUnsafePath)
+	}
+	// A journal and temporary tables in memory, so that no plaintext lands
+	// in a -wal or -journal file or in the system temp directory (the copy
+	// is thrown away on any failure), and secure
+	// delete, so that the deleted rows are overwritten as well.
+	dsn := "file:" + filepath.ToSlash(snap) + "?_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)&_pragma=secure_delete(1)"
+	c, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return fmt.Errorf("opening snapshot: %w", err)
+	}
+	defer func() { _ = c.Close() }()
+	c.SetMaxOpenConns(1)
+	if _, err := c.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		return fmt.Errorf("clearing sessions in snapshot: %w", err)
+	}
+	if _, err := c.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("compacting snapshot: %w", err)
+	}
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("closing snapshot: %w", err)
+	}
+	return nil
+}
+
+// removeSnapshot deletes a snapshot and any journal SQLite left beside it.
+func removeSnapshot(snap string) {
+	for _, p := range []string{snap, snap + "-journal", snap + "-wal", snap + "-shm"} {
+		_ = os.Remove(p)
+	}
+}
+
+// countWriter counts the bytes written through it.
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// OpenBackupFile opens name in the backup directory for reading. It must
+// be a plain name of a regular file, not a link, and the file opened must
+// be the one checked. The caller closes it.
+func (db *DB) OpenBackupFile(name string) (*os.File, BackupInfo, error) {
+	if !plainName(name) {
+		return nil, BackupInfo{}, fmt.Errorf("backup name %q is not a plain file name: %w", name, fs.ErrNotExist)
+	}
+	path := filepath.Join(db.BackupDir(), name)
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, BackupInfo{}, fmt.Errorf("opening backup: %w", err)
+	}
+	if !before.Mode().IsRegular() {
+		return nil, BackupInfo{}, fmt.Errorf("opening backup: not a regular file: %w", fs.ErrNotExist)
+	}
+	f, err := os.Open(path) // #nosec G304 -- a plain name in the backup directory, checked above
+	if err != nil {
+		return nil, BackupInfo{}, fmt.Errorf("opening backup: %w", err)
+	}
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		_ = f.Close()
+		return nil, BackupInfo{}, fmt.Errorf("opening backup: the file changed while it was opened: %w", fs.ErrNotExist)
+	}
+	return f, BackupInfo{Path: path, Name: name, Size: after.Size()}, nil
 }
