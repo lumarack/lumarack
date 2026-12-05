@@ -58,7 +58,8 @@ func TestAdminDataDir(t *testing.T) {
 // still requires it.
 func TestAdminDataDirCommands(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	// A new directory: setup creates it private (t.TempDir() is 0755 on Unix).
+	dir := filepath.Join(t.TempDir(), "data")
 	code, _, stderr := runAdminEnv(t, setupConsole("admin", cliPassword, cliPassphrase),
 		map[string]string{"LUMARACK_DATA_DIR": dir}, "setup")
 	if code != exitOK || !strings.Contains(stderr, filepath.Join(dir, dbFileName)) {
