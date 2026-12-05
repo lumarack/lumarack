@@ -358,7 +358,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ### 6. Portability and release
 
-- [ ] T6.1 `importexport`: CSV/JSON import and export, ssh_config import, encrypted vault backup, full SQLite online backup (`VACUUM INTO`), automatic backup before migrations run on upgrade
+- [ ] T6.1 `importexport`: CSV/JSON import and export, ssh_config import, encrypted vault backup, full SQLite online backup (`VACUUM INTO`), automatic backup before migrations run on upgrade: T6.1a formats (done; CSV and JSON readers and writers with CSV-injection neutralising that round-trips, ssh_config parser reading only Host, HostName, Port, User and ProxyJump with IdentityFile as a reference, Include, Match and command keywords never followed or run, size, row, line, depth and token bounds, no credential profile in any format, fuzzed; T35, T36, T37, T38), T6.1b import and export service and API, T6.1c SQLite backups, T6.1d encrypted backup and restore, T6.1e UI
 - [ ] T6.2 docker-compose.yml, the three wildcard certificate install paths, README and support matrix
 - [ ] T6.3 Acceptance test on real hardware: every card in the support matrix
 - [ ] T6.4 Signed releases: GoReleaser for binaries and the GHCR image, checksums, SBOM, cosign signatures

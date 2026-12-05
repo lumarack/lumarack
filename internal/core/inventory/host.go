@@ -415,3 +415,9 @@ func hostNameFree(ctx context.Context, tx *sql.Tx, workspaceID, hostID, name str
 	}
 	return nil
 }
+
+// ValidNotes reports whether notes are acceptable host notes.
+func ValidNotes(notes string) bool { return validNotes(notes) }
+
+// ValidHostTags reports whether tags are acceptable as a host's own tags.
+func ValidHostTags(tags []string) bool { return validHostTags(tags) }
