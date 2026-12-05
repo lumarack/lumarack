@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,6 +35,25 @@ func (s storeSnapshots) BackupFiles() ([]ie.BackupFile, error) {
 		out = append(out, ie.BackupFile{Name: f.Name, Size: f.Size})
 	}
 	return out, err
+}
+
+func (s storeSnapshots) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (ie.BackupFile, error) {
+	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
+	if errors.Is(err, store.ErrBackupExists) {
+		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
+	}
+	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
+}
+
+func (s storeSnapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, error) {
+	f, i, err := s.DB.OpenBackupFile(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%w: %w", ie.ErrBackupNotFound, err)
+		}
+		return nil, ie.BackupFile{}, err
+	}
+	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
 }
 
 // maxWideBackupFiles bounds how many backup files the permission check
@@ -114,9 +135,12 @@ func printPreMigration(aio adminIO, pm store.PreMigration) {
 // copy holds only wrapped keys (G2); restoring it needs the same unseal
 // passphrase or key file.
 func adminBackup(ctx context.Context, args []string, aio adminIO) int {
-	var out string
+	var out, keyFile string
+	var encrypted bool
 	dataDir, rest, code, ok := parseAdminArgs("lumarack admin backup", args, aio.stderr, func(fs *flag.FlagSet) {
-		fs.StringVar(&out, "out", "", "file to write; must not exist (default: DIR/backups/lumarack-<UTC>-v<schema>.db)")
+		fs.StringVar(&out, "out", "", "file to write; must not exist (default: DIR/backups/lumarack-<UTC>-v<schema>.db or .lrbk)")
+		fs.BoolVar(&encrypted, "encrypted", false, "write an encrypted backup under an export passphrase")
+		fs.StringVar(&keyFile, "key-file", "", "with --encrypted: unseal with this key file instead of the passphrase")
 	})
 	if !ok {
 		return code
@@ -125,8 +149,15 @@ func adminBackup(ctx context.Context, args []string, aio adminIO) int {
 		_, _ = fmt.Fprintf(aio.stderr, "unexpected arguments: %v\n", rest)
 		return exitUsage
 	}
+	if keyFile != "" && !encrypted {
+		_, _ = fmt.Fprintln(aio.stderr, "--key-file needs --encrypted")
+		return exitUsage
+	}
 	if err := refuseWidePermissions(dataDir); err != nil {
 		return failf(aio.stderr, "%v", err)
+	}
+	if encrypted {
+		return adminEncryptedBackup(ctx, dataDir, out, keyFile, aio)
 	}
 	path := filepath.Join(dataDir, dbFileName)
 	if _, err := os.Stat(path); err != nil {
