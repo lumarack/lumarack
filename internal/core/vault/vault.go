@@ -114,6 +114,11 @@ type Service struct {
 	floor kdfCost // minimum accepted when unsealing
 	now   func() time.Time
 	kdf   chan struct{} // semaphore for Argon2id runs
+	// backupGap is the least time between WriteBackup attempts that reach
+	// the unseal-secret comparison, so that it is no fast guessing oracle.
+	backupGap time.Duration
+	backupMu  sync.Mutex
+	lastCheck time.Time // guarded by backupMu
 
 	mu  sync.RWMutex
 	dek []byte // nil while sealed
@@ -127,6 +132,8 @@ func New(db *sql.DB) *Service {
 		floor: minCost,
 		now:   time.Now,
 		kdf:   make(chan struct{}, kdfConcurrency),
+
+		backupGap: backupAttemptGap,
 	}
 }
 
