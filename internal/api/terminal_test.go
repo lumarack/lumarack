@@ -38,6 +38,8 @@ type shellServer struct {
 	key ssh.Signer
 	// files serves the "sftp" subsystem, starting in /home/root.
 	files sftp.Handlers
+	// hangs receives a value each time a read of /hostile/hang starts.
+	hangs chan struct{}
 
 	mu          sync.Mutex
 	conns, open int
@@ -61,8 +63,9 @@ func newShellServer(t *testing.T) *shellServer {
 	t.Cleanup(func() { _ = ln.Close() })
 	files := sftp.InMemHandler()
 	files.FileList = hostileLister{files.FileList}
-	files.FileGet = hostileReader{files.FileGet}
-	s := &shellServer{ln: ln, key: sg, files: files}
+	hangs := make(chan struct{}, 16)
+	files.FileGet = hostileReader{FileReader: files.FileGet, hangs: hangs}
+	s := &shellServer{ln: ln, key: sg, files: files, hangs: hangs}
 	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if m.User() == "root" && string(p) == "right-pw" {
 			return nil, nil
@@ -166,10 +169,17 @@ func (hugeInfo) IsDir() bool        { return false }
 func (hugeInfo) Sys() any           { return nil }
 
 // hostileReader never answers opening /hostile/hang for reading.
-type hostileReader struct{ sftp.FileReader }
+type hostileReader struct {
+	sftp.FileReader
+	hangs chan struct{}
+}
 
 func (h hostileReader) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if r.Filepath == "/hostile/hang" {
+		select {
+		case h.hangs <- struct{}{}:
+		default:
+		}
 		<-r.Context().Done()
 		return nil, os.ErrClosed
 	}
