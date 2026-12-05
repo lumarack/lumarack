@@ -53,6 +53,10 @@ func newLogger(format string, w io.Writer) *slog.Logger {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(appVersion())
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "audit" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		code := auditCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)

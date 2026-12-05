@@ -1,0 +1,145 @@
+# GoReleaser configuration for Lumarack releases (T6.4,
+# docs/tasks/T6.4-releases.md). Run only by .github/workflows/release.yml on a
+# version tag; `make release-snapshot` and release-check.yml dry-run it.
+#
+# Reproducible: CGO off (modernc SQLite is pure Go), -trimpath, no build ID,
+# and every timestamp taken from the tagged commit.
+version: 2
+
+project_name: lumarack
+
+# The frontend is built before GoReleaser runs (`make web`, or its own step in
+# the release workflow, which keeps npm away from the step holding
+# GITHUB_TOKEN), and embedded into every binary. Refuse to build without it.
+before:
+  hooks:
+    - node -e "require('fs').accessSync('web/build/index.html')"
+
+gomod:
+  proxy: false
+
+builds:
+  - id: lumarack
+    main: ./cmd/server
+    binary: lumarack
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -buildid= -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: lumarack
+    ids: [lumarack]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    builds_info:
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: SECURITY.md
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+
+# One SPDX SBOM per archive, made by syft. Covered by checksums.txt.
+sboms:
+  - id: archives
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.sbom.json"
+    args: ["$artifact", "--output", "spdx-json=$document", "--enrich", "none"]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# cosign keyless (GitHub OIDC): one signature over checksums.txt covers every
+# archive and SBOM. The bundle holds the signature, the certificate naming
+# the release workflow at the tag, and the Rekor entry.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+    output: true
+
+# The image runs the same binaries as the archives (Dockerfile.release).
+dockers_v2:
+  - id: lumarack
+    ids: [lumarack]
+    dockerfile: Dockerfile.release
+    images:
+      - ghcr.io/lumarack/lumarack
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: Lumarack
+      org.opencontainers.image.description: Self-hosted BMC and SSH access in one web UI
+      org.opencontainers.image.licenses: AGPL-3.0-only
+      org.opencontainers.image.source: https://github.com/lumarack/lumarack
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+    # SPDX SBOM and SLSA provenance next to each platform image. The SBOM
+    # scanner image is pinned by digest (bump it by hand: Dependabot does
+    # not see it), instead of `sbom: true`, which pulls a floating tag.
+    sbom: false
+    flags:
+      - --provenance=mode=max
+      - --attest=type=sbom,generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+
+# cosign keyless on the image's index digest.
+docker_signs:
+  - id: image
+    cmd: cosign
+    artifacts: manifests
+    args: ["sign", "--yes", "${artifact}@${digest}"]
+    output: true
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot.{{ .ShortCommit }}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs"
+      - "^test"
+      - "^chore\\(deps\\)"
+      - "^Merge pull request"
+
+release:
+  github:
+    owner: lumarack
+    name: lumarack
+  # The maintainer reads the draft and publishes it by hand.
+  draft: true
+  replace_existing_draft: false
+  prerelease: auto
+  footer: |
+    Verify before installing: docs/INSTALL.md, "Verifying a release".

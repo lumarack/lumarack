@@ -34,12 +34,17 @@ Paths 1 and 2 use [`docker-compose.yml`](../docker-compose.yml) at the root of t
 
 ## Get the code and settings
 
+The compose files, the reverse-proxy example and the ACME deploy hook come from the repository; Lumarack itself runs from the signed release image. Check out the release you install, so the files match it:
+
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
 cd /opt/lumarack
+sudo git checkout v1.0.0   # the release you verify below
 sudo cp .env.example .env
-sudo nano .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+sudo nano .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN
 ```
+
+`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:1.0.0@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
 
 `.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
 
@@ -163,7 +168,7 @@ sudo cp ../../.env.example .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN, w
 sudo mkdir -p certs               # copy cert.pem and key.pem into it
 sudo chmod 755 certs && sudo chmod 644 certs/cert.pem
 sudo chown 101:101 certs/key.pem && sudo chmod 600 certs/key.pem
-sudo docker compose up -d --build
+sudo docker compose up -d
 ```
 
 Run every `docker compose` command for this stack from `deploy/reverse-proxy`. Renewing the certificate needs only `docker compose exec proxy nginx -s reload`; Lumarack keeps running and the vault stays unsealed.
@@ -194,7 +199,7 @@ So: never configure the proxy, or any single sign-on layer in front of it (oauth
 From the directory of the compose file you use:
 
 ```sh
-sudo docker compose up -d --build
+sudo docker compose up -d
 sudo docker compose logs lumarack
 ```
 
@@ -247,12 +252,17 @@ Lumarack logs to the container's standard error (`docker compose logs`). The log
 
 ## Upgrading
 
+Verify the new release first ([Verifying a release](#verifying-a-release)) and back up (below), then:
+
 ```sh
 cd /opt/lumarack
 sudo git fetch --tags
-sudo git checkout <reviewed tag or commit>   # not the tip of main
-sudo docker compose up -d --build
+sudo git checkout v1.0.1   # the release you verified
+sudo nano .env             # LUMARACK_IMAGE=ghcr.io/lumarack/lumarack:1.0.1@sha256:<verified digest>
+sudo docker compose up -d
 ```
+
+Read the release notes first: they say when `.env` or the compose files gained a setting. The signatures cover the image, not the checkout, so review what changed in the files compose reads before starting the new version, for example `git diff v1.0.0 v1.0.1 -- docker-compose.yml deploy/ .env.example`.
 
 When the new version migrates the database, it first writes `backups/pre-migrate-v<from>-to-v<to>-<time>.db` in the data volume and refuses to migrate if that fails (for example on a full disk). Unseal the vault after the upgrade.
 
@@ -282,10 +292,79 @@ sudo docker run --rm -it --read-only --user 65532:65532 \
   --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v lumarack-restored:/data \
   -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
-  lumarack:local admin restore --data-dir /data /restore/lumarack.lrbk
+  ghcr.io/lumarack/lumarack:1.0.0@sha256:<verified digest> \
+  admin restore --data-dir /data /restore/lumarack.lrbk
 ```
 
+Use the image from `LUMARACK_IMAGE` (or `lumarack:local` when you build from source), at the version the backup was made with or later.
+
 To add a key slot, give the key file to the container's user first (`sudo install -m 600 -o 65532 -g 65532 /path/to/vault.key /opt/lumarack/secrets/vault.key`; restore refuses a key file others can read), then add `-v /opt/lumarack/secrets/vault.key:/restore/vault.key:ro` and `--key-file /restore/vault.key` (before the backup file). Then set `LUMARACK_DATA_VOLUME=lumarack-restored` in `.env` and run `sudo docker compose up -d`. Compose warns that the volume was not created by Compose; that is expected. Unseal with the new passphrase.
+
+## Verifying a release
+
+Every release is built by the [release workflow](../.github/workflows/release.yml) in GitHub Actions from the tagged commit and signed there with [cosign](https://docs.sigstore.dev/) keyless signing: the signature's certificate names that workflow at that tag, it is issued through GitHub's OIDC provider and recorded in the public Rekor transparency log, and no signing key exists that could be stolen. Each release has:
+
+| File | What it is |
+| --- | --- |
+| `lumarack_<version>_linux_amd64.tar.gz`, `…_linux_arm64.tar.gz`, `…_windows_amd64.zip` | the server binary (frontend embedded), `LICENSE`, `README.md`, `SECURITY.md` |
+| `<archive>.sbom.json` | an SPDX software bill of materials for each archive |
+| `checksums.txt` | SHA-256 of every archive and SBOM |
+| `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
+| `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
+
+Install only versions listed as published releases on the [releases page](https://github.com/lumarack/lumarack/releases). The workflow pushes and signs the image before the maintainer reviews and publishes the draft release, so the image of an abandoned draft would still verify.
+
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `jq`; the [GitHub CLI](https://cli.github.com/) is optional, for attestations. Set the version and the exact identity every signature must carry; a pattern could also accept a branch or another workflow.
+
+```sh
+VERSION=1.0.0
+IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
+ISSUER="https://token.actions.githubusercontent.com"
+```
+
+### The image
+
+```sh
+cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+  "ghcr.io/lumarack/lumarack:$VERSION" > verified.json
+DIGEST=$(jq -r '.[0].critical.image."docker-manifest-digest"' verified.json)
+echo "LUMARACK_IMAGE=ghcr.io/lumarack/lumarack:$VERSION@$DIGEST"
+```
+
+`cosign verify` fails unless a signature with that identity and issuer covers the image's digest. Put the printed `LUMARACK_IMAGE` line in `.env`. Never use `latest` or `1.0` there: they move to each new release. The image's SBOM and build provenance can be read with `docker buildx imagetools inspect "ghcr.io/lumarack/lumarack:$VERSION@$DIGEST" --format '{{ json .SBOM }}'` (or `.Provenance`).
+
+### A downloaded binary
+
+```sh
+BASE="https://github.com/lumarack/lumarack/releases/download/v$VERSION"
+FILE="lumarack_${VERSION}_linux_amd64.tar.gz"
+curl -fsSLO "$BASE/checksums.txt" -O "$BASE/checksums.txt.sigstore.json" -O "$BASE/$FILE"
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+```
+
+Both must succeed, and `sha256sum` must print `lumarack_…: OK` for your file: the signature proves that `checksums.txt` came from the release workflow at that tag, and the checksum that your file is the one it lists. On Windows, after `cosign verify-blob`, compare `(Get-FileHash lumarack_<version>_windows_amd64.zip).Hash` with the line in `checksums.txt`.
+
+The archives also carry GitHub build-provenance attestations, which name the workflow run, commit and runner:
+
+```sh
+gh attestation verify "$FILE" --repo lumarack/lumarack \
+  --signer-workflow lumarack/lumarack/.github/workflows/release.yml \
+  --source-ref "refs/tags/v$VERSION" --deny-self-hosted-runners
+```
+
+A signature proves where and from which commit a release was built, not that the code is free of bugs. Report a release that fails verification as a security issue ([SECURITY.md](../SECURITY.md)).
+
+## Building from source
+
+To build the image from the checkout instead of running the release image, set `LUMARACK_IMAGE=lumarack:local` in `.env` and add the build override to the `docker compose` commands that start the stack:
+
+```sh
+sudo docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+For path 3, run the same from `deploy/reverse-proxy`, which has its own `docker-compose.build.yml`. The source build uses the [`Dockerfile`](../Dockerfile): the same runtime image and hardening as the release image, but a binary compiled on your host, which nothing signs. Upgrade by checking out a reviewed tag (not the tip of `main`) and building again.
 
 ## What the container does for you
 

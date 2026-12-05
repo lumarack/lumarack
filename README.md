@@ -51,15 +51,16 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo cp .env.example .env         # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+sudo git checkout v1.0.0          # a release
+sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
-sudo docker compose up -d --build
+sudo docker compose up -d
 sudo docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
 Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: it cannot be recovered. Then open `https://lumarack.example.com`, unseal the vault and log in.
 
-[docs/INSTALL.md](docs/INSTALL.md) covers getting the certificate (a private CA, ACME DNS-01, or an existing reverse proxy), setup from the shell, unsealing after restarts, upgrades and backups.
+Releases are signed with cosign: check the image's signature and take its digest for `LUMARACK_IMAGE` as shown in [Verifying a release](docs/INSTALL.md#verifying-a-release). [docs/INSTALL.md](docs/INSTALL.md) also covers building from source, getting the certificate (a private CA, ACME DNS-01, or an existing reverse proxy), setup from the shell, unsealing after restarts, upgrades and backups.
 
 ## Security model in brief
 
@@ -85,7 +86,7 @@ Nothing has been verified on real hardware yet; that is the v1.0 acceptance test
 
 ## Documentation
 
-- [docs/INSTALL.md](docs/INSTALL.md): install with Docker Compose, certificates, first start, upgrades
+- [docs/INSTALL.md](docs/INSTALL.md): install with Docker Compose, verifying a signed release, certificates, first start, upgrades
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting, TLS, reverse proxies, the BMC proxy
 - [docs/RECOVERY.md](docs/RECOVERY.md): setup and password reset from the shell, backups and restore
 - [docs/SUPPORT.md](docs/SUPPORT.md): hardware support today and for v1.0

@@ -2,9 +2,14 @@
 # external ACME client (docs/INSTALL.md, paths 1 and 2). For an existing
 # reverse proxy, use deploy/reverse-proxy/docker-compose.yml instead.
 #
-#   cp .env.example .env      # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+#   cp .env.example .env      # set LUMARACK_IMAGE, LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 #   # put cert.pem and key.pem in ./certs (key: owner 65532, mode 0600)
-#   docker compose up -d --build
+#   docker compose up -d
+#
+# LUMARACK_IMAGE is the signed release image by digest, after `cosign verify`
+# (docs/INSTALL.md, "Verifying a release"). To build from this checkout
+# instead, set LUMARACK_IMAGE=lumarack:local and add the override:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
 # No secret belongs in this file or in .env: the unseal passphrase is typed in
 # the web UI, and keys are files mounted read-only.
@@ -12,8 +17,7 @@ name: lumarack
 
 services:
   lumarack:
-    build: .
-    image: lumarack:local
+    image: ${LUMARACK_IMAGE:?set LUMARACK_IMAGE in .env (docs/INSTALL.md)}
     container_name: lumarack
     restart: unless-stopped
     # Hardening: an unprivileged user, a read-only root filesystem, no

@@ -1,0 +1,22 @@
+# Lumarack release image (T6.4), built by GoReleaser from the release
+# binaries it has just built and checksummed, so the image runs exactly the
+# bytes in the signed archives. To build from a checkout, use Dockerfile.
+#
+# Same runtime as the Dockerfile's last stage: distroless static, uid/gid
+# 65532, no shell, no package manager, no secret, /data owned 65532 with mode
+# 0700. No RUN instruction, so no emulation is needed for other platforms.
+# Keep the distroless digest equal to the one in Dockerfile. No `# syntax`
+# line: BuildKit's built-in frontend is used, so no frontend image is pulled.
+
+# An empty directory for /data, taken on the build platform.
+FROM --platform=$BUILDPLATFORM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS empty
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/lumarack /usr/local/bin/lumarack
+COPY --from=empty --chown=65532:65532 --chmod=0700 /home/nonroot /data
+USER 65532:65532
+ENV LUMARACK_DATA_DIR=/data
+VOLUME ["/data"]
+EXPOSE 8443
+ENTRYPOINT ["/usr/local/bin/lumarack"]

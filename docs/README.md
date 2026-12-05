@@ -1,6 +1,6 @@
 # Docs
 
-- `INSTALL.md` — installing with Docker Compose, the three wildcard certificate paths, first start, upgrades and backups in a container.
+- `INSTALL.md` — installing with Docker Compose, verifying a signed release, building from source, the three wildcard certificate paths, first start, upgrades and backups in a container.
 - `CONFIGURATION.md` — every setting, TLS, reverse proxies, the BMC proxy.
 - `RECOVERY.md` — setup and password reset from the shell, backups and restore.
 - `SUPPORT.md` — hardware support today and the v1.0 target.

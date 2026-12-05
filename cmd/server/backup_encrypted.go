@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -15,25 +14,6 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 )
-
-// appVersion is the module version the binary was built from, for the
-// encrypted backup header: at most 64 printable ASCII bytes, else
-// "unknown".
-func appVersion() string {
-	v := "unknown"
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-		v = bi.Main.Version
-	}
-	if len(v) > 64 {
-		return "unknown"
-	}
-	for i := 0; i < len(v); i++ {
-		if v[i] < 0x21 || v[i] > 0x7e {
-			return "unknown"
-		}
-	}
-	return v
-}
 
 // adminEncryptedBackup runs `lumarack admin backup --encrypted`: a
 // snapshot of the database without sessions, sealed under an export

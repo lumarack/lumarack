@@ -1,0 +1,7 @@
+# Build Lumarack from this checkout instead of running the signed release
+# image (docs/INSTALL.md, "Building from source"). Set LUMARACK_IMAGE=lumarack:local
+# in .env, then, from this directory:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  lumarack:
+    build: ../..

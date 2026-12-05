@@ -1,7 +1,7 @@
 BIN := bin/lumarack$(shell go env GOEXE)
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build test lint vuln check clean web dev test-web lint-web tokens
+.PHONY: build test lint vuln check clean web dev test-web lint-web tokens release-snapshot
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -20,7 +20,13 @@ vuln:
 check: lint lint-web vuln test test-web
 
 clean:
-	rm -rf bin
+	rm -rf bin dist
+
+# Dry-run the release (T6.4): archives, checksums, SBOMs and both platform
+# images into dist/, with no tag, upload or signature. Needs goreleaser,
+# syft and Docker with buildx.
+release-snapshot: web
+	goreleaser release --snapshot --clean --skip=sign
 
 # Regenerate design/tokens.css from design/tokens.json.
 tokens:
