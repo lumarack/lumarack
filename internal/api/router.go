@@ -246,11 +246,14 @@ const streamIdle = 60 * time.Second
 // CSRF check and BMC subdomains are same-site (T25); an upload must be
 // application/octet-stream with a declared length of at most
 // maxStreamUpload. Then the checks of every route apply, CSRF included for
-// uploads (T13, T19); originGuard checks an upload's Origin.
+// uploads (T13, T19); originGuard checks an upload's Origin. An instance
+// route may stream downloads only (the encrypted backup, T6.1d2).
 func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 	method, _, _ := strings.Cut(pattern, " ")
-	if (method != http.MethodGet && method != http.MethodPut) || a.kind != accessWorkspace {
-		panic(fmt.Sprintf("api: stream route %q must be a GET or PUT workspace route", pattern))
+	workspaceRoute := a.kind == accessWorkspace && (method == http.MethodGet || method == http.MethodPut)
+	instanceDownload := a.kind == accessInstance && method == http.MethodGet
+	if !workspaceRoute && !instanceDownload {
+		panic(fmt.Sprintf("api: stream route %q must be a GET or PUT workspace route or a GET instance route", pattern))
 	}
 	rt.declare(pattern, a)
 	rt.streamRoutes = append(rt.streamRoutes, pattern)

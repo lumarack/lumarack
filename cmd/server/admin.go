@@ -22,6 +22,7 @@ import (
 const adminUsage = `usage: lumarack admin setup [--data-dir DIR]
        lumarack admin reset-password [--data-dir DIR] <username>
        lumarack admin backup [--data-dir DIR] [--out FILE]
+       lumarack admin backup --encrypted [--data-dir DIR] [--key-file F] [--out FILE]
 
 setup           completes first-run setup from the server's shell: creates
                 the first admin and sets the vault unseal passphrase.
@@ -29,7 +30,11 @@ reset-password  gives <username> a one-time password, printed once, and ends
                 their sessions; they must choose a new password after login.
 backup          writes a copy of the database to FILE, which must not exist,
                 or to DIR/backups. It holds only wrapped keys: restoring it
-                needs the same unseal passphrase or key file.
+                needs the same unseal passphrase or key file. With
+                --encrypted it writes a .lrbk file sealed under an export
+                passphrase (typed twice) that restores without the unseal
+                secret; it asks for the unseal passphrase, or uses
+                --key-file, to unseal the vault.
 
 All work directly on the database in DIR (default ./data). Run them as the
 server's user. See docs/RECOVERY.md. Exit status: 0 done, 1 refused or

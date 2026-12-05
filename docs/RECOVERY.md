@@ -62,6 +62,15 @@ A plain backup holds what the database holds: the vault key only wrapped by the 
 
 **Restoring a plain backup:** stop the server, move `DATA_DIR/lumarack.db` away (and any `lumarack.db-wal` and `lumarack.db-shm` beside it), copy the backup to `DATA_DIR/lumarack.db` with mode `0600`, owned by the server's user, and start the server. Unseal with the passphrase or key file that was in use when the backup was taken. Sessions in the backup are still valid until they expire; to end them all, reset the affected passwords.
 
+### Encrypted backup
+
+```
+lumarack admin backup --encrypted --data-dir /var/lib/lumarack
+lumarack admin backup --encrypted --data-dir /var/lib/lumarack --key-file /secure/vault.key --out /secure/place/lumarack.lrbk
+```
+
+An encrypted backup (`.lrbk`) is portable: it holds the whole database without sessions, sealed under a separate **export passphrase**, and carries the vault key inside, so it restores on another server without the unseal passphrase or key file. The command asks for the export passphrase twice (16 to 1,024 bytes; it must differ from the unseal passphrase), then for the unseal passphrase, unless `--key-file` is given. Names, modes, `--out` and auditing work as for a plain backup. Instance admins can also create one in the web API with `{"kind": "encrypted", "passphrase": "…"}` while the vault is unsealed, and download `.lrbk` files from it; `.db` files are never served. **Without the export passphrase an encrypted backup cannot be restored.** Keep the passphrase apart from the file. The offline restore command is not available yet.
+
 ## A lost unseal passphrase cannot be recovered
 
 This is by design. The key that encrypts every stored credential (the DEK) is stored only wrapped with the unseal passphrase. Lumarack keeps no other copy, and nobody, including the Lumarack project, can unwrap it without the passphrase.

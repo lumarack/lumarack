@@ -55,6 +55,9 @@ const (
 // vault; see Service.backupGap.
 const backupAttemptGap = time.Minute
 
+// BackupMagic starts every encrypted backup file.
+const BackupMagic = backupMagic
+
 // MinExportPassphraseLen is the shortest export passphrase. It is stricter
 // than the unseal passphrase, because a backup file may be copied anywhere
 // and attacked offline with no rate limit. MaxPassphraseLen bounds it too.

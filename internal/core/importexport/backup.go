@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"sync"
@@ -12,13 +13,16 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
-// Backup audit action, kinds and reasons (T6.1 Decisions 6 to 8).
+// Backup audit actions, kinds and reasons (T6.1 Decisions 5 to 8).
 const (
-	ActionBackupCreate = "backup.create"
+	ActionBackupCreate   = "backup.create"
+	ActionBackupDownload = "backup.download"
 
-	BackupKindDB = "db"
+	BackupKindDB        = "db"
+	BackupKindEncrypted = "encrypted"
 
 	BackupReasonManual       = "manual"
 	BackupReasonPreMigration = "pre_migration"
@@ -35,6 +39,11 @@ var (
 	ErrBackupTooSoon = errors.New("a backup was taken less than a minute ago")
 	// ErrBackupExists is what a Snapshotter returns for a name in use.
 	ErrBackupExists = errors.New("backup file already exists")
+	// ErrBackupPassphrase means the export passphrase is shorter than
+	// vault.MinExportPassphraseLen or longer than vault.MaxPassphraseLen.
+	ErrBackupPassphrase = errors.New("the export passphrase must be 16 to 1024 bytes")
+	// ErrBackupNotFound means no downloadable backup has that name.
+	ErrBackupNotFound = errors.New("no such encrypted backup")
 )
 
 // Backup bounds: how long one backup may run, detached from the request
@@ -53,6 +62,7 @@ const (
 var (
 	manualBackupName = regexp.MustCompile(`^lumarack-(\d{8}T\d{6}Z)-v\d{4}\.db$`)
 	preMigrationName = regexp.MustCompile(`^pre-migrate-v\d{4}-to-v\d{4}-(\d{8}T\d{6}Z)\.db$`)
+	encryptedName    = regexp.MustCompile(`^lumarack-(\d{8}T\d{6}Z)-v\d{4}\.lrbk$`)
 )
 
 // BackupFile is a backup file. *store.DB's BackupInfo maps onto it.
@@ -76,6 +86,22 @@ type Snapshotter interface {
 	BackupFiles() ([]BackupFile, error)
 	// RemoveBackup deletes a file from the backup directory.
 	RemoveBackup(name string) error
+	// SealedBackupNamed writes an encrypted backup as the new file name in
+	// the backup directory (0600, never an existing file), from a
+	// plaintext snapshot without sessions that seal encrypts and that is
+	// deleted afterwards. It deletes the file on failure.
+	SealedBackupNamed(ctx context.Context, name string, seal func(ctx context.Context, w io.Writer, snapshot io.Reader) error) (BackupFile, error)
+	// OpenBackupFile opens the regular file name in the backup directory
+	// for reading; a missing file or a link matches ErrBackupNotFound.
+	OpenBackupFile(name string) (io.ReadCloser, BackupFile, error)
+}
+
+// Sealer encrypts a snapshot into a backup file; *vault.Service is one.
+// WriteBackup refuses while sealed, and refuses an export passphrase that
+// is an unseal secret, with one such comparison a minute per vault.
+type Sealer interface {
+	Status(ctx context.Context) (vault.Status, error)
+	WriteBackup(ctx context.Context, w io.Writer, snapshot io.Reader, meta vault.BackupMeta, exportPassphrase []byte) (vault.BackupMeta, error)
 }
 
 // BackupConfig wires the backup service.
@@ -83,6 +109,11 @@ type BackupConfig struct {
 	Store Snapshotter
 	Audit *audit.Log
 	Authz Authorizer
+	// Vault seals encrypted backups; nil refuses them.
+	Vault Sealer
+	// AppVersion goes into an encrypted backup's header: at most 64
+	// printable ASCII bytes.
+	AppVersion string
 	// Now is the clock for file names; nil means time.Now.
 	Now func() time.Time
 }
@@ -93,6 +124,9 @@ type Backups struct {
 	cfg  BackupConfig
 	mu   sync.Mutex
 	last time.Time // end of the last successful backup; guarded by mu
+	// lastSeal is the last encrypted backup attempt that got past the
+	// sealed check; guarded by mu.
+	lastSeal time.Time
 }
 
 // NewBackups returns the backup service.
@@ -192,15 +226,22 @@ func (b *Backups) List(ctx context.Context, actorID string) ([]BackupEntry, erro
 	if err := b.cfg.Authz.Authorize(ctx, actorID, rbac.PermManageVault, ""); err != nil {
 		return nil, err
 	}
+	return b.list()
+}
+
+func (b *Backups) list() ([]BackupEntry, error) {
 	files, err := b.cfg.Store.BackupFiles()
 	if err != nil {
 		return nil, err
 	}
 	out := []BackupEntry{}
 	for _, f := range files {
-		reason, ts := BackupReasonManual, manualBackupName.FindStringSubmatch(f.Name)
+		kind, reason, ts := BackupKindDB, BackupReasonManual, manualBackupName.FindStringSubmatch(f.Name)
 		if ts == nil {
 			reason, ts = BackupReasonPreMigration, preMigrationName.FindStringSubmatch(f.Name)
+		}
+		if ts == nil {
+			kind, reason, ts = BackupKindEncrypted, BackupReasonManual, encryptedName.FindStringSubmatch(f.Name)
 		}
 		if ts == nil {
 			continue
@@ -209,7 +250,7 @@ func (b *Backups) List(ctx context.Context, actorID string) ([]BackupEntry, erro
 		if err != nil {
 			continue
 		}
-		out = append(out, BackupEntry{Name: f.Name, Kind: BackupKindDB, Reason: reason, Size: f.Size, Created: created})
+		out = append(out, BackupEntry{Name: f.Name, Kind: kind, Reason: reason, Size: f.Size, Created: created})
 	}
 	slices.SortFunc(out, func(x, y BackupEntry) int {
 		return cmp.Or(y.Created.Compare(x.Created), cmp.Compare(y.Name, x.Name))
