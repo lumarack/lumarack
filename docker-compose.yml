@@ -1,0 +1,61 @@
+# Lumarack with its own TLS: a certificate from a private CA or from an
+# external ACME client (docs/INSTALL.md, paths 1 and 2). For an existing
+# reverse proxy, use deploy/reverse-proxy/docker-compose.yml instead.
+#
+#   cp .env.example .env      # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+#   # put cert.pem and key.pem in ./certs (key: owner 65532, mode 0600)
+#   docker compose up -d --build
+#
+# No secret belongs in this file or in .env: the unseal passphrase is typed in
+# the web UI, and keys are files mounted read-only.
+name: lumarack
+
+services:
+  lumarack:
+    build: .
+    image: lumarack:local
+    container_name: lumarack
+    restart: unless-stopped
+    # Hardening: an unprivileged user, a read-only root filesystem, no
+    # capabilities, no privilege gain, no core dumps (the vault key is in
+    # memory while unsealed).
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:size=256m,mode=0700,uid=65532,gid=65532
+    ports:
+      - "${LUMARACK_HTTPS_PORT:-443}:8443"
+    environment:
+      LUMARACK_LISTEN: 0.0.0.0:8443
+      LUMARACK_DATA_DIR: /data
+      LUMARACK_ALLOWED_HOSTS: ${LUMARACK_HOST:?set LUMARACK_HOST in .env}
+      LUMARACK_BMC_DOMAIN: ${LUMARACK_BMC_DOMAIN:?set LUMARACK_BMC_DOMAIN in .env}
+      # One certificate for LUMARACK_HOST and *.LUMARACK_BMC_DOMAIN.
+      LUMARACK_TLS_CERT_FILE: /etc/lumarack/tls/cert.pem
+      LUMARACK_TLS_KEY_FILE: /etc/lumarack/tls/key.pem
+      LUMARACK_REDFISH_INTERVAL: ${LUMARACK_REDFISH_INTERVAL:-5m}
+      # Optional unseal key file; see the secrets section below.
+      # LUMARACK_VAULT_KEY_FILE: /run/secrets/vault_key
+    volumes:
+      - data:/data
+      - ./certs:/etc/lumarack/tls:ro
+    # secrets:
+    #   - vault_key
+
+volumes:
+  data:
+    # Set LUMARACK_DATA_VOLUME to start from a restored volume
+    # (docs/INSTALL.md, "Restoring an encrypted backup").
+    name: ${LUMARACK_DATA_VOLUME:-lumarack-data}
+
+# Optional unseal key file. Only a vault restored with
+# `lumarack admin restore --key-file` has a key slot in v1.0. The host file is
+# bind-mounted with its own owner and mode: chown 65532:65532, chmod 600.
+# Never put the key in .env, an environment variable or the data volume.
+# secrets:
+#   vault_key:
+#     file: ./secrets/vault.key

@@ -20,7 +20,7 @@ With Docker:
 docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-(`/data` stands for the data directory the container's server uses.)
+(`/data` is the data directory in the container from [INSTALL.md](INSTALL.md). Admin commands do not read `LUMARACK_DATA_DIR`, so always pass `--data-dir`. [INSTALL.md](INSTALL.md#backups-in-a-container) also shows backups and restores with Docker.)
 
 The command asks for the first admin's username, password and the vault unseal passphrase. Passwords are typed twice and not shown. It reads them from a terminal only, so they never end up in a pipe or the shell history; without a terminal (for example `docker exec` without `-it`) it refuses. It creates the data directory and the database if they do not exist yet, and refuses if setup is already complete. The audit log records the new admin as `user.create_first_admin` with the actor `cli`.
 

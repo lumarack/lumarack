@@ -2,6 +2,8 @@
 
 Lumarack reads its settings from command-line flags, `LUMARACK_` environment variables and an optional YAML file. For each setting the first source that sets it wins: flag, then environment, then file, then the default. At startup the server logs where every non-default setting came from.
 
+To install with Docker Compose, start with [INSTALL.md](INSTALL.md); its compose files set these as `LUMARACK_` variables.
+
 ## Settings
 
 | File key | Flag | Environment | Default |
@@ -56,6 +58,8 @@ Only requests whose connection comes from a listed address may set:
 
 From any other address these headers are ignored. `X-Forwarded-Host` and `Forwarded` are never read: the proxy must pass the original `Host` header (nginx: `proxy_set_header Host $host;`), and that `Host` must be in `allowed_hosts`. The proxy should replace, not append to, any `X-Forwarded-For` it receives from clients, or at least append the client's address last.
 
+A complete nginx example, and the rules any proxy must follow (WebSockets, streaming, cookies), are in [INSTALL.md](INSTALL.md#path-3-behind-an-existing-reverse-proxy).
+
 ## BMC proxy
 
 BMC and HTTPS panels open on their own host names, `<endpoint-id>.<bmc.domain>`, never on the app's. Set `bmc.domain` to turn the proxy on:
@@ -71,7 +75,8 @@ bmc:
 - `bmc.domain` is a DNS name with at least two labels and an optional port (`bmc.example.com:8443`). Without a port it means the scheme's default, as in `allowed_hosts`. It must not equal or contain any of the `allowed_hosts` names; a sibling such as `lumarack.example.com` next to `bmc.example.com` is fine. Do not add BMC names to `allowed_hosts`.
 - The proxy hosts are served on the same listener as the app. Create a wildcard DNS record, `*.bmc.example.com`, that points at Lumarack (or at its reverse proxy).
 - **Certificate:** with its own TLS, the server serves the `bmc.tls` certificate for names under `bmc.domain` and `tls.cert_file` for the rest. Without `bmc.tls`, `tls.cert_file` must cover `*.bmc.example.com` too. Either way the server refuses to start if the certificate used for BMC names does not cover them. The `bmc.tls` key file has the same permission rules as `tls.key_file`.
-- **Behind a reverse proxy:** the proxy must also serve `*.bmc.example.com` with a wildcard certificate and pass the original `Host` header for those names.
+- **Behind a reverse proxy:** the proxy must also serve `*.bmc.example.com` with a wildcard certificate and pass the original `Host` header for those names. It must never set a cookie whose `Domain` covers the BMC names ([why](INSTALL.md#why-bmc-names-must-not-share-cookies-with-the-app)).
+- **Getting the certificate:** a private CA, ACME DNS-01 or an existing reverse proxy; see [INSTALL.md](INSTALL.md#choose-a-certificate-path).
 - **Development:** on a loopback listener without TLS or a trusted proxy, `bmc.domain` must end in `.localhost` (for example `bmc.localhost`), which browsers resolve to loopback.
 
 Without `bmc.domain`, opening a panel answers that the BMC proxy is not configured.

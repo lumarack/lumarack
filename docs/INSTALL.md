@@ -1,0 +1,298 @@
+# Installing Lumarack
+
+Lumarack runs as one container with one data volume. This guide installs it with Docker Compose on a Linux host and makes it reachable over HTTPS, with BMC panels on their own host names.
+
+> **Status: pre-alpha.** See [SUPPORT.md](SUPPORT.md) for what works today. Do not store production credentials in it yet.
+
+## Requirements
+
+- A Linux host with Docker Engine 24 or later and the Compose plugin (`docker compose`, v2.24 or later). Docker Desktop on Windows or macOS works for a look around, but it does not keep Unix file modes on bind mounts, so the key-file permission checks below cannot hold there.
+- Network reach from that host to your BMCs (HTTPS, usually 443) and SSH hosts (22). Lumarack makes no other outbound connection.
+- Real client addresses on the published port. Docker's userland proxy (`docker-proxy`) answers IPv6 connections when `ip6tables` is off, and hairpin connections; Lumarack (or the reverse proxy) then sees the bridge gateway as every client's address, so login throttling becomes one shared bucket and the audit log records the wrong address. Enable `ip6tables` in `/etc/docker/daemon.json` or publish on an IPv4 address only, and check after the first logins that the audit log shows real client addresses.
+- Two DNS names: one for the app, and one for the BMC proxy with a wildcard record under it:
+
+  | Record | Example | Points at |
+  | --- | --- | --- |
+  | App | `lumarack.example.com` | the Docker host (or the reverse proxy) |
+  | BMC wildcard | `*.bmc.example.com` | the same address |
+
+  BMC panels open on `<endpoint-id>.bmc.example.com`. The app name must not equal the BMC name or sit under it (`lumarack.bmc.example.com` is refused); siblings such as the example are the recommended layout. Use it for Lumarack only: no other service should live under `bmc.example.com`.
+
+- One certificate whose subject alternative names cover **both** `lumarack.example.com` and `*.bmc.example.com`. A wildcard for `*.example.com` does not cover `x.bmc.example.com`. Pick one of the three paths below to get it.
+
+## Choose a certificate path
+
+| Path | Who serves TLS | Certificate from | Renewal restarts Lumarack | Pick it when |
+| --- | --- | --- | --- | --- |
+| [1. Private CA](#path-1-private-ca) | Lumarack | your own CA | yes, about once a year | an internal network where you can install a root certificate on every operator's machine |
+| [2. ACME DNS-01](#path-2-acme-dns-01) | Lumarack | a public CA (Let's Encrypt and others), through certbot or lego | yes, about every 60 days | public DNS for the zone and an API token for it, and no reverse proxy |
+| [3. Reverse proxy](#path-3-behind-an-existing-reverse-proxy) | your proxy (the example uses nginx) | any of the above | no | you already run a proxy, or you want renewals without restarts |
+
+**Every restart seals the vault.** Lumarack reads its certificate once at startup, so a new certificate needs a restart, and after a restart an admin has to unseal the vault in the web UI before anyone can open a BMC panel or an SSH session. Plan renewals for paths 1 and 2, or use path 3.
+
+Paths 1 and 2 use [`docker-compose.yml`](../docker-compose.yml) at the root of the repository. Path 3 uses [`deploy/reverse-proxy/docker-compose.yml`](../deploy/reverse-proxy/docker-compose.yml).
+
+## Get the code and settings
+
+```sh
+sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
+cd /opt/lumarack
+sudo cp .env.example .env
+sudo nano .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+```
+
+`.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
+
+To publish on one interface only, set `LUMARACK_HTTPS_PORT=10.0.0.5:443` (address and port). Docker's published ports bypass host firewalls such as `ufw`; restrict who can reach the port with the `DOCKER-USER` chain or by binding to one address.
+
+## Path 1: Private CA
+
+Run the CA part on a machine other than the Lumarack host if you can, and keep `ca/ca-key.pem` offline: whoever holds it can issue certificates your operators' browsers trust. The key is encrypted with a passphrase you choose when it is created and type each time it signs.
+
+Give Lumarack **a zone of its own**, such as `lr.example.com`, with the app at `lumarack.lr.example.com` and the panels under `bmc.lr.example.com`. The root's name constraint then covers only Lumarack's names, not your organisation's whole domain, so a stolen CA key cannot be used against your other services (mail, SSO) in clients that honour name constraints; IP addresses are excluded entirely.
+
+```sh
+ZONE=lr.example.com           # a zone used only for Lumarack
+APP=lumarack.lr.example.com
+BMC=bmc.lr.example.com
+umask 077
+mkdir -p ca certs
+
+# The root CA, once. Its certificates are valid only for names under $ZONE
+# and for no IP address, in clients that honour name constraints.
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes256 -out ca/ca-key.pem
+openssl req -x509 -new -key ca/ca-key.pem -sha256 -days 3650 \
+  -subj "/CN=Lumarack private CA" \
+  -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "nameConstraints=critical,permitted;DNS:$ZONE,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0" \
+  -out ca/ca.pem
+
+# The server certificate for both names, valid 397 days.
+openssl ecparam -name prime256v1 -genkey -noout -out certs/key.pem
+openssl req -new -key certs/key.pem -subj "/CN=$APP" -out certs/server.csr
+printf '%s\n' \
+  "basicConstraints=critical,CA:FALSE" \
+  "keyUsage=critical,digitalSignature" \
+  "extendedKeyUsage=serverAuth" \
+  "subjectAltName=DNS:$APP,DNS:*.$BMC" > certs/server.ext
+openssl x509 -req -in certs/server.csr -CA ca/ca.pem -CAkey ca/ca-key.pem \
+  -set_serial "0x$(openssl rand -hex 16)" -days 397 -sha256 \
+  -extfile certs/server.ext -out certs/cert.pem
+rm certs/server.csr certs/server.ext
+
+openssl verify -CAfile ca/ca.pem certs/cert.pem
+```
+
+Copy `certs/cert.pem` and `certs/key.pem` to `/opt/lumarack/certs/` on the Lumarack host, then give the key to the container's user (uid 65532) and nobody else:
+
+```sh
+cd /opt/lumarack
+sudo chmod 755 certs
+sudo chmod 644 certs/cert.pem
+sudo chown 65532:65532 certs/key.pem
+sudo chmod 600 certs/key.pem
+```
+
+Lumarack refuses to start if the key is readable by group or others, or if the certificate does not cover `*.<bmc domain>`.
+
+**Trust the root on operators' machines** (`ca/ca.pem` only, never the key):
+
+- Debian and Ubuntu: `sudo cp ca.pem /usr/local/share/ca-certificates/lumarack-ca.crt && sudo update-ca-certificates`
+- Windows (PowerShell as administrator): `Import-Certificate -FilePath ca.pem -CertStoreLocation Cert:\LocalMachine\Root`
+- macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`
+- Firefox keeps its own store: import it under Settings → Certificates, or set the `security.enterprise_roots.enabled` policy.
+
+To renew, repeat the server-certificate commands, copy and fix the modes as above, and `docker compose restart lumarack`. Tools such as `step-ca` can automate this; they are not covered here.
+
+Then [start Lumarack](#first-start).
+
+## Path 2: ACME DNS-01
+
+A public certificate for a wildcard name needs the ACME DNS-01 challenge: the client proves control of the zone by writing a TXT record through your DNS provider's API. Lumarack has no ACME client built in; use certbot or lego on the Docker host, with the deploy hook in [`deploy/acme/lumarack-deploy-hook.sh`](../deploy/acme/lumarack-deploy-hook.sh), which checks that the new certificate matches its key, installs it with the right owner and modes (keeping the previous files as `*.old`), and restarts the container. It runs as root, so it refuses a compose or certificate directory that is a link, is not owned by root, or is writable by group or others: clone the repository with `sudo` as shown above.
+
+**Limit the DNS credential.** It can change your zone. Give it edit rights on this zone only (for example a Cloudflare API token scoped to `Zone.DNS:Edit` on one zone), keep it in a root-only file (`chmod 600`), never in `.env` or a compose file. Better still, delegate only the challenge names with CNAME records (`_acme-challenge.lumarack.example.com` and `_acme-challenge.bmc.example.com`) to a separate zone or an [acme-dns](https://github.com/joohoi/acme-dns) server, so the credential cannot touch the rest of your DNS.
+
+The hook's defaults assume the repository at `/opt/lumarack`; set `LUMARACK_COMPOSE_DIR` or `LUMARACK_CERT_DIR` otherwise (see the comments at the top of the hook). Get the first certificate before the first start: the hook's restart fails if the container does not exist yet, which leaves the certificate in place.
+
+With **certbot** and its Cloudflare plugin (other providers have their own `certbot-dns-*` plugin):
+
+```sh
+sudo certbot certonly --dns-cloudflare \
+  --dns-cloudflare-credentials /root/.secrets/certbot-cloudflare.ini \
+  -d lumarack.example.com -d '*.bmc.example.com' \
+  --deploy-hook /opt/lumarack/deploy/acme/lumarack-deploy-hook.sh
+```
+
+certbot saves the hook with the certificate, and its timer runs it after every renewal.
+
+With **lego** (`/root/.secrets/lego.env` holds the provider's variables, here `CLOUDFLARE_DNS_API_TOKEN=…`):
+
+```sh
+sudo sh -c 'set -a; . /root/.secrets/lego.env; set +a; exec lego --accept-tos \
+  --email ops@example.com --dns cloudflare --path /etc/lego \
+  --domains lumarack.example.com --domains "*.bmc.example.com" \
+  run --run-hook /opt/lumarack/deploy/acme/lumarack-deploy-hook.sh'
+```
+
+For renewals run the same command with `renew --days 30 --renew-hook /opt/lumarack/deploy/acme/lumarack-deploy-hook.sh` in place of `run --run-hook …`, from a daily cron job or systemd timer.
+
+**Each renewal restarts Lumarack and seals the vault** until an admin unseals it. With certbot, `--deploy-hook` runs only when a certificate was actually renewed (roughly every 60 days). If that is not acceptable, terminate TLS in a reverse proxy instead (path 3). There the hook reloads nginx and leaves Lumarack running; since certbot and lego run hooks without your shell's variables, point them at a small wrapper, `/usr/local/sbin/lumarack-proxy-hook` (mode `0755`, owned by root):
+
+```sh
+#!/bin/sh
+export LUMARACK_TARGET=proxy LUMARACK_COMPOSE_DIR=/opt/lumarack/deploy/reverse-proxy
+exec /opt/lumarack/deploy/acme/lumarack-deploy-hook.sh
+```
+
+Then [start Lumarack](#first-start).
+
+## Path 3: Behind an existing reverse proxy
+
+The proxy terminates TLS for the app name and every `*.bmc.example.com` name, and passes plain HTTP to Lumarack over a network only the proxy can reach. Lumarack trusts the proxy's address, and nothing else, to tell it the client's address and that the browser used HTTPS.
+
+The example in [`deploy/reverse-proxy/`](../deploy/reverse-proxy/) runs nginx (the unprivileged official image) in front of Lumarack:
+
+- Lumarack listens on `0.0.0.0:8080` without TLS on an internal network (`backend`, `172.31.255.0/29`) shared only with nginx, plus an outbound network for BMCs and SSH hosts. Nothing of Lumarack is published on the host.
+- `LUMARACK_TRUSTED_PROXIES` is nginx's fixed address on that network, `172.31.255.2`, not the whole subnet. Requests from any other address get `403` and no page.
+- nginx publishes port 443 and serves one certificate for both names from `deploy/reverse-proxy/certs/` (from path 1 or 2; owner uid 101, the nginx user, mode `0600` for the key). It refuses TLS handshakes for any other name.
+
+```sh
+cd /opt/lumarack/deploy/reverse-proxy
+sudo cp ../../.env.example .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN, without ports
+sudo mkdir -p certs               # copy cert.pem and key.pem into it
+sudo chmod 755 certs && sudo chmod 644 certs/cert.pem
+sudo chown 101:101 certs/key.pem && sudo chmod 600 certs/key.pem
+sudo docker compose up -d --build
+```
+
+Run every `docker compose` command for this stack from `deploy/reverse-proxy`. Renewing the certificate needs only `docker compose exec proxy nginx -s reload`; Lumarack keeps running and the vault stays unsealed.
+
+### Rules for any reverse proxy
+
+If you use another proxy (Caddy, HAProxy, Traefik, a load balancer), it must do what [`lumarack.conf.template`](../deploy/reverse-proxy/lumarack.conf.template) does:
+
+1. **Serve both names with TLS 1.2 or later**, by SNI: the app name and `*.<bmc domain>`, with a certificate covering both. Browsers must reach Lumarack only over `https`.
+2. **Pass the original `Host` header** unchanged (nginx `proxy_set_header Host $host;`). The host name decides whether a request reaches the app or a BMC panel, and it must be in `allowed_hosts` or under `bmc.domain`. Lumarack never reads `X-Forwarded-Host` or `Forwarded`.
+3. **Set `X-Forwarded-For` to the client's address**, replacing what the client sent (or at least appending the client's address last), and **`X-Forwarded-Proto: https`**. Lumarack uses the client address for login throttling and in the audit log.
+4. **Forward WebSocket upgrades** (`Upgrade` and `Connection` headers, HTTP/1.1 to Lumarack) with long idle timeouts (an hour): the SSH terminal, SFTP and BMC consoles use them.
+5. **Stream, do not buffer**, request and response bodies (SFTP uploads and downloads, backups), and set no body size limit of its own; Lumarack bounds requests itself.
+6. **Leave cookies, caching and headers alone:** set or rewrite no cookies, cache nothing, add no CORS headers, and add no `Strict-Transport-Security` with `includeSubDomains` for a domain Lumarack does not own. Lumarack sends its own security headers.
+7. **Keep the hop to Lumarack private:** plain HTTP from proxy to Lumarack only on loopback or a network nothing else can reach, and set `trusted_proxies` to the proxy's address only. Never list client networks.
+
+### Why BMC names must not share cookies with the app
+
+The app (`lumarack.example.com`) and the BMC panels (`<endpoint-id>.bmc.example.com`) are **same-site**: they share the registrable domain `example.com`. Each BMC panel runs its vendor's JavaScript, which Lumarack treats as untrusted. Lumarack keeps the two apart: the app's cookies use the `__Host-` prefix (exact host, no `Domain`), each panel's proxy cookie is bound to its own endpoint host, the app's API refuses requests from other origins, and panels get no CORS access. A proxy can undo this:
+
+- A cookie set with `Domain=example.com` (or `Domain=bmc.example.com`) is sent to every BMC panel's host, and if it is not `HttpOnly`, vendor JavaScript on any panel can read it.
+- A BMC origin can set such a parent-domain cookie itself ("cookie tossing"), which then reaches your other services under `example.com`.
+
+So: never configure the proxy, or any single sign-on layer in front of it (oauth2-proxy, Authelia, Authentik forward-auth), to set cookies on a domain that covers `bmc.example.com`, and do not run other web services under `bmc.example.com`. If your SSO layer sets a parent-domain cookie, keep Lumarack's names out of its cookie domain, or give Lumarack a zone of its own.
+
+## First start
+
+From the directory of the compose file you use:
+
+```sh
+sudo docker compose up -d --build
+sudo docker compose logs lumarack
+```
+
+Until setup is complete, anyone who reaches the port and holds the setup token can create the first admin. **Complete setup from the host's shell first**; it needs no token and never sends the passphrase over the network:
+
+```sh
+sudo docker exec -it lumarack lumarack admin setup --data-dir /data
+```
+
+Then open `https://lumarack.example.com`, unseal the vault with the passphrase you chose, and log in. To keep the web UI unreachable until then, start with `LUMARACK_HTTPS_PORT=127.0.0.1:443` in `.env` and remove it after setup (then `docker compose up -d` again).
+
+Alternatively, the log shows a **first-run setup** block with a one-time setup token, valid for an hour and usable once: open the web UI, enter it, and create the first admin and the unseal passphrase there.
+
+Admin commands inside the container always need `--data-dir /data`; they do not read the `LUMARACK_` variables. They need `-it` when they ask for a password or passphrase. See [RECOVERY.md](RECOVERY.md).
+
+**Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it, and without it every stored credential is lost.
+
+## Unsealing after a restart
+
+The vault starts sealed after every start of the container: an upgrade, a certificate renewal, a host reboot or `restart: unless-stopped` after a crash. Until an admin unseals it in the web UI, Lumarack opens no BMC panel or SSH session and polls no BMC. This is deliberate; the passphrase is never stored on the server.
+
+### Optional: an unseal key file
+
+A vault with a key-mode unseal slot can unseal itself at startup from a key file (base64 of 32 random bytes). In v1.0 a key slot is created only when restoring an encrypted backup with `lumarack admin restore --key-file` ([RECOVERY.md](RECOVERY.md)); adding one to a running install comes later. A key file next to the server trades the "sealed after restart" protection for availability: anyone who can read it and a copy of the database can decrypt every credential.
+
+If you use one:
+
+```sh
+sudo mkdir -p /opt/lumarack/secrets && sudo chmod 700 /opt/lumarack/secrets
+sudo install -m 600 -o 65532 -g 65532 /path/to/vault.key /opt/lumarack/secrets/vault.key
+```
+
+Uncomment the `secrets:` blocks and `LUMARACK_VAULT_KEY_FILE` in `docker-compose.yml`. Compose mounts the file at `/run/secrets/vault_key` with its host owner and mode; Lumarack refuses to start if group or others can read it. Never put the key in `.env`, an environment variable or the data volume, and keep it out of the backups that hold the database.
+
+## Checking health
+
+`GET /healthz` answers `ok` while the server runs (sealed or not). It answers only for the app's host name, so probe it by name:
+
+```sh
+curl -fsS https://lumarack.example.com/healthz
+# from the Docker host itself, without DNS:
+curl -fsS --resolve lumarack.example.com:443:127.0.0.1 https://lumarack.example.com/healthz
+```
+
+Add `--cacert ca.pem` for a private CA. The image has no shell or HTTP client, so it defines no Docker `HEALTHCHECK`.
+
+## Logs
+
+Lumarack logs to the container's standard error (`docker compose logs`). The log holds the setup token until setup is complete, and an `audit chain head` line with an `anchor=SEQ:HASH` value at startup, hourly and at shutdown. Those anchors let `lumarack audit verify --anchor` detect a truncated or rewritten audit log, so ship the log somewhere the database's writers cannot reach (a `journald` or `syslog` logging driver feeding a central log host). Set `LUMARACK_LOG_FORMAT=json` in the compose file for structured logs. Apart from the one-time setup token, shown until setup completes, no log line holds a password, key, cookie or session token.
+
+## Upgrading
+
+```sh
+cd /opt/lumarack
+sudo git fetch --tags
+sudo git checkout <reviewed tag or commit>   # not the tip of main
+sudo docker compose up -d --build
+```
+
+When the new version migrates the database, it first writes `backups/pre-migrate-v<from>-to-v<to>-<time>.db` in the data volume and refuses to migrate if that fails (for example on a full disk). Unseal the vault after the upgrade.
+
+## Backups in a container
+
+Backups are written to `/data/backups` inside the data volume ([RECOVERY.md](RECOVERY.md) has the details):
+
+```sh
+# A plain database backup (the server can keep running):
+sudo docker exec lumarack lumarack admin backup --data-dir /data
+# A portable encrypted backup, protected by a separate export passphrase:
+sudo docker exec -it lumarack lumarack admin backup --encrypted --data-dir /data
+# Copy one off the host's Docker volume (names are printed by the commands):
+sudo docker cp lumarack:/data/backups/<name> /secure/place/
+```
+
+Admins can also create them on the admin page in the web UI. A backup inside the same volume does not survive the loss of that volume or host: copy backups elsewhere, keep them private (`chmod 600`), and keep the unseal passphrase, key file and export passphrase apart from them.
+
+### Restoring an encrypted backup
+
+Restore into a new volume; the old one is never touched:
+
+```sh
+sudo docker volume create lumarack-restored
+sudo chown 65532:65532 lumarack.lrbk   # the container's user must read it
+sudo docker run --rm -it --read-only --user 65532:65532 \
+  --network none --cap-drop ALL --security-opt no-new-privileges:true \
+  -v lumarack-restored:/data \
+  -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
+  lumarack:local admin restore --data-dir /data /restore/lumarack.lrbk
+```
+
+To add a key slot, give the key file to the container's user first (`sudo install -m 600 -o 65532 -g 65532 /path/to/vault.key /opt/lumarack/secrets/vault.key`; restore refuses a key file others can read), then add `-v /opt/lumarack/secrets/vault.key:/restore/vault.key:ro` and `--key-file /restore/vault.key` (before the backup file). Then set `LUMARACK_DATA_VOLUME=lumarack-restored` in `.env` and run `sudo docker compose up -d`. Compose warns that the volume was not created by Compose; that is expected. Unseal with the new passphrase.
+
+## What the container does for you
+
+`docker-compose.yml` runs Lumarack as uid and gid 65532 on a distroless image (no shell, no package manager), with a read-only root filesystem, every Linux capability dropped, `no-new-privileges`, core dumps off, and a small private `tmpfs` at `/tmp`. Everything it writes goes to the `/data` volume, which the image creates owned by 65532 with mode `0700`. Keep these settings; Lumarack needs none of the dropped privileges. The image holds no secret and no configuration beyond `LUMARACK_DATA_DIR=/data`.
+
+Lumarack makes no outbound connection you did not configure: only to the BMCs and SSH hosts in its inventory and the networks you allow discovery to scan. It sends no telemetry.
+
+## Windows hosts
+
+The container is the supported way to run Lumarack. For the bare binary on Windows, read the crash-dump note in [CONFIGURATION.md](CONFIGURATION.md#windows-crash-dumps) and restrict the data directory with ACLs; a verified way to keep Windows Error Reporting from writing full dumps is still to be confirmed (T6.3).

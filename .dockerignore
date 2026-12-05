@@ -1,0 +1,22 @@
+# Keep the build context small and free of secrets and local data.
+.git
+.github
+.claude
+**/.env
+**/.env.*
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.key
+**/*.pem
+**/*.lrbk
+data
+bin
+dist
+certs
+secrets
+deploy
+docs
+web/node_modules
+web/.svelte-kit
+web/build
