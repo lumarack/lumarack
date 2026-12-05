@@ -326,11 +326,10 @@ func sshHost(a sshAlias, blocks []*sshBlock, aliases map[string]string, d *Doc, 
 				values[k] = v // blocks are in file order: the first value wins
 			}
 		}
-		for _, v := range b.identity {
-			if len(identity) < maxIdentityFiles {
-				identity = append(identity, v)
-			}
-		}
+		// Take only what fits: a block may hold many thousands of
+		// IdentityFile lines, and every host would walk them all.
+		room := maxIdentityFiles - len(identity)
+		identity = append(identity, b.identity[:min(room, len(b.identity))]...)
 		proxyCmd = proxyCmd || b.proxyCmd
 	}
 	ep := Endpoint{Kind: "ssh", Address: a.name}
