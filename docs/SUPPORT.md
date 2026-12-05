@@ -1,0 +1,42 @@
+# Hardware support
+
+What Lumarack does with each kind of management controller **today**, and what v1.0 aims for. This page is kept honest: a feature is "tested on hardware" only once the acceptance test (T6.3 in [PLAN.md](PLAN.md)) has passed on that card.
+
+## Today
+
+| Vendor | Controller | Panel through the proxy | Auto-login | HTML5 KVM | Redfish status and power | Tested on hardware |
+| --- | --- | --- | --- | --- | --- | --- |
+| Dell | iDRAC9 | Yes | No (T4.4b) | Relayed, unverified | Standard Redfish | No |
+| Dell | iDRAC8 | Yes | No (T4.7) | Relayed, unverified | Standard Redfish (partial on this card) | No |
+| HPE | iLO 5 / iLO 6 | Yes | No (T4.5) | Relayed, unverified | Standard Redfish | No |
+| Supermicro | X11 / X12 / X13 | Yes | No (T4.6) | Relayed, unverified | Standard Redfish | No |
+| Generic | Any HTTPS panel | Yes | No | — | If the device offers Redfish | No |
+
+What the columns mean right now:
+
+- **Panel through the proxy: yes, on every HTTPS panel.** "Open panel" opens the BMC's web interface on its own host name (`<endpoint-id>.<bmc domain>`) through Lumarack's proxy, over a connection pinned to the certificate an admin confirmed. The user's browser never talks to the BMC directly, and BMC cookies stay on the server.
+- **Auto-login: no, on every card.** The vendor login drivers are written against captures from real controllers, and none has been taken yet: iDRAC9 (T4.4b), iLO 5 and 6 (T4.5), Supermicro X11 to X13 (T4.6) and iDRAC8 (T4.7) are waiting for them. Until a driver ships, **the user logs in on the BMC's own login page** with a BMC account they know. So "operators never see the BMC password" does not hold yet: give operators their own BMC accounts, or wait for the driver for your card. Each user's manual login stays in that user's own proxy session.
+- **HTML5 KVM: relayed, unverified.** The proxy relays the console's WebSocket connections with origin checks and size and idle bounds. It has not been run against a real console. The one-console-per-BMC lock (a second user sees "console in use") needs the driver to recognise the console, so it does not apply yet.
+- **Redfish status and power: standard Redfish.** Power state, health, temperatures, fans and alerts are polled through the DMTF Redfish standard (`/redfish/v1` Systems, Chassis, Thermal or ThermalSubsystem) with a credential profile from the vault, over the pinned connection. Power actions (`On`, `GracefulShutdown`, `ForceOff`, `GracefulRestart`) use `ComputerSystem.Reset`, only with values the BMC lists as allowed. This needs no vendor driver, but vendor differences have only been tested against a simulated Redfish service, not real cards. iDRAC8's Redfish is older and partial; expect fewer readings there.
+- **Discovery** recognises Redfish service roots, IPMI on UDP 623, vendor web pages and SSH banners on a scanned range. Its fingerprints are tested against simulated devices only.
+- **Tested on hardware: no.** Every feature above is covered by automated tests against fakes in CI. None has passed the hardware acceptance test yet.
+
+## v1.0 target
+
+| Vendor | Controller | Auto-login | HTML5 KVM | Redfish |
+| --- | --- | --- | --- | --- |
+| Dell | iDRAC9 | Yes | Yes | Yes |
+| Dell | iDRAC8 | Yes | Limited | Partial |
+| HPE | iLO 5 / iLO 6 | Yes | Yes | Yes |
+| Supermicro | X11 / X12 / X13 | Yes | Yes | Yes |
+| Generic | Any HTTPS panel | No (proxy only) | — | If available |
+
+v1.0 is released only when auto-login and KVM work on every card in this table (T6.3).
+
+## Not supported
+
+Controllers whose console needs Java (iDRAC7, older iLO 4, Supermicro X9 and X10) are not supported in v1.0. Their web panels may still open through the proxy, and Redfish status works where the firmware offers it, but nothing is promised for them.
+
+## Help us test
+
+If you have one of the cards above and can help with a capture or with the acceptance test, open an issue. Never attach captures, logs or screenshots that hold passwords, session cookies or addresses you do not want public; we will tell you how to share them privately.

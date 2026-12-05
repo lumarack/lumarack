@@ -1,5 +1,10 @@
 # Docs
 
+- `INSTALL.md` — installing with Docker Compose, the three wildcard certificate paths, first start, upgrades and backups in a container.
+- `CONFIGURATION.md` — every setting, TLS, reverse proxies, the BMC proxy.
+- `RECOVERY.md` — setup and password reset from the shell, backups and restore.
+- `SUPPORT.md` — hardware support today and the v1.0 target.
+- `THREAT_MODEL.md` — assets, adversaries, goals and the control for each threat.
 - `PLAN.md` — architecture and the v1.0 plan, including the ordered task list.
 - `tasks/` — one brief per task; start every coding session from one of these.
 - The design system lives in `../design/` (tokens, component styles, fonts, brand book).

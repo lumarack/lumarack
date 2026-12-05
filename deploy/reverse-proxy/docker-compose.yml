@@ -1,0 +1,86 @@
+# Lumarack behind a reverse proxy (docs/INSTALL.md, path 3). nginx terminates
+# TLS for the app name and *.<bmc domain>; Lumarack speaks plain HTTP on an
+# internal network that only nginx shares, and trusts nginx's fixed address
+# only. Nothing of Lumarack is published on the host.
+#
+#   cd deploy/reverse-proxy
+#   cp ../../.env.example .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN
+#   # put cert.pem and key.pem for nginx in ./certs (key: owner 101, mode 0600)
+#   docker compose up -d --build
+name: lumarack
+
+services:
+  lumarack:
+    build: ../..
+    image: lumarack:local
+    container_name: lumarack
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:size=256m,mode=0700,uid=65532,gid=65532
+    environment:
+      LUMARACK_LISTEN: 0.0.0.0:8080
+      LUMARACK_DATA_DIR: /data
+      LUMARACK_ALLOWED_HOSTS: ${LUMARACK_HOST:?set LUMARACK_HOST in .env}
+      LUMARACK_BMC_DOMAIN: ${LUMARACK_BMC_DOMAIN:?set LUMARACK_BMC_DOMAIN in .env}
+      # nginx's address on the backend network, and nothing else.
+      LUMARACK_TRUSTED_PROXIES: 172.31.255.2
+      LUMARACK_REDFISH_INTERVAL: ${LUMARACK_REDFISH_INTERVAL:-5m}
+    volumes:
+      - data:/data
+    networks:
+      backend:
+        ipv4_address: 172.31.255.3
+      egress: {}   # outbound to BMCs and SSH hosts
+
+  proxy:
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    container_name: lumarack-proxy
+    restart: unless-stopped
+    depends_on: [lumarack]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:size=64m,uid=101,gid=101
+      - /var/cache/nginx:size=64m,uid=101,gid=101
+      - /etc/nginx/conf.d:size=1m,uid=101,gid=101
+    # Port 443 only: nginx passes the Host without a port, so
+    # LUMARACK_HOST and LUMARACK_BMC_DOMAIN must not carry one here.
+    ports:
+      - "443:8443"
+    environment:
+      LUMARACK_HOST: ${LUMARACK_HOST}
+      LUMARACK_BMC_DOMAIN: ${LUMARACK_BMC_DOMAIN}
+      NGINX_ENVSUBST_FILTER: "^LUMARACK_"
+    volumes:
+      # The official image renders templates/*.template into conf.d,
+      # substituting only LUMARACK_ variables (NGINX_ENVSUBST_FILTER);
+      # nginx's own $variables are left alone.
+      - ./lumarack.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      backend:
+        ipv4_address: 172.31.255.2
+      edge: {}
+
+networks:
+  # Only nginx and Lumarack. internal: no route out, nothing published.
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.255.0/29
+  edge: {}
+  egress: {}
+
+volumes:
+  data:
+    name: ${LUMARACK_DATA_VOLUME:-lumarack-data}

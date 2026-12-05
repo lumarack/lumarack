@@ -12,6 +12,11 @@
 *.db-wal
 *.db-shm
 *.key
+*.lrbk
+/ca/
+/certs/
+/secrets/
+/deploy/reverse-proxy/certs/
 .env
 .env.*
 !.env.example

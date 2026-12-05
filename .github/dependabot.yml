@@ -29,6 +29,22 @@ updates:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
+  # Base images in the Dockerfile and the nginx image in the reverse-proxy
+  # example are pinned by digest (T6.2).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+
+  - package-ecosystem: docker-compose
+    directory: /deploy/reverse-proxy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
