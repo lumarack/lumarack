@@ -12,6 +12,10 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash from '@lucide/svelte/icons/trash-2';
+  import Download from '@lucide/svelte/icons/download';
+  import Upload from '@lucide/svelte/icons/upload';
+  import ExportDialog from '../importexport/ExportDialog.svelte';
+  import ImportDialog from '../importexport/ImportDialog.svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -394,6 +398,7 @@
     treeError = '';
     edit = null;
     moving = null;
+    transfer = null;
     moveError = '';
     paletteOpen = false;
     fleet = null;
@@ -592,15 +597,17 @@
   }
 
   let paletteOpen = $state(false);
+  /** The open export or import dialog (T6.1e); import is offered only to members who may edit. */
+  let transfer = $state<'export' | 'import' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   function globalKey(event: KeyboardEvent) {
     if (isShortcut(event)) {
-      if (!edit && !moving && !paletteOpen) tabKey(event);
+      if (!edit && !moving && !paletteOpen && !transfer) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving) return;
+    if (!model || edit || moving || transfer) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -649,6 +656,8 @@
     if (src) out.push({ id: 'fleet', label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
     if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'export', label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
+    if (ws && editable) out.push({ id: 'import', label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: 'Log out', run: shell.logout });
@@ -730,6 +739,13 @@
             <option value={w.id}>{w.name} ({w.role})</option>
           {/each}
         </select>
+      </div>
+
+      <div class="toolbar" role="toolbar" aria-label="Inventory actions">
+        <Button variant="ghost" onclick={() => (transfer = 'export')}>{#snippet icon()}<Download />{/snippet}Export</Button>
+        {#if editable}
+          <Button variant="ghost" disabled={!model} onclick={() => (transfer = 'import')}>{#snippet icon()}<Upload />{/snippet}Import</Button>
+        {/if}
       </div>
 
       {#if editable}
@@ -895,6 +911,13 @@
     onConfirm={() => void launchPanel(p.target)}
     onClose={() => (panel = null)}
   />
+{/if}
+
+{#if transfer === 'export' && current}
+  <ExportDialog workspace={current} onClose={() => (transfer = null)} />
+{:else if transfer === 'import' && current && model && editable}
+  {@const m = model}
+  <ImportDialog workspace={current} model={m} onImported={() => void refresh(m)} onClose={() => (transfer = null)} />
 {/if}
 
 {#if moving && model && current}

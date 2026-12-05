@@ -5,12 +5,19 @@ import { getContext, setContext } from 'svelte';
 
 export interface Shell {
   logout: () => void;
+  /** Whether the signed-in user is an instance admin; the server still decides every call. */
+  instanceAdmin: () => boolean;
 }
 
 const key = Symbol('shell');
 
 export function setShell(shell: Shell): Shell {
   return setContext(key, shell);
+}
+
+/** The context that setShell creates, for rendering a screen in a test. */
+export function shellContext(shell: Shell): Map<symbol, Shell> {
+  return new Map([[key, shell]]);
 }
 
 /** The shell, or undefined when a screen is rendered on its own (tests). */
