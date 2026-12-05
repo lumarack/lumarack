@@ -263,9 +263,26 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			e.Driver = *u.Driver
 		}
 		endpointDetails(ev.Details, hostID, e)
+		// Pins the move removes, recorded only once the update succeeded:
+		// a failed move's event must not name pins that are still there.
+		var removed, pending []string
+		hadColumn := e.TLSFingerprint != ""
 		if moved {
 			ev.Details["old_address"], ev.Details["old_port"] = oldAddress, oldPort
-			ev.Details["fingerprint_cleared"] = e.TLSFingerprint != ""
+			// Read before the update: its triggers remove the SSH host keys
+			// and the TLS pin (T44), which the event names (T18).
+			for _, read := range s.pins {
+				p, q, err := read(ctx, tx, e.ID)
+				if err != nil {
+					return fmt.Errorf("reading pins: %w", err)
+				}
+				if p != "" {
+					removed = append(removed, p)
+				}
+				if q != "" {
+					pending = append(pending, q)
+				}
+			}
 			e.TLSFingerprint = ""
 			// The cached Redfish state is the old device's.
 			if _, err := tx.ExecContext(ctx, `DELETE FROM redfish_cache WHERE endpoint_id = ?`, e.ID); err != nil {
@@ -276,6 +293,17 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`,
 			e.Address, e.Port, e.Driver, e.TLSFingerprint, e.ID, hostID, workspaceID); err != nil {
 			return fmt.Errorf("updating endpoint: %w", err)
+		}
+		if moved {
+			// The endpoints column predates tls_pins and stays unused, but a
+			// value there is still cleared.
+			ev.Details["fingerprint_cleared"] = len(removed) > 0 || hadColumn
+			if len(removed) > 0 {
+				ev.Details["removed_pins"] = removed
+			}
+			if len(pending) > 0 {
+				ev.Details["removed_pending"] = pending
+			}
 		}
 		return nil
 	})

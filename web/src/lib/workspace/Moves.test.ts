@@ -130,6 +130,25 @@ describe('moves', () => {
     expect(screen.getAllByRole('treeitem', { name: /db-03/ })).toHaveLength(1);
   });
 
+  it('reads the settings again on Move and shows a changed preview instead of moving', async () => {
+    // Paris gains the DC2 profile after the preview was read.
+    const server = routes('admin', {
+      [`GET ${ws}/folders/f2/settings`]: [parisEnvOnly, paris],
+      [`POST ${ws}/hosts/h3/move`]: { status: 200, body: { id: 'h3', folderId: 'f2', name: 'db-03', notes: '' } },
+    });
+    const db = await openFrankfurt();
+    await drag(db, item('Paris'));
+    let dialog = await screen.findByRole('dialog', { name: 'Move db-03 to Paris?' });
+    expect(within(dialog).getByRole('list')).not.toHaveTextContent('BMC credential profile');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Move db-03' }));
+    dialog = await screen.findByRole('dialog', { name: 'Move db-03 to Paris?' });
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('The settings changed'));
+    expect(within(dialog).getByRole('list')).toHaveTextContent('BMC credential profile DC1 iDRAC root → DC2 iDRAC root');
+    expect(server.writes()).toEqual([]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Move db-03' }));
+    await waitFor(() => expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`POST ${ws}/hosts/h3/move`]));
+  });
+
   it('moves by keyboard with Ctrl+Shift+M, a folder picker and the same preview', async () => {
     const server = routes('operator', { [`GET ${ws}/folders/f2/settings`]: parisEnvOnly });
     const db = await openFrankfurt();

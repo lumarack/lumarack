@@ -68,10 +68,11 @@ func main() {
 		if err := disableCoreDumps(); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: could not disable core dumps:", err)
 		}
-		// No signal handling: Ctrl+C at a prompt ends the command at once.
+		// Ctrl+C at a prompt ends the command at once, restoring the
+		// terminal first (ttyConsole.ReadSecret).
 		os.Exit(adminCommand(context.Background(), os.Args[2:],
 			adminIO{console: ttyConsole{in: os.Stdin, prompt: os.Stderr}, stdout: os.Stdout, stderr: os.Stderr,
-				stdoutTTY: term.IsTerminal(int(os.Stdout.Fd()))})) // #nosec G115 -- a file descriptor fits in int
+				stdoutTTY: term.IsTerminal(int(os.Stdout.Fd())), getenv: os.LookupEnv})) // #nosec G115 -- a file descriptor fits in int
 	}
 	cfg, err := parseConfig(os.Args[1:], os.LookupEnv, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
@@ -181,7 +182,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
-	inv := inventory.New(db.DB, auditLog, authz)
+	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
+	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
