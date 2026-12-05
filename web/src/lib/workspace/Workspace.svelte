@@ -41,7 +41,7 @@
     type Workspace,
   } from './api';
   import Detail from './Detail.svelte';
-  import { inheritedChanges, type Moved, type MoveStep } from './move';
+  import { inheritedChanges, sameChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
   import Palette from './Palette.svelte';
   import { openPanel } from './panel';
@@ -564,6 +564,43 @@
     moving = { row: r, step: { phase: 'preview', dest, changes, error: '' } };
   }
 
+  /**
+   * Move on a preview: reads both settings again first. If what the move
+   * changes is no longer what the preview showed, the new preview is shown
+   * and nothing is sent (T2.4b follow-up; the server still enforces T45).
+   * A preview that could not be read ("Move anyway") is sent as it is.
+   */
+  async function confirmMove(r: Row, step: Extract<MoveStep, { phase: 'preview' }>) {
+    if (!model || !current || moveBusy) return;
+    if (step.error) {
+      await send(r, step.dest);
+      return;
+    }
+    const m = model;
+    const ws = current.id;
+    const moved = movedOf(r);
+    const dest = step.dest;
+    moveBusy = true;
+    const [item, target] = await Promise.all([
+      resolvedSettings(api, ws, moved),
+      dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+    ]);
+    moveBusy = false;
+    if (model !== m || moving?.row !== r) return;
+    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    if (failed || !item.ok) {
+      moving = { row: r, step: { phase: 'preview', dest, changes: [], error: failed ? errorText(failed) : '' } };
+      return;
+    }
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    // A move that now changes nothing needs no second look.
+    if (changes.length > 0 && !sameChanges(changes, step.changes)) {
+      moving = { row: r, step: { phase: 'preview', dest, changes, error: '', stale: true } };
+      return;
+    }
+    await send(r, dest);
+  }
+
   /** Sends the move; a refusal is shown next to the tree, which stays as it was. */
   async function send(r: Row, dest: string | null) {
     if (!model || !current || moveBusy) return;
@@ -930,7 +967,7 @@
     {isAdmin}
     busy={moveBusy}
     onPick={(dest) => preview(mv.row, dest)}
-    onConfirm={() => mv.step.phase === 'preview' && send(mv.row, mv.step.dest)}
+    onConfirm={() => mv.step.phase === 'preview' && confirmMove(mv.row, mv.step)}
     onClose={closeMove}
   />
 {/if}

@@ -213,7 +213,7 @@ Then open `https://lumarack.example.com`, unseal the vault with the passphrase y
 
 Alternatively, the log shows a **first-run setup** block with a one-time setup token, valid for an hour and usable once: open the web UI, enter it, and create the first admin and the unseal passphrase there.
 
-Admin commands inside the container always need `--data-dir /data`; they do not read the `LUMARACK_` variables. They need `-it` when they ask for a password or passphrase. See [RECOVERY.md](RECOVERY.md).
+Admin commands read `LUMARACK_DATA_DIR` (set to `/data` in the image) and `LUMARACK_CONFIG`, like the server; the examples still pass `--data-dir /data`. They need `-it` when they ask for a password or passphrase. See [RECOVERY.md](RECOVERY.md).
 
 **Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it, and without it every stored credential is lost.
 
@@ -245,6 +245,12 @@ curl -fsS --resolve lumarack.example.com:443:127.0.0.1 https://lumarack.example.
 ```
 
 Add `--cacert ca.pem` for a private CA. The image has no shell or HTTP client, so it defines no Docker `HEALTHCHECK`.
+
+### Disk space
+
+Watch the free space of the data volume with your host monitoring. Version 1.0 never prunes the audit log. Each backup is a full copy of the database: manual and encrypted backups are kept until you delete them, up to three pre-migration copies are kept automatically, and an upgrade needs room for one more. Unauthenticated and refused requests are rate-limited before they reach the audit log; other events are bounded by per-user limits. So the log grows slowly, but it keeps growing.
+
+On a full disk, changes to Lumarack's own data (inventory, credentials, users, roles, settings) are refused, because they write their audit event in the same transaction. Logins and setup are undone when their event cannot be written. Actions on devices (power actions, SSH and BMC connections) can still reach the device before their event fails to write; the request then answers with an error and the server log has a `writing audit event` line. Treat any such line as a gap in the audit log. Free space (for example by moving old backups off the volume) and everything works again. Audit retention is planned for v1.1.
 
 ## Logs
 

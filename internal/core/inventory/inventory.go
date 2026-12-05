@@ -64,12 +64,32 @@ type Service struct {
 	db    *sql.DB
 	audit *audit.Log
 	authz org.Authorizer
+	pins  []PinReader
+}
+
+// PinReader reads, inside an endpoint update's transaction, the pinned
+// and pending fingerprints ("" when none) that another package keeps for
+// an endpoint, so that a move's event names the pins its triggers remove
+// (T18). sshx and tlslegacy provide one each; inventory never reads their
+// tables itself (AGENTS.md rule 1).
+type PinReader func(ctx context.Context, tx *sql.Tx, endpointID string) (pinned, pending string, err error)
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithPinReaders adds the readers a moved endpoint's event consults.
+func WithPinReaders(readers ...PinReader) Option {
+	return func(s *Service) { s.pins = append(s.pins, readers...) }
 }
 
 // New returns a service on db that writes its audit events to log and
 // checks profile assignment (T45) with authz.
-func New(db *sql.DB, log *audit.Log, authz org.Authorizer) *Service {
-	return &Service{db: db, audit: log, authz: authz}
+func New(db *sql.DB, log *audit.Log, authz org.Authorizer, opts ...Option) *Service {
+	s := &Service{db: db, audit: log, authz: authz}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 // write runs fn in a transaction and appends ev in it. If fn fails, the

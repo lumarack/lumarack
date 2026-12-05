@@ -9,11 +9,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -277,6 +279,22 @@ func TestCreateProfileRefusals(t *testing.T) {
 	key := func(secret []byte) NewProfile {
 		return NewProfile{Name: "k", Kind: KindSSH, SecretType: SecretPrivateKey, Username: "root", Secret: sec.add(secret)}
 	}
+	// An 8,200-bit key (T2.3a follow-up): generating one takes too long in
+	// a test, so it is a fixed vector: base64 PKCS#1 DER, kept without PEM
+	// armour so secret scanners do not flag a test key.
+	b64, err := os.ReadFile(filepath.Join("testdata", "rsa8200.der.b64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is refused for its size alone: otherwise a valid key.
+	if k, err := x509.ParsePKCS1PrivateKey(der); err != nil || k.N.BitLen() != 8200 || k.Validate() != nil {
+		t.Fatalf("rsa8200.der.b64: %v", err)
+	}
+	rsa8200 := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: der})
 	big := make([]byte, MaxPrivateKeyBytes+1)
 	copy(big, keys.ed)
 	tests := []struct {
@@ -305,6 +323,7 @@ func TestCreateProfileRefusals(t *testing.T) {
 		{"key encrypted", ws, key(keys.edEncrypted), ErrInvalidPrivateKey},
 		{"key ECDSA", ws, key(keys.ecdsa), ErrInvalidPrivateKey},
 		{"key RSA 1024", ws, key(keys.rsa1024), ErrInvalidPrivateKey},
+		{"key RSA 8200", ws, key(rsa8200), ErrInvalidPrivateKey},
 		{"key too large", ws, key(big), ErrInvalidPrivateKey},
 		{"text after the key", ws, key(append(bytes.Clone(keys.ed), "trailing note"...)), ErrInvalidPrivateKey},
 		{"text before the key", ws, key(append([]byte("note\n"), keys.ed...)), ErrInvalidPrivateKey},

@@ -44,6 +44,11 @@ func readFile(path string, limit int64, private bool) ([]byte, error) {
 		return nil, fmt.Errorf("%s is accessible to other users (mode %04o); restrict it with: chmod 600 %s",
 			path, perm, path)
 	}
+	if private {
+		if err := refuseForeignOwner(path, info); err != nil {
+			return nil, err
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
@@ -53,6 +58,17 @@ func readFile(path string, limit int64, private bool) ([]byte, error) {
 		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
 	}
 	return data, nil
+}
+
+// refuseForeignOwner refuses a file owned by a user other than the
+// server's or root, who could rewrite it or open its mode again (Unix;
+// T9). info must come from the open descriptor.
+func refuseForeignOwner(path string, info os.FileInfo) error {
+	if uid, foreign := foreignOwner(info); foreign {
+		return fmt.Errorf("%s is owned by uid %d, not by the server's user or root; give it to the server's user with chown",
+			path, uid)
+	}
+	return nil
 }
 
 // loadCertificate reads the TLS certificate chain and its private key. The

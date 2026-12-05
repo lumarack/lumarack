@@ -78,7 +78,16 @@ export function inheritedChanges(
   return out;
 }
 
-/** A move in progress: choosing the destination (keyboard), or its preview. */
+/** Whether two previews list the same changes, in the same order. */
+export function sameChanges(a: Change[], b: Change[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * A move in progress: choosing the destination (keyboard), or its preview.
+ * stale is set when the settings changed between the preview and Move, so
+ * the new preview is shown instead of moving (T19, T45).
+ */
 export type MoveStep =
   | { phase: 'pick' }
-  | { phase: 'preview'; dest: string | null; changes: Change[]; error: string };
+  | { phase: 'preview'; dest: string | null; changes: Change[]; error: string; stale?: boolean };

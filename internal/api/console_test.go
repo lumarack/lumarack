@@ -128,6 +128,14 @@ func TestConsoleAPI(t *testing.T) {
 	if rec := bh.do(t, req{method: "DELETE", path: path, cookie: bh.root}); rec.Code != http.StatusConflict {
 		t.Fatalf("release of a free console: %d", rec.Code)
 	}
+	// The refused release is audited in the admin's workspace (D1, G4).
+	var nhActor, nhWS, nhTarget string
+	if err := bh.db.QueryRowContext(t.Context(), `SELECT user_id, workspace_id, target FROM audit_events
+		WHERE action = ? AND result = 'failure' AND json_extract(details, '$.outcome') = 'not_held'`,
+		proxy.ActionConsoleRelease).Scan(&nhActor, &nhWS, &nhTarget); err != nil ||
+		nhActor != "u-root" || nhWS != bh.a.ID || nhTarget != "endpoint:"+bh.ep.ID {
+		t.Fatalf("not_held event: %s %s %s %v", nhActor, nhWS, nhTarget, err)
+	}
 
 	conn := bh.openConsole(t, srv, bh.ops)
 	if c := get(bh.ops); !c.InUse || !c.ByYou || c.Holder == nil || *c.Holder != "u-ops" || c.Since == nil {
@@ -173,7 +181,7 @@ func TestConsoleAPI(t *testing.T) {
 
 	var actor, ws, target, result, raw string
 	if err := bh.db.QueryRowContext(t.Context(), `SELECT user_id, workspace_id, target, result, details
-		FROM audit_events WHERE action = ?`, proxy.ActionConsoleRelease).Scan(&actor, &ws, &target, &result, &raw); err != nil {
+		FROM audit_events WHERE action = ? AND result = 'success'`, proxy.ActionConsoleRelease).Scan(&actor, &ws, &target, &result, &raw); err != nil {
 		t.Fatal(err)
 	}
 	var d map[string]any

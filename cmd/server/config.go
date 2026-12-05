@@ -254,6 +254,10 @@ func readConfigFile(path string, explicit bool) (fileConfig, bool, error) {
 		return fc, false, fmt.Errorf("config file %s is writable by other users (mode %04o); restrict it with: chmod go-w %s",
 			path, perm, path)
 	}
+	// Its owner can always chmod it writable again.
+	if err := refuseForeignOwner(path, info); err != nil {
+		return fc, false, fmt.Errorf("config file: %w", err)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
 	if err != nil {
 		return fc, false, fmt.Errorf("reading config file %s: %w", path, err)

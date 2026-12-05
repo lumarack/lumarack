@@ -95,6 +95,11 @@
           it is sent{isAdmin ? '' : ', and refuses it if a credential profile would change'}.
         </p>
       {:else}
+        {#if step.stale}
+          <p class="lr-dialog__notice" role="alert">
+            The settings changed since this dialog opened. Check what the move changes now, then move again.
+          </p>
+        {/if}
         <p class="lr-dialog__body">Moving {row.label} to {destName(step.dest)} changes:</p>
         <ul class="lr-dialog__list">
           {#each step.changes as c (c.key)}

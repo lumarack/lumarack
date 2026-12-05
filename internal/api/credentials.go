@@ -235,7 +235,7 @@ func (h *credentialHandlers) reveal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clear(secret)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]string{"secret": string(secret)})
+	writeSecretJSON(w, secret)
 }
 
 // credentialError answers a refused change with its status and a constant

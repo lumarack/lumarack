@@ -484,8 +484,16 @@ func TestConsoleAdminRelease(t *testing.T) {
 			t.Fatalf("relay end %v", ev)
 		}
 	}
+	// The releases of a free console, here and from another workspace, are
+	// refused and audited (T4.3b2 follow-up).
+	var notHeld int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_events WHERE action = ? AND result = 'failure'
+		AND user_id = ? AND json_extract(details, '$.outcome') = 'not_held'`, ActionConsoleRelease, e.admin).Scan(&notHeld); err != nil ||
+		notHeld != 2 {
+		t.Fatalf("not_held events: %d %v", notHeld, err)
+	}
 	var actor, raw string
-	if err := e.db.QueryRowContext(t.Context(), `SELECT user_id, details FROM audit_events WHERE action = ?`,
+	if err := e.db.QueryRowContext(t.Context(), `SELECT user_id, details FROM audit_events WHERE action = ? AND result = 'success'`,
 		ActionConsoleRelease).Scan(&actor, &raw); err != nil {
 		t.Fatal(err)
 	}

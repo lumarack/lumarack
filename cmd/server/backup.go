@@ -137,7 +137,7 @@ func printPreMigration(aio adminIO, pm store.PreMigration) {
 func adminBackup(ctx context.Context, args []string, aio adminIO) int {
 	var out, keyFile string
 	var encrypted bool
-	dataDir, rest, code, ok := parseAdminArgs("lumarack admin backup", args, aio.stderr, func(fs *flag.FlagSet) {
+	dataDir, rest, code, ok := parseAdminArgs("lumarack admin backup", args, aio, func(fs *flag.FlagSet) {
 		fs.StringVar(&out, "out", "", "file to write; must not exist (default: DIR/backups/lumarack-<UTC>-v<schema>.db or .lrbk)")
 		fs.BoolVar(&encrypted, "encrypted", false, "write an encrypted backup under an export passphrase")
 		fs.StringVar(&keyFile, "key-file", "", "with --encrypted: unseal with this key file instead of the passphrase")

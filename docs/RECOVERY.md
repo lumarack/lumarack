@@ -2,9 +2,9 @@
 
 What an operator with shell access to the Lumarack server can recover, and what nobody can.
 
-The commands below work directly on the database in the data directory (`--data-dir`, default `./data`). They never talk to a running server, so only someone who can read the data directory can use them. Run them as the user the server runs as, so that any files they create keep the right owner. On Linux and macOS they refuse to run when the data directory, the database, the `backups` directory or a file in it is accessible to other users; fix that with `chmod go-rwx`. On Windows there is no such check: restrict the data directory's ACL to the server's account yourself.
+The commands below work directly on the database in the data directory: `--data-dir`, otherwise `LUMARACK_DATA_DIR`, otherwise `data_dir` in the config file `LUMARACK_CONFIG` names, otherwise `./data`, as the server finds it. A data directory from the environment or the config file must be an absolute path, since a relative one would resolve against your shell's directory rather than the server's. Ctrl+C at a password prompt restores the terminal before exiting. They never talk to a running server, so only someone who can read the data directory can use them. Run them as the user the server runs as, so that any files they create keep the right owner. On Linux and macOS they refuse to run when the data directory, the database, the `backups` directory or a file in it is accessible to other users; fix that with `chmod go-rwx`. On Windows there is no such check: restrict the data directory's ACL to the server's account yourself.
 
-Always give the server's `--data-dir`. With the default `./data`, a command run from another directory works on a different (or new) database. The commands print the database path they used.
+Give the server's `--data-dir` unless the same `LUMARACK_DATA_DIR` or `LUMARACK_CONFIG` is set in your shell. With the default `./data`, a command run from another directory works on a different (or new) database. The commands print the database path they used. `restore` always needs `--data-dir`.
 
 ## Completing first-run setup from the shell
 
@@ -20,7 +20,7 @@ With Docker:
 docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-(`/data` is the data directory in the container from [INSTALL.md](INSTALL.md). Admin commands do not read `LUMARACK_DATA_DIR`, so always pass `--data-dir`. [INSTALL.md](INSTALL.md#backups-in-a-container) also shows backups and restores with Docker.)
+(`/data` is the data directory in the container from [INSTALL.md](INSTALL.md). The image sets `LUMARACK_DATA_DIR=/data`, which admin commands read; the examples pass `--data-dir` anyway to be explicit. [INSTALL.md](INSTALL.md#backups-in-a-container) also shows backups and restores with Docker.)
 
 The command asks for the first admin's username, password and the vault unseal passphrase. Passwords are typed twice and not shown. It reads them from a terminal only, so they never end up in a pipe or the shell history; without a terminal (for example `docker exec` without `-it`) it refuses. It creates the data directory and the database if they do not exist yet, and refuses if setup is already complete. The audit log records the new admin as `user.create_first_admin` with the actor `cli`.
 
