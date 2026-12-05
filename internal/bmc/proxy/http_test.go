@@ -808,3 +808,34 @@ func TestProxyEndAborts(t *testing.T) {
 		t.Fatalf("end event %v", last)
 	}
 }
+
+// TestProxyUploadCutAnswered: a BMC that answers a cut upload before the
+// transport reports the cut still gives the browser 413, never the BMC's
+// 200 (T30). The upstream reads the body to its error, then answers.
+func TestProxyUploadCutAnswered(t *testing.T) {
+	t.Parallel()
+	e := newBMCEnv(t)
+	e.svc.bounds = bounds{upload: 1 << 10, response: 1 << 10, stall: time.Second, exchange: 10 * time.Second}
+	e.svc.cfg.Upstreams = cutAnsweringUpstreams{}
+	_, cookie := e.open(t)
+	r := e.req(t, cookie, http.MethodPost, "/upload", io.MultiReader(strings.NewReader(strings.Repeat("x", 2048))))
+	r.ContentLength = -1
+	if rec, _ := e.do(r); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("cut upload answered: %d", rec.Code)
+	}
+}
+
+type cutAnsweringUpstreams struct{ okUpstreams }
+
+func (cutAnsweringUpstreams) Open(context.Context, Session) (Upstream, error) {
+	return cutAnsweringUpstreams{}, nil
+}
+
+func (cutAnsweringUpstreams) RoundTrip(_ context.Context, r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		if _, err := io.Copy(io.Discard, r.Body); err == nil {
+			return nil, errors.New("upload not cut")
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+}

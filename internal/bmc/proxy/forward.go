@@ -156,6 +156,15 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The BMC may answer a cut upload before the transport reports the
+	// cut: the answer still says the upload was too large (T30). The flag
+	// is stored before the transport cuts the body, so in practice any
+	// answer the cut caused sees it. An answer sent before the cut passes
+	// as before; either way at most the upload bound reaches the BMC.
+	if body != nil && body.tooLarge.Load() {
+		s.page(w, http.StatusRequestEntityTooLarge, msgUploadSize, "")
+		return
+	}
 	if resp.StatusCode < 200 || resp.ContentLength > s.bounds.response {
 		s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
 		return
