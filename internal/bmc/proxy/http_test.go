@@ -261,6 +261,12 @@ func (e *bmcEnv) req(t *testing.T, cookie, method, target string, body io.Reader
 // do serves r and reports whether the handler aborted the response.
 func (e *bmcEnv) do(r *http.Request) (rec *httptest.ResponseRecorder, aborted bool) {
 	rec = httptest.NewRecorder()
+	return rec, e.serveTo(rec, r)
+}
+
+// serveTo serves r into w and reports whether the handler aborted the
+// response.
+func (e *bmcEnv) serveTo(w http.ResponseWriter, r *http.Request) (aborted bool) {
 	defer func() {
 		if v := recover(); v != nil {
 			if v != http.ErrAbortHandler { //nolint:errorlint // the panic value itself
@@ -269,8 +275,22 @@ func (e *bmcEnv) do(r *http.Request) (rec *httptest.ResponseRecorder, aborted bo
 			aborted = true
 		}
 	}()
-	e.svc.ServeHTTP(rec, r)
-	return rec, false
+	e.svc.ServeHTTP(w, r)
+	return false
+}
+
+// wroteRecorder is a recorder that closes wrote at its first body write,
+// once the proxy is streaming the BMC's answer to the browser.
+type wroteRecorder struct {
+	*httptest.ResponseRecorder
+	once  sync.Once
+	wrote chan struct{}
+}
+
+func (w *wroteRecorder) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	w.once.Do(func() { close(w.wrote) })
+	return n, err
 }
 
 func (e *bmcEnv) events(t *testing.T, action string) []map[string]any {
@@ -781,19 +801,22 @@ func TestProxyEndAborts(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
 	ps, cookie := e.open(t)
-	started := make(chan struct{})
 	e.serve(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("abc"))
 		w.(http.Flusher).Flush()
-		close(started)
 		<-r.Context().Done()
 	})
+	// The session ends once the proxy is streaming the answer; ending it
+	// while the request is still on its way gives an error page instead.
+	rec := &wroteRecorder{ResponseRecorder: httptest.NewRecorder(), wrote: make(chan struct{})}
+	r := e.req(t, cookie, http.MethodGet, "/stream", nil)
 	done := make(chan bool)
-	go func() {
-		_, aborted := e.do(e.req(t, cookie, http.MethodGet, "/stream", nil))
-		done <- aborted
-	}()
-	<-started
+	go func() { done <- e.serveTo(rec, r) }()
+	select {
+	case <-rec.wrote:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the answer never streamed")
+	}
 	e.svc.EndAppSession(t.Context(), "app-1")
 	select {
 	case aborted := <-done:
