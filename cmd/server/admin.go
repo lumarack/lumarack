@@ -23,6 +23,7 @@ const adminUsage = `usage: lumarack admin setup [--data-dir DIR]
        lumarack admin reset-password [--data-dir DIR] <username>
        lumarack admin backup [--data-dir DIR] [--out FILE]
        lumarack admin backup --encrypted [--data-dir DIR] [--key-file F] [--out FILE]
+       lumarack admin restore --data-dir NEWDIR [--keep-unseal | --key-file F] FILE
 
 setup           completes first-run setup from the server's shell: creates
                 the first admin and sets the vault unseal passphrase.
@@ -35,6 +36,12 @@ backup          writes a copy of the database to FILE, which must not exist,
                 passphrase (typed twice) that restores without the unseal
                 secret; it asks for the unseal passphrase, or uses
                 --key-file, to unseal the vault.
+restore         decrypts the encrypted backup FILE (.lrbk) with its export
+                passphrase into NEWDIR, which must be new or empty; it never
+                touches another database. It sets a new unseal passphrase
+                (typed twice), adds a key slot for --key-file (the
+                passphrase may then be left empty), or keeps the backup's
+                own slots with --keep-unseal. Then start the server on NEWDIR.
 
 All work directly on the database in DIR (default ./data). Run them as the
 server's user. See docs/RECOVERY.md. Exit status: 0 done, 1 refused or
@@ -82,6 +89,8 @@ func adminCommand(ctx context.Context, args []string, aio adminIO) int {
 		return adminResetPassword(ctx, args[1:], aio)
 	case "backup":
 		return adminBackup(ctx, args[1:], aio)
+	case "restore":
+		return adminRestore(ctx, args[1:], aio)
 	case "help", "-h", "-help", "--help":
 		_, _ = io.WriteString(aio.stdout, adminUsage)
 		return exitOK
