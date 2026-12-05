@@ -465,6 +465,25 @@ func (s *Service) ReleaseConsole(ctx context.Context, actorID, workspaceID, host
 	h := c.heldIn(workspaceID, hostID, endpointID)
 	c.mu.Unlock()
 	if h == nil {
+		// Nothing to release; the attempt is still an admin action (G4,
+		// T4.3b2 follow-up). The app checked manage_workspace first. Like
+		// the other refusals it passes the gate, so a loop cannot grow the
+		// audit log without bound; the next event carries the count.
+		pass, suppressed := s.refusals.pass("console.release\x00" + actorID + "\x00" + workspaceID + "\x00" + endpointID)
+		if !pass {
+			return ErrConsoleNotHeld
+		}
+		ev := event(actorID, workspaceID, hostID, endpointID, "failure")
+		ev.Action = ActionConsoleRelease
+		ev.Details["outcome"] = "not_held"
+		if suppressed > 0 {
+			ev.Details["suppressed"] = suppressed
+		}
+		actx, cancel := detach(ctx)
+		defer cancel()
+		if err := s.cfg.Audit.Append(actx, ev); err != nil {
+			return fmt.Errorf("writing BMC console release event: %w", err)
+		}
 		return ErrConsoleNotHeld
 	}
 	ps := h.ps
