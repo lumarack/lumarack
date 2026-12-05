@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -161,47 +162,69 @@ func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, host
 	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
 	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
 	ev.Details["host"] = auditID(hostID)
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
-		def, ok := defaultPorts[e.Kind]
-		if !ok {
-			return ErrInvalidKind
-		}
-		ev.Details["kind"] = e.Kind
-		if e.Port == 0 {
-			e.Port = def
-		}
-		if e.Port < 1 || e.Port > 65535 {
-			return ErrInvalidPort
-		}
-		if !validDriver(e.Kind, e.Driver) {
-			return ErrInvalidDriver
-		}
-		var err error
-		if e.Address, err = cleanAddress(in.Address); err != nil {
-			return err
-		}
-		endpointDetails(ev.Details, hostID, e)
-		if _, _, err := host(ctx, tx, workspaceID, hostID); err != nil {
-			return err
-		}
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM endpoints
-			WHERE host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, hostID, workspaceID).Scan(&count); err != nil {
-			return fmt.Errorf("counting endpoints: %w", err)
-		}
-		if count >= MaxEndpoints {
-			return ErrTooManyEndpoints
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO endpoints (id, host_id, kind, address, port, driver)
-			VALUES (?, ?, ?, ?, ?, ?)`, e.ID, hostID, e.Kind, e.Address, e.Port, e.Driver); err != nil {
-			return fmt.Errorf("creating endpoint: %w", err)
-		}
-		return nil
-	})
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details) })
 	if err != nil {
 		return Endpoint{}, err
 	}
 	return e, nil
+}
+
+// CreateEndpointTx is CreateEndpoint inside tx (T6.1b): the same checks,
+// and its event appended in tx with details added. The endpoint starts
+// without a pin. A refusal is returned, not audited.
+func (s *Service) CreateEndpointTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID, hostID string, in NewEndpoint,
+	details map[string]any) (Endpoint, error) {
+	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
+	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
+	ev.Details["host"] = auditID(hostID)
+	maps.Copy(ev.Details, details)
+	if err := createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details); err != nil {
+		return Endpoint{}, err
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return Endpoint{}, err
+	}
+	return e, nil
+}
+
+// createEndpoint checks and inserts e with address, recording it in
+// details.
+func createEndpoint(ctx context.Context, tx *sql.Tx, workspaceID string, e *Endpoint, address string, details map[string]any) error {
+	def, ok := defaultPorts[e.Kind]
+	if !ok {
+		return ErrInvalidKind
+	}
+	details["kind"] = e.Kind
+	if e.Port == 0 {
+		e.Port = def
+	}
+	if e.Port < 1 || e.Port > 65535 {
+		return ErrInvalidPort
+	}
+	if !validDriver(e.Kind, e.Driver) {
+		return ErrInvalidDriver
+	}
+	var err error
+	if e.Address, err = cleanAddress(address); err != nil {
+		return err
+	}
+	endpointDetails(details, e.HostID, *e)
+	if _, _, err := host(ctx, tx, workspaceID, e.HostID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM endpoints
+		WHERE host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, e.HostID, workspaceID).Scan(&count); err != nil {
+		return fmt.Errorf("counting endpoints: %w", err)
+	}
+	if count >= MaxEndpoints {
+		return ErrTooManyEndpoints
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO endpoints (id, host_id, kind, address, port, driver)
+		VALUES (?, ?, ?, ?, ?, ?)`, e.ID, e.HostID, e.Kind, e.Address, e.Port, e.Driver); err != nil {
+		return fmt.Errorf("creating endpoint: %w", err)
+	}
+	return nil
 }
 
 // UpdateEndpoint changes an endpoint's address, port or driver. A new

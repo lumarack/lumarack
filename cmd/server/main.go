@@ -34,6 +34,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/discovery"
+	"github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -229,6 +230,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
+	orgs := org.New(db.DB, auditLog, authz)
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
@@ -239,13 +241,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
 		RBAC:           authz,
-		Org:            org.New(db.DB, auditLog, authz),
+		Org:            orgs,
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
 		TLSPins:        pins,
 		Redfish:        redfish,
 		Discovery:      disc,
+		ImportExport:   importexport.New(importexport.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Terminals:      ssh,
 		Files:          ssh,
 		BMC:            bmc,

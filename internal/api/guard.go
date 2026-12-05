@@ -27,6 +27,17 @@ func originGuard(o origins, next http.Handler) http.Handler {
 	})
 }
 
+// rawBodyPath reports whether a POST to path takes a raw file body: only
+// a workspace's import preview and import (T6.1b).
+func rawBodyPath(method, path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/workspaces/")
+	if method != http.MethodPost || !ok {
+		return false
+	}
+	ws, tail, ok := strings.Cut(rest, "/")
+	return ok && ws != "" && (tail == "import" || tail == "import/preview")
+}
+
 func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
 
 // apiGuard applies to every /api/ request: state-changing requests must be
@@ -44,7 +55,10 @@ func apiGuard(timeout time.Duration, now func() time.Time, next http.Handler) ht
 
 		if !safeMethod(r.Method) {
 			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || mediaType != "application/json" {
+			// A raw file upload is application/octet-stream, which a
+			// cross-site form cannot send either.
+			raw := mediaType == "application/octet-stream" && rawBodyPath(r.Method, r.URL.Path)
+			if err != nil || (mediaType != "application/json" && !raw) {
 				writeError(w, http.StatusUnsupportedMediaType, "Send the request as application/json.")
 				return
 			}

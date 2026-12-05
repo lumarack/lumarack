@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"unicode"
 	"unicode/utf8"
 
@@ -78,42 +79,62 @@ func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, i
 	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+h.ID)
 	ev.Details["folder"] = auditID(h.FolderID)
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
-		var err error
-		if h.Name, err = cleanName(in.Name); err != nil {
-			return err
-		}
-		ev.Details["name"] = h.Name
-		if !validNotes(h.Notes) {
-			return ErrInvalidNotes
-		}
-		if err := workspaceExists(ctx, tx, workspaceID); err != nil {
-			return err
-		}
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM hosts WHERE workspace_id = ?`,
-			workspaceID).Scan(&count); err != nil {
-			return fmt.Errorf("counting hosts: %w", err)
-		}
-		if count >= MaxHosts {
-			return ErrTooManyHosts
-		}
-		if err := folderExists(ctx, tx, workspaceID, h.FolderID); err != nil {
-			return err
-		}
-		if err := hostNameFree(ctx, tx, workspaceID, h.ID, h.Name); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO hosts (id, workspace_id, folder_id, name, notes) VALUES (?, ?, ?, ?, ?)`,
-			h.ID, workspaceID, nullable(h.FolderID), h.Name, h.Notes); err != nil {
-			return fmt.Errorf("creating host: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
+	if err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createHost(ctx, tx, &h, in.Name, ev.Details) }); err != nil {
 		return Host{}, err
 	}
 	return h, nil
+}
+
+// CreateHostTx is CreateHost inside tx, for an import (T6.1b): the same
+// checks, and its event appended in tx with details added. A refusal is
+// returned, not audited; the caller rolls tx back and audits its failure.
+func (s *Service) CreateHostTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, in NewHost,
+	details map[string]any) (Host, error) {
+	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
+	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+h.ID)
+	ev.Details["folder"] = auditID(h.FolderID)
+	maps.Copy(ev.Details, details)
+	if err := createHost(ctx, tx, &h, in.Name, ev.Details); err != nil {
+		return Host{}, err
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return Host{}, err
+	}
+	return h, nil
+}
+
+// createHost checks and inserts h with name, recording it in details.
+func createHost(ctx context.Context, tx *sql.Tx, h *Host, name string, details map[string]any) error {
+	var err error
+	if h.Name, err = cleanName(name); err != nil {
+		return err
+	}
+	details["name"] = h.Name
+	if !validNotes(h.Notes) {
+		return ErrInvalidNotes
+	}
+	if err := workspaceExists(ctx, tx, h.WorkspaceID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM hosts WHERE workspace_id = ?`,
+		h.WorkspaceID).Scan(&count); err != nil {
+		return fmt.Errorf("counting hosts: %w", err)
+	}
+	if count >= MaxHosts {
+		return ErrTooManyHosts
+	}
+	if err := folderExists(ctx, tx, h.WorkspaceID, h.FolderID); err != nil {
+		return err
+	}
+	if err := hostNameFree(ctx, tx, h.WorkspaceID, h.ID, h.Name); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO hosts (id, workspace_id, folder_id, name, notes) VALUES (?, ?, ?, ?, ?)`,
+		h.ID, h.WorkspaceID, nullable(h.FolderID), h.Name, h.Notes); err != nil {
+		return fmt.Errorf("creating host: %w", err)
+	}
+	return nil
 }
 
 // UpdateHost renames a host or replaces its notes. Notes are not audited
@@ -255,45 +276,63 @@ func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID s
 func (s *Service) SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error {
 	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
-		if err := st.Validate(); err != nil {
-			return err
-		}
-		h, raw, err := host(ctx, tx, workspaceID, hostID)
-		if err != nil {
-			return err
-		}
-		if st.JumpHost != nil && *st.JumpHost == h.ID {
-			return &org.SettingError{Key: "jump_host", Err: org.ErrInvalidSettings}
-		}
-		// Corrupt stored overrides may be replaced, so they can be repaired
-		// through the audited API.
-		old, err := storedOverrides(raw)
-		corrupt := errors.Is(err, org.ErrCorruptSettings)
-		if err != nil && !corrupt {
-			return err
-		}
-		changed, err := org.SettingsChangeDetails(old, corrupt, st, ev.Details)
-		if err != nil {
-			return err
-		}
-		// Before CheckRefs, so that a refused user learns nothing about
-		// the IDs they named (T45).
-		if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, org.ProfileKeys(changed), ev.Details); err != nil {
-			return err
-		}
-		if err := org.CheckRefs(ctx, tx, workspaceID, st); err != nil {
-			return err
-		}
-		data, err := json.Marshal(st)
-		if err != nil {
-			return fmt.Errorf("encoding settings: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET setting_overrides = ? WHERE workspace_id = ? AND id = ?`,
-			string(data), workspaceID, h.ID); err != nil {
-			return fmt.Errorf("writing settings: %w", err)
-		}
-		return nil
+		return s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details)
 	})
+}
+
+// SetHostSettingsTx is SetHostSettings inside tx (T6.1b): the same checks,
+// and its event appended in tx with details added. A refusal is returned,
+// not audited.
+func (s *Service) SetHostSettingsTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID, hostID string, st org.Settings,
+	details map[string]any) error {
+	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
+	maps.Copy(ev.Details, details)
+	if err := s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details); err != nil {
+		return err
+	}
+	return s.audit.AppendTx(ctx, tx, ev)
+}
+
+func (s *Service) setHostSettings(ctx context.Context, tx *sql.Tx, actorID, workspaceID, hostID string, st org.Settings,
+	details map[string]any) error {
+	if err := st.Validate(); err != nil {
+		return err
+	}
+	h, raw, err := host(ctx, tx, workspaceID, hostID)
+	if err != nil {
+		return err
+	}
+	if st.JumpHost != nil && *st.JumpHost == h.ID {
+		return &org.SettingError{Key: "jump_host", Err: org.ErrInvalidSettings}
+	}
+	// Corrupt stored overrides may be replaced, so they can be repaired
+	// through the audited API.
+	old, err := storedOverrides(raw)
+	corrupt := errors.Is(err, org.ErrCorruptSettings)
+	if err != nil && !corrupt {
+		return err
+	}
+	changed, err := org.SettingsChangeDetails(old, corrupt, st, details)
+	if err != nil {
+		return err
+	}
+	// Before CheckRefs, so that a refused user learns nothing about the
+	// IDs they named (T45).
+	if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, org.ProfileKeys(changed), details); err != nil {
+		return err
+	}
+	if err := org.CheckRefs(ctx, tx, workspaceID, st); err != nil {
+		return err
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encoding settings: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET setting_overrides = ? WHERE workspace_id = ? AND id = ?`,
+		string(data), workspaceID, h.ID); err != nil {
+		return fmt.Errorf("writing settings: %w", err)
+	}
+	return nil
 }
 
 // HostSettings returns a host's own overrides and its resolved settings

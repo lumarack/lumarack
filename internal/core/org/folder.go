@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -47,48 +49,69 @@ const (
 func (s *Service) CreateFolder(ctx context.Context, actorID, workspaceID string, in NewFolder) (Folder, error) {
 	f := Folder{ID: id.New(), WorkspaceID: workspaceID, ParentID: in.ParentID, SortOrder: in.SortOrder}
 	ev := newEvent(ActionFolderCreate, actorID, workspaceID, "folder:"+f.ID)
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
-		var err error
-		if f.Name, err = cleanName(in.Name); err != nil {
-			return err
-		}
-		if !validSortOrder(f.SortOrder) {
-			return ErrInvalidSortOrder
-		}
-		ev.Details["name"], ev.Details["parent"], ev.Details["sort_order"] = f.Name, auditID(f.ParentID), f.SortOrder
-		if _, err := workspace(ctx, tx, workspaceID); err != nil {
-			return err
-		}
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM folders WHERE workspace_id = ?`,
-			workspaceID).Scan(&count); err != nil {
-			return fmt.Errorf("counting folders: %w", err)
-		}
-		if count >= MaxFolders {
-			return ErrTooMany
-		}
-		if f.ParentID != "" {
-			chain, err := ancestors(ctx, tx, workspaceID, f.ParentID)
-			if err != nil {
-				return err
-			}
-			if len(chain)+1 > MaxDepth {
-				return ErrTooDeep
-			}
-		}
-		if err := folderNameFree(ctx, tx, workspaceID, f.ParentID, f.ID, f.Name); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO folders (id, workspace_id, parent_id, name, sort_order)
-			VALUES (?, ?, ?, ?, ?)`, f.ID, workspaceID, nullable(f.ParentID), f.Name, f.SortOrder); err != nil {
-			return fmt.Errorf("creating folder: %w", err)
-		}
-		return nil
-	})
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createFolder(ctx, tx, &f, in.Name, ev.Details) })
 	if err != nil {
 		return Folder{}, err
 	}
 	return f, nil
+}
+
+// CreateFolderTx is CreateFolder inside tx, for a write that spans several
+// objects (T6.1b): the same checks, and its event appended through log in
+// tx with details added. A refusal is returned, not audited; the caller
+// rolls tx back and audits its own failure.
+func CreateFolderTx(ctx context.Context, tx *sql.Tx, log *audit.Log, actorID, workspaceID string, in NewFolder,
+	details map[string]any) (Folder, error) {
+	f := Folder{ID: id.New(), WorkspaceID: workspaceID, ParentID: in.ParentID, SortOrder: in.SortOrder}
+	ev := newEvent(ActionFolderCreate, actorID, workspaceID, "folder:"+f.ID)
+	maps.Copy(ev.Details, details)
+	if err := createFolder(ctx, tx, &f, in.Name, ev.Details); err != nil {
+		return Folder{}, err
+	}
+	if err := log.AppendTx(ctx, tx, ev); err != nil {
+		return Folder{}, err
+	}
+	return f, nil
+}
+
+// createFolder checks and inserts f with name, recording it in details.
+func createFolder(ctx context.Context, tx *sql.Tx, f *Folder, name string, details map[string]any) error {
+	var err error
+	if f.Name, err = cleanName(name); err != nil {
+		return err
+	}
+	if !validSortOrder(f.SortOrder) {
+		return ErrInvalidSortOrder
+	}
+	details["name"], details["parent"], details["sort_order"] = f.Name, auditID(f.ParentID), f.SortOrder
+	if _, err := workspace(ctx, tx, f.WorkspaceID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM folders WHERE workspace_id = ?`,
+		f.WorkspaceID).Scan(&count); err != nil {
+		return fmt.Errorf("counting folders: %w", err)
+	}
+	if count >= MaxFolders {
+		return ErrTooMany
+	}
+	if f.ParentID != "" {
+		chain, err := ancestors(ctx, tx, f.WorkspaceID, f.ParentID)
+		if err != nil {
+			return err
+		}
+		if len(chain)+1 > MaxDepth {
+			return ErrTooDeep
+		}
+	}
+	if err := folderNameFree(ctx, tx, f.WorkspaceID, f.ParentID, f.ID, f.Name); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO folders (id, workspace_id, parent_id, name, sort_order)
+		VALUES (?, ?, ?, ?, ?)`, f.ID, f.WorkspaceID, nullable(f.ParentID), f.Name, f.SortOrder); err != nil {
+		return fmt.Errorf("creating folder: %w", err)
+	}
+	return nil
 }
 
 // UpdateFolder renames a folder or changes its sort order.
@@ -243,6 +266,40 @@ func (s *Service) Folders(ctx context.Context, workspaceID string) ([]Folder, er
 		var f Folder
 		if err := rows.Scan(&f.ID, &f.WorkspaceID, &f.ParentID, &f.Name, &f.SortOrder); err != nil {
 			return nil, fmt.Errorf("listing folders: %w", err)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing folders: %w", err)
+	}
+	return out, nil
+}
+
+// FolderWithSettings is a folder with its own, validated settings.
+type FolderWithSettings struct {
+	Folder
+	Settings Settings
+}
+
+// FoldersWithSettings returns every folder of the workspace with its own
+// settings, in the order of Folders. Corrupt stored settings fail the read
+// (ErrCorruptSettings).
+func (s *Service) FoldersWithSettings(ctx context.Context, workspaceID string) ([]FolderWithSettings, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, workspace_id, coalesce(parent_id, ''), name, sort_order, settings
+		FROM folders WHERE workspace_id = ? ORDER BY sort_order, name COLLATE NOCASE, id`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("listing folders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []FolderWithSettings{}
+	for rows.Next() {
+		var f FolderWithSettings
+		var raw string
+		if err := rows.Scan(&f.ID, &f.WorkspaceID, &f.ParentID, &f.Name, &f.SortOrder, &raw); err != nil {
+			return nil, fmt.Errorf("listing folders: %w", err)
+		}
+		if f.Settings, err = storedSettings(raw); err != nil {
+			return nil, err
 		}
 		out = append(out, f)
 	}
