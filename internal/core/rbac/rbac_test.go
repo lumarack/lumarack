@@ -386,6 +386,36 @@ func TestMembershipChangesAreAudited(t *testing.T) {
 	}
 }
 
+// A database error is audited as an internal failure, never with its text
+// (T2.1c follow-up).
+func TestMembershipDatabaseErrorsAreAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w1")
+	e.user(t, "b", false)
+	e.member(t, "b", "w1", RoleViewer)
+	e.exec(t, `CREATE TRIGGER no_set BEFORE UPDATE ON memberships BEGIN SELECT RAISE(ABORT, 'secret-ish text'); END`)
+	e.exec(t, `CREATE TRIGGER no_remove BEFORE DELETE ON memberships BEGIN SELECT RAISE(ABORT, 'secret-ish text'); END`)
+	if err := e.s.SetMembership(ctx, "root", "b", "w1", RoleAdmin); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("set: %v", err)
+	}
+	if err := e.s.RemoveMembership(ctx, "root", "b", "w1"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("remove: %v", err)
+	}
+	got := e.auditRows(t)
+	want := []string{
+		`membership.set failure root user:b w1 {"error":"internal","role":"admin"}`,
+		`membership.remove failure root user:b w1 {"error":"internal"}`,
+	}
+	if len(got) < 2 || strings.Join(got[len(got)-2:], "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant last:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if ms, err := e.s.Memberships(ctx, "b"); err != nil || len(ms) != 1 || ms[0].Role != RoleViewer {
+		t.Fatalf("membership changed: %+v, %v", ms, err)
+	}
+}
+
 // Input the audit log would reject is recorded as "invalid", so a refused
 // change with bad input still leaves an event.
 func TestInvalidMembershipInputIsAudited(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -43,9 +44,10 @@ restore         decrypts the encrypted backup FILE (.lrbk) with its export
                 passphrase may then be left empty), or keeps the backup's
                 own slots with --keep-unseal. Then start the server on NEWDIR.
 
-All work directly on the database in DIR (default ./data). Run them as the
+All work directly on the database in DIR (default: LUMARACK_DATA_DIR, then
+data_dir in the file LUMARACK_CONFIG names, then ./data). Run them as the
 server's user. See docs/RECOVERY.md. Exit status: 0 done, 1 refused or
-failed, 2 usage error.
+failed, 2 usage error, 130 interrupted at a prompt.
 `
 
 // exitFailed: an admin command was refused or failed.
@@ -73,6 +75,8 @@ type adminIO struct {
 	// stdoutTTY reports whether stdout is a terminal; if not, a printed
 	// one-time password may end up in a file or journal.
 	stdoutTTY bool
+	// getenv reads the environment (os.LookupEnv); nil reads nothing.
+	getenv func(string) (string, bool)
 }
 
 // adminCommand runs `lumarack admin <args>` and returns the exit code. It
@@ -101,12 +105,14 @@ func adminCommand(ctx context.Context, args []string, aio adminIO) int {
 
 // parseAdminArgs parses --data-dir and the flags extra adds, also after
 // positional arguments, and returns the positional ones. ok is false with
-// the exit code to return.
-func parseAdminArgs(name string, args []string, stderr io.Writer, extra ...func(*flag.FlagSet)) (dataDir string, rest []string, code int, ok bool) {
+// the exit code to return. Without --data-dir the data directory is the
+// server's (adminDataDir).
+func parseAdminArgs(name string, args []string, aio adminIO, extra ...func(*flag.FlagSet)) (dataDir string, rest []string, code int, ok bool) {
+	stderr := aio.stderr
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { _, _ = io.WriteString(stderr, adminUsage) }
-	fs.StringVar(&dataDir, "data-dir", "./data", "directory holding the database")
+	fs.StringVar(&dataDir, "data-dir", defaultDataDir, "directory holding the database")
 	for _, add := range extra {
 		add(fs)
 	}
@@ -118,11 +124,57 @@ func parseAdminArgs(name string, args []string, stderr io.Writer, extra ...func(
 			return "", nil, exitUsage, false
 		}
 		if fs.NArg() == 0 {
-			return dataDir, rest, exitOK, true
+			break
 		}
 		rest = append(rest, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "data-dir" })
+	if !given {
+		dir, err := adminDataDir(aio.getenv)
+		if err != nil {
+			return "", nil, failf(stderr, "%v", err), false
+		}
+		dataDir = dir
+	}
+	return dataDir, rest, exitOK, true
+}
+
+// adminDataDir is the data directory the server would use without
+// --data-dir (T1.7a follow-up): LUMARACK_DATA_DIR, then data_dir in the
+// config file LUMARACK_CONFIG names, then ./data. A config file inside the
+// data directory cannot set data_dir, so it is not read here.
+func adminDataDir(getenv func(string) (string, bool)) (string, error) {
+	env := func(name string) (string, bool) {
+		if getenv == nil {
+			return "", false
+		}
+		v, ok := getenv(name)
+		v = strings.TrimSpace(v)
+		return v, ok && v != ""
+	}
+	// A relative directory would resolve against this shell's working
+	// directory, not the server's, so only absolute ones are taken.
+	absolute := func(dir, source string) (string, error) {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%s is a relative path (%s); set an absolute path or pass --data-dir", source, dir)
+		}
+		return dir, nil
+	}
+	if dir, ok := env(envPrefix + "DATA_DIR"); ok {
+		return absolute(dir, envPrefix+"DATA_DIR")
+	}
+	if path, ok := env(envPrefix + "CONFIG"); ok {
+		fc, _, err := readConfigFile(path, true)
+		if err != nil {
+			return "", err
+		}
+		if dir := strings.TrimSpace(fc.DataDir); dir != "" {
+			return absolute(dir, "data_dir in "+path)
+		}
+	}
+	return defaultDataDir, nil
 }
 
 // failf prints a refusal or failure to stderr and returns exitFailed.
@@ -134,7 +186,7 @@ func failf(w io.Writer, format string, a ...any) int {
 // adminSetup runs `lumarack admin setup`: auth.Service.Setup without a
 // setup token, for an operator on the server's shell (boundary B6).
 func adminSetup(ctx context.Context, args []string, aio adminIO) int {
-	dataDir, rest, code, ok := parseAdminArgs("lumarack admin setup", args, aio.stderr)
+	dataDir, rest, code, ok := parseAdminArgs("lumarack admin setup", args, aio)
 	if !ok {
 		return code
 	}
@@ -251,7 +303,7 @@ func setupError(err error) string {
 // existing database directly, so it needs no running server and works
 // while the vault is sealed.
 func adminResetPassword(ctx context.Context, args []string, aio adminIO) int {
-	dataDir, rest, code, ok := parseAdminArgs("lumarack admin reset-password", args, aio.stderr)
+	dataDir, rest, code, ok := parseAdminArgs("lumarack admin reset-password", args, aio)
 	if !ok {
 		return code
 	}
@@ -362,9 +414,46 @@ func (c ttyConsole) ReadLine(prompt string) (string, error) {
 	return "", errors.New("input is too long")
 }
 
+// ReadSecret reads without echo. A Ctrl+C or stop at the prompt restores
+// the terminal before the process exits, so echo is not left off on shells
+// that do not reset it (T1.6b follow-up).
 func (c ttyConsole) ReadSecret(prompt string) ([]byte, error) {
 	_, _ = io.WriteString(c.prompt, prompt)
-	b, err := term.ReadPassword(c.fd())
+	fd := c.fd()
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, fmt.Errorf("reading terminal state: %w", err)
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, promptSignals()...)
+	defer signal.Stop(sigs)
+	b, err := readRestoring(sigs, func() ([]byte, error) { return term.ReadPassword(fd) },
+		func() { _ = term.Restore(fd, state) }, os.Exit)
 	_, _ = io.WriteString(c.prompt, "\n")
+	return b, err
+}
+
+// exitInterrupted is the exit status after a signal at a prompt (128 +
+// SIGINT, as shells report it).
+const exitInterrupted = 130
+
+// readRestoring runs read; a signal on sigs while it runs restores the
+// terminal and exits with exitInterrupted.
+func readRestoring(sigs <-chan os.Signal, read func() ([]byte, error), restore func(), exit func(int)) ([]byte, error) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-sigs:
+			restore()
+			exit(exitInterrupted)
+		case <-done:
+		}
+	}()
+	b, err := read()
+	close(done)
+	// After this, a late signal finds nobody restoring a terminal that
+	// ReadPassword restored itself.
+	<-finished
 	return b, err
 }

@@ -179,7 +179,8 @@ const (
 // SetMembership gives the user role in the workspace, replacing an existing
 // role. The user and the workspace must exist. actorID is the user making
 // the change; the change and its audit event commit together, and a refused
-// change is audited as a failure.
+// change is audited as a failure, a database error as "internal" without
+// its text.
 func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceID string, role Role) error {
 	ev := membershipEvent(ActionMembershipSet, actorID, userID, workspaceID)
 	ev.Details["role"] = auditValue(string(role), 32)
@@ -192,31 +193,36 @@ func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceI
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("starting transaction: %w", err)
+		return s.auditFailure(ctx, ev, fmt.Errorf("starting transaction: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
+	// fail ends the transaction first: the failure event needs the write
+	// lock it holds.
+	fail := func(err error) error {
+		_ = tx.Rollback()
+		return s.auditFailure(ctx, ev, err)
+	}
 
 	var n int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT (SELECT count(*) FROM users WHERE id = ?) + (SELECT count(*) FROM workspaces WHERE id = ?)`,
 		userID, workspaceID).Scan(&n); err != nil {
-		return fmt.Errorf("checking user and workspace: %w", err)
+		return fail(fmt.Errorf("checking user and workspace: %w", err))
 	}
 	if n != 2 {
-		_ = tx.Rollback()
-		return s.auditFailure(ctx, ev, ErrNotFound)
+		return fail(ErrNotFound)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO memberships (user_id, workspace_id, role) VALUES (?, ?, ?)
 		ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = excluded.role`,
 		userID, workspaceID, string(role)); err != nil {
-		return fmt.Errorf("storing membership: %w", err)
+		return fail(fmt.Errorf("storing membership: %w", err))
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("storing membership: %w", err)
+		return s.auditFailure(ctx, ev, fmt.Errorf("storing membership: %w", err))
 	}
 	return nil
 }
@@ -227,27 +233,30 @@ func (s *Service) RemoveMembership(ctx context.Context, actorID, userID, workspa
 	ev := membershipEvent(ActionMembershipRemove, actorID, userID, workspaceID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("starting transaction: %w", err)
+		return s.auditFailure(ctx, ev, fmt.Errorf("starting transaction: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
+	fail := func(err error) error {
+		_ = tx.Rollback()
+		return s.auditFailure(ctx, ev, err)
+	}
 	res, err := tx.ExecContext(ctx,
 		`DELETE FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID)
 	if err != nil {
-		return fmt.Errorf("removing membership: %w", err)
+		return fail(fmt.Errorf("removing membership: %w", err))
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("removing membership: %w", err)
+		return fail(fmt.Errorf("removing membership: %w", err))
 	}
 	if n == 0 {
-		_ = tx.Rollback()
-		return s.auditFailure(ctx, ev, ErrNotFound)
+		return fail(ErrNotFound)
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("removing membership: %w", err)
+		return s.auditFailure(ctx, ev, fmt.Errorf("removing membership: %w", err))
 	}
 	return nil
 }

@@ -40,7 +40,7 @@ func adminRestore(ctx context.Context, args []string, aio adminIO) int {
 	var keyFile string
 	var keepUnseal bool
 	var flags *flag.FlagSet
-	dataDir, rest, code, ok := parseAdminArgs("lumarack admin restore", args, aio.stderr, func(fs *flag.FlagSet) {
+	dataDir, rest, code, ok := parseAdminArgs("lumarack admin restore", args, aio, func(fs *flag.FlagSet) {
 		flags = fs
 		fs.BoolVar(&keepUnseal, "keep-unseal", false, "keep the backup's own unseal passphrase and key slots")
 		fs.StringVar(&keyFile, "key-file", "", "add a key slot for this key file")

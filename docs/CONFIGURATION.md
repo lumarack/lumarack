@@ -38,7 +38,7 @@ The config file holds paths to secrets, never secrets.
 
 - The server listens on `127.0.0.1` by default. On any other address it refuses to start unless it serves TLS itself (`tls.cert_file` and `tls.key_file`) or sits behind a reverse proxy listed in `trusted_proxies`. It also needs `allowed_hosts`, the host names browsers use to reach it.
 - With a certificate the server speaks HTTPS only: TLS 1.2 or later, Go's default cipher suites, and `Strict-Transport-Security` for one year. The certificate is read once at startup; restart the server after renewing it.
-- The private key file must be readable by the server's user only (`chmod 600`), and the config file must not be writable by other users; otherwise the server refuses to start.
+- The private key file must be readable by the server's user only (`chmod 600`) and owned by that user or root, and the config file must not be writable by other users and must be owned by the server's user or root; otherwise the server refuses to start. The same owner rule applies to `vault.key_file` and to key files given to `lumarack admin` (Unix).
 - First-run setup in the browser works on a loopback address, or on any address with TLS or a trusted proxy; the setup token printed on the server console is always required. `lumarack admin setup` works everywhere (see [RECOVERY.md](RECOVERY.md)).
 
 ### Origins and host names
