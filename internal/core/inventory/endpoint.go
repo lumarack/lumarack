@@ -407,3 +407,16 @@ func (s *Service) bmcEndpoints(ctx context.Context, perWorkspace, total int) ([]
 	}
 	return out, nil
 }
+
+// CleanAddress is cleanAddress for other packages: it checks an endpoint
+// address as CreateEndpoint does and returns its canonical form.
+func CleanAddress(addr string) (string, error) { return cleanAddress(addr) }
+
+// ValidKind reports whether kind is an endpoint kind.
+func ValidKind(kind string) bool {
+	_, ok := defaultPorts[kind]
+	return ok
+}
+
+// ValidDriver reports whether driver is allowed for an endpoint of kind.
+func ValidDriver(kind, driver string) bool { return ValidKind(kind) && validDriver(kind, driver) }
