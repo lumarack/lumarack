@@ -20,6 +20,9 @@ import (
 const (
 	ActionBackupCreate   = "backup.create"
 	ActionBackupDownload = "backup.download"
+	// ActionBackupRestore is written by the offline restore CLI into the
+	// restored database.
+	ActionBackupRestore = "backup.restore"
 
 	BackupKindDB        = "db"
 	BackupKindEncrypted = "encrypted"
