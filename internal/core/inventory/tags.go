@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -78,52 +79,75 @@ func (s *Service) SetHostTags(ctx context.Context, actorID, workspaceID, hostID 
 	var own []string
 	ev := newEvent(ActionHostTags, actorID, workspaceID, "host:"+auditID(hostID))
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
-		if !validHostTags(tags) {
-			return ErrInvalidTags
-		}
-		h, _, err := host(ctx, tx, workspaceID, hostID)
-		if err != nil {
-			return err
-		}
-		current, err := ownTags(ctx, tx, workspaceID, h.ID)
-		if err != nil {
-			return err
-		}
-		added := []string{}
-		for _, t := range tags {
-			if !slices.Contains(current, t) {
-				added = append(added, t)
-			}
-		}
-		removed := []string{}
-		for _, t := range current {
-			if !slices.Contains(tags, t) {
-				removed = append(removed, t)
-			}
-		}
-		slices.SortFunc(added, compareTags)
-		tagChangeDetails(ev.Details, added, removed)
-		for _, t := range removed {
-			key, value, _ := strings.Cut(t, ":")
-			if _, err := tx.ExecContext(ctx, `DELETE FROM host_tags WHERE workspace_id = ?1 AND host_id = ?2
-				AND tag_id = (SELECT id FROM tags WHERE workspace_id = ?1 AND key = ?3 AND value = ?4)`,
-				workspaceID, h.ID, key, value); err != nil {
-				return fmt.Errorf("removing tag: %w", err)
-			}
-		}
-		if err := addTags(ctx, tx, workspaceID, h.ID, added); err != nil {
-			return err
-		}
-		if _, err := deleteUnusedTags(ctx, tx, workspaceID); err != nil {
-			return err
-		}
-		own = append([]string{}, tags...)
-		slices.SortFunc(own, compareTags)
-		return nil
+		var err error
+		own, err = setHostTags(ctx, tx, workspaceID, hostID, tags, ev.Details)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return own, nil
+}
+
+// SetHostTagsTx is SetHostTags inside tx (T6.1b): the same checks, and its
+// event appended in tx with details added. A refusal is returned, not
+// audited.
+func (s *Service) SetHostTagsTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID, hostID string, tags []string,
+	details map[string]any) ([]string, error) {
+	ev := newEvent(ActionHostTags, actorID, workspaceID, "host:"+auditID(hostID))
+	maps.Copy(ev.Details, details)
+	own, err := setHostTags(ctx, tx, workspaceID, hostID, tags, ev.Details)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	return own, nil
+}
+
+func setHostTags(ctx context.Context, tx *sql.Tx, workspaceID, hostID string, tags []string, details map[string]any) ([]string, error) {
+	if !validHostTags(tags) {
+		return nil, ErrInvalidTags
+	}
+	h, _, err := host(ctx, tx, workspaceID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	current, err := ownTags(ctx, tx, workspaceID, h.ID)
+	if err != nil {
+		return nil, err
+	}
+	added := []string{}
+	for _, t := range tags {
+		if !slices.Contains(current, t) {
+			added = append(added, t)
+		}
+	}
+	removed := []string{}
+	for _, t := range current {
+		if !slices.Contains(tags, t) {
+			removed = append(removed, t)
+		}
+	}
+	slices.SortFunc(added, compareTags)
+	tagChangeDetails(details, added, removed)
+	for _, t := range removed {
+		key, value, _ := strings.Cut(t, ":")
+		if _, err := tx.ExecContext(ctx, `DELETE FROM host_tags WHERE workspace_id = ?1 AND host_id = ?2
+			AND tag_id = (SELECT id FROM tags WHERE workspace_id = ?1 AND key = ?3 AND value = ?4)`,
+			workspaceID, h.ID, key, value); err != nil {
+			return nil, fmt.Errorf("removing tag: %w", err)
+		}
+	}
+	if err := addTags(ctx, tx, workspaceID, h.ID, added); err != nil {
+		return nil, err
+	}
+	if _, err := deleteUnusedTags(ctx, tx, workspaceID); err != nil {
+		return nil, err
+	}
+	own := append([]string{}, tags...)
+	slices.SortFunc(own, compareTags)
 	return own, nil
 }
 

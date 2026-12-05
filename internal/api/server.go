@@ -76,6 +76,9 @@ type Config struct {
 	// Discovery runs CIDR scans and the one-click add; nil answers 500
 	// on its routes (tests).
 	Discovery Discovery
+	// ImportExport imports and exports inventory; nil answers 500 on its
+	// routes (tests).
+	ImportExport ImportExport
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
@@ -233,6 +236,7 @@ func (s *Server) routes() http.Handler {
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
+	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval

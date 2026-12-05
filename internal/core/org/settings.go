@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
 )
 
 // Settings are the inheritable settings of a folder, and a host's
@@ -220,38 +223,56 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st Settings) error {
 	ev := newEvent(ActionFolderSettings, actorID, workspaceID, "folder:"+auditID(folderID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
-		if err := st.Validate(); err != nil {
-			return err
-		}
-		old, err := folderSettings(ctx, tx, workspaceID, folderID)
-		// Corrupt stored settings may be replaced, so they can be repaired
-		// through the audited API; every key counts as changed.
-		corrupt := errors.Is(err, ErrCorruptSettings)
-		if err != nil && !corrupt {
-			return err
-		}
-		changed, err := SettingsChangeDetails(old, corrupt, st, ev.Details)
-		if err != nil {
-			return err
-		}
-		// Before CheckRefs, so that a refused user learns nothing about
-		// the IDs they named (T45).
-		if err := AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, ProfileKeys(changed), ev.Details); err != nil {
-			return err
-		}
-		if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
-			return err
-		}
-		data, err := json.Marshal(st)
-		if err != nil {
-			return fmt.Errorf("encoding settings: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE folders SET settings = ? WHERE workspace_id = ? AND id = ?`,
-			string(data), workspaceID, folderID); err != nil {
-			return fmt.Errorf("writing settings: %w", err)
-		}
-		return nil
+		return setFolderSettings(ctx, tx, s.authz, actorID, workspaceID, folderID, st, ev.Details)
 	})
+}
+
+// SetFolderSettingsTx is SetFolderSettings inside tx (T6.1b): the same
+// checks, and its event appended through log in tx with details added. A
+// refusal is returned, not audited.
+func SetFolderSettingsTx(ctx context.Context, tx *sql.Tx, log *audit.Log, authz Authorizer, actorID, workspaceID,
+	folderID string, st Settings, details map[string]any) error {
+	ev := newEvent(ActionFolderSettings, actorID, workspaceID, "folder:"+auditID(folderID))
+	maps.Copy(ev.Details, details)
+	if err := setFolderSettings(ctx, tx, authz, actorID, workspaceID, folderID, st, ev.Details); err != nil {
+		return err
+	}
+	return log.AppendTx(ctx, tx, ev)
+}
+
+func setFolderSettings(ctx context.Context, tx *sql.Tx, authz Authorizer, actorID, workspaceID, folderID string,
+	st Settings, details map[string]any) error {
+	if err := st.Validate(); err != nil {
+		return err
+	}
+	old, err := folderSettings(ctx, tx, workspaceID, folderID)
+	// Corrupt stored settings may be replaced, so they can be repaired
+	// through the audited API; every key counts as changed.
+	corrupt := errors.Is(err, ErrCorruptSettings)
+	if err != nil && !corrupt {
+		return err
+	}
+	changed, err := SettingsChangeDetails(old, corrupt, st, details)
+	if err != nil {
+		return err
+	}
+	// Before CheckRefs, so that a refused user learns nothing about the
+	// IDs they named (T45).
+	if err := AuthorizeAssignment(ctx, authz, actorID, workspaceID, ProfileKeys(changed), details); err != nil {
+		return err
+	}
+	if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
+		return err
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encoding settings: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE folders SET settings = ? WHERE workspace_id = ? AND id = ?`,
+		string(data), workspaceID, folderID); err != nil {
+		return fmt.Errorf("writing settings: %w", err)
+	}
+	return nil
 }
 
 // Querier reads through a *sql.DB or, inside a write, a *sql.Tx.
