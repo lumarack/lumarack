@@ -416,7 +416,13 @@ func TestSFTPEnds(t *testing.T) {
 // An upload that stalls ends as timed out; an idle connection closes.
 func TestSFTPStallAndIdle(t *testing.T) {
 	t.Parallel()
-	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall, cfg.filesIdle = 300*time.Millisecond, 200*time.Millisecond })
+	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall, cfg.filesIdle = 300*time.Millisecond, time.Second })
+	// As in TestSFTPHostileDevice: open the connection first, so the stall
+	// timer does not have to cover the SSH handshake. The idle limit keeps
+	// it open until the upload starts.
+	if s, _ := fh.list(t, fh.ops, ""); s != http.StatusOK {
+		t.Fatalf("list: %d", s)
+	}
 	done, release := fh.startUpload(t, fh.ops, "slow")
 	defer close(release)
 	select {
