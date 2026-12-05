@@ -53,6 +53,14 @@ const createMigrationsTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
 ) STRICT`
 
 func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	return migrateWith(ctx, db, fsys, nil)
+}
+
+// migrateWith is migrate with a hook that runs after the applied
+// migrations are checked and before the first pending one is applied, only
+// when the database already has applied migrations. If before fails,
+// nothing is applied.
+func migrateWith(ctx context.Context, db *sql.DB, fsys fs.FS, before func(ctx context.Context, from, to int) error) error {
 	migrations, err := loadMigrations(fsys)
 	if err != nil {
 		return err
@@ -80,10 +88,21 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		}
 	}
 
+	var pending []migration
+	from := 0
 	for _, m := range migrations {
 		if _, ok := applied[m.version]; ok {
+			from = max(from, m.version)
 			continue
 		}
+		pending = append(pending, m)
+	}
+	if before != nil && len(pending) > 0 && len(applied) > 0 {
+		if err := before(ctx, from, pending[len(pending)-1].version); err != nil {
+			return err
+		}
+	}
+	for _, m := range pending {
 		if err := apply(ctx, db, m); err != nil {
 			return err
 		}

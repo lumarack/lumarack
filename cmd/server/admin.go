@@ -21,13 +21,17 @@ import (
 
 const adminUsage = `usage: lumarack admin setup [--data-dir DIR]
        lumarack admin reset-password [--data-dir DIR] <username>
+       lumarack admin backup [--data-dir DIR] [--out FILE]
 
 setup           completes first-run setup from the server's shell: creates
                 the first admin and sets the vault unseal passphrase.
 reset-password  gives <username> a one-time password, printed once, and ends
                 their sessions; they must choose a new password after login.
+backup          writes a copy of the database to FILE, which must not exist,
+                or to DIR/backups. It holds only wrapped keys: restoring it
+                needs the same unseal passphrase or key file.
 
-Both work directly on the database in DIR (default ./data). Run them as the
+All work directly on the database in DIR (default ./data). Run them as the
 server's user. See docs/RECOVERY.md. Exit status: 0 done, 1 refused or
 failed, 2 usage error.
 `
@@ -71,6 +75,8 @@ func adminCommand(ctx context.Context, args []string, aio adminIO) int {
 		return adminSetup(ctx, args[1:], aio)
 	case "reset-password":
 		return adminResetPassword(ctx, args[1:], aio)
+	case "backup":
+		return adminBackup(ctx, args[1:], aio)
 	case "help", "-h", "-help", "--help":
 		_, _ = io.WriteString(aio.stdout, adminUsage)
 		return exitOK
@@ -79,13 +85,17 @@ func adminCommand(ctx context.Context, args []string, aio adminIO) int {
 	return exitUsage
 }
 
-// parseAdminArgs parses --data-dir, also after positional arguments, and
-// returns the positional ones. ok is false with the exit code to return.
-func parseAdminArgs(name string, args []string, stderr io.Writer) (dataDir string, rest []string, code int, ok bool) {
+// parseAdminArgs parses --data-dir and the flags extra adds, also after
+// positional arguments, and returns the positional ones. ok is false with
+// the exit code to return.
+func parseAdminArgs(name string, args []string, stderr io.Writer, extra ...func(*flag.FlagSet)) (dataDir string, rest []string, code int, ok bool) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { _, _ = io.WriteString(stderr, adminUsage) }
 	fs.StringVar(&dataDir, "data-dir", "./data", "directory holding the database")
+	for _, add := range extra {
+		add(fs)
+	}
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
@@ -124,11 +134,12 @@ func adminSetup(ctx context.Context, args []string, aio adminIO) int {
 	if err := refuseWidePermissions(dataDir); err != nil {
 		return failf(aio.stderr, "%v", err)
 	}
-	db, err := openStore(ctx, dataDir)
+	db, pm, err := openStoreReport(ctx, dataDir, "cli")
 	if err != nil {
 		return failf(aio.stderr, "%s", storeError(err))
 	}
 	defer func() { _ = db.Close() }()
+	printPreMigration(aio, pm)
 	if err := refuseWidePermissions(dataDir); err != nil {
 		return failf(aio.stderr, "%v", err)
 	}
@@ -246,9 +257,11 @@ func adminResetPassword(ctx context.Context, args []string, aio adminIO) int {
 		return failf(aio.stderr, "%s", storeError(err))
 	}
 	defer func() { _ = db.Close() }()
-	if err := db.Migrate(ctx); err != nil {
-		return failf(aio.stderr, "migrating database: %s", storeError(err))
+	pm, err := migrateStore(ctx, db, "cli")
+	if err != nil {
+		return failf(aio.stderr, "%s", storeError(err))
 	}
+	printPreMigration(aio, pm)
 
 	_, _ = fmt.Fprintf(aio.stderr, "Database: %s\n", dbPath(dataDir))
 	users := auth.New(db.DB, noVaultSetup, audit.New(db.DB))

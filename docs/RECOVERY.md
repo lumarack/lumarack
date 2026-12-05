@@ -2,9 +2,9 @@
 
 What an operator with shell access to the Lumarack server can recover, and what nobody can.
 
-Both commands below work directly on the database in the data directory (`--data-dir`, default `./data`). They never talk to a running server, so only someone who can read the data directory can use them. Run them as the user the server runs as, so that any files they create keep the right owner. On Linux and macOS both refuse to run when the data directory or the database is accessible to other users; fix that with `chmod go-rwx` on both. On Windows there is no such check: restrict the data directory's ACL to the server's account yourself.
+The commands below work directly on the database in the data directory (`--data-dir`, default `./data`). They never talk to a running server, so only someone who can read the data directory can use them. Run them as the user the server runs as, so that any files they create keep the right owner. On Linux and macOS they refuse to run when the data directory, the database, the `backups` directory or a file in it is accessible to other users; fix that with `chmod go-rwx`. On Windows there is no such check: restrict the data directory's ACL to the server's account yourself.
 
-Always give the server's `--data-dir`. With the default `./data`, a command run from another directory works on a different (or new) database. Both commands print the database path they used.
+Always give the server's `--data-dir`. With the default `./data`, a command run from another directory works on a different (or new) database. The commands print the database path they used.
 
 ## Completing first-run setup from the shell
 
@@ -44,6 +44,23 @@ Notes:
 
 - A user locked out by too many wrong passwords is unlocked automatically within 15 minutes. The lockout lives in the server's memory; a reset does not clear it.
 - If the database is busy, the command fails with a message saying so. Run it again.
+
+## Backing up the database
+
+```
+lumarack admin backup --data-dir /var/lib/lumarack
+lumarack admin backup --data-dir /var/lib/lumarack --out /secure/place/lumarack.db
+```
+
+The command writes a consistent copy of the live database with SQLite's `VACUUM INTO`. The server can keep running and the vault can be sealed. Without `--out` the copy goes to `DATA_DIR/backups/lumarack-<UTC time>-v<schema>.db`; with `--out` the file must not exist yet, and the command never overwrites one. The file is created with mode `0600` and the `backups` directory with `0700`; the command refuses a `backups` directory that group or others can write. The copy is written to `<file>.partial` and gets its final name only when it is complete, so a failed or interrupted backup never leaves a file under a backup name (a stale `.partial` in `backups` is deleted after an hour). Each backup, and each failed attempt, is recorded in the audit log as `backup.create` with the actor `cli`, its file name, size and SHA-256; a copy written with `--out` is marked `location: custom`.
+
+Instance admins can also create a backup in the web API (`POST /api/admin/backups` with `{"kind": "db"}`). The server names the file and writes it to `DATA_DIR/backups`, one backup at a time and at most one a minute; the API lists backups by name, size and time and never serves a `.db` file over HTTP. Copy it off the server yourself.
+
+**Every upgrade backs up first.** When a new version has a database migration to run, the server (and `lumarack admin setup` or `reset-password`) first writes `DATA_DIR/backups/pre-migrate-v<from>-to-v<to>-<UTC time>.db`, and only then migrates. If that backup fails, for example because the disk is full, nothing is migrated: the server does not start and says why. Free space in `DATA_DIR/backups` or move old backups away, then start again. There is no option to skip it. The newest three pre-migration backups are kept; older ones are deleted after a successful migration. Manual backups are never deleted automatically.
+
+A plain backup holds what the database holds: the vault key only wrapped by the unseal passphrase or key file, password and session hashes, the inventory and the audit log. Without the passphrase or key file it reveals no stored credential, but keep it as private as the database itself.
+
+**Restoring a plain backup:** stop the server, move `DATA_DIR/lumarack.db` away (and any `lumarack.db-wal` and `lumarack.db-shm` beside it), copy the backup to `DATA_DIR/lumarack.db` with mode `0600`, owned by the server's user, and start the server. Unseal with the passphrase or key file that was in use when the backup was taken. Sessions in the backup are still valid until they expire; to end them all, reset the affected passwords.
 
 ## A lost unseal passphrase cannot be recovered
 
