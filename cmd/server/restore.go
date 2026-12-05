@@ -97,11 +97,15 @@ type restore struct {
 	created bool // the directory was created by this run
 	tmp     string
 	tmpInfo fs.FileInfo // the temporary file as created
+	// tmpFile stays open until the file is named or deleted, so that its
+	// inode cannot be reused by a file put in its place (sameTemp).
+	tmpFile *os.File
 	done    bool
 	aio     adminIO
 }
 
 func (r *restore) cleanup() {
+	r.closeTemp()
 	if r.done {
 		return
 	}
@@ -164,6 +168,13 @@ func (r *restore) prepare() error {
 		return err
 	}
 	return refuseWidePermissions(r.dir)
+}
+
+func (r *restore) closeTemp() {
+	if r.tmpFile != nil {
+		_ = r.tmpFile.Close()
+		r.tmpFile = nil
+	}
 }
 
 // sameTemp checks that the temporary file is still the one created, not
@@ -263,6 +274,7 @@ func (r *restore) run(ctx context.Context, file string, keepUnseal bool, key []b
 		return r.fail("naming the restored database: %v; nothing was restored", err)
 	}
 	r.done = true
+	r.closeTemp()
 	if err := os.Remove(r.tmp); err != nil {
 		_, _ = fmt.Fprintf(aio.stderr, "warning: could not delete %s, a second name of the restored database: %v; delete it\n", r.tmp, err)
 	}
@@ -322,9 +334,8 @@ func (r *restore) decrypt(ctx context.Context, rb *vault.BackupReader) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errRestoreWrite, err)
 	}
-	r.tmp = out.Name()
+	r.tmp, r.tmpFile = out.Name(), out
 	if r.tmpInfo, err = out.Stat(); err != nil {
-		_ = out.Close()
 		return fmt.Errorf("%w: %w", errRestoreWrite, err)
 	}
 	buf := make([]byte, 64<<10)
@@ -353,9 +364,7 @@ func (r *restore) decrypt(ctx context.Context, rb *vault.BackupReader) error {
 			err = fmt.Errorf("%w: %w", errRestoreWrite, serr)
 		}
 	}
-	if cerr := out.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("%w: %w", errRestoreWrite, cerr)
-	}
+	// out stays open (tmpFile) until the file is named or deleted.
 	return err
 }
 

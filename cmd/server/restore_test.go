@@ -581,13 +581,13 @@ func TestRestoreSameTemp(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := f.Stat()
-	_ = f.Close()
-	r := &restore{dir: dir, tmp: f.Name(), tmpInfo: info}
+	r := &restore{dir: dir, tmp: f.Name(), tmpInfo: info, tmpFile: f} // held open, as restore does
+	defer r.closeTemp()
 	if err := r.sameTemp(); err != nil {
 		t.Fatalf("same file: %v", err)
 	}
 	if err := os.Remove(f.Name()); err != nil {
-		t.Fatal(err)
+		t.Skipf("an open file cannot be deleted here: %v", err) // Windows without FILE_SHARE_DELETE
 	}
 	if err := os.WriteFile(f.Name(), []byte("attacker"), 0o600); err != nil {
 		t.Fatal(err)
