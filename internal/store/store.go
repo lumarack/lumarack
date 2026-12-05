@@ -29,6 +29,9 @@ var ErrUnsafePath = errors.New("path must not contain '?', '#' or '%'")
 // DB is the application's SQLite database.
 type DB struct {
 	*sql.DB
+	path string
+	// vacuum replaces vacuumInto in tests, to inject a failure.
+	vacuum func(ctx context.Context, path string) error
 }
 
 // Open opens the SQLite database at path, creating the file with mode 0600
@@ -61,7 +64,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}
-	return &DB{DB: db}, nil
+	return &DB{DB: db, path: path}, nil
 }
 
 // createPrivateFile creates path with mode 0600 unless it already exists, so
@@ -80,7 +83,9 @@ func createPrivateFile(path string) error {
 	return nil
 }
 
-// Migrate applies all embedded migrations that have not been applied yet.
+// Migrate applies all embedded migrations that have not been applied yet,
+// after the pre-migration backup that MigrateReport describes.
 func (db *DB) Migrate(ctx context.Context) error {
-	return migrate(ctx, db.DB, embeddedMigrations())
+	_, err := db.MigrateReport(ctx)
+	return err
 }

@@ -130,10 +130,11 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		}
 	}
 
-	db, err := openStore(ctx, cfg.dataDir)
+	db, pm, err := openStoreReport(ctx, cfg.dataDir, "startup")
 	if err != nil {
 		return err
 	}
+	logPreMigration(pm, logger)
 	defer func() {
 		if err := db.Close(); err != nil {
 			logger.Error("closing database", "err", err)
@@ -249,6 +250,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Redfish:        redfish,
 		Discovery:      disc,
 		ImportExport:   importexport.New(importexport.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
+		Backups:        importexport.NewBackups(importexport.BackupConfig{Store: storeSnapshots{db}, Audit: auditLog, Authz: authz}),
 		Terminals:      ssh,
 		Files:          ssh,
 		BMC:            bmc,
@@ -380,15 +382,16 @@ type widePath struct {
 	perm os.FileMode
 }
 
-// widePermissions returns the data directory and database if group or
-// others have any access to them. Missing paths are skipped. Always empty on
-// Windows, where the ACL applies.
+// widePermissions returns the data directory, the database, the backup
+// directory or a file in it if group or others have any access to them.
+// Missing paths are skipped. Always empty on Windows, where the ACL
+// applies.
 func widePermissions(dataDir string) []widePath {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
 	var wide []widePath
-	for _, path := range []string{dataDir, filepath.Join(dataDir, dbFileName)} {
+	for _, path := range dataPaths(dataDir) {
 		info, err := os.Stat(path)
 		if err != nil {
 			continue
@@ -485,20 +488,29 @@ func loopbackListen(ctx context.Context, listen string) bool {
 }
 
 // openStore creates the data directory if needed, opens the database and
-// migrates it to the current schema.
+// migrates it to the current schema, as openStoreReport does.
 func openStore(ctx context.Context, dataDir string) (*store.DB, error) {
+	db, _, err := openStoreReport(ctx, dataDir, "startup")
+	return db, err
+}
+
+// openStoreReport is openStore that also says whether a backup was taken:
+// a pending migration on an existing database is preceded by a backup
+// (store.MigrateReport), and refused if that backup fails.
+func openStoreReport(ctx context.Context, dataDir, actor string) (*store.DB, store.PreMigration, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("creating data directory: %w", err)
+		return nil, store.PreMigration{}, fmt.Errorf("creating data directory: %w", err)
 	}
 	db, err := store.Open(ctx, filepath.Join(dataDir, dbFileName))
 	if err != nil {
-		return nil, err
+		return nil, store.PreMigration{}, err
 	}
-	if err := db.Migrate(ctx); err != nil {
+	pm, err := migrateStore(ctx, db, actor)
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrating database: %w", err)
+		return nil, pm, err
 	}
-	return db, nil
+	return db, pm, nil
 }
 
 // sampleEndpointID stands for any endpoint in the BMC certificate check.
