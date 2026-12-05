@@ -573,6 +573,12 @@ func TestSFTPHostileDevice(t *testing.T) {
 	}
 	fh.put(t, "/hostile/huge", "x")
 	fh.put(t, "/hostile/hang", "x")
+	// The stall timer also bounds opening the connection, and 300ms is too
+	// short for an SSH handshake under -race on a busy machine: open it
+	// first, so the downloads below measure only the device's answers.
+	if s, _ := fh.list(t, fh.ops, ""); s != http.StatusOK {
+		t.Fatalf("list: %d", s)
+	}
 	for i := range maxTransfersPerUser + 1 {
 		if resp := fh.download(t, fh.ops, "/hostile/huge", nil); resp.status != http.StatusBadGateway ||
 			resp.code() != "remote_failure" {
