@@ -654,3 +654,24 @@ describe('discovery link', () => {
     expect(screen.queryByRole('link', { name: 'Discover devices' })).not.toBeInTheDocument();
   });
 });
+
+describe('administration link', () => {
+  const base = {
+    'GET /api/setup': setupDone,
+    'GET /api/vault/status': unsealed,
+    'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
+  };
+
+  it('is shown to an instance admin', async () => {
+    fakeServer({ ...base, 'GET /api/session': { status: 200, body: admin } });
+    start();
+    expect(await screen.findByRole('link', { name: 'Administration' })).toHaveAttribute('href', '/admin');
+  });
+
+  it('is not shown to anyone else', async () => {
+    fakeServer({ ...base, 'GET /api/session': { status: 200, body: operator } });
+    start();
+    await screen.findByRole('link', { name: 'Hosts' });
+    expect(screen.queryByRole('link', { name: 'Administration' })).not.toBeInTheDocument();
+  });
+});

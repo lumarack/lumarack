@@ -219,6 +219,39 @@ export class Api {
   }
 
   /**
+   * POSTs a file as the raw application/octet-stream body of a call on this
+   * server's API, with the CSRF token (T19). A refusal keeps its JSON body
+   * in body, for answers that explain themselves (an import's 422).
+   */
+  async postFile<T>(
+    path: string,
+    file: Blob,
+    isValid?: (data: unknown) => data is T,
+  ): Promise<ApiResult<T> | ({ ok: false; body: unknown } & ApiError)> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('postFile: not an API path');
+    if (this.#csrfToken === null) return { ok: false, kind: 'error', status: 0, message: 'Log in again to send the file.', body: undefined };
+    let res: Response;
+    try {
+      res = await this.#fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': this.#csrfToken },
+        body: file,
+      });
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: unreachable, body: undefined };
+    }
+    const data = await readJSON(res);
+    const out = this.#result<unknown>(res.status, data, res.headers.get('Retry-After'), true);
+    if (!out.ok) return { ...out, body: data };
+    if (isValid && !isValid(out.data)) return { ok: false, kind: 'error', status: out.status, message: malformed, body: undefined };
+    return { ok: true, status: out.status, data: out.data as T };
+  }
+
+  /**
    * Opens a terminal WebSocket on this server's API. A browser cannot set
    * headers on an upgrade, so the CSRF token goes as a second subprotocol
    * (never in the URL); the server answers with the terminal protocol only.

@@ -63,7 +63,7 @@
   }
 
   const api = setApi(new Api(() => signedOut()));
-  setShell({ logout: () => void logout() });
+  setShell({ logout: () => void logout(), instanceAdmin: () => session?.user.instanceAdmin ?? false });
   applyStoredTheme();
 
   /**
@@ -212,7 +212,7 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace'}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : [])] as [href, text] (href)}
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : []), ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
         {/each}
       </nav>

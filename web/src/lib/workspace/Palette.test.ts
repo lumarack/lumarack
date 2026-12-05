@@ -308,7 +308,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     const labels = options().map((o) => o.textContent?.trim());
-    expect(labels).toEqual(['Open credential profiles', 'Toggle light and dark theme', 'Switch to workspace Client B (viewer)']);
+    expect(labels).toEqual(['Open credential profiles', 'Export workspace Client A…', 'Toggle light and dark theme', 'Switch to workspace Client B (viewer)']);
   });
 
   it('opens the new host dialog from its action', async () => {
