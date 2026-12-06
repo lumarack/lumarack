@@ -41,6 +41,15 @@ type config struct {
 	// redfishInterval is the Redfish collector's interval; 0 turns it
 	// off.
 	redfishInterval time.Duration
+	// metricsListen is the separate metrics listener (T7.1b); empty when
+	// metrics are off. metricsTokenFile holds its bearer token.
+	metricsListen, metricsTokenFile string
+	// auditFile receives audit events as JSON lines ("-" for stdout);
+	// empty when off (T7.1c).
+	auditFile string
+	// syslog* configure RFC 5424 audit export; syslogAddress is empty
+	// when off, syslogTransport is "tls" or "udp".
+	syslogAddress, syslogTransport, syslogCAFile, syslogServerName string
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -95,6 +104,19 @@ type fileConfig struct {
 	Redfish struct {
 		Interval string `yaml:"interval"`
 	} `yaml:"redfish"`
+	Metrics struct {
+		Listen    string `yaml:"listen"`
+		TokenFile string `yaml:"token_file"`
+	} `yaml:"metrics"`
+	AuditExport struct {
+		File   string `yaml:"file"`
+		Syslog struct {
+			Address    string `yaml:"address"`
+			Transport  string `yaml:"transport"`
+			CAFile     string `yaml:"ca_file"`
+			ServerName string `yaml:"server_name"`
+		} `yaml:"syslog"`
+	} `yaml:"audit_export"`
 }
 
 // setting is one config value, settable by flag, environment and file.
@@ -158,6 +180,25 @@ var settings = []setting{
 	{key: "redfish.interval", usage: "how often the Redfish collector polls each BMC, between 1m and 24h; 0 turns it off",
 		def:  rf.DefaultInterval.String(),
 		file: func(f *fileConfig) string { return f.Redfish.Interval }, dst: func(c *rawConfig) *string { return &c.redfish }},
+	{key: "metrics.listen", usage: "separate plain-HTTP address serving only GET /metrics; off when empty. " +
+		"A non-loopback address needs --metrics-token-file",
+		file: func(f *fileConfig) string { return f.Metrics.Listen }, dst: func(c *rawConfig) *string { return &c.metricsListen }},
+	{key: "metrics.token_file", usage: "file holding the bearer token /metrics requires, 32 characters or more (mode 0600)",
+		file: func(f *fileConfig) string { return f.Metrics.TokenFile }, dst: func(c *rawConfig) *string { return &c.metricsTokenFile }},
+	{key: "audit_export.file", usage: "file that receives every audit event as a JSON line, or - for stdout; off when empty",
+		file: func(f *fileConfig) string { return f.AuditExport.File }, dst: func(c *rawConfig) *string { return &c.auditFile }},
+	{key: "audit_export.syslog.address", usage: "host:port of an RFC 5424 syslog receiver for audit events; off when empty",
+		file: func(f *fileConfig) string { return f.AuditExport.Syslog.Address },
+		dst:  func(c *rawConfig) *string { return &c.syslogAddress }},
+	{key: "audit_export.syslog.transport", usage: "syslog transport: tls (RFC 5425) or udp (plaintext, lossy)", def: "tls",
+		file: func(f *fileConfig) string { return f.AuditExport.Syslog.Transport },
+		dst:  func(c *rawConfig) *string { return &c.syslogTransport }},
+	{key: "audit_export.syslog.ca_file", usage: "PEM CA certificates that verify the syslog receiver (default: system roots)",
+		file: func(f *fileConfig) string { return f.AuditExport.Syslog.CAFile },
+		dst:  func(c *rawConfig) *string { return &c.syslogCAFile }},
+	{key: "audit_export.syslog.server_name", usage: "name the syslog receiver's certificate must hold (default: the address's host)",
+		file: func(f *fileConfig) string { return f.AuditExport.Syslog.ServerName },
+		dst:  func(c *rawConfig) *string { return &c.syslogServerName }},
 }
 
 // parseConfig merges, for each setting, the flag, the LUMARACK_ environment
@@ -303,6 +344,9 @@ func (raw rawConfig) validate() (config, error) {
 			raw.redfish)
 	}
 	cfg.redfishInterval = d
+	if err := cfg.checkOps(); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
 }
 

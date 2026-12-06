@@ -20,6 +20,13 @@ To install with Docker Compose, start with [INSTALL.md](INSTALL.md); its compose
 | `bmc.tls.cert_file` | `--bmc-tls-cert-file` | `LUMARACK_BMC_TLS_CERT_FILE` | none |
 | `bmc.tls.key_file` | `--bmc-tls-key-file` | `LUMARACK_BMC_TLS_KEY_FILE` | none |
 | `redfish.interval` | `--redfish-interval` | `LUMARACK_REDFISH_INTERVAL` | `5m` |
+| `metrics.listen` | `--metrics-listen` | `LUMARACK_METRICS_LISTEN` | none (metrics off) |
+| `metrics.token_file` | `--metrics-token-file` | `LUMARACK_METRICS_TOKEN_FILE` | none |
+| `audit_export.file` | `--audit-export-file` | `LUMARACK_AUDIT_EXPORT_FILE` | none (`-` is stdout) |
+| `audit_export.syslog.address` | `--audit-export-syslog-address` | `LUMARACK_AUDIT_EXPORT_SYSLOG_ADDRESS` | none (syslog off) |
+| `audit_export.syslog.transport` | `--audit-export-syslog-transport` | `LUMARACK_AUDIT_EXPORT_SYSLOG_TRANSPORT` | `tls` (or `udp`) |
+| `audit_export.syslog.ca_file` | `--audit-export-syslog-ca-file` | `LUMARACK_AUDIT_EXPORT_SYSLOG_CA_FILE` | system roots |
+| `audit_export.syslog.server_name` | `--audit-export-syslog-server-name` | `LUMARACK_AUDIT_EXPORT_SYSLOG_SERVER_NAME` | the address's host |
 
 The config file is `lumarack.yaml` in the data directory if it exists, or the file named by `--config` / `LUMARACK_CONFIG`, which must exist. Unknown keys are an error. `data_dir` can only be set in a file passed with `--config`.
 
@@ -96,6 +103,85 @@ redfish:
 - Each poll uses HTTP Basic over the pinned connection, at most 32 requests, and opens no Redfish session. A BMC that refuses the credential (`auth_failed`) is retried once an hour, or once per interval if longer, until it succeeds or the profile, its secret or the endpoint changes, which starts the schedule afresh. That is at most 24 failed logins a day per BMC; set the BMC's lockout policy accordingly, or fix the profile. Other failures back off to at most an hour, and a BMC without Redfish is retried every 6 hours.
 - When the server stops, it waits up to a minute for polls in flight.
 - At most 16 endpoints are polled at once. A changed collection state of an endpoint writes a `redfish.collect` audit event; single polls write none.
+
+## Health and readiness
+
+Both endpoints are unauthenticated, answer `GET` (and `HEAD`) for the app's host names only, never on BMC proxy hosts, and say nothing but this. The vault state is read at most once a second:
+
+| Endpoint | Answer | Use |
+| --- | --- | --- |
+| `/healthz` | `200 {"status":"ok","vault":"sealed"}` or `"unsealed"`; `503 {"status":"error","vault":"unknown"}` when the database cannot be read | Liveness: restart only on failure. A sealed server is alive, and a restart would not unseal it. |
+| `/readyz` | `200 {"status":"ready","vault":"unsealed"}`; `503 {"status":"sealed","vault":"sealed"}` | Readiness: route traffic, or continue a deploy, once an admin has unsealed. |
+
+A vault that has not been set up yet reports `sealed`, so neither endpoint reveals whether setup is complete. `lumarack healthcheck` reads the same settings as the server (flags, environment, config file), asks `/healthz` on the server's own listener (a wildcard address is dialled on loopback) with the first `allowed_hosts` name, verifies TLS against `tls.cert_file`, and exits 0 when healthy, 1 when not. The compose files use it as the container healthcheck.
+
+## Metrics
+
+Off by default. `metrics.listen` turns on a separate plain-HTTP listener that serves only `GET /metrics` in the Prometheus text format. It is never served on the app's listener or on BMC proxy hosts.
+
+```yaml
+metrics:
+  listen: 0.0.0.0:9464           # a non-loopback address needs a token
+  token_file: /run/secrets/metrics_token
+```
+
+- Without a token, the address the listener actually binds must be loopback; a name such as `localhost` that resolves elsewhere is refused at startup.
+- `metrics.token_file` holds a bearer token of at least 32 printable characters (`openssl rand -hex 32 > metrics_token`). The file must be private to the server's user (mode `0600`). A non-loopback `metrics.listen` without a token is refused at startup; on `127.0.0.1` the token is optional. The listener is plain HTTP: keep it on a private network or a host firewall rule, since the token crosses the wire unencrypted.
+- Requests with an `Origin` or `Sec-Fetch-*` header are refused, so a web page cannot read the endpoint; without a token the `Host` must also be a loopback address or `localhost`.
+- The metrics: `lumarack_up`, `lumarack_vault_sealed`, `lumarack_audit_head_seq`, per audit export sink `lumarack_audit_export_seq`, `lumarack_audit_export_lag_events`, `lumarack_audit_export_errors_total` and `lumarack_audit_export_last_success_timestamp_seconds`, `lumarack_http_requests_total{side="app"|"bmc"}`, `lumarack_process_start_time_seconds`, `go_goroutines` and `go_memstats_heap_alloc_bytes`. Labels only take the fixed values `sink` = `file`, `stdout`, `syslog` and `side` = `app`, `bmc`: no host name, address, user, workspace or endpoint ever appears.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: lumarack
+    authorization:
+      credentials_file: /etc/prometheus/lumarack_token
+    static_configs:
+      - targets: ["lumarack.internal:9464"]
+```
+
+Alert on `lumarack_vault_sealed == 1` (an unseal is needed after every restart), on a growing `lumarack_audit_export_lag_events`, and on `rate(lumarack_audit_export_errors_total[15m]) > 0`.
+
+## Audit export
+
+Every audit event can be streamed to a SIEM (Wazuh, Splunk, Elastic, any syslog receiver), to a JSON-lines file, to stdout, or to both a file and syslog. The audit log in the database stays the source of truth: the exporter reads it, so a slow or dead receiver never delays or loses an audit write, and events written while the receiver is down are sent when it is back.
+
+```yaml
+audit_export:
+  file: /var/log/lumarack/audit.jsonl   # or "-" for stdout
+  syslog:
+    address: siem.example.com:6514
+    transport: tls                      # or udp
+    ca_file: /etc/lumarack/siem-ca.pem  # default: system roots
+    server_name: siem.example.com       # default: the address's host
+```
+
+- **Delivery is at least once, in order.** Each destination has its own cursor (the last exported `seq`) stored in the database after each batch; a new destination starts with the first event, so it receives the whole history. After a crash, the last batch may be sent again: deduplicate on `seq` or `id`. At shutdown each sink gets one last pass of up to 5 s.
+- **The file** is created with mode `0600` and opened, appended, synced and closed for every batch (at most once a second), so logrotate's default move-and-create rotation works without a signal (`copytruncate` is not needed). A symbolic link is never followed, and a file that is not a regular file, that group or others can write, that another user owns, or that sits in a directory other users can write (unless sticky and owned by root or the server's user) is refused. On Windows these checks do not apply: restrict the file and its folder with their ACLs. A failed write is cut back, so no half line is left.
+- **Syslog** messages are RFC 5424, facility `authpriv`, severity `info` for `success` and `notice` for every other result, `APP-NAME` `lumarack`, `MSGID` `audit`, with the JSON line as the message. Over `tls` they use RFC 5425 octet-counting framing, TLS 1.2 or later, and a verified certificate (there is no option to skip verification); the connection is kept open and redialled after an error. `udp` sends one datagram per event, **in plaintext and without delivery guarantees**: use it only on a trusted segment, for receivers that accept nothing else. TCP has no application acknowledgement either, so a batch accepted by the kernel just before the receiver dies can be lost; where every event must arrive, use the file with an agent.
+- **Each line** is one JSON object with exactly these keys: `seq`, `id`, `ts`, `user_id`, `workspace_id`, `target`, `action`, `result`, `details` (an object), `prev_hash`, `hash` and `hash_version` (`lumarack-audit-v1`). Events never hold a password, key, token, cookie or decrypted secret. Usernames typed at a login prompt appear only as keyed hashes; account names, credential profile user names, host and endpoint IDs, and client IP addresses do appear, so treat the export as sensitive (it maps your management network).
+- Export settings are operator configuration only, never a web setting, so a compromised admin session cannot redirect or silence the stream. When they change, the next start writes a `server.ops_config` audit event with the new settings (paths and addresses, the SHA-256 of the syslog CA file's contents, never the metrics token).
+- **After a restore** (`lumarack admin restore`) the database, its audit chain and its export cursors go back to the backup's state, so new events reuse `seq` numbers that were already exported with other hashes; `verify-export` reports this as `seq exported twice with different hashes`, which is correct. Keep the old export file as evidence and point export at a new file name (or let the SIEM start a new stream): a new destination gets its own cursor and starts from the first event of the restored chain.
+- The metrics above show each sink's progress and errors; failures are also logged as `audit export failed; retrying` without event contents.
+
+### Verifying an export
+
+`lumarack audit verify-export [--anchor SEQ:HASH]... FILE` checks an exported file: every hash recomputes, `seq` runs on without gaps from the file's first line, every `prev_hash` is the previous event's `hash`, repeated lines are identical, and each anchor (from an `audit chain head` log line) is in the file with its hash. It keeps one hash per event in memory (about 100 bytes each, so 100 MB for a million events). An off-host export, checked this way, detects an audit log that was truncated or rewritten in the database (T17).
+
+To verify in a SIEM rule instead: `hash` is the lowercase hex SHA-256 of the bytes `lumarack-audit-v1`, followed by each of these fields as an 8-byte big-endian length and its UTF-8 bytes: `seq` (decimal), `id`, `ts`, `user_id`, `workspace_id`, `target`, `action`, `result`, `details`, `prev_hash`. Take `details` as the exact bytes of its value in the line, not re-serialized. The first event has an empty `prev_hash`.
+
+### Wazuh
+
+Point the Wazuh agent on the Lumarack host at the file:
+
+```xml
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/lumarack/audit.jsonl</location>
+</localfile>
+```
+
+Rules can then match on `action`, `result` and `user_id` (for example `auth.login` with `result` `failure`, or `vault.unseal`). In a container, mount a host directory for the file (`/var/log/lumarack:/var/log/lumarack`, owned by uid 65532) or use `-` and the Docker logging driver.
 
 ## Unseal key file
 

@@ -63,11 +63,16 @@ func publishAuditHead(ctx context.Context, p *headPublisher, interval time.Durat
 }
 
 const auditUsage = `usage: lumarack audit verify [--data-dir DIR] [--anchor SEQ:HASH]...
+       lumarack audit verify-export [--anchor SEQ:HASH]... FILE
 
 Checks the audit log's hash chain. --anchor takes an "audit chain head"
 anchor from an earlier server log line and checks it is still in the chain,
-which detects truncation below it. Exit status: 0 intact, 1 broken,
-2 usage error or the database could not be read.
+which detects truncation below it. verify-export checks a JSON-lines audit
+export (audit_export.file) the same way, from its first line on; repeated
+lines from at-least-once delivery must be identical.
+
+Exit status: 0 intact, 1 broken, 2 usage error or the database or file
+could not be read.
 `
 
 // Exit codes of `lumarack audit verify`.
@@ -79,6 +84,9 @@ const (
 
 // auditCommand runs `lumarack audit <args>` and returns the exit code.
 func auditCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "verify-export" {
+		return verifyExportCommand(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "verify" {
 		_, _ = io.WriteString(stderr, auditUsage)
 		return exitUsage
@@ -152,4 +160,41 @@ func (a *anchorList) Set(v string) error {
 	}
 	*a = append(*a, audit.Head{Seq: seq, Hash: hash})
 	return nil
+}
+
+// verifyExportCommand runs `lumarack audit verify-export [--anchor]... FILE`.
+func verifyExportCommand(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("lumarack audit verify-export", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { _, _ = io.WriteString(stderr, auditUsage) }
+	var anchors anchorList
+	fs.Var(&anchors, "anchor", "SEQ:HASH from an earlier \"audit chain head\" log line (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if fs.NArg() != 1 {
+		_, _ = io.WriteString(stderr, auditUsage)
+		return exitUsage
+	}
+	f, err := os.Open(fs.Arg(0)) // #nosec G304 -- the operator names the file
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	defer func() { _ = f.Close() }()
+	rep, err := audit.VerifyExport(f, anchors...)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	if !rep.OK() {
+		_, _ = fmt.Fprintf(stdout, "audit export BROKEN at seq %d: %s\nlast intact event: %s (%d events checked)\n",
+			rep.BrokenAt, rep.Reason, rep.Head, rep.Events)
+		return exitBroken
+	}
+	_, _ = fmt.Fprintf(stdout, "audit export ok: %d events, head %s\n", rep.Events, rep.Head)
+	return exitOK
 }

@@ -57,6 +57,12 @@ func main() {
 		fmt.Println(appVersion())
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := healthcheckCommand(ctx, os.Args[2:], os.LookupEnv, os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "audit" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		code := auditCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
@@ -149,6 +155,17 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	warnWidePermissions(cfg.dataDir, logger)
 
 	auditLog := audit.New(db.DB)
+	if err := recordOpsConfig(ctx, cfg, auditLog, logger); err != nil {
+		return err
+	}
+	// Deferred right after the database, so it runs last before the
+	// database closes: the final head and every service's last events
+	// are written first, then exported in the final pass (T7.1c).
+	exporter, stopExport, err := startExport(ctx, cfg, auditLog, logger, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer stopExport()
 	userKey, err := auditLog.UsernameKey(ctx)
 	if err != nil {
 		return err
@@ -238,6 +255,13 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
 	orgs := org.New(db.DB, auditLog, authz)
+	requests := &api.RequestCounts{}
+	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,
+		requests: requests, started: time.Now()}, logger)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
@@ -266,6 +290,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Members:        authz,
 		Audit:          auditLog,
 		UsernameKey:    userKey,
+		Requests:       requests,
 	}).Run(ctx)
 }
 

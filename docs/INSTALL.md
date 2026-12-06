@@ -236,15 +236,21 @@ Uncomment the `secrets:` blocks and `LUMARACK_VAULT_KEY_FILE` in `docker-compose
 
 ## Checking health
 
-`GET /healthz` answers `ok` while the server runs (sealed or not). It answers only for the app's host name, so probe it by name:
+Both compose files define a container healthcheck that runs `lumarack healthcheck` inside the container (the image has no shell or curl): it asks `/healthz` on the server's own listener with the same settings and exits non-zero when the server does not answer. `docker compose ps` shows the result.
+
+`GET /healthz` answers `{"status":"ok","vault":"sealed"}` (or `"unsealed"`) while the server runs, sealed or not: a sealed server is alive, and restarting it would only seal it again. `GET /readyz` answers 200 only once the vault is unsealed, and 503 before; use it in a load balancer or a deploy script that should wait for the unseal. Both answer only for the app's host name, so probe them by name:
 
 ```sh
 curl -fsS https://lumarack.example.com/healthz
 # from the Docker host itself, without DNS:
-curl -fsS --resolve lumarack.example.com:443:127.0.0.1 https://lumarack.example.com/healthz
+curl -fsS --resolve lumarack.example.com:443:127.0.0.1 https://lumarack.example.com/readyz
 ```
 
-Add `--cacert ca.pem` for a private CA. The image has no shell or HTTP client, so it defines no Docker `HEALTHCHECK`.
+Add `--cacert ca.pem` for a private CA. See `docs/CONFIGURATION.md` ("Health and readiness").
+
+### Metrics and SIEM export
+
+Prometheus metrics are off by default; turn them on with `LUMARACK_METRICS_LISTEN` on a port that is not published to the world, and a token file mounted as a compose secret (`LUMARACK_METRICS_TOKEN_FILE`, owner 65532, mode `0600`). Audit events can stream to a SIEM: `LUMARACK_AUDIT_EXPORT_FILE: "-"` sends them as JSON lines to the container's stdout, a path in a mounted directory writes a file for an agent such as Wazuh's, and `LUMARACK_AUDIT_EXPORT_SYSLOG_ADDRESS` sends RFC 5424 syslog over TLS. Mount a CA file read-only for a private SIEM CA. Details, the line format and how to verify an export: `docs/CONFIGURATION.md` ("Metrics" and "Audit export").
 
 ### Disk space
 

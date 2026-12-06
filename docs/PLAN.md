@@ -363,6 +363,21 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [ ] T6.3 Acceptance test on real hardware: every card in the support matrix
 - [x] T6.4 Signed releases: GoReleaser for binaries and the GHCR image, checksums, SBOM, cosign signatures (done; a version tag alone triggers `release.yml`, whose one job holds `contents`, `packages`, `id-token` and `attestations` write and nothing else, with every action pinned by SHA, every tool by version and no build cache; reproducible `CGO_ENABLED=0 -trimpath` builds for linux amd64 and arm64 and windows amd64 stamped with `lumarack version`; `checksums.txt` over the archives and their SPDX SBOMs, signed with cosign keyless through GitHub OIDC; a multi-arch GHCR image from the same binaries through `Dockerfile.release`, signed, with SBOM and provenance; build-provenance attestations; a draft release the maintainer publishes; compose runs the verified image by digest; `release-check.yml` dry-runs it read-only; `docs/INSTALL.md` says how to verify; T41, T42)
 
+## v1.1 task list
+
+Server tasks are numbered T7.x and need no hardware. Desktop tasks are placeholders until the open item "Should desktop (v1.1) start with Windows only?" is decided; their briefs are written then.
+
+### 7. Server operations
+
+- [ ] T7.1 Server operations (`docs/tasks/T7.1-server-ops.md`): T7.1a `/healthz` (liveness plus sealed or unsealed, nothing else) and `/readyz` (503 while sealed), never on BMC hosts, and `lumarack healthcheck` for the distroless image with a compose healthcheck (T54); T7.1b Prometheus `/metrics`, off by default, on its own listener with a bearer token required off loopback, hand-written text exposition, fixed label values only (T55); T7.1c audit export as JSON lines (file or stdout) and RFC 5424 syslog (TCP+TLS or UDP), pulled from the database with a persisted per-destination cursor, at least once, never blocking audit writes, with the hash-chain fields and `lumarack audit verify-export`; settings in operator config only, changes audited (T17, T56)
+
+### 8. Desktop (placeholders)
+
+- [ ] T8.D1 Wails shell and local single-user vault with the OS keychain (brief after the platform decision)
+- [ ] T8.D2 Localhost BMC proxy and port forwarding (brief after T8.D1)
+- [ ] T8.D3 Session recording (`.cast`) and the audit player (brief after T8.D1)
+- [ ] T8.D4 Inventory file import and export between web and desktop (brief after T8.D1)
+
 ## Decisions
 
 - Name: Lumarack.

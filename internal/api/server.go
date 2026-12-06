@@ -13,9 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
 const (
@@ -112,6 +115,9 @@ type Config struct {
 	// RequestTimeout bounds one API request, including reading its body
 	// and waiting for a password hashing slot; zero means 30 seconds.
 	RequestTimeout time.Duration
+	// Requests, when set, counts requests by side (app or BMC proxy) for
+	// the metrics listener (T7.1b).
+	Requests *RequestCounts
 
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
@@ -133,6 +139,8 @@ type Server struct {
 	terminals *terminalRegistry
 	// files are the held SFTP connections, closed on shutdown.
 	files *filesRegistry
+	// health caches the vault state for /healthz and /readyz.
+	health healthCache
 }
 
 // NewServer returns a server for cfg.
@@ -265,7 +273,8 @@ func (s *Server) routes() http.Handler {
 	s.apiRoutes = rt.routes
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handleHealthz)
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	mux.Handle("/api/", apiGuard(s.cfg.RequestTimeout, time.Now,
 		http.TimeoutHandler(rt, s.cfg.RequestTimeout, `{"error":"The request took too long."}`)))
 	// WebSocket routes cannot run inside TimeoutHandler, which does not
@@ -287,6 +296,12 @@ func (s *Server) routes() http.Handler {
 		// The proxy sets its own security headers (T4.2).
 		bmc = hsts(s.cfg.BMC)
 	}
+	if c := s.cfg.Requests; c != nil {
+		app = countRequests(&c.app, app)
+		if bmc != nil {
+			bmc = countRequests(&c.bmc, bmc)
+		}
+	}
 	h := forwardedClient(s.cfg.TrustedProxies, hostDispatch(s.origins, s.cfg.BMC, app, bmc))
 	if s.cfg.TLSCertificate == nil && len(s.cfg.TrustedProxies) > 0 {
 		// Plain HTTP behind a proxy: only the proxy (and loopback) is served.
@@ -302,10 +317,100 @@ func (denyAll) Authorize(context.Context, string, rbac.Permission, string) error
 	return rbac.ErrForbidden
 }
 
-func handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
+// healthBody is the whole answer of /healthz and /readyz: one status and
+// the vault's state, nothing else (T7.1 Decisions 1-3, T54).
+type healthBody struct {
+	Status string `json:"status"`
+	Vault  string `json:"vault"`
+}
+
+// vaultHealth reads the vault's state as "sealed" or "unsealed". An
+// uninitialized vault is "sealed", so the answer never says whether setup
+// is complete.
+//
+// The answer is cached for healthCacheFor, so unauthenticated probes cost
+// at most one database read a second, and a failure is logged only when
+// the state changes, so probes cannot flood the log (T54).
+func (s *Server) vaultHealth(ctx context.Context) (string, bool) {
+	h := &s.health
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := s.cfg.Now()
+	if !h.at.IsZero() && now.Sub(h.at) < healthCacheFor && !now.Before(h.at) {
+		return h.state, h.ok
+	}
+	state, ok := "sealed", true
+	st, err := s.cfg.Vault.Status(ctx)
+	switch {
+	case err != nil:
+		state, ok = "unknown", false
+		if h.ok || h.at.IsZero() {
+			s.logger.Warn("health check could not read the vault status", "err", err)
+		}
+	case st.State == vault.StateUnsealed:
+		state = "unsealed"
+	}
+	h.state, h.ok, h.at = state, ok, now
+	return state, ok
+}
+
+// healthCacheFor is how long a health answer is reused.
+const healthCacheFor = time.Second
+
+// healthCache holds the last health answer.
+type healthCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	state string
+	ok    bool
+}
+
+// handleHealthz is liveness: 200 while the server runs and can read its
+// database, sealed or not, since a restart would not unseal it.
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	state, ok := s.vaultHealth(r.Context())
+	if !ok {
+		writeHealth(w, http.StatusServiceUnavailable, healthBody{Status: "error", Vault: state})
+		return
+	}
+	writeHealth(w, http.StatusOK, healthBody{Status: "ok", Vault: state})
+}
+
+// handleReadyz is readiness: 200 only while the vault is unsealed.
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	state, ok := s.vaultHealth(r.Context())
+	switch {
+	case !ok:
+		writeHealth(w, http.StatusServiceUnavailable, healthBody{Status: "error", Vault: state})
+	case state != "unsealed":
+		writeHealth(w, http.StatusServiceUnavailable, healthBody{Status: "sealed", Vault: state})
+	default:
+		writeHealth(w, http.StatusOK, healthBody{Status: "ready", Vault: state})
+	}
+}
+
+func writeHealth(w http.ResponseWriter, code int, b healthBody) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, code, b)
+}
+
+// RequestCounts counts the requests the server answered, by side. Only
+// fixed sides exist, so the metric's cardinality is bounded (T55).
+type RequestCounts struct {
+	app, bmc atomic.Uint64
+}
+
+// App returns the number of requests for the app's own host names.
+func (c *RequestCounts) App() uint64 { return c.app.Load() }
+
+// BMC returns the number of requests for BMC proxy host names.
+func (c *RequestCounts) BMC() uint64 { return c.bmc.Load() }
+
+func countRequests(n *atomic.Uint64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Run listens on the configured address and serves until ctx is cancelled.

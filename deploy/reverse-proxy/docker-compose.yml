@@ -26,6 +26,15 @@ services:
       core: 0
     tmpfs:
       - /tmp:size=256m,mode=0700,uid=65532,gid=65532
+    # Liveness: `lumarack healthcheck` asks /healthz on its own listener with
+    # the same settings (the image has no shell or curl). A sealed vault is
+    # healthy: a restart would seal it again. Use /readyz to wait for unseal.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lumarack", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     environment:
       LUMARACK_LISTEN: 0.0.0.0:8080
       LUMARACK_DATA_DIR: /data

@@ -61,7 +61,8 @@ func TestStatic(t *testing.T) {
 		{"post to api without origin", http.MethodPost, "/api/hosts", 403, "", "", noStore},
 		{"head has no body", http.MethodHead, "/", 200, "", "text/html", noCache},
 		{"post without origin", http.MethodPost, "/", 403, "", "", noStore},
-		{"healthz still works", http.MethodGet, "/healthz", 200, "ok", "text/plain", noStore},
+		{"healthz still works", http.MethodGet, "/healthz", 200, `"status":"ok"`, "application/json", noStore},
+		{"readyz answers sealed", http.MethodGet, "/readyz", 503, `"status":"sealed"`, "application/json", noStore},
 	}
 
 	for _, tc := range tests {
@@ -156,6 +157,7 @@ func TestSecurityHeaders(t *testing.T) {
 		{"/_app/immutable/assets/logo.svg", strictCSP},
 		{"/missing.js", strictCSP},
 		{"/healthz", strictCSP},
+		{"/readyz", strictCSP},
 		{"/api/x", strictCSP},
 	}
 	for _, tc := range tests {
