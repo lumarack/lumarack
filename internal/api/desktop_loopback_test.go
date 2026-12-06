@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/sshx"
+	"github.com/lumarack/lumarack/internal/desktop"
 )
 
 // TestSocketTickets: a ticket is used up by its first redemption, expires
@@ -98,8 +100,25 @@ func newDesktopTerminal(t *testing.T, asRoot bool) desktopTerminal {
 	if asRoot {
 		token = th.root
 	}
+	return newDesktopTerminalAs(t, th, token)
+}
+
+// newDesktopTerminalAs serves th's API in desktop mode with token as the
+// local session.
+func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string) desktopTerminal {
+	t.Helper()
 	cfg := *th.cfg
 	cfg.Desktop = &fakeDesktop{setUp: true, token: token}
+	cfg.Forwards = th.ssh
+	cfg.forwardCheckInterval = 20 * time.Millisecond
+	cfg.DesktopListen = func(ctx context.Context, port int) (net.Listener, error) {
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil && port != 0 {
+			return nil, desktop.ErrPortInUse
+		}
+		return ln, err
+	}
 	s := NewServer(cfg)
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {

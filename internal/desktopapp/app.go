@@ -230,6 +230,10 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Desktop:     a.desktop,
 		DesktopOpen: opts.OpenURL,
 		BMC:         bmc,
+		Forwards:    ssh,
+		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
+			return desktop.ListenLoopback(ctx, port, logger)
+		},
 	})
 	a.handler = srv.Handler()
 	if opts.Listener != nil {

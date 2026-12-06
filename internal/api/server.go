@@ -129,6 +129,11 @@ type Config struct {
 	// (desktop mode, T8.D2 Decision 3); nil answers 503 on the ticket
 	// route in desktop mode.
 	DesktopOpen func(url string) error
+	// Forwards opens local port forwards and DesktopListen their loopback
+	// listeners (desktop mode only, T8.D2 Decision 4); nil answers 500 on
+	// the forward routes.
+	Forwards      Forwards
+	DesktopListen ListenFunc
 
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
@@ -136,6 +141,8 @@ type Config struct {
 	// filesCheckInterval, filesIdle and transferStall shorten the SFTP
 	// connections' checks, idle time and stall limit in tests.
 	filesCheckInterval, filesIdle, transferStall time.Duration
+	// forwardCheckInterval shortens the forwards' rechecks in tests.
+	forwardCheckInterval time.Duration
 }
 
 // Server is the Lumarack HTTP server.
@@ -157,6 +164,8 @@ type Server struct {
 	handler http.Handler
 	// tickets are the desktop's socket tickets (T8.D2).
 	tickets *socketTickets
+	// forwards are the desktop's running port forwards (T8.D2).
+	forwards *forwardRegistry
 }
 
 // NewServer returns a server for cfg.
@@ -184,7 +193,8 @@ func NewServer(cfg Config) *Server {
 		cfg.AllowedHosts = []string{DesktopHost}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now)}
+		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now),
+		forwards: newForwardRegistry(cfg.Logger)}
 	served := s.routes()
 	if cfg.Desktop == nil {
 		s.handler = served
@@ -307,6 +317,8 @@ func (s *Server) routes() http.Handler {
 	bh.register(rt)
 	if s.cfg.Desktop != nil {
 		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal}).register(rt)
+		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
+			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 	}
 	rt.notFound()
 	s.apiRoutes = rt.routes
@@ -359,14 +371,15 @@ func (s *Server) routes() http.Handler {
 }
 
 // endLocal ends everything the desktop's session ref holds open, at lock
-// (T8.D2 Decision 6): terminals, SFTP connections and BMC proxy sessions
-// at once, rather than at their next recheck.
+// (T8.D2 Decision 6): terminals, SFTP connections, port forwards and BMC
+// proxy sessions at once, rather than at their next recheck.
 func (s *Server) endLocal(ref string) {
 	if s.tickets != nil {
 		s.tickets.clear()
 	}
 	s.terminals.closeSession(ref)
 	s.files.closeSession(ref)
+	s.forwards.closeSession(ref)
 	if s.cfg.BMC != nil {
 		s.cfg.BMC.EndAppSession(context.Background(), ref)
 	}
@@ -522,6 +535,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer s.terminals.wait(shutdownCtx)
 	s.files.closeAll()
 	defer s.files.wait(shutdownCtx)
+	s.forwards.closeAll()
+	defer s.forwards.wait(shutdownCtx)
 	if s.cfg.BMC != nil {
 		stopBMC()
 		s.cfg.BMC.Close(shutdownCtx)

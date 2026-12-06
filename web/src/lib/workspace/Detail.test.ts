@@ -727,6 +727,68 @@ describe('BMC panel', () => {
   });
 });
 
+describe('port forwards (desktop, T8.D2)', () => {
+  const fwPath = `${ws}/forwards`;
+  const openPath = `${ws}/hosts/h1/endpoints/e1/forwards`;
+  const fw = { id: 'f1', hostId: 'h1', endpointId: 'e1', localPort: 15432, remoteHost: 'db.internal', remotePort: 5432, started: '2026-12-06T10:00:00Z', connections: 1 };
+
+  it('is offered on desktop only, for roles with connect', async () => {
+    await openHost('operator');
+    expect(within(detail()).queryByRole('group', { name: 'Port forwards' })).not.toBeInTheDocument();
+  });
+
+  it('starts a forward with the typed ports, lists it and stops it', async () => {
+    const server = await openHost(
+      'operator',
+      {
+        [`GET ${fwPath}`]: [{ status: 200, body: { forwards: [] } }, { status: 200, body: { forwards: [fw] } }, { status: 200, body: { forwards: [] } }],
+        [`POST ${openPath}`]: { status: 201, body: fw },
+        [`DELETE ${fwPath}/f1`]: { status: 204 },
+      },
+      true,
+    );
+    const group = await within(detail()).findByRole('group', { name: 'Port forwards' });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Add a port forward through db-01' }));
+    await fireEvent.input(within(group).getByLabelText('Local port'), { target: { value: '15432' } });
+    await fireEvent.input(within(group).getByLabelText('Destination host'), { target: { value: 'DB.internal ' } });
+    await fireEvent.input(within(group).getByLabelText('Destination port'), { target: { value: '5432' } });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Start forwarding' }));
+    expect(await within(group).findByText('127.0.0.1:15432 → db.internal:5432')).toBeInTheDocument();
+    expect(server.bodyOf('POST', openPath)).toEqual({ localPort: 15432, remoteHost: 'db.internal', remotePort: 5432 });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Stop forwarding 127.0.0.1:15432' }));
+    await waitFor(() => expect(within(group).queryByText('127.0.0.1:15432 → db.internal:5432')).not.toBeInTheDocument());
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`POST ${openPath}`, `DELETE ${fwPath}/f1`]);
+  });
+
+  it('checks the ports before sending, and shows the server message', async () => {
+    const server = await openHost(
+      'operator',
+      {
+        [`GET ${fwPath}`]: { status: 200, body: { forwards: [] } },
+        [`POST ${openPath}`]: { status: 409, body: { error: 'That local port is in use. Choose another one.' } },
+      },
+      true,
+    );
+    const group = await within(detail()).findByRole('group', { name: 'Port forwards' });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Add a port forward through db-01' }));
+    await fireEvent.input(within(group).getByLabelText('Local port'), { target: { value: '80' } });
+    await fireEvent.input(within(group).getByLabelText('Destination port'), { target: { value: '5432' } });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Start forwarding' }));
+    expect(await within(group).findByRole('alert')).toHaveTextContent('from 1024 to 65535');
+    expect(server.writes()).toEqual([]);
+    await fireEvent.input(within(group).getByLabelText('Local port'), { target: { value: '' } });
+    await fireEvent.click(within(group).getByRole('button', { name: 'Start forwarding' }));
+    expect(await within(group).findByRole('alert')).toHaveTextContent('That local port is in use');
+    expect(server.bodyOf('POST', openPath)).toEqual({ localPort: 0, remoteHost: 'localhost', remotePort: 5432 });
+  });
+
+  it('is not offered to a viewer', async () => {
+    await openHost('viewer', { [`GET ${fwPath}`]: { status: 200, body: { forwards: [] } } }, true);
+    await within(detail()).findByText('10.0.0.5:22');
+    expect(within(detail()).queryByRole('group', { name: 'Port forwards' })).not.toBeInTheDocument();
+  });
+});
+
 describe('console lock', () => {
   const held = (o: Record<string, unknown> = {}) => ({
     status: 200,

@@ -95,6 +95,15 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 	defer s.count(-1)
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
+		if nc.ChannelType() == "direct-tcpip" {
+			// A port forward's channel: an echo service stands in for its
+			// destination (T8.D2).
+			if ch, creqs, err := nc.Accept(); err == nil {
+				go ssh.DiscardRequests(creqs)
+				go func() { _, _ = io.Copy(ch, ch); _ = ch.Close() }()
+			}
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "no")
 			continue
