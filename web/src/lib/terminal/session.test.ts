@@ -113,3 +113,35 @@ describe('terminal session', () => {
     expect(s.ended?.code).toBe('session_ended');
   });
 });
+
+describe('host statistics (T9.1)', () => {
+  it('sends the switch only once connected and only on change, and ignores samples while off', () => {
+    const { sock, s } = open();
+    s.setStats(true);
+    expect(sock.sent).toHaveLength(0);
+    sock.receive('{"type":"connected"}');
+    expect(sock.controls()).toEqual([{ type: 'stats', on: true }]);
+    s.setStats(true);
+    expect(sock.controls()).toHaveLength(1);
+
+    sock.receive('{"type":"stats","cpu":12,"mem_total":100,"mem_used":50,"load":[1,2,3],"uptime":60}');
+    expect(s.stats?.cpu).toBe(12);
+    expect(s.stats?.mem).toEqual({ used: 50, total: 100 });
+    expect(s.stats?.disk).toBeNull();
+    sock.receive('{"type":"stats","state":"backoff"}');
+    expect(s.stats).toBeNull();
+    expect(s.statsState).toBe('backoff');
+
+    s.setStats(false);
+    expect(sock.controls().at(-1)).toEqual({ type: 'stats', on: false });
+    sock.receive('{"type":"stats","cpu":99}');
+    expect(s.stats).toBeNull();
+    // Back on: a state that lasted until now is cleared, a final one kept.
+    s.setStats(true);
+    expect(s.statsState).toBeNull();
+    sock.receive('{"type":"stats","state":"unsupported"}');
+    s.setStats(false);
+    s.setStats(true);
+    expect(s.statsState).toBe('unsupported');
+  });
+});

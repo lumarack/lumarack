@@ -50,6 +50,7 @@ const form = (over: Partial<HostForm> = {}): HostForm => ({
   sshPort: '',
   jumpHost: '',
   fontSize: '',
+  hostStats: '',
   tags: '',
   ...over,
 });

@@ -101,6 +101,8 @@ export interface HostForm {
   sshPort: string;
   jumpHost: string;
   fontSize: string;
+  /** host_stats (T9.1): '' inherits, 'on' or 'off' sets it. */
+  hostStats: '' | 'on' | 'off';
   tags: string;
 }
 
@@ -164,6 +166,7 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
     if (n === null) errors.terminal_font_size = fontSizeHelp;
     else settings.terminal_font_size = n;
   }
+  if (f.hostStats === 'on' || f.hostStats === 'off') settings.host_stats = f.hostStats === 'on';
   const tags = linesOf(f.tags);
   const badTag = tags.find((t) => !/^[A-Za-z0-9._-]{1,64}:\S/.test(t));
   if (badTag !== undefined) errors.tags = 'Each tag is key:value, one per line.';
@@ -201,5 +204,6 @@ export function inheritedText(
   }
   if (key === 'ssh_port') return '22, the default';
   if (key === 'terminal_font_size') return `${defaultFontSize}, the default`;
+  if (key === 'host_stats') return 'off, the default';
   return 'Not set by any folder';
 }
