@@ -310,6 +310,10 @@ func orgSettings(s Settings) org.Settings {
 		v := s.TerminalFontSize
 		st.TerminalFontSize = &v
 	}
+	if s.HostStats != nil {
+		v := *s.HostStats
+		st.HostStats = &v
+	}
 	if s.DefaultTags != nil {
 		v := slices.Clone(*s.DefaultTags)
 		if v == nil {

@@ -67,8 +67,17 @@ type device struct {
 	// home.
 	files *sftp.Handlers
 	home  string
+	// run, when set, answers exec requests: it writes to ch and returns
+	// the exit status, or false to send none. maxSessions refuses session
+	// channels beyond that many open at once (0: no limit).
+	run         func(cmd string, ch ssh.Channel) (uint32, bool)
+	maxSessions int
 
-	mu       sync.Mutex
+	mu    sync.Mutex
+	open  int
+	execs []string
+	// requests are the request types of sessions that ran exec.
+	requests []string
 	tries    int
 	forwards []string
 	sizes    []string
@@ -129,6 +138,16 @@ func (d *device) serve(raw net.Conn) {
 	for nc := range chans {
 		switch nc.ChannelType() {
 		case "session":
+			d.mu.Lock()
+			full := d.maxSessions > 0 && d.open >= d.maxSessions
+			if !full {
+				d.open++
+			}
+			d.mu.Unlock()
+			if full {
+				_ = nc.Reject(ssh.ResourceShortage, "no more sessions")
+				continue
+			}
 			go d.session(nc)
 		case "direct-tcpip":
 			go d.forward(nc)
@@ -141,6 +160,9 @@ func (d *device) serve(raw net.Conn) {
 func (d *device) session(nc ssh.NewChannel) {
 	ch, reqs, err := nc.Accept()
 	if err != nil {
+		d.mu.Lock()
+		d.open--
+		d.mu.Unlock()
 		return
 	}
 	d.mu.Lock()
@@ -150,12 +172,28 @@ func (d *device) session(nc ssh.NewChannel) {
 		_ = ch.Close()
 		d.mu.Lock()
 		d.closed++
+		d.open--
 		d.mu.Unlock()
 	}()
+	var seen []string
 	for r := range reqs {
+		seen = append(seen, r.Type)
 		switch r.Type {
 		case "exec":
+			var p struct{ Command string }
+			_ = ssh.Unmarshal(r.Payload, &p)
+			d.mu.Lock()
+			d.execs = append(d.execs, p.Command)
+			d.requests = append(d.requests, seen...)
+			d.mu.Unlock()
 			_ = r.Reply(true, nil)
+			if d.run != nil {
+				code, send := d.run(p.Command, ch)
+				if send {
+					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
+				}
+				return
+			}
 			_, _ = io.WriteString(ch, "hello from "+d.user)
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
 			return
@@ -196,6 +234,14 @@ func (d *device) session(nc ssh.NewChannel) {
 			_ = r.Reply(false, nil)
 		}
 	}
+}
+
+// ran returns the commands exec requests carried, and the request types
+// of their sessions up to each exec.
+func (d *device) ran() (cmds, requests []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.execs), slices.Clone(d.requests)
 }
 
 func (d *device) size(cols, rows uint32) {
@@ -430,7 +476,7 @@ func TestConnectThroughJumpHosts(t *testing.T) {
 	if e.cc.count() != before+3 {
 		t.Errorf("credential uses %d, want %d", e.cc.count(), before+3)
 	}
-	sess, err := c.NewSession()
+	sess, err := c.newSession()
 	if err != nil {
 		t.Fatal(err)
 	}

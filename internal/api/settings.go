@@ -45,6 +45,7 @@ func resolvedSettingsJSON(r org.ResolvedSettings, names map[string]string) map[s
 		"ssh_port":               toResolvedJSON(r.SSHPort),
 		"default_tags":           toResolvedJSON(r.DefaultTags),
 		"terminal_font_size":     toResolvedJSON(r.TerminalFontSize),
+		"host_stats":             toResolvedJSON(r.HostStats),
 	}
 }
 

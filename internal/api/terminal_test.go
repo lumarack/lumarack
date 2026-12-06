@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,21 @@ type shellServer struct {
 
 	mu          sync.Mutex
 	conns, open int
+	// execs are the commands exec requests carried (T9.1).
+	execs []string
+}
+
+// statsOutput is what a Linux host answers the statistics command with.
+const statsOutput = "@@LRS:uname@@\nLinux\n@@LRS:uptime@@\n3600.00 7000.00\n@@LRS:loadavg@@\n0.25 0.50 1.00 1/100 42\n" +
+	"@@LRS:stat@@\ncpu  100 0 0 900 0 0 0 0 0 0\n@@LRS:meminfo@@\nMemTotal: 8000 kB\nMemAvailable: 2000 kB\n" +
+	"SwapTotal: 0 kB\nSwapFree: 0 kB\n@@LRS:netdev@@\nInter-|Receive|Transmit\n face |bytes|bytes\n" +
+	"  eth0: 10 1 0 0 0 0 0 0 20 1 0 0 0 0 0 0\n@@LRS:df@@\nFilesystem 1024-blocks Used Available Capacity Mounted on\n" +
+	"/dev/sda1 1000 400 600 40% /\n@@LRS:end@@\n"
+
+func (s *shellServer) ran() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.execs)
 }
 
 func newShellServer(t *testing.T) *shellServer {
@@ -125,6 +141,18 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 						_ = srv.Serve()
 						_ = srv.Close()
 					}()
+					continue
+				}
+				if r.Type == "exec" {
+					var p struct{ Command string }
+					_ = ssh.Unmarshal(r.Payload, &p)
+					s.mu.Lock()
+					s.execs = append(s.execs, p.Command)
+					s.mu.Unlock()
+					_ = r.Reply(true, nil)
+					_, _ = io.WriteString(ch, statsOutput)
+					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+					_ = ch.Close()
 					continue
 				}
 				_ = r.Reply(r.Type == "pty-req" || r.Type == "shell", nil)
@@ -292,7 +320,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 		inv, authz = inventory.New(db.DB, log, a), a
 		cfg.Inventory, cfg.Members, cfg.Now = inv, a, func() time.Time { return now }
 		svc = sshx.New(sshx.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv,
-			Credentials: cfg.Credentials.(sshx.Credentials), Vault: v, Dialer: shell})
+			Credentials: cfg.Credentials.(sshx.Credentials), Vault: v, Dialer: shell, StatsInterval: 30 * time.Millisecond})
 		cfg.HostKeys, cfg.Terminals, cfg.Files = svc, svc, svc
 		var err error
 		rcfg := recording.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv, Vault: v,
@@ -722,6 +750,12 @@ func TestTerminalMessageBounds(t *testing.T) {
 		{"zero rows", websocket.MessageText, `{"type":"resize","cols":80,"rows":0}`, websocket.StatusPolicyViolation},
 		{"not JSON", websocket.MessageText, `resize`, websocket.StatusPolicyViolation},
 		{"activity with a size", websocket.MessageText, `{"type":"active","cols":80,"rows":24}`, websocket.StatusPolicyViolation},
+		{"stats without on", websocket.MessageText, `{"type":"stats"}`, websocket.StatusPolicyViolation},
+		{"stats on as text", websocket.MessageText, `{"type":"stats","on":"yes"}`, websocket.StatusPolicyViolation},
+		{"stats with a size", websocket.MessageText, `{"type":"stats","on":true,"cols":80}`, websocket.StatusPolicyViolation},
+		{"stats with a command", websocket.MessageText, `{"type":"stats","on":true,"cmd":"id"}`, websocket.StatusPolicyViolation},
+		{"resize with on", websocket.MessageText, `{"type":"resize","cols":80,"rows":24,"on":true}`, websocket.StatusPolicyViolation},
+		{"activity with on", websocket.MessageText, `{"type":"active","on":false}`, websocket.StatusPolicyViolation},
 		{"long control", websocket.MessageText, `{"type":"resize","cols":80,"rows":24}` + strings.Repeat(" ", maxControlMessage),
 			websocket.StatusPolicyViolation},
 	}

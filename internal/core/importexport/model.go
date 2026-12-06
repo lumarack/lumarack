@@ -134,6 +134,9 @@ type Settings struct {
 	DefaultTags *[]string `json:"default_tags,omitempty"`
 	// TerminalFontSize is carried in JSON only (U1); CSV has no column.
 	TerminalFontSize int `json:"terminal_font_size,omitempty"`
+	// HostStats is carried in JSON only (T9.1); CSV has no column. Nil is
+	// absent; false is set and turns statistics off below an "on" folder.
+	HostStats *bool `json:"host_stats,omitempty"`
 }
 
 // Endpoint is one endpoint of an imported host. Port 0 means the kind's

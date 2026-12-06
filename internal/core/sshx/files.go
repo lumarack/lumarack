@@ -242,7 +242,7 @@ func (f *Files) openCapped(ctx context.Context, limit int64, capped *atomic.Bool
 	}
 	ch := make(chan opened, 1)
 	go func() {
-		sess, err := f.client.NewSession()
+		sess, err := f.client.newSession()
 		if err != nil {
 			ch <- opened{err: err}
 			return
