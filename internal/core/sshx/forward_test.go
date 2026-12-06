@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,26 +152,26 @@ func TestForwardRecheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		change func(t *testing.T, e *env, session *error)
+		change func(t *testing.T, e *env, sessionEnded *atomic.Bool)
 		want   EndReason
 	}{
-		{"session", func(_ *testing.T, _ *env, s *error) { *s = errors.New("ended") }, EndSessionEnded},
-		{"access", func(t *testing.T, e *env, _ *error) {
+		{"session", func(_ *testing.T, _ *env, ended *atomic.Bool) { ended.Store(true) }, EndSessionEnded},
+		{"access", func(t *testing.T, e *env, _ *atomic.Bool) {
 			if err := e.rbac.SetMembership(t.Context(), "actor", e.oper, e.ws, rbac.RoleViewer); err != nil {
 				t.Fatal(err)
 			}
 		}, EndAccessRevoked},
-		{"pin", func(t *testing.T, e *env, _ *error) {
+		{"pin", func(t *testing.T, e *env, _ *atomic.Bool) {
 			if err := e.s.ResetHostKey(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID); err != nil {
 				t.Fatal(err)
 			}
 		}, EndPinRevoked},
-		{"sealed", func(_ *testing.T, e *env, _ *error) { e.vault.Seal() }, EndSealed},
+		{"sealed", func(_ *testing.T, e *env, _ *atomic.Bool) { e.vault.Seal() }, EndSealed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := forwardEnv(t)
-			var session error
+			var sessionEnded atomic.Bool // set by the test, read by the recheck goroutine
 			check := make(chan error, 1)
 			check <- nil
 			f, err := e.forward(t, e.oper, ForwardOptions{CheckInterval: 10 * time.Millisecond,
@@ -179,14 +180,17 @@ func TestForwardRecheck(t *testing.T) {
 					case err := <-check:
 						return err
 					default:
-						return session
+						if sessionEnded.Load() {
+							return errors.New("ended")
+						}
+						return nil
 					}
 				}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			c := roundTrip(t, f, "before")
-			tc.change(t, e, &session)
+			tc.change(t, e, &sessionEnded)
 			select {
 			case <-f.Done():
 			case <-time.After(5 * time.Second):
