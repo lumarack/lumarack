@@ -11,9 +11,11 @@
     title: string;
     onClose: () => void;
     children: Snippet;
+    /** The wide variant, for a form with several sections. */
+    wide?: boolean;
   }
 
-  let { title, onClose, children }: Props = $props();
+  let { title, onClose, children, wide = false }: Props = $props();
 
   let panel = $state<HTMLDivElement>();
   const uid = $props.id();
@@ -60,7 +62,7 @@
 <div class="lr-backdrop">
   <div
     bind:this={panel}
-    class="lr-dialog"
+    class={wide ? 'lr-dialog lr-dialog--wide' : 'lr-dialog'}
     role="dialog"
     aria-modal="true"
     aria-labelledby={titleId}

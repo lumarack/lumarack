@@ -103,6 +103,8 @@ func TestSettingsValidation(t *testing.T) {
 		"environment":         {Settings{Environment: ptr("dev")}, "environment"},
 		"port zero":           {Settings{SSHPort: ptr(0)}, "ssh_port"},
 		"port too high":       {Settings{SSHPort: ptr(65536)}, "ssh_port"},
+		"font too small":      {Settings{TerminalFontSize: ptr(MinTerminalFontSize - 1)}, "terminal_font_size"},
+		"font too large":      {Settings{TerminalFontSize: ptr(MaxTerminalFontSize + 1)}, "terminal_font_size"},
 		"user option":         {Settings{SSHUser: ptr("-oProxyCommand=x")}, "ssh_user"},
 		"user space":          {Settings{SSHUser: ptr("a b")}, "ssh_user"},
 		"profile not an ID":   {Settings{SSHCredentialProfile: ptr("../x")}, "ssh_credential_profile"},

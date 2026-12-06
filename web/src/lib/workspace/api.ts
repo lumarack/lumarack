@@ -182,6 +182,55 @@ export async function createHost(api: Api, ws: string, name: string, folderId: s
   return mapped(await api.send('POST', `${base(ws)}/hosts`, { name, folderId }, single(hostOf)), (d) => hostOf(d)!);
 }
 
+/** An endpoint of a host created with its setup. Port 0 is the kind's default. */
+export interface NewEndpoint {
+  kind: EndpointKind;
+  address: string;
+  port: number;
+  driver: string;
+}
+
+/** A host to create with its endpoints, own tags and own settings in one request (U1). */
+export interface HostSetup {
+  name: string;
+  folderId: string | null;
+  notes?: string;
+  endpoints: NewEndpoint[];
+  tags: string[];
+  /** Only the keys the host sets itself; an absent key inherits. */
+  settings: OwnSettings;
+}
+
+export interface CreatedHost {
+  id: string;
+  folderId: string | null;
+  name: string;
+  endpoints: Endpoint[];
+}
+
+function createdHostOf(v: unknown): CreatedHost | null {
+  if (!isObj(v) || !isStr(v.id) || !isNullableStr(v.folderId ?? null) || !isStr(v.name)) return null;
+  // A host created without endpoints is answered without the list.
+  if (v.endpoints !== undefined && !Array.isArray(v.endpoints)) return null;
+  const endpoints = ((v.endpoints as unknown[] | undefined) ?? []).map(endpointOf);
+  if (endpoints.some((e) => e === null)) return null;
+  return { id: v.id, folderId: (v.folderId as string | undefined) ?? null, name: v.name, endpoints: endpoints as Endpoint[] };
+}
+
+/**
+ * Creates a host with its endpoints, tags and settings: all or nothing.
+ * Empty lists and settings are left out, so the server creates a plain
+ * host the way the tree always has.
+ */
+export async function createHostSetup(api: Api, ws: string, s: HostSetup) {
+  const body: Record<string, unknown> = { name: s.name, folderId: s.folderId };
+  if (s.notes) body.notes = s.notes;
+  if (s.endpoints.length > 0) body.endpoints = s.endpoints;
+  if (s.tags.length > 0) body.tags = s.tags;
+  if (Object.keys(s.settings).length > 0) body.settings = s.settings;
+  return mapped(await api.send('POST', `${base(ws)}/hosts`, body, single(createdHostOf)), (d) => createdHostOf(d)!);
+}
+
 export async function renameHost(api: Api, ws: string, id: string, name: string) {
   return mapped(await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { name }, single(hostOf)), (d) => hostOf(d)!);
 }
@@ -210,6 +259,7 @@ export const settingKeys = [
   'ssh_user',
   'ssh_port',
   'default_tags',
+  'terminal_font_size',
 ] as const;
 
 export type SettingKey = (typeof settingKeys)[number];
@@ -259,6 +309,17 @@ export async function resolvedSettings(api: Api, ws: string, item: { folder: str
   const path = 'folder' in item ? `folders/${enc(item.folder)}` : `hosts/${enc(item.host)}`;
   const res = await api.send('GET', `${base(ws)}/${path}/settings`, undefined, single(resolvedSettingsOf));
   return mapped(res, (d) => resolvedSettingsOf(d)!);
+}
+
+/**
+ * The terminal font size a host resolves (U1), or null when nothing sets
+ * one or it cannot be read; the terminal then uses its default.
+ */
+export async function hostFontSize(api: Api, ws: string, host: string): Promise<number | null> {
+  const res = await resolvedSettings(api, ws, { host });
+  if (!res.ok) return null;
+  const v = res.data.terminal_font_size.value;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 8 && v <= 32 ? v : null;
 }
 
 /** A folder's or host's own settings: only the keys it sets itself. */

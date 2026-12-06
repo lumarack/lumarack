@@ -103,6 +103,7 @@ const issueText: Record<string, string> = {
   invalid_environment: 'The environment must be prod, staging or lab.',
   invalid_ssh_user: 'The SSH user is not valid.',
   invalid_jump_host: 'The jump host is not a host of this file or workspace.',
+  invalid_font_size: 'The terminal font size must be a whole number from 8 to 32.',
   incomplete_endpoint: 'The endpoint is missing its kind or address.',
   too_many_endpoints: 'The host has more endpoints than allowed.',
   duplicate_host: 'The host name appears more than once in the file.',

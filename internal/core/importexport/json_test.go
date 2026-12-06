@@ -108,6 +108,8 @@ func TestJSONHostile(t *testing.T) {
 		{"deep folder", `{"name":"h","folder":[` + strings.Repeat(`"f",`, 32) + `"f"]}`, CodeInvalidFolder},
 		{"17 endpoints", `{"name":"h","endpoints":[` + strings.Repeat(`{"kind":"ssh","address":"10.0.0.1"},`, 16) + `{"kind":"ssh","address":"10.0.0.1"}]}`, CodeTooManyEndpoints},
 		{"bad default tag", `{"name":"h","settings":{"default_tags":["x"]}}`, CodeInvalidTags},
+		{"font too small", `{"name":"h","settings":{"terminal_font_size":7}}`, CodeInvalidFontSize},
+		{"font too large", `{"name":"h","settings":{"terminal_font_size":33}}`, CodeInvalidFontSize},
 		{"duplicate tag", `{"name":"h","tags":["a:b","a:b"]}`, CodeInvalidTags},
 		{"zone", `{"name":"h","endpoints":[{"kind":"ssh","address":"fe80::1%eth0"}]}`, CodeInvalidAddress},
 		{"embedded loopback", `{"name":"h","endpoints":[{"kind":"ssh","address":"::ffff:127.0.0.1"}]}`, CodeInvalidAddress},

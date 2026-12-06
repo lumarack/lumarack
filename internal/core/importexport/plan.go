@@ -306,6 +306,10 @@ func orgSettings(s Settings) org.Settings {
 		v := s.SSHPort
 		st.SSHPort = &v
 	}
+	if s.TerminalFontSize != 0 {
+		v := s.TerminalFontSize
+		st.TerminalFontSize = &v
+	}
 	if s.DefaultTags != nil {
 		v := slices.Clone(*s.DefaultTags)
 		if v == nil {

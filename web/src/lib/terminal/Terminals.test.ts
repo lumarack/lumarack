@@ -14,13 +14,19 @@ interface FakeXterm {
   written: Uint8Array[];
   data?: (d: string) => void;
   key?: (e: KeyboardEvent) => boolean;
+  /** The font size it was created with, then set by the pane's zoom. */
+  size: number;
   dispose: () => void;
 }
 const xt = vi.hoisted(() => ({ all: [] as FakeXterm[], webgl: true }));
 vi.mock('./xterm', () => ({
   webglSupported: () => xt.webgl,
-  createXterm: async () => {
+  createXterm: async (_el: HTMLElement, size: number) => {
     const t = {
+      size,
+      setFontSize(n: number) {
+        t.size = n;
+      },
       written: [] as Uint8Array[],
       data: undefined as ((d: string) => void) | undefined,
       key: undefined as ((e: KeyboardEvent) => boolean) | undefined,
@@ -59,7 +65,7 @@ const host = (id: string, name: string, env: string) => ({
   tags: { own: [], inherited: { value: [], source: 'default' } },
 });
 const unset = { value: null, source: 'default' };
-const settings = (env: string): Reply => ({
+const settings = (env: string, font: number | null = null): Reply => ({
   status: 200,
   body: {
     settings: {},
@@ -70,6 +76,7 @@ const settings = (env: string): Reply => ({
       jump_host: unset,
       ssh_user: unset,
       ssh_port: unset,
+      terminal_font_size: font === null ? unset : { value: font, source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
       default_tags: unset,
     },
   },
@@ -208,6 +215,25 @@ describe('terminal tabs', () => {
     await screen.findAllByText('Connected');
     prod.receive(new TextEncoder().encode('ok'));
     expect(new TextDecoder().decode(xt.all[0].written[0])).toBe('ok');
+  });
+
+  it("uses the host's terminal font size, and A- and A+ zoom only this pane (U1)", async () => {
+    await start();
+    routes[`GET ${ws}/hosts/h1/settings`] = settings('prod', 18);
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    expect(xt.all[0].size).toBe(18);
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Larger text in this pane (18)' }));
+    expect(xt.all[0].size).toBe(19);
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Smaller text in this pane (19)' }));
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Smaller text in this pane (18)' }));
+    expect(xt.all[0].size).toBe(17);
+    // A host that sets nothing opens at the default.
+    await selectLab();
+    await openFromDetail('10.0.3.5');
+    await waitFor(() => expect(xt.all).toHaveLength(2));
+    expect(xt.all[1].size).toBe(14);
   });
 
   it('says Recording in the pane and its tab when the server records the terminal (T8.D3)', async () => {

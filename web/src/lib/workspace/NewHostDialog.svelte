@@ -1,0 +1,510 @@
+<!--
+  New host (U1): the host, its endpoints, its own tags and its own settings
+  in one form and one request, which the server applies all or nothing.
+  Every setting shows what the host would inherit from the chosen folder
+  and where that comes from; an empty field inherits and nothing inherited
+  is copied. Credential profiles are picked by name only. Non-admins see
+  them read-only with the reason (T45). Nothing here connects to the host
+  or fetches its key: confirming a host key or certificate stays an admin's
+  separate step (T44).
+-->
+<script lang="ts">
+  import Plus from '@lucide/svelte/icons/plus';
+  import X from '@lucide/svelte/icons/x';
+  import { untrack } from 'svelte';
+  import { errorText, getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import {
+    bmcDrivers,
+    createHostSetup,
+    endpointKinds,
+    listProfileNames,
+    resolvedSettings,
+    type CreatedHost,
+    type EndpointKind,
+    type ProfileName,
+    type ResolvedSettings,
+    type SettingKey,
+  } from './api';
+  import { profileReason } from './detail';
+  import {
+    addressHelp,
+    buildSetup,
+    defaultPorts,
+    errorPlace,
+    filledRows,
+    inheritedText,
+    parseTarget,
+    type EndpointRow,
+    type FormErrors,
+    type HostForm,
+  } from './newhost';
+
+  interface Props {
+    workspace: { id: string; role: string };
+    /** The workspace's folders, each with its path of names. */
+    folders: { id: string; path: string[] }[];
+    /** The folder to create in, from the selection; null for outside any folder. */
+    folderId: string | null;
+    /** Hosts that can be a jump host: those the tree has loaded. */
+    hosts: { id: string; name: string }[];
+    hostName: (id: string) => string | undefined;
+    /** Called after each create; with another, the dialog stays open. */
+    onCreated: (host: CreatedHost, another: boolean) => void | Promise<void>;
+    onClose: () => void;
+  }
+
+  let { workspace, folders, folderId, hosts, hostName, onCreated, onClose }: Props = $props();
+
+  const api = getApi();
+  const uid = $props.id();
+  const isAdmin = $derived(workspace.role === 'admin');
+  const credentialsHref = $derived(`/credentials?${new URLSearchParams({ w: workspace.id })}`);
+
+  let nextKey = 0;
+  const row = (kind: EndpointKind): EndpointRow => ({ key: nextKey++, kind, address: '', port: '', driver: '' });
+
+  let form = $state<HostForm>({
+    name: '',
+    folderId: untrack(() => folderId),
+    endpoints: [row('ssh')],
+    environment: '',
+    sshProfile: '',
+    bmcProfile: '',
+    sshUser: '',
+    sshPort: '',
+    jumpHost: '',
+    fontSize: '',
+    tags: '',
+  });
+  let errors = $state<FormErrors>({});
+  let busy = $state(false);
+  let another = $state(false);
+  let created = $state('');
+  let nameInput = $state<HTMLInputElement>();
+
+  let profiles = $state<ProfileName[] | null>(null);
+  let profilesError = $state('');
+  let inherited = $state<ResolvedSettings | null>(null);
+  let inheritedError = $state('');
+
+  (async () => {
+    const res = await listProfileNames(api, workspace.id);
+    if (res.ok) profiles = res.data;
+    else profilesError = errorText(res);
+  })();
+
+  // What the chosen folder resolves; outside any folder nothing is inherited.
+  let reading = 0;
+  $effect(() => {
+    const f = form.folderId;
+    const n = ++reading;
+    inheritedError = '';
+    if (!f) {
+      inherited = null;
+      return;
+    }
+    void resolvedSettings(api, workspace.id, { folder: f }).then((res) => {
+      if (n !== reading) return;
+      if (res.ok) inherited = res.data;
+      else {
+        inherited = null;
+        inheritedError = errorText(res);
+      }
+    });
+  });
+
+  const hint = (k: SettingKey) => (inheritedError ? 'Inherited values could not be read.' : inheritedText(k, inherited, hostName));
+  const profilesOf = (kind: 'ssh' | 'bmc') => (profiles ?? []).filter((p) => p.kind === kind);
+  /** The profile a non-admin's host will use, by name. */
+  function inheritedProfile(k: 'ssh_credential_profile' | 'bmc_credential_profile'): string {
+    const r = inherited?.[k];
+    if (!r || r.value === null) return 'None';
+    return r.name ?? 'Unknown profile';
+  }
+
+  function addEndpoint(kind: EndpointKind) {
+    form.endpoints.push(row(kind));
+  }
+
+  function removeEndpoint(key: number) {
+    form.endpoints = form.endpoints.filter((e) => e.key !== key);
+    errors = Object.fromEntries(Object.entries(errors).filter(([k]) => !k.startsWith(`endpoints.${key}.`)));
+  }
+
+  /** A pasted user@host:port fills the fields (on paste only); an SSH user goes to the host's own SSH user. */
+  function fillFrom(e: EndpointRow) {
+    const t = parseTarget(e.address);
+    if (!t) return;
+    e.address = t.address;
+    if (t.port !== null) e.port = t.port === defaultPorts[e.kind] ? '' : String(t.port);
+    if (t.user && e.kind === 'ssh' && !form.sshUser) form.sshUser = t.user;
+    if (!form.name.trim()) form.name = t.address;
+  }
+
+  function onPaste(event: ClipboardEvent, e: EndpointRow) {
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (!parseTarget(text)) return;
+    event.preventDefault();
+    e.address = text.trim();
+    fillFrom(e);
+  }
+
+  const err = (field: string) => errors[field] ?? '';
+  const described = (field: string, help: string) => (errors[field] ? `${uid}-${field}-error` : help ? `${uid}-${field}-help` : undefined);
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    created = '';
+    const out = buildSetup(form, isAdmin);
+    if ('errors' in out) {
+      errors = out.errors;
+      return;
+    }
+    errors = {};
+    busy = true;
+    const res = await createHostSetup(api, workspace.id, out.setup);
+    busy = false;
+    if (!res.ok) {
+      const place = errorPlace(errorText(res), filledRows(form.endpoints));
+      errors = { [place.field]: place.message };
+      return;
+    }
+    await onCreated(res.data, another);
+    if (!another) return;
+    // Keep the folder, settings and the kinds of endpoint; clear what names one host.
+    created = `Created ${res.data.name}.`;
+    form.name = '';
+    form.endpoints = form.endpoints.map((e) => ({ ...e, key: nextKey++, address: '' }));
+    nameInput?.focus();
+  }
+</script>
+
+<Dialog title="New host" wide {onClose}>
+  <form class="lr-dialog__form" onsubmit={submit} novalidate>
+    <div class="grid two">
+      <div class="lr-field">
+        <label class="lr-field__label" for="{uid}-name">Name</label>
+        <input
+          id="{uid}-name"
+          bind:this={nameInput}
+          class="lr-input"
+          autocomplete="off"
+          required
+          bind:value={form.name}
+          aria-invalid={err('name') ? 'true' : undefined}
+          aria-describedby={described('name', '')}
+        />
+        {#if err('name')}<p id="{uid}-name-error" class="lr-field__error">{err('name')}</p>{/if}
+      </div>
+      <div class="lr-field">
+        <label class="lr-field__label" for="{uid}-folder">Folder</label>
+        <select id="{uid}-folder" class="lr-input" bind:value={form.folderId}>
+          <option value={null}>No folder (Unfiled)</option>
+          {#each folders as f (f.id)}<option value={f.id}>{f.path.join(' / ')}</option>{/each}
+        </select>
+      </div>
+    </div>
+
+    <fieldset class="section">
+      <legend class="label section-title">Connection</legend>
+      {#if form.endpoints.length === 0}
+        <p class="small muted">No endpoints. You can add them later in the detail panel.</p>
+      {/if}
+      {#each form.endpoints as e, i (e.key)}
+        {@const field = `endpoints.${e.key}`}
+        <div class="endpoint" role="group" aria-label="Endpoint {i + 1}: {e.kind}">
+          <span class="kind label">{e.kind.toUpperCase()}</span>
+          <div class="lr-field address">
+            <label class="lr-visually-hidden" for="{uid}-{field}-address">{e.kind} address</label>
+            <input
+              id="{uid}-{field}-address"
+              class="lr-input lr-input--mono"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder={e.kind === 'ssh' ? 'user@10.0.0.5:22 or address' : 'Address'}
+              bind:value={e.address}
+              onpaste={(ev) => onPaste(ev, e)}
+              aria-invalid={err(`${field}.address`) ? 'true' : undefined}
+              aria-describedby={described(`${field}.address`, i === 0 ? addressHelp : '')}
+            />
+          </div>
+          <div class="lr-field port">
+            <label class="lr-visually-hidden" for="{uid}-{field}-port">{e.kind} port</label>
+            <input
+              id="{uid}-{field}-port"
+              class="lr-input lr-input--mono"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder={String(defaultPorts[e.kind])}
+              bind:value={e.port}
+              aria-invalid={err(`${field}.port`) ? 'true' : undefined}
+              aria-describedby={described(`${field}.port`, '')}
+            />
+          </div>
+          {#if e.kind === 'bmc'}
+            <div class="lr-field driver">
+              <label class="lr-visually-hidden" for="{uid}-{field}-driver">BMC driver</label>
+              <select id="{uid}-{field}-driver" class="lr-input" bind:value={e.driver}>
+                {#each bmcDrivers as d (d)}<option value={d}>{d === '' ? 'Detect driver' : d}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          <button type="button" class="remove" aria-label="Remove endpoint {i + 1} ({e.kind})" title="Remove" onclick={() => removeEndpoint(e.key)}>
+            <X size={16} aria-hidden="true" />
+          </button>
+          {#if err(`${field}.address`)}
+            <p id="{uid}-{field}.address-error" class="lr-field__error row-msg" role="alert">{err(`${field}.address`)}</p>
+          {:else if err(`${field}.port`)}
+            <p id="{uid}-{field}.port-error" class="lr-field__error row-msg" role="alert">{err(`${field}.port`)}</p>
+          {:else if i === 0}
+            <p id="{uid}-{field}.address-help" class="lr-field__help row-msg">{addressHelp} Paste user@host:port to fill the fields.</p>
+          {/if}
+        </div>
+      {/each}
+      <div class="adders">
+        {#each endpointKinds as k (k)}
+          <Button variant="ghost" onclick={() => addEndpoint(k)} disabled={form.endpoints.length >= 16}>
+            {#snippet icon()}<Plus size={16} aria-hidden="true" />{/snippet}
+            Add {k.toUpperCase()}
+          </Button>
+        {/each}
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend class="label section-title">Settings</legend>
+      <p class="small muted">Empty fields inherit from the folder. Set a field to override it for this host only.</p>
+      <div class="grid two">
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-env">Environment</label>
+          <select id="{uid}-env" class="lr-input" bind:value={form.environment} aria-describedby="{uid}-env-help">
+            <option value="">Inherit</option>
+            <option value="prod">prod</option>
+            <option value="staging">staging</option>
+            <option value="lab">lab</option>
+          </select>
+          <p id="{uid}-env-help" class="lr-field__help">{hint('environment')}</p>
+        </div>
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-jump">Jump host</label>
+          <select id="{uid}-jump" class="lr-input" bind:value={form.jumpHost} aria-describedby="{uid}-jump-help">
+            <option value="">Inherit</option>
+            {#each hosts as h (h.id)}<option value={h.id}>{h.name}</option>{/each}
+          </select>
+          <p id="{uid}-jump-help" class="lr-field__help">{hint('jump_host')}</p>
+        </div>
+
+        {#each [{ key: 'ssh_credential_profile', kind: 'ssh', label: 'SSH key or password', bind: 'sshProfile' }, { key: 'bmc_credential_profile', kind: 'bmc', label: 'BMC login', bind: 'bmcProfile' }] as const as p (p.key)}
+          {@const list = profilesOf(p.kind)}
+          <div class="lr-field">
+            <label class="lr-field__label" for="{uid}-{p.key}">{p.label}</label>
+            {#if isAdmin}
+              <select id="{uid}-{p.key}" class="lr-input" bind:value={form[p.bind]} aria-describedby="{uid}-{p.key}-help">
+                <option value="">{profiles ? 'Inherit' : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
+                {#each list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
+              </select>
+              <p id="{uid}-{p.key}-help" class="lr-field__help">
+                {hint(p.key)}{#if profiles && list.length === 0}. No {p.kind.toUpperCase()} profile yet: <a href={credentialsHref}>create one in Credential profiles</a>.{/if}
+              </p>
+            {:else}
+              <input
+                id="{uid}-{p.key}"
+                class="lr-input"
+                readonly
+                value={inheritedProfile(p.key)}
+                aria-describedby="{uid}-{p.key}-help"
+              />
+              <p id="{uid}-{p.key}-help" class="lr-field__help">{hint(p.key)}. {profileReason}</p>
+            {/if}
+          </div>
+        {/each}
+
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-user">SSH user</label>
+          <input
+            id="{uid}-user"
+            class="lr-input lr-input--mono"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder={inherited?.ssh_user.value ? String(inherited.ssh_user.value) : ''}
+            bind:value={form.sshUser}
+            aria-invalid={err('ssh_user') ? 'true' : undefined}
+            aria-describedby={described('ssh_user', 'x')}
+          />
+          {#if err('ssh_user')}<p id="{uid}-ssh_user-error" class="lr-field__error">{err('ssh_user')}</p>
+          {:else}<p id="{uid}-ssh_user-help" class="lr-field__help">{hint('ssh_user')}</p>{/if}
+        </div>
+        <div class="grid two tight">
+          <div class="lr-field">
+            <label class="lr-field__label" for="{uid}-port">SSH port</label>
+            <input
+              id="{uid}-port"
+              class="lr-input lr-input--mono"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder={String(inherited?.ssh_port.value ?? 22)}
+              bind:value={form.sshPort}
+              aria-invalid={err('ssh_port') ? 'true' : undefined}
+              aria-describedby={described('ssh_port', 'x')}
+            />
+            {#if err('ssh_port')}<p id="{uid}-ssh_port-error" class="lr-field__error">{err('ssh_port')}</p>
+            {:else}<p id="{uid}-ssh_port-help" class="lr-field__help">{hint('ssh_port')}</p>{/if}
+          </div>
+          <div class="lr-field">
+            <label class="lr-field__label" for="{uid}-font">Terminal font size</label>
+            <input
+              id="{uid}-font"
+              class="lr-input lr-input--mono"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder={String(inherited?.terminal_font_size.value ?? 14)}
+              bind:value={form.fontSize}
+              aria-invalid={err('terminal_font_size') ? 'true' : undefined}
+              aria-describedby={described('terminal_font_size', 'x')}
+            />
+            {#if err('terminal_font_size')}<p id="{uid}-terminal_font_size-error" class="lr-field__error">{err('terminal_font_size')}</p>
+            {:else}<p id="{uid}-terminal_font_size-help" class="lr-field__help">{hint('terminal_font_size')}</p>{/if}
+          </div>
+        </div>
+      </div>
+      <div class="lr-field">
+        <label class="lr-field__label" for="{uid}-tags">Tags</label>
+        <textarea
+          id="{uid}-tags"
+          class="lr-input lr-input--mono"
+          rows="2"
+          placeholder="role:web"
+          bind:value={form.tags}
+          aria-invalid={err('tags') ? 'true' : undefined}
+          aria-describedby={described('tags', 'x')}
+        ></textarea>
+        {#if err('tags')}<p id="{uid}-tags-error" class="lr-field__error">{err('tags')}</p>
+        {:else}<p id="{uid}-tags-help" class="lr-field__help">One key:value per line. The host also gets its folders' default tags.</p>{/if}
+      </div>
+      {#if err('settings')}<p class="lr-field__error" role="alert">{err('settings')}</p>{/if}
+    </fieldset>
+
+    {#if err('form')}<p class="lr-field__error" role="alert">{err('form')}</p>{/if}
+    {#if created}<p class="small" role="status">{created}</p>{/if}
+    <div class="footer">
+      <label class="lr-setting__toggle small">
+        <input type="checkbox" bind:checked={another} />
+        Create another
+      </label>
+      <div class="lr-dialog__actions">
+        <Button onclick={onClose} disabled={busy}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating…' : 'Create host'}</Button>
+      </div>
+    </div>
+  </form>
+</Dialog>
+
+<style>
+  .grid {
+    display: grid;
+    gap: var(--space-4);
+  }
+  .grid.tight {
+    gap: var(--space-3);
+  }
+  @media (min-width: 40rem) {
+    .grid.two {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin: 0;
+    padding: var(--space-4) 0 0;
+    border: none;
+    border-top: 1px solid var(--border-100);
+    min-width: 0;
+  }
+  .section-title {
+    float: left;
+    width: 100%;
+    padding: 0;
+    color: var(--ink-100);
+    text-transform: uppercase;
+  }
+  .section-title + * {
+    clear: both;
+  }
+  .lr-field__help,
+  .lr-field__error {
+    margin: 0;
+  }
+  .muted {
+    margin: 0;
+    color: var(--ink-200);
+  }
+  .endpoint {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(0, 1fr) 5rem auto;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .endpoint:has(.driver) {
+    grid-template-columns: 3.5rem minmax(0, 1fr) 5rem 9rem auto;
+  }
+  .kind {
+    color: var(--ink-200);
+  }
+  .row-msg {
+    grid-column: 2 / -1;
+    margin: 0;
+  }
+  .remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-200);
+    cursor: pointer;
+  }
+  .remove:hover {
+    background: var(--bg-200);
+    color: var(--ink-100);
+  }
+  .remove:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .adders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  @media (max-width: 30rem) {
+    .endpoint,
+    .endpoint:has(.driver) {
+      grid-template-columns: minmax(0, 1fr) 5rem auto;
+    }
+    .kind {
+      grid-column: 1 / -1;
+    }
+    .driver {
+      grid-column: 1 / 3;
+    }
+    .row-msg {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

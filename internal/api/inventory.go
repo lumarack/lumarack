@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -16,6 +17,7 @@ import (
 // Inventory is what the HTTP layer needs from the inventory service.
 type Inventory interface {
 	CreateHost(ctx context.Context, actorID, workspaceID string, in inventory.NewHost) (inventory.Host, error)
+	CreateHostSetup(ctx context.Context, actorID, workspaceID string, in inventory.HostSetup) (inventory.CreatedHost, error)
 	UpdateHost(ctx context.Context, actorID, workspaceID, hostID string, u inventory.HostUpdate) (inventory.Host, error)
 	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
@@ -316,26 +318,89 @@ func (h *inventoryHandlers) tags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tags": out})
 }
 
+// maxCreateHostBodyBytes bounds a POST of a host with its endpoints, tags
+// and settings (U1): 4 KiB of notes, 8 KiB of settings, 64 tags and 16
+// endpoints, with room for JSON escapes.
+const maxCreateHostBodyBytes = 64 << 10
+
+// createdHostJSON is a host created with its endpoints and own tags.
+type createdHostJSON struct {
+	hostJSON
+	Endpoints []endpointJSON `json:"endpoints"`
+	Tags      []string       `json:"tags"`
+}
+
+// endpointBody is an endpoint in a request body.
+type endpointBody struct {
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+	Driver  string `json:"driver"`
+}
+
+func (b endpointBody) newEndpoint() inventory.NewEndpoint {
+	return inventory.NewEndpoint{Kind: b.Kind, Address: b.Address, Port: b.Port, Driver: b.Driver}
+}
+
+// createHost creates a host. With any of endpoints, tags or settings it
+// creates them with the host in one transaction (U1): the same checks and
+// events as their own routes, and nothing is created when one part is
+// refused. A settings object naming a credential profile needs
+// manage_credentials (T45); it is refused, never stripped.
 func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 	ws, _ := workspaceFrom(r.Context())
 	var body struct {
-		FolderID *string `json:"folderId"`
-		Name     string  `json:"name"`
-		Notes    string  `json:"notes"`
+		FolderID  *string         `json:"folderId"`
+		Name      string          `json:"name"`
+		Notes     string          `json:"notes"`
+		Endpoints *[]endpointBody `json:"endpoints"`
+		Tags      *[]string       `json:"tags"`
+		Settings  json.RawMessage `json:"settings"`
 	}
-	if !decodeJSON(w, r, &body) {
+	if !decodeJSONMax(w, r, &body, maxCreateHostBodyBytes) {
 		return
 	}
 	folder, ok := folderRef(w, body.FolderID)
 	if !ok {
 		return
 	}
-	x, err := h.inv.CreateHost(r.Context(), actor(r), ws, inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes})
+	in := inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes}
+	if body.Endpoints == nil && body.Tags == nil && (body.Settings == nil || string(body.Settings) == "null") {
+		x, err := h.inv.CreateHost(r.Context(), actor(r), ws, in)
+		if err != nil {
+			h.inventoryError(w, "creating host", err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, toHostJSON(x))
+		return
+	}
+	setup := inventory.HostSetup{Host: in}
+	if body.Settings != nil && string(body.Settings) != "null" {
+		st, err := org.DecodeSettings(body.Settings)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Send settings as an object with known keys only.")
+			return
+		}
+		setup.Settings = &st
+	}
+	if body.Tags != nil {
+		setup.Tags = *body.Tags
+		if setup.Tags == nil {
+			setup.Tags = []string{}
+		}
+	}
+	if body.Endpoints != nil {
+		for _, e := range *body.Endpoints {
+			setup.Endpoints = append(setup.Endpoints, e.newEndpoint())
+		}
+	}
+	created, err := h.inv.CreateHostSetup(r.Context(), actor(r), ws, setup)
 	if err != nil {
 		h.inventoryError(w, "creating host", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toHostJSON(x))
+	writeJSON(w, http.StatusCreated, createdHostJSON{hostJSON: toHostJSON(created.Host),
+		Endpoints: toEndpointsJSON(created.Endpoints), Tags: created.Tags})
 }
 
 func (h *inventoryHandlers) host(w http.ResponseWriter, r *http.Request) {
@@ -477,17 +542,11 @@ func (h *inventoryHandlers) createEndpoint(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	var body struct {
-		Kind    string `json:"kind"`
-		Address string `json:"address"`
-		Port    int    `json:"port"`
-		Driver  string `json:"driver"`
-	}
+	var body endpointBody
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	e, err := h.inv.CreateEndpoint(r.Context(), actor(r), ws, id,
-		inventory.NewEndpoint{Kind: body.Kind, Address: body.Address, Port: body.Port, Driver: body.Driver})
+	e, err := h.inv.CreateEndpoint(r.Context(), actor(r), ws, id, body.newEndpoint())
 	if err != nil {
 		h.inventoryError(w, "creating endpoint", err)
 		return
@@ -554,50 +613,82 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 	if errors.Is(err, inventory.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", doing, "err", err)
 	}
+	// A refused part of a host created with its setup (U1) names the part,
+	// so the dialog can show the message next to it.
+	part, prefix := partOf(err)
+	fail := func(status int, msg string) {
+		if part == "" {
+			writeError(w, status, msg)
+			return
+		}
+		writeJSON(w, status, map[string]string{"error": prefix + msg, "part": part})
+	}
 	switch {
 	case errors.Is(err, inventory.ErrNotFound):
-		writeError(w, http.StatusNotFound, msgNoHost)
+		fail(http.StatusNotFound, msgNoHost)
 	case errors.Is(err, inventory.ErrInvalidName):
-		writeError(w, http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
+		fail(http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
 	case errors.Is(err, inventory.ErrInvalidNotes):
-		writeError(w, http.StatusBadRequest, "Notes are at most 4096 bytes of text.")
+		fail(http.StatusBadRequest, "Notes are at most 4096 bytes of text.")
 	case errors.Is(err, inventory.ErrNameTaken):
-		writeError(w, http.StatusConflict, "A host with that name already exists in this workspace.")
+		fail(http.StatusConflict, "A host with that name already exists in this workspace.")
 	case errors.Is(err, inventory.ErrTooManyHosts):
-		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of hosts.")
+		fail(http.StatusConflict, "This workspace already holds the maximum number of hosts.")
 	case errors.Is(err, inventory.ErrTooManyEndpoints):
-		writeError(w, http.StatusConflict, "This host already has the maximum number of endpoints.")
+		fail(http.StatusConflict, "This host already has the maximum number of endpoints.")
 	case errors.Is(err, inventory.ErrInUse):
-		writeError(w, http.StatusConflict, "This host is the jump host of folders or other hosts. Change those settings first.")
+		fail(http.StatusConflict, "This host is the jump host of folders or other hosts. Change those settings first.")
 	case errors.Is(err, inventory.ErrInvalidKind):
-		writeError(w, http.StatusBadRequest, "The endpoint kind must be ssh, bmc or https.")
+		fail(http.StatusBadRequest, "The endpoint kind must be ssh, bmc or https.")
 	case errors.Is(err, inventory.ErrInvalidAddress):
-		writeError(w, http.StatusBadRequest, "The address must be an IP address or DNS name, not loopback, link-local or multicast.")
+		fail(http.StatusBadRequest, "The address must be an IP address or DNS name, not loopback, link-local or multicast.")
 	case errors.Is(err, inventory.ErrInvalidPort):
-		writeError(w, http.StatusBadRequest, "The port must be between 1 and 65535.")
+		fail(http.StatusBadRequest, "The port must be between 1 and 65535.")
 	case errors.Is(err, inventory.ErrInvalidTags):
-		writeError(w, http.StatusBadRequest, "Tags are at most 64 distinct key:value tags: a key of letters, digits, '.', '_' or '-', and a value of text.")
+		fail(http.StatusBadRequest, "Tags are at most 64 distinct key:value tags: a key of letters, digits, '.', '_' or '-', and a value of text.")
 	case errors.Is(err, inventory.ErrTooManyTags):
-		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of tags.")
+		fail(http.StatusConflict, "This workspace already holds the maximum number of tags.")
 	case errors.Is(err, inventory.ErrInvalidDriver):
-		writeError(w, http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
+		fail(http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
 	case errors.Is(err, inventory.ErrSmartFolderNotFound):
-		writeError(w, http.StatusNotFound, msgNoSmartFolder)
+		fail(http.StatusNotFound, msgNoSmartFolder)
 	case errors.Is(err, inventory.ErrSmartFolderNameTaken):
-		writeError(w, http.StatusConflict, "A smart folder with that name already exists in this workspace.")
+		fail(http.StatusConflict, "A smart folder with that name already exists in this workspace.")
 	case errors.Is(err, inventory.ErrTooManySmartFolders):
-		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of smart folders.")
+		fail(http.StatusConflict, "This workspace already holds the maximum number of smart folders.")
 	case errors.Is(err, inventory.ErrInvalidFilter):
-		writeError(w, http.StatusBadRequest, "The filter is not valid.")
+		fail(http.StatusBadRequest, "The filter is not valid.")
 	case errors.Is(err, org.ErrInvalidSettings):
-		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
+		fail(http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):
-		writeError(w, http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
+		fail(http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrProfileAssignment):
-		writeError(w, http.StatusForbidden, msgProfileAssignment)
+		fail(http.StatusForbidden, msgProfileAssignment)
 	default:
 		h.internalError(w, doing, err)
 	}
+}
+
+// partOf returns the refused part of a host setup ("settings", "tags",
+// "endpoints" or "endpoints[i]") and the message prefix for it; "" for
+// other errors.
+func partOf(err error) (part, prefix string) {
+	pe, ok := errors.AsType[*inventory.PartError](err)
+	if !ok {
+		return "", ""
+	}
+	switch {
+	case pe.Part == "settings":
+		return pe.Part, "Settings: "
+	case pe.Part == "tags":
+		return pe.Part, "Tags: "
+	case strings.HasPrefix(pe.Part, "endpoints["):
+		n, convErr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(pe.Part, "endpoints["), "]"))
+		if convErr == nil {
+			return pe.Part, "Endpoint " + strconv.Itoa(n+1) + ": "
+		}
+	}
+	return pe.Part, "Endpoints: "
 }
 
 func (h *inventoryHandlers) internalError(w http.ResponseWriter, doing string, err error) {

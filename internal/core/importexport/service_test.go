@@ -164,7 +164,7 @@ func (e svcEnv) seed(t *testing.T) seeded {
 		t.Fatal(err)
 	}
 	if err := e.inv.SetHostSettings(ctx, "u-root", ws, db.ID, org.Settings{JumpHost: &bastion.ID, SSHPort: ptr(2200),
-		BMCCredentialProfile: nil}); err != nil {
+		BMCCredentialProfile: nil, TerminalFontSize: ptr(18)}); err != nil {
 		t.Fatal(err)
 	}
 	web, err := e.inv.CreateHost(ctx, "u-root", ws, inventory.NewHost{FolderID: top.ID, Name: "web-01"})
@@ -202,6 +202,10 @@ func TestRoundTripThroughDatabase(t *testing.T) {
 	sd := e.seed(t)
 	for _, format := range []string{FormatJSON, FormatCSV} {
 		first := e.export(t, "u-op", sd.ws, format)
+		// JSON carries the terminal font size (U1); CSV has no column for it.
+		if strings.Contains(first, "terminal_font_size") != (format == FormatJSON) {
+			t.Fatalf("%s export and terminal_font_size: %s", format, first)
+		}
 		ws2 := e.workspace(t, "Copy-"+format)
 		pv := e.importFile(t, ws2, Options{Format: format, OnConflict: OnConflictFail}, first)
 		if pv.HostsCreated != 3 || pv.Endpoints != 4 {

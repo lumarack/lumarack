@@ -25,6 +25,7 @@ const labels: Record<SettingKey, string> = {
   ssh_user: 'SSH user',
   ssh_port: 'SSH port',
   default_tags: 'default tags',
+  terminal_font_size: 'terminal font size',
 };
 
 const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];

@@ -98,6 +98,7 @@
 /* Dialog: a modal panel over a dimmed backdrop. */
 .lr-backdrop { position: fixed; inset: 0; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; padding: var(--space-12) var(--space-4); background: color-mix(in srgb, var(--bg-000) 70%, transparent); z-index: 10; }
 .lr-dialog { display: flex; flex-direction: column; gap: var(--space-4); width: 100%; max-width: 28rem; padding: var(--space-6); background: var(--bg-100); color: var(--ink-100); border: 1px solid var(--border-100); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); }
+.lr-dialog--wide { max-width: 44rem; }
 .lr-dialog__title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .lr-dialog__body { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 20px; }
 .lr-dialog__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }

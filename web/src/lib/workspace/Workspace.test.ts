@@ -202,7 +202,8 @@ describe('workspace', () => {
     start();
     await tree();
     await fireEvent.click(screen.getByRole('button', { name: 'New host' }));
-    const dialog = screen.getByRole('dialog', { name: 'New host outside any folder' });
+    const dialog = screen.getByRole('dialog', { name: 'New host' });
+    expect(within(dialog).getByLabelText('Folder')).toHaveDisplayValue('No folder (Unfiled)');
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'lab-01' } });
     await fireEvent.submit(within(dialog).getByLabelText('Name').closest('form')!);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
