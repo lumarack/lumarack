@@ -622,6 +622,12 @@ export function bmcTicket(api: Api, ws: string, host: string, ep: string) {
   return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
 }
 
+/** Desktop (T8.D2): the app opens the panel in the default browser and answers no URL. */
+export function bmcPanelDesktop(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { opened: true } => isObj(d) && d.opened === true;
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
+}
+
 /** An endpoint's console lock (T4.3b2): who holds the BMC's single-user console, and since when. */
 export interface ConsoleLock {
   inUse: boolean;

@@ -237,14 +237,22 @@ describe('terminal tabs', () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
-  it('gives the desktop app no Open terminal action (no WebSocket there, T8.D1)', async () => {
+  it('opens a terminal on desktop with a single-use socket ticket as a subprotocol (T8.D2)', async () => {
+    const ticket = 'T'.repeat(43);
     await start('operator', { desktop: true });
-    expect(within(aside()).queryByRole('button', { name: /Open terminal/ })).not.toBeInTheDocument();
-    await shortcut('KeyT');
+    routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
+    const s = await openFromDetail('10.0.0.5');
+    expect(s.protocols).toEqual(['lumarack.terminal.v1', expect.stringMatching(/^lumarack\.csrf\./), `lumarack.desktop.${ticket}`]);
+    expect(String(s.url)).not.toContain(ticket);
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(await screen.findByRole('option', { name: /Lock \(seal the vault\)/ })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Open terminal/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /BMC panel/ })).not.toBeInTheDocument();
+  });
+
+  it('opens no socket on desktop when the ticket is refused', async () => {
+    await start('operator', { desktop: true });
+    routes['POST /api/desktop/socket-ticket'] = { status: 429, body: { error: 'Too many.' } };
+    await fireEvent.click(within(aside()).getByRole('button', { name: 'Open terminal on 10.0.0.5:22' }));
+    expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent('could not be opened');
     expect(FakeSocket.all).toHaveLength(0);
   });
 

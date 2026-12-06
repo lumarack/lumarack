@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, type Reply } from '../fake-server.test-util';
+import { shellContext } from '../shell';
 import Workspace from './Workspace.svelte';
 
 const nav = vi.hoisted(() => ({ replaceState: vi.fn(), pushState: vi.fn() }));
@@ -156,10 +157,12 @@ function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
 const detail = () => screen.getByRole('complementary', { name: 'Detail' });
 
 /** Opens the workspace with db-01 selected through the URL. */
-async function openHost(role: string, extra: Record<string, Reply | Reply[]> = {}) {
+async function openHost(role: string, extra: Record<string, Reply | Reply[]> = {}, desktop = false) {
   history.replaceState(null, '', '/?w=w1&host=h1');
   const server = routes(role, extra);
-  render(Workspace, { context: apiContext(new Api(() => {})) });
+  const context = new Map<symbol, unknown>([...apiContext(new Api(() => {}))]);
+  if (desktop) for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => true, desktop: () => true })) context.set(k, v);
+  render(Workspace, { context });
   await within(detail()).findByText('10.0.0.5:22');
   return server;
 }
@@ -699,6 +702,22 @@ describe('BMC panel', () => {
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await fireEvent.click(await screen.findByRole('option', { name: /Open BMC panel of db-01/ }));
     await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(url));
+  });
+
+  it('on desktop, asks the app to open the panel in the default browser and opens no tab (T8.D2)', async () => {
+    const { open } = stubOpen();
+    const server = await openHost('operator', { ...lab, [`GET ${pinPath}`]: pinned, [`POST ${ticketPath}`]: { status: 200, body: { opened: true } } }, true);
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Open BMC panel of db-01' }));
+    await waitFor(() => expect(server.writes().map((c) => c.path)).toEqual([ticketPath]));
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('on desktop, shows the server message when the panel cannot be opened', async () => {
+    stubOpen();
+    await openHost('operator', { ...lab, [`GET ${pinPath}`]: pinned, [`POST ${ticketPath}`]: { status: 502, body: { error: 'The panel could not be opened in your web browser.' } } }, true);
+    await fireEvent.click(await within(detail()).findByRole('button', { name: 'Open BMC panel of db-01' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be opened in your web browser');
   });
 
   it('shows a viewer no panel action', async () => {

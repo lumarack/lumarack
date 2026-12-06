@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -57,6 +58,9 @@ type bmcTicketHandlers struct {
 	members Members   // nil: no usernames
 	logger  *slog.Logger
 	perUser *limiter
+	// open, in desktop mode, opens the redeem URL in the default browser
+	// instead of answering it to the page (T8.D2 Decision 3).
+	open func(url string) error
 }
 
 func newBMCTicketHandlers(p BMCProxy, a Auth, inv Inventory, members Members, logger *slog.Logger,
@@ -176,6 +180,12 @@ type ticketJSON struct {
 	URL string `json:"url"`
 }
 
+// openedJSON answers a desktop panel request: the panel opened in the
+// default browser, and page script never holds the ticket.
+type openedJSON struct {
+	Opened bool `json:"opened"`
+}
+
 // issue answers the URL that opens the endpoint's panel on its own host.
 // The proxy checks connect, the vault and the pin again (T4.2).
 func (h *bmcTicketHandlers) issue(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +207,8 @@ func (h *bmcTicketHandlers) issue(w http.ResponseWriter, r *http.Request) {
 	url, err := h.proxy.Issue(r.Context(), proxy.TicketRequest{UserID: sess.User.ID, AppRef: live.key,
 		WorkspaceID: ws, HostID: hostID, EndpointID: endpointID, Check: sessionCheck(live)})
 	switch {
+	case err == nil && h.open != nil:
+		h.openPanel(w, url)
 	case err == nil:
 		writeJSON(w, http.StatusOK, ticketJSON{URL: url})
 	case errors.Is(err, tlslegacy.ErrNotFound), errors.Is(err, rbac.ErrNotMember):
@@ -216,6 +228,24 @@ func (h *bmcTicketHandlers) issue(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("issuing BMC ticket", "err", err)
 		writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
 	}
+}
+
+// openPanel opens the redeem URL proxy.Issue built in the default
+// browser. It opens only a URL on a proxy host, so nothing the page sends
+// can make the shell open another address.
+func (h *bmcTicketHandlers) openPanel(w http.ResponseWriter, raw string) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || !isProxyHost(h.proxy, u.Host) {
+		h.logger.Error("opening BMC panel", "err", "the proxy built an unexpected URL")
+		writeError(w, http.StatusInternalServerError, "Something went wrong. Try again.")
+		return
+	}
+	if err := h.open(raw); err != nil {
+		h.logger.Error("opening BMC panel in the browser", "err", err)
+		writeError(w, http.StatusBadGateway, "The panel could not be opened in your web browser.")
+		return
+	}
+	writeJSON(w, http.StatusOK, openedJSON{Opened: true})
 }
 
 // sessionCheck checks the app session behind a ticket. Only panel

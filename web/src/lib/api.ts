@@ -155,6 +155,11 @@ function isDesktopSetup(data: unknown): data is DesktopSetup {
   return !('warning' in data) || typeof data.warning === 'string';
 }
 
+function isSocketTicket(data: unknown): data is { ticket: string } {
+  if (!data || typeof data !== 'object' || !('ticket' in data) || typeof data.ticket !== 'string') return false;
+  return /^[A-Za-z0-9_-]{43}$/.test(data.ticket);
+}
+
 export class Api {
   #fetch: Fetch;
   #onUnauthorized: () => void;
@@ -287,13 +292,16 @@ export class Api {
    * (never in the URL); the server answers with the terminal protocol only.
    * Null without a session token.
    */
-  terminalSocket(path: string, cols: number, rows: number): WebSocket | null {
+  terminalSocket(path: string, cols: number, rows: number, ticket?: string): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
     if (this.#csrfToken === null) return null;
     const url = new URL(path, location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ cols: String(cols), rows: String(rows) }).toString();
-    const socket = new WebSocket(url, ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`]);
+    const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
+    // Desktop (T8.D2): the single-use ticket the loopback listener wants.
+    if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket}`);
+    const socket = new WebSocket(url, protocols);
     socket.binaryType = 'arraybuffer';
     return socket;
   }
@@ -406,6 +414,17 @@ export class Api {
     if (!res.ok) return res;
     if (!isDesktopSetup(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
     return { ok: true, status: res.status, data: res.data };
+  }
+
+  /**
+   * A single-use ticket for one WebSocket upgrade on the desktop's
+   * loopback listener (T8.D2). It is sent as a subprotocol, never in a URL.
+   */
+  async socketTicket(): Promise<ApiResult<string>> {
+    const res = await this.#request<unknown>('POST', '/api/desktop/socket-ticket', {}, true);
+    if (!res.ok) return res;
+    if (!isSocketTicket(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data.ticket };
   }
 
   /** Seals the vault on desktop (Lock). */

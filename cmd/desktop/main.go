@@ -57,15 +57,26 @@ func run() error {
 		return err
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logOut := &lateWriter{}
+	log := slog.New(slog.NewTextHandler(logOut, nil))
+	// The loopback listener comes first, because the browser arguments name
+	// its port (T8.D2 Decision 1). A second launch closes it as it exits
+	// inside application.New, without touching the data directory.
+	ln, err := desktop.ListenLoopback(ctx, 0, log)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+
 	// application.New takes the single-instance lock and exits a second
 	// launch, after focusing the first window. It runs before anything
 	// touches the data directory, so a second launch never migrates, unseals,
 	// marks scans interrupted or writes the log. The handler and the log are
 	// filled in once the core is open, before the window loads.
 	var handler atomic.Pointer[http.Handler]
-	logOut := &lateWriter{}
-	log := slog.New(slog.NewTextHandler(logOut, nil))
-	app := newApp(dir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	app := newApp(dir, ln.Port(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h := handler.Load(); h != nil {
 			(*h).ServeHTTP(w, r)
 			return
@@ -82,12 +93,10 @@ func run() error {
 	}
 	defer func() { _ = logFile.Close() }()
 	logOut.set(logFile)
-	log.Info("starting lumarack desktop", "version", version(), "data_dir", dir)
+	log.Info("starting lumarack desktop", "version", version(), "data_dir", dir, "loopback_port", ln.Port())
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	core, err := desktopapp.Open(ctx, desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
-		Logger: log, Version: version()})
+		Logger: log, Version: version(), Listener: ln, OpenURL: desktop.OpenBrowser})
 	if err != nil {
 		log.Error("starting", "err", err)
 		return err
@@ -128,8 +137,8 @@ func (l *lateWriter) Write(p []byte) (int, error) {
 }
 
 // newApp builds the Wails application and its window (T8.D1 Decisions 2,
-// 3 and 8).
-func newApp(dir string, handler http.Handler, log *slog.Logger) *application.App {
+// 3 and 8); port is the loopback listener's (T8.D2 Decision 1).
+func newApp(dir string, port int, handler http.Handler, log *slog.Logger) *application.App {
 	var win *application.WebviewWindow
 	app := application.New(application.Options{
 		Name:     "Lumarack",
@@ -141,7 +150,7 @@ func newApp(dir string, handler http.Handler, log *slog.Logger) *application.App
 		Windows: application.WindowsOptions{
 			WebviewUserDataPath: filepath.Join(dir, desktopapp.WebViewDirName),
 			// No remote or local content, navigation or popup (T59).
-			AdditionalBrowserArgs: desktopapp.BrowserArgs,
+			AdditionalBrowserArgs: desktopapp.BrowserArgs(port),
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "lumarack-desktop-" + filepath.Base(desktop.KeychainTarget(dir)),

@@ -65,7 +65,7 @@
 
   const api = getApi();
   const shell = getShell();
-  /** The desktop app has no terminal (it needs a WebSocket) and no BMC proxy yet (T8.D2). */
+  /** The desktop app opens BMC panels in the default browser (T8.D2). */
   const desktop = shell?.desktop?.() ?? false;
 
   let workspaces = $state<Workspace[]>([]);
@@ -171,7 +171,7 @@
 
   /** Opens a BMC panel; production asks first, and the confirming click opens it. */
   function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
-    if (!current || !canConnect || desktop) return;
+    if (!current || !canConnect) return;
     const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e };
     if (environment === 'prod') panel = { target, phase: 'confirm' };
     else void launchPanel(target);
@@ -179,14 +179,14 @@
 
   async function launchPanel(t: PanelTarget) {
     panel = null;
-    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id);
+    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop);
     if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
     else if (!res.ok) panel = { target: t, phase: 'error', error: res.error };
   }
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
-    if (!current || !canConnect || (desktop && kind === 'terminal')) return;
+    if (!current || !canConnect) return;
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
@@ -659,11 +659,11 @@
     if (h && canConnect) {
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
-        if (!desktop) out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+        out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
         out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
       }
-      for (const e of desktop ? [] : selectedPanels) {
+      for (const e of selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
         out.push({ id: `panel:${e.id}`, label, run: () => requestPanel(h, env, e) });
       }
@@ -905,9 +905,9 @@
           row={selected}
           onRename={renameRow}
           onChanged={() => refresh(m)}
-          onOpenTerminal={canConnect && selected.host && !desktop ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
+          onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
-          onOpenPanel={canConnect && selected.host && !desktop ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
+          onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}

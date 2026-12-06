@@ -119,10 +119,16 @@ type Config struct {
 	// the metrics listener (T7.1b).
 	Requests *RequestCounts
 	// Desktop, when set, turns on desktop mode for the desktop shell
-	// (T8.D1): the server is served in process to the WebView only,
-	// answers DesktopHost over http, and ignores Addr, TLSCertificate,
-	// TrustedProxies, AllowedHosts and BMC. The server never sets it.
+	// (T8.D1): Handler is served in process to the WebView only and
+	// answers DesktopHost over http; Serve serves the loopback listener
+	// (T8.D2), which answers ticketed WebSocket upgrades for DesktopHost
+	// and the BMC proxy hosts. Addr, TLSCertificate, TrustedProxies and
+	// AllowedHosts are ignored. The server never sets it.
 	Desktop Desktop
+	// DesktopOpen opens a BMC panel's redeem URL in the default browser
+	// (desktop mode, T8.D2 Decision 3); nil answers 503 on the ticket
+	// route in desktop mode.
+	DesktopOpen func(url string) error
 
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
@@ -146,6 +152,11 @@ type Server struct {
 	files *filesRegistry
 	// health caches the vault state for /healthz and /readyz.
 	health healthCache
+	// handler is what Handler returns: in desktop mode the in-process
+	// handler, while srv serves the loopback listener.
+	handler http.Handler
+	// tickets are the desktop's socket tickets (T8.D2).
+	tickets *socketTickets
 }
 
 // NewServer returns a server for cfg.
@@ -169,13 +180,17 @@ func NewServer(cfg Config) *Server {
 		cfg.RBAC = denyAll{}
 	}
 	if cfg.Desktop != nil {
-		cfg.TLSCertificate, cfg.BMCCertificate, cfg.TrustedProxies, cfg.BMC = nil, nil, nil, nil
+		cfg.TLSCertificate, cfg.BMCCertificate, cfg.TrustedProxies = nil, nil, nil
 		cfg.AllowedHosts = []string{DesktopHost}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry(), files: newFilesRegistry()}
+		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now)}
+	served := s.routes()
+	if cfg.Desktop == nil {
+		s.handler = served
+	}
 	s.srv = &http.Server{
-		Handler:           s.routes(),
+		Handler:           served,
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
@@ -228,9 +243,10 @@ func serverTLSConfig(cert, bmcCert *tls.Certificate, bmc BMCProxy) *tls.Config {
 	return c
 }
 
-// Handler returns the server's HTTP handler.
+// Handler returns the server's HTTP handler; in desktop mode, the
+// in-process handler for the WebView.
 func (s *Server) Handler() http.Handler {
-	return s.srv.Handler
+	return s.handler
 }
 
 func (s *Server) routes() http.Handler {
@@ -281,9 +297,16 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
-	newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
+	bh := newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now)
 	if s.cfg.Desktop != nil {
-		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger}).register(rt)
+		bh.open = s.cfg.DesktopOpen
+		if bh.open == nil {
+			bh.proxy = nil // no browser to open panels in
+		}
+	}
+	bh.register(rt)
+	if s.cfg.Desktop != nil {
+		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal}).register(rt)
 	}
 	rt.notFound()
 	s.apiRoutes = rt.routes
@@ -321,12 +344,32 @@ func (s *Server) routes() http.Handler {
 			bmc = countRequests(&c.bmc, bmc)
 		}
 	}
+	if s.cfg.Desktop != nil {
+		// In process: the app only; BMC hosts never reach Wails' handler.
+		// The loopback listener: ticketed upgrades and the BMC proxy.
+		s.handler = forwardedClient(nil, hostDispatch(s.origins, nil, app, nil))
+		return forwardedClient(nil, loopbackHandler(app, rt.isWebSocketRoute, s.tickets, s.cfg.BMC, bmc))
+	}
 	h := forwardedClient(s.cfg.TrustedProxies, hostDispatch(s.origins, s.cfg.BMC, app, bmc))
 	if s.cfg.TLSCertificate == nil && len(s.cfg.TrustedProxies) > 0 {
 		// Plain HTTP behind a proxy: only the proxy (and loopback) is served.
 		h = proxyOnly(s.cfg.TrustedProxies, h)
 	}
 	return h
+}
+
+// endLocal ends everything the desktop's session ref holds open, at lock
+// (T8.D2 Decision 6): terminals, SFTP connections and BMC proxy sessions
+// at once, rather than at their next recheck.
+func (s *Server) endLocal(ref string) {
+	if s.tickets != nil {
+		s.tickets.clear()
+	}
+	s.terminals.closeSession(ref)
+	s.files.closeSession(ref)
+	if s.cfg.BMC != nil {
+		s.cfg.BMC.EndAppSession(context.Background(), ref)
+	}
 }
 
 // denyAll is the Authorizer used when none is configured.
