@@ -38,6 +38,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/update"
 )
 
 const (
@@ -76,6 +77,10 @@ type Options struct {
 	// OpenURL opens a BMC panel's URL in the default browser
 	// (desktop.OpenBrowser).
 	OpenURL func(string) error
+	// OpenRelease opens a release page in the default browser for the
+	// update notice (desktop.OpenReleasePage, T8.D6); nil leaves the
+	// notice without its button.
+	OpenRelease func(string) error
 }
 
 // App is the assembled desktop app.
@@ -212,6 +217,22 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, stopRecordings)
 
+	// The update notice (T8.D6): nothing is checked until the user said
+	// yes, and never in a build without a release version. It stops
+	// before the database closes.
+	updates := update.New(update.Config{DB: db.DB, Audit: auditLog, Current: opts.Version, Open: opts.OpenRelease,
+		Logger: logger})
+	uctx, stopUpdates := context.WithCancel(ctx)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		updates.Run(uctx)
+	}()
+	a.closers = append(a.closers, func() {
+		stopUpdates()
+		<-checked
+	})
+
 	var bmc api.BMCProxy // nil interface: off without a listener
 	if opts.Listener != nil {
 		port := strconv.Itoa(opts.Listener.Addr().(*net.TCPAddr).Port)
@@ -245,6 +266,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopOpen: opts.OpenURL,
 		BMC:         bmc,
 		Forwards:    ssh,
+		Updates:     updates,
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},

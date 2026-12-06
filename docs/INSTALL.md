@@ -394,7 +394,7 @@ The container is the supported way to run Lumarack. For the bare binary on Windo
 
 ## Desktop app (Windows)
 
-The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 computer (64-bit), with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own Windows account. The design is in [T8.D1](tasks/T8.D1-desktop-shell.md), [T8.D2](tasks/T8.D2-desktop-proxy.md), [T8.D5](tasks/T8.D5-installer.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
+The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 computer (64-bit), with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own Windows account. The design is in [T8.D1](tasks/T8.D1-desktop-shell.md), [T8.D2](tasks/T8.D2-desktop-proxy.md), [T8.D5](tasks/T8.D5-installer.md), [T8.D6](tasks/T8.D6-update-notify.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
 
 ### Verifying the desktop app
 
@@ -442,6 +442,8 @@ Run the verified installer. It installs for your Windows account only, without a
 - **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, `recordings\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
 - **BMC panels** open in your default web browser, each on its own address `http://<endpoint-id>.lumarack.localhost:<port>`, through the same pinned proxy as the server. Use Edge, Chrome or Firefox: they resolve `*.localhost` to this computer. A panel stops working when you lock the app or close it.
 - **Port forwards** (in an SSH endpoint's detail) open `127.0.0.1:<local port>` on this computer to a destination as the SSH host sees it, like `ssh -L`. Any program you run can use an open forward, and so can any web page open in your browser, BMC panels included; other Windows accounts cannot. Stop a forward when you are done with it, above all one to a plain-HTTP or WebSocket service. Lock stops every forward. There are no remote or SOCKS forwards.
+
+- **Updates:** after setup, Lumarack asks once whether to check for updates. Until you answer, and whenever the check is off, it makes no call. When it is on, it asks GitHub's API for this repository's latest releases at start and then once a day, and tells you when a newer version exists. The request carries no account, token, install ID or version: only what any HTTPS request shows (your address and the time) and the User-Agent `lumarack-desktop`. Lumarack never downloads or installs anything itself: **Open release page** opens the release in your browser, and you verify and install it as above. Change it, or include prereleases, under **Administration → Updates**. A build from source never checks.
 
 ### Uninstalling
 
