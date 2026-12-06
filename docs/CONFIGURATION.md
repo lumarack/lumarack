@@ -187,6 +187,16 @@ Rules can then match on `action`, `result` and `user_id` (for example `auth.logi
 
 `vault.key_file` names a file holding a key-mode unseal key (base64 of 32 bytes). If the vault has a key-mode slot, the server unseals with it at startup and records a `vault.unseal` audit event with the actor `startup`. The server refuses to start if the file is accessible to group or others (`chmod 600`), if the key is wrong, or if the vault has no key-mode slot. Keep the key file off the backup that holds the database.
 
+## Terminal recordings
+
+Terminal session recording (T8.D3) is off in every workspace until a workspace admin turns it on in **Recordings**: for terminals on `prod` hosts, or for all terminals in the workspace. Recorded terminals show a **Recording** label. Only output and resizes are recorded, never input. The setting has no config key; it is part of each workspace, and every change is audited as `recording.policy`.
+
+- **Where:** `<data-dir>/recordings/<id>.lrrec`, created `0700`. Each file is encrypted under its own key, which the vault keeps; without the unseal secret, the files reveal nothing.
+- **Bounds (fixed):** 32 MiB of recording and 24 hours per terminal, 16 GiB for all recordings, and at least 1 GiB free on the disk. A terminal that must be recorded is refused when recording cannot start, and ends when its recording fails or reaches a limit. It never continues unrecorded.
+- **Retention:** per workspace, 1 to 3650 days (default 90). Expired recordings are deleted hourly while the vault is unsealed, audited as `recording.purge`. Recordings are never deleted for space: when the 16 GiB is reached, lower the retention.
+- **Who reads them:** workspace admins can read every recording in the workspace, and every user can read their own. Each playback and download is audited as `ssh.recording.read`. The SHA-256 of each file is in its `ssh.recording` end event, and a file that no longer matches is refused as changed.
+- **Backups:** database backups hold the recordings' rows and keys but not the files. To keep recordings across a restore, copy `recordings/` along with the database.
+
 ## Windows crash dumps
 
 On Linux and other Unix systems the server disables core dumps, so a crash cannot write the vault key to disk. On Windows, crash dumps are controlled by Windows Error Reporting, and a `LocalDumps` configuration can write full process memory, including the unsealed vault key. Do not configure `LocalDumps` (under `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting`) globally or for `lumarack.exe` on a Lumarack host, and keep the dump folder (`%LOCALAPPDATA%\CrashDumps` by default) empty and restricted. The server logs a warning about this at every start on Windows.

@@ -9,6 +9,8 @@ Its only socket (T8.D2, `docs/tasks/T8.D2-desktop-proxy.md`) is a loopback liste
 
 Port forwards each get a loopback listener of their own.
 
+Terminal recording (T8.D3, `docs/tasks/T8.D3-recording.md`) works as on the server, off until a workspace admin turns it on. Recordings are encrypted files in `%LOCALAPPDATA%\Lumarackecordings`.
+
 Build it on Windows (or cross-compile from any OS) after building the frontend:
 
 ```
