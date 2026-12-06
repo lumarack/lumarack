@@ -5,14 +5,17 @@
 <script lang="ts">
   import { getShell } from '../shell';
   import Backups from './Backups.svelte';
+  import Keychain from './Keychain.svelte';
 
   const shell = getShell();
   const admin = shell?.instanceAdmin() ?? false;
+  const desktop = shell?.desktop?.() ?? false;
 </script>
 
 <main class="admin">
   <h1 class="heading-2">Administration</h1>
   {#if admin}
+    {#if desktop}<Keychain />{/if}
     <Backups />
   {:else}
     <p class="body">Only instance admins can use this page.</p>

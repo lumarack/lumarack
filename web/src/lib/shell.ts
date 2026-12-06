@@ -4,9 +4,15 @@
 import { getContext, setContext } from 'svelte';
 
 export interface Shell {
+  /** Signs out on the web; locks (seals the vault) on desktop. */
   logout: () => void;
   /** Whether the signed-in user is an instance admin; the server still decides every call. */
   instanceAdmin: () => boolean;
+  /**
+   * Whether this is the desktop app (T8.D1): one local user, no password
+   * login, no terminal or BMC panel yet. Absent means the web app.
+   */
+  desktop?: () => boolean;
 }
 
 const key = Symbol('shell');

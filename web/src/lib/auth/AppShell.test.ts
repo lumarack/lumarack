@@ -472,7 +472,7 @@ describe('password change', () => {
     expect(user.hidden).toBe(true);
     // The server refuses everything else for this session; the app does not ask.
     await new Promise((r) => setTimeout(r, 20));
-    expect(srv.calls.map((c) => c.path)).toEqual(['/api/setup', '/api/session']);
+    expect(srv.calls.map((c) => c.path)).toEqual(['/api/desktop', '/api/setup', '/api/session']);
   });
 
   it('sends a login with the one-time password to the form', async () => {
@@ -673,5 +673,113 @@ describe('administration link', () => {
     start();
     await screen.findByRole('link', { name: 'Hosts' });
     expect(screen.queryByRole('link', { name: 'Administration' })).not.toBeInTheDocument();
+  });
+});
+
+describe('desktop app', () => {
+  const local = {
+    user: { id: 'u-local', username: 'local', instanceAdmin: true },
+    expiresAt: '2026-12-01T12:00:00Z',
+    passwordChangeRequired: false,
+    csrfToken: 'csrf-local',
+  };
+  const desktop = (over: Record<string, unknown> = {}): Reply => ({
+    status: 200,
+    body: { setupRequired: false, keychainAvailable: true, keychainEnabled: false, vault: 'unsealed', ...over },
+  });
+  const noWorkspaces: Reply = { status: 200, body: { workspaces: [] } };
+
+  it('shows desktop setup, keychain off by default, and clears the passphrase', async () => {
+    const srv = fakeServer({
+      'GET /api/desktop': [desktop({ setupRequired: true }), desktop()],
+      'POST /api/desktop/setup': { status: 201, body: { keychainEnabled: false } },
+      'GET /api/session': { status: 200, body: local },
+      'GET /api/vault/status': unsealed,
+      'GET /api/workspaces': noWorkspaces,
+    });
+    start();
+    expect(await screen.findByRole('heading', { name: 'Set up Lumarack' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Setup token')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Admin username')).not.toBeInTheDocument();
+    const box = screen.getByRole('checkbox', { name: /Unlock with Windows/ });
+    expect(box).not.toBeChecked();
+    await type('Vault passphrase', 'correct horse battery');
+    await type('Repeat the vault passphrase', 'correct horse battery');
+    await fireEvent.click(box);
+    await fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
+    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(srv.bodyOf('POST', '/api/desktop/setup')).toEqual({ passphrase: 'correct horse battery', keychain: true });
+    expect(srv.calls.some((c) => c.path === '/api/setup')).toBe(false);
+  });
+
+  it('refuses passphrases that differ, without sending them', async () => {
+    const srv = fakeServer({ 'GET /api/desktop': desktop({ setupRequired: true }) });
+    start();
+    await screen.findByRole('heading', { name: 'Set up Lumarack' });
+    await type('Vault passphrase', 'correct horse battery');
+    await type('Repeat the vault passphrase', 'correct horse batterz');
+    await fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
+    expect(await screen.findByText('The passphrases do not match.')).toBeInTheDocument();
+    expect(valueOf('Vault passphrase')).toBe('');
+    expect(srv.writes()).toHaveLength(0);
+  });
+
+  it('cannot turn on the keychain when Windows has none', async () => {
+    fakeServer({ 'GET /api/desktop': desktop({ setupRequired: true, keychainAvailable: false }) });
+    start();
+    expect(await screen.findByRole('checkbox', { name: /Unlock with Windows/ })).toBeDisabled();
+  });
+
+  it('shows the warning when the keychain could not be turned on', async () => {
+    fakeServer({
+      'GET /api/desktop': desktop({ setupRequired: true }),
+      'POST /api/desktop/setup': { status: 201, body: { keychainEnabled: false, warning: 'Windows could not store the key.' } },
+    });
+    start();
+    await screen.findByRole('heading', { name: 'Set up Lumarack' });
+    await type('Vault passphrase', 'correct horse battery');
+    await type('Repeat the vault passphrase', 'correct horse battery');
+    await fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Windows could not store the key.');
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument();
+  });
+
+  it('offers Lock instead of Log out and the password change, and locks', async () => {
+    const srv = fakeServer({
+      'GET /api/desktop': desktop(),
+      'GET /api/session': { status: 200, body: local },
+      'GET /api/vault/status': [unsealed, sealed],
+      'GET /api/workspaces': noWorkspaces,
+      'POST /api/desktop/lock': { status: 204 },
+    });
+    start();
+    const lock = await screen.findByRole('button', { name: 'Lock' });
+    expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+    await waitFor(() => expect(lock).toBeEnabled());
+    await fireEvent.click(lock);
+    expect(await screen.findByText('The vault is sealed')).toBeInTheDocument();
+    expect(srv.writes().map((w) => w.path)).toEqual(['/api/desktop/lock']);
+    expect(new Headers(srv.writes()[0].init.headers).get('X-CSRF-Token')).toBe('csrf-local');
+  });
+
+  it('starts over on a 401 instead of showing login', async () => {
+    const srv = fakeServer({
+      'GET /api/desktop': desktop(),
+      'GET /api/session': [{ status: 200, body: local }, { status: 200, body: local }],
+      'GET /api/vault/status': [noSession, unsealed],
+      'GET /api/workspaces': noWorkspaces,
+    });
+    start();
+    await waitFor(() => expect(srv.calls.filter((c) => c.path === '/api/desktop')).toHaveLength(2));
+    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
+  });
+
+  it('fails visibly when the desktop status cannot be read', async () => {
+    fakeServer({ 'GET /api/desktop': { status: 500, body: { error: 'Something went wrong. Try again.' } } });
+    start();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 });

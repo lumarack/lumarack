@@ -387,3 +387,12 @@ Lumarack makes no outbound connection you did not configure: only to the BMCs an
 ## Windows hosts
 
 The container is the supported way to run Lumarack. For the bare binary on Windows, read the crash-dump note in [CONFIGURATION.md](CONFIGURATION.md#windows-crash-dumps) and restrict the data directory with ACLs; a verified way to keep Windows Error Reporting from writing full dumps is still to be confirmed (T6.3).
+
+## Desktop app (Windows, preview)
+
+`lumarack-desktop.exe` runs Lumarack for one person on one Windows 10 or 11 computer, with no server and no network listener. It is built from source only, for now: it is not released or signed yet (T8.D5). The full design is in [T8.D1](tasks/T8.D1-desktop-shell.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
+
+- **Build:** `make desktop` (Go and Node, as for the server) writes `bin/lumarack-desktop.exe`. It needs the WebView2 runtime, which Windows 11 and current Windows 10 already have.
+- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with Windows**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under Admin.
+- **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
+- **Not yet on desktop:** the SSH terminal, the BMC console proxy and session recording (T8.D2, T8.D3).
