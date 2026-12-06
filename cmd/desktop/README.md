@@ -9,7 +9,9 @@ Its only socket (T8.D2, `docs/tasks/T8.D2-desktop-proxy.md`) is a loopback liste
 
 Port forwards each get a loopback listener of their own.
 
-Terminal recording (T8.D3, `docs/tasks/T8.D3-recording.md`) works as on the server, off until a workspace admin turns it on. Recordings are encrypted files in `%LOCALAPPDATA%\Lumarackecordings`.
+Terminal recording (T8.D3, `docs/tasks/T8.D3-recording.md`) works as on the server, off until a workspace admin turns it on. Recordings are encrypted files in `%LOCALAPPDATA%\Lumarack\recordings`.
+
+Inventory import and export (T8.D4, `docs/tasks/T8.D4-inventory-exchange.md`) use the same files as the web app: a JSON or CSV export from a server imports on the desktop, and the reverse. Setup gives the local user a workspace named Local. Export opens the Windows Save As dialog; Import opens the Open dialog. Credential profiles, pins and host keys never travel: imported hosts use their folder's profiles, and their keys and pins are confirmed again.
 
 Build it on Windows (or cross-compile from any OS) after building the frontend:
 

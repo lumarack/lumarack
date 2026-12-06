@@ -142,11 +142,18 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 
 	vlt := vault.New(db.DB)
 	users := auth.New(db.DB, vlt.SetupWithPassphrase, auditLog)
+	authz := rbac.New(db.DB, auditLog)
+	orgs := org.New(db.DB, auditLog, authz)
 	a.desktop = desktop.New(desktop.Config{Vault: desktop.VaultService(vlt), Auth: users, Audit: auditLog,
-		Keychain: opts.Keychain, DataDir: opts.DataDir, Logger: logger})
+		Keychain: opts.Keychain, Workspaces: orgs, Members: authz, DataDir: opts.DataDir, Logger: logger})
 	if err := a.desktop.Unlock(ctx); err != nil {
 		// The passphrase still unseals; the UI shows the unseal screen.
 		logger.Warn("unlocking from the keychain", "err", err)
+	}
+	// The local user's workspace (T8.D4 Decision 1); an install set up
+	// before T8.D4 gets it here.
+	if err := a.desktop.EnsureWorkspaces(ctx); err != nil {
+		logger.Warn("giving the local user a workspace", "err", err)
 	}
 	purged := make(chan struct{})
 	go func() {
@@ -154,7 +161,6 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		compose.PurgeSessions(bg, users, logger)
 	}()
 
-	authz := rbac.New(db.DB, auditLog)
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds, Vault: vlt})
@@ -206,7 +212,6 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, stopRecordings)
 
-	orgs := org.New(db.DB, auditLog, authz)
 	var bmc api.BMCProxy // nil interface: off without a listener
 	if opts.Listener != nil {
 		port := strconv.Itoa(opts.Listener.Addr().(*net.TCPAddr).Port)

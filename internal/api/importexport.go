@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"strconv"
 	"time"
 
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
@@ -17,7 +18,7 @@ import (
 // (T6.1b). The service checks every permission through rbac.Authorize and
 // audits exports and imports, refusals included.
 type ImportExport interface {
-	Export(ctx context.Context, actorID, workspaceID, format string, out func(name, contentType string) io.Writer) error
+	Export(ctx context.Context, actorID, workspaceID, format string, out func(name, contentType string, size int64) io.Writer) error
 	Preview(ctx context.Context, actorID, workspaceID string, o ie.Options, body io.Reader) (ie.Preview, error)
 	Import(ctx context.Context, actorID, workspaceID string, o ie.Options, planHash string, body io.Reader) (ie.Preview, error)
 }
@@ -60,9 +61,12 @@ func (h *importExportHandlers) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := false
-	err := h.s.Export(r.Context(), actor(r), ws, format, func(name, contentType string) io.Writer {
+	err := h.s.Export(r.Context(), actor(r), ws, format, func(name, contentType string, size int64) io.Writer {
 		started = true
 		w.Header().Set("Content-Type", contentType)
+		// The exact size: a download that ends short is a transport error
+		// for the browser or WebView, never a complete-looking file (T8.D4).
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		w.Header().Set("Content-Disposition", attachment(name))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)

@@ -140,6 +140,15 @@ func (a *fakeAuth) SetupLocal(_ context.Context, passphrase []byte) (auth.User, 
 	return auth.User{ID: "u1", Username: auth.LocalUsername, InstanceAdmin: true}, nil
 }
 
+func (a *fakeAuth) LocalUser(context.Context) (auth.User, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.done {
+		return auth.User{}, auth.ErrNotFound
+	}
+	return auth.User{ID: "u1", Username: auth.LocalUsername, InstanceAdmin: true}, nil
+}
+
 func (a *fakeAuth) LocalSession(context.Context) (string, auth.Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

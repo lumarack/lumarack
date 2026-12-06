@@ -90,7 +90,7 @@ func ptr[T any](v T) *T { return &v }
 func (e svcEnv) export(t *testing.T, user, ws, format string) string {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := e.s.Export(t.Context(), user, ws, format, func(string, string) io.Writer { return &buf }); err != nil {
+	if err := e.s.Export(t.Context(), user, ws, format, func(string, string, int64) io.Writer { return &buf }); err != nil {
 		t.Fatalf("export %s: %v", format, err)
 	}
 	return buf.String()

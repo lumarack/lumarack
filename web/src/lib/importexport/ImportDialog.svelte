@@ -144,6 +144,10 @@
           ? `; ${plural(done.hostsSkipped, 'existing host was', 'existing hosts were')} skipped`
           : ''}. Their SSH host keys and TLS pins must be confirmed before use.
       </p>
+      <p class="lr-dialog__body">
+        No credential was imported: the hosts use the SSH and BMC credential profiles of the folder they are in. Choose
+        them in the folder's settings, or on a host.
+      </p>
       <div class="lr-dialog__actions">
         <Button variant="primary" onclick={onClose}>Close</Button>
       </div>

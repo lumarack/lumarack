@@ -30,6 +30,31 @@ export function exportHref(ws: string, format: ExportFormat): string {
   return `${base(ws)}/export?${new URLSearchParams({ format })}`;
 }
 
+/**
+ * The file name a Save As dialog suggests (T8.D4), like the server's
+ * attachment name: the workspace, "inventory" and the UTC time, with every
+ * character but ASCII letters, digits, ".", "-" and "_" replaced.
+ */
+export function exportFileName(workspace: string, format: ExportFormat, now = new Date()): string {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const name = workspace.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+|\.+$/g, '').slice(0, 64) || 'workspace';
+  return `${name}-inventory-${stamp}.${format}`;
+}
+
+/** The part of the File System Access API that Save As uses (WebView2 has it, T8.D4). */
+export interface SaveFilePicker {
+  (options: {
+    suggestedName: string;
+    types: { description: string; accept: Record<string, string[]> }[];
+  }): Promise<{ name: string; createWritable: () => Promise<WritableStream<Uint8Array>> }>;
+}
+
+/** The browser's Save As picker, when it has one. */
+export function saveFilePicker(): SaveFilePicker | null {
+  const picker = (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  return typeof picker === 'function' ? (picker.bind(window) as SaveFilePicker) : null;
+}
+
 /** The import format a file name suggests; ssh_config files usually have no extension. */
 export function guessFormat(name: string): ImportFormat {
   const n = name.toLowerCase();

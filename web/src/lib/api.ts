@@ -325,6 +325,45 @@ export class Api {
   }
 
   /**
+   * GETs a file from this server's API into sink, a file the user chose
+   * (the desktop's Save As, T8.D4). The body is streamed, never held or
+   * rendered. A refusal is read as the JSON error every call gets and
+   * never written to the file; any failure aborts sink, so a partial file
+   * is discarded.
+   */
+  async download(path: string, sink: WritableStream<Uint8Array>): Promise<ApiResult<null>> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('download: not an API path');
+    const fail = async (out: ApiResult<null>): Promise<ApiResult<null>> => {
+      await sink.abort().catch(() => {});
+      return out;
+    };
+    let res: Response;
+    try {
+      res = await this.#fetch(path, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(textTimeoutMs),
+      });
+    } catch {
+      return fail({ ok: false, kind: 'error', status: 0, message: unreachable });
+    }
+    if (res.status < 200 || res.status >= 300 || res.body === null) {
+      const data = await readJSON(res);
+      const out = this.#result<null>(res.status, data, res.headers.get('Retry-After'), true);
+      return fail(out.ok ? { ok: false, kind: 'error', status: res.status, message: malformed } : out);
+    }
+    try {
+      // pipeTo aborts sink when the body fails.
+      await res.body.pipeTo(sink);
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: 'The download was interrupted, and the file was not saved.' };
+    }
+    return { ok: true, status: res.status, data: null };
+  }
+
+  /**
    * Opens a terminal WebSocket on this server's API. A browser cannot set
    * headers on an upgrade, so the CSRF token goes as a second subprotocol
    * (never in the URL); the server answers with the terminal protocol only.

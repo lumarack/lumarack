@@ -47,12 +47,23 @@ func (s *Service) SetupLocal(ctx context.Context, passphrase []byte) (User, erro
 // (T8.D1 Decision 4). The server never calls it: on the server, sessions
 // start only from Login, CompleteSetup and ChangePassword.
 func (s *Service) LocalSession(ctx context.Context) (string, Session, error) {
-	user, hash, err := s.userWhere(ctx, `username = ?`, LocalUsername)
+	user, err := s.LocalUser(ctx)
 	if err != nil {
 		return "", Session{}, err
 	}
-	if hash != "" || !user.InstanceAdmin {
-		return "", Session{}, ErrNotFound
-	}
 	return s.startSession(ctx, user, "desktop")
+}
+
+// LocalUser returns the desktop's local account, with the same checks as
+// LocalSession: it fails with ErrNotFound until SetupLocal has run, and for
+// an account that has a password or is no instance admin.
+func (s *Service) LocalUser(ctx context.Context) (User, error) {
+	user, hash, err := s.userWhere(ctx, `username = ?`, LocalUsername)
+	if err != nil {
+		return User{}, err
+	}
+	if hash != "" || !user.InstanceAdmin {
+		return User{}, ErrNotFound
+	}
+	return user, nil
 }
