@@ -4,29 +4,24 @@
 // handler in desktop mode for the Wails shell (cmd/desktop) to serve in
 // process. It opens no socket.
 //
-// The service wiring follows cmd/server's run, without what the desktop
-// does not have yet: the BMC proxy (T8.D2), metrics, audit export and TLS.
+// The services are built with internal/compose, which cmd/server shares;
+// the desktop has no metrics, audit export or TLS.
 package desktopapp
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/api"
-	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
-	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+	"github.com/lumarack/lumarack/internal/compose"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -50,9 +45,7 @@ const (
 	// WebViewDirName holds the WebView2 user data folder.
 	WebViewDirName = "webview"
 
-	redfishInterval      = 5 * time.Minute
-	sessionPurgeInterval = 15 * time.Minute
-	collectorStopTimeout = time.Minute
+	redfishInterval = 5 * time.Minute
 )
 
 // Options configures Open.
@@ -145,7 +138,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	purged := make(chan struct{})
 	go func() {
 		defer close(purged)
-		purgeSessions(bg, users, logger)
+		compose.PurgeSessions(bg, users, logger)
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
@@ -159,13 +152,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	if interval == 0 {
 		interval = redfishInterval
 	}
-	collector, stopCollector, err := startCollector(bg, max(interval, 0), pins, inv, creds, vlt, auditLog, logger)
+	collector, stopCollector, err := compose.StartCollector(bg, max(interval, 0), pins, inv, creds, vlt, auditLog, logger)
 	if err != nil {
 		stopBG()
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
-	disc, err := startDiscovery(ctx, db, auditLog, authz, inv, logger)
+	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
 	if err != nil {
 		stopCollector()
 		stopBG()
@@ -207,7 +200,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Redfish:      redfish,
 		Discovery:    disc,
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: ie.NewBackups(ie.BackupConfig{Store: snapshots{db}, Audit: auditLog, Authz: authz,
+		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:   ssh,
 		Files:       ssh,
@@ -253,127 +246,6 @@ func logHead(ctx context.Context, log *audit.Log, logger *slog.Logger) {
 		return
 	}
 	logger.Info("audit chain head", "seq", h.Seq, "hash", h.Hash, "anchor", h.String())
-}
-
-func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
-	ticker := time.NewTicker(sessionPurgeInterval)
-	defer ticker.Stop()
-	for {
-		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
-			logger.Warn("purging expired sessions", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// startCollector starts the Redfish collector, which polls only while the
-// vault is unsealed. With an interval of 0 it is returned unstarted.
-func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
-	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger,
-) (*rf.Collector, func(), error) {
-	reader := bmcredfish.New(pins, inv, creds)
-	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds,
-		Vault: vlt, Audit: auditLog, Logger: logger})
-	if err != nil {
-		return nil, nil, err
-	}
-	if interval == 0 {
-		return c, func() {}, nil
-	}
-	cctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.Run(cctx)
-	}()
-	return c, func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(collectorStopTimeout):
-			logger.Error("Redfish collector did not stop in time", "timeout", collectorStopTimeout.String())
-		}
-	}, nil
-}
-
-func startDiscovery(ctx context.Context, db *store.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
-	logger *slog.Logger) (*discovery.Service, error) {
-	d := discovery.New(discovery.Config{DB: db.DB, Audit: log, Authz: authz, Inventory: inv,
-		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: ownPrefixes, Logger: logger})
-	if _, err := d.MarkInterrupted(ctx); err != nil {
-		_ = d.Close(ctx)
-		return nil, err
-	}
-	return d, nil
-}
-
-// ownPrefixes returns this machine's interface prefixes, which a scan
-// skips (T5.3 Decision 3).
-func ownPrefixes() ([]netip.Prefix, error) {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, fmt.Errorf("listing interface addresses: %w", err)
-	}
-	var out []netip.Prefix
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip, ok := netip.AddrFromSlice(n.IP)
-		ones, _ := n.Mask.Size()
-		if ok {
-			ip = ip.Unmap()
-			if ip.Is4() && ones > 32 {
-				ones -= 96
-			}
-			out = append(out, netip.PrefixFrom(ip, ones))
-		}
-	}
-	return out, nil
-}
-
-// snapshots adapts the store to the backup service.
-type snapshots struct{ *store.DB }
-
-func (s snapshots) BackupNamed(ctx context.Context, name string) (ie.BackupFile, error) {
-	i, err := s.DB.BackupNamed(ctx, name)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s snapshots) BackupFiles() ([]ie.BackupFile, error) {
-	files, err := s.DB.BackupFiles()
-	out := make([]ie.BackupFile, 0, len(files))
-	for _, f := range files {
-		out = append(out, ie.BackupFile{Name: f.Name, Size: f.Size})
-	}
-	return out, err
-}
-
-func (s snapshots) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (ie.BackupFile, error) {
-	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s snapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, error) {
-	f, i, err := s.DB.OpenBackupFile(name)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = fmt.Errorf("%w: %w", ie.ErrBackupNotFound, err)
-		}
-		return nil, ie.BackupFile{}, err
-	}
-	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
 }
 
 // OpenLog opens the desktop log in dataDir for appending, after moving a

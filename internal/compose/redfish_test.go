@@ -1,4 +1,4 @@
-package main
+package compose
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ import (
 // reads.
 func TestStartCollector(t *testing.T) {
 	t.Parallel()
-	db, err := openStore(t.Context(), t.TempDir())
+	db, err := openTestStore(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestStartCollector(t *testing.T) {
 		want     string
 	}{{0, "Redfish collector off"}, {time.Minute, "Redfish collector on"}} {
 		var logs bytes.Buffer
-		c, stop, err := startCollector(t.Context(), tc.interval, pins, inv, creds, vlt, lg,
+		c, stop, err := StartCollector(t.Context(), tc.interval, pins, inv, creds, vlt, lg,
 			slog.New(slog.NewTextHandler(&logs, nil)))
 		if err != nil {
 			t.Fatal(err)

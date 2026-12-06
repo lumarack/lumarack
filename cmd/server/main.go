@@ -5,14 +5,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,12 +22,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/lumarack/lumarack/internal/api"
-	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
-	"github.com/lumarack/lumarack/internal/bmc/drivers"
-	"github.com/lumarack/lumarack/internal/bmc/proxy"
-	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
-	bmcsession "github.com/lumarack/lumarack/internal/bmc/session"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+	"github.com/lumarack/lumarack/internal/compose"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -180,7 +174,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			return err
 		}
 	}
-	go purgeSessions(ctx, users, logger)
+	go compose.PurgeSessions(ctx, users, logger)
 	heads := &headPublisher{log: auditLog, logger: logger}
 	headCtx, stopHeads := context.WithCancel(ctx)
 	headsDone := make(chan struct{})
@@ -206,7 +200,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
-	collector, stopCollector, err := startCollector(ctx, cfg.redfishInterval, pins, inv, creds, vlt, auditLog, logger)
+	collector, stopCollector, err := compose.StartCollector(ctx, cfg.redfishInterval, pins, inv, creds, vlt, auditLog, logger)
 	if err != nil {
 		return err
 	}
@@ -225,7 +219,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping Redfish power actions", "err", err)
 		}
 	}()
-	disc, err := startDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
+	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
 	if err != nil {
 		return err
 	}
@@ -246,12 +240,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		if !cfg.exposable() {
 			scheme = "http" // a .localhost domain on a loopback listener
 		}
-		bmc = proxy.New(proxy.Config{Domain: cfg.bmcDomain, Port: cfg.bmcPort, Scheme: scheme, Pins: pins,
-			// The session pool shares driver logins (T4.3); no driver is
-			// registered before T4.4, so every endpoint is served directly.
-			Upstreams: bmcsession.New(bmcsession.Config{Pins: pins, Settings: inv, Credentials: creds,
-				Audit: auditLog, Drivers: drivers.Registry{}, Direct: proxy.Direct(pins), Logger: logger}),
-			Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
+		bmc = compose.BMCProxy(compose.BMCProxyConfig{Domain: cfg.bmcDomain, Port: cfg.bmcPort, Scheme: scheme,
+			Pins: pins, Inventory: inv, Credentials: creds, Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
 	orgs := org.New(db.DB, auditLog, authz)
@@ -280,7 +270,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Redfish:        redfish,
 		Discovery:      disc,
 		ImportExport:   importexport.New(importexport.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: importexport.NewBackups(importexport.BackupConfig{Store: storeSnapshots{db}, Audit: auditLog, Authz: authz,
+		Backups: importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
 		Files:          ssh,
@@ -292,109 +282,6 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UsernameKey:    userKey,
 		Requests:       requests,
 	}).Run(ctx)
-}
-
-// startDiscovery builds the discovery service (T5.3b) over the real
-// prober, and marks runs a previous process left running as interrupted.
-func startDiscovery(ctx context.Context, db *sql.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
-	logger *slog.Logger) (*discovery.Service, error) {
-	d := discovery.New(discovery.Config{DB: db, Audit: log, Authz: authz, Inventory: inv,
-		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: ownPrefixes, Logger: logger})
-	n, err := d.MarkInterrupted(ctx)
-	if err != nil {
-		_ = d.Close(ctx)
-		return nil, err
-	}
-	if n > 0 {
-		logger.Info("discovery runs interrupted by the last shutdown", "runs", n)
-	}
-	return d, nil
-}
-
-// ownPrefixes returns the server's interface addresses with their prefix
-// lengths, so a scan skips them and the broadcast addresses of their
-// subnets (T5.3 Decision 3).
-func ownPrefixes() ([]netip.Prefix, error) {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, fmt.Errorf("listing interface addresses: %w", err)
-	}
-	var out []netip.Prefix
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip, ok := netip.AddrFromSlice(n.IP)
-		ones, _ := n.Mask.Size()
-		if ok {
-			ip = ip.Unmap()
-			if ip.Is4() && ones > 32 {
-				ones -= 96
-			}
-			out = append(out, netip.PrefixFrom(ip, ones))
-		}
-	}
-	return out, nil
-}
-
-// startCollector starts the Redfish collector (T5.1) and returns it, for
-// the API to read its cache, with the function that stops it and waits for
-// its polls. It polls only while the vault is unsealed, so a later unseal
-// needs no wiring here. With an interval of 0 it is returned unstarted, its
-// cache empty.
-func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
-	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger,
-) (*rf.Collector, func(), error) {
-	reader := bmcredfish.New(pins, inv, creds)
-	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds,
-		Vault: vlt, Audit: auditLog, Logger: logger})
-	if err != nil {
-		return nil, nil, err
-	}
-	if interval == 0 {
-		logger.Info("Redfish collector off", "redfish_interval", "0")
-		return c, func() {}, nil
-	}
-	logger.Info("Redfish collector on", "redfish_interval", interval.String())
-	cctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.Run(cctx)
-	}()
-	return c, func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(collectorStopTimeout):
-			// Polls end within 45 s and audit writes within 5 s; past
-			// that, shutdown goes on rather than hang.
-			logger.Error("Redfish collector did not stop in time", "timeout", collectorStopTimeout.String())
-		}
-	}, nil
-}
-
-// collectorStopTimeout bounds the wait for the collector at shutdown.
-const collectorStopTimeout = time.Minute
-
-// sessionPurgeInterval is how often expired sessions are deleted.
-const sessionPurgeInterval = 15 * time.Minute
-
-// purgeSessions deletes expired sessions until ctx is cancelled.
-func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
-	ticker := time.NewTicker(sessionPurgeInterval)
-	defer ticker.Stop()
-	for {
-		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
-			logger.Warn("purging expired sessions", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
 }
 
 // warnWidePermissions warns when the data directory or the database can be
