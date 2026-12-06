@@ -465,6 +465,10 @@ func (s *Service) exportDoc(ctx context.Context, workspaceID string) (Doc, error
 		if st.TerminalFontSize != nil {
 			out.TerminalFontSize = *st.TerminalFontSize
 		}
+		if st.HostStats != nil {
+			v := *st.HostStats
+			out.HostStats = &v
+		}
 		if st.JumpHost != nil {
 			h, ok := snap.byID[*st.JumpHost]
 			if !ok {

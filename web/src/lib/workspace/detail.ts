@@ -12,6 +12,7 @@ export const settingLabels: Record<SettingKey, string> = {
   ssh_port: 'SSH port',
   default_tags: 'Default tags',
   terminal_font_size: 'Terminal font size',
+  host_stats: 'Host statistics',
 };
 
 export const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
@@ -77,6 +78,16 @@ export function fontSizeOf(text: string): number | null {
   return n >= minFontSize && n <= maxFontSize ? n : null;
 }
 
+/**
+ * The help next to host_stats (T9.1 Decision 9): why it is off by default
+ * and what it runs.
+ */
+export const hostStatsHelp =
+  'Off unless set. When on, terminals on these hosts run one fixed, read-only command every 5 s to show CPU, memory, disk ' +
+  'and network. A host whose SSH key or sshd forces a command (command= in authorized_keys, ForceCommand) runs that ' +
+  'command instead on every poll, and some hosts log each run. Turn it on only for hosts you know; consider leaving it ' +
+  'off on prod folders.';
+
 /** Tags typed one per line, without blank lines. */
 export function linesOf(text: string): string[] {
   return text
@@ -108,6 +119,9 @@ export function ownOf(form: Form, before: OwnSettings, fixed: readonly SettingKe
       out[k] = n;
     } else if (k === 'default_tags') {
       out[k] = linesOf(f.value);
+    } else if (k === 'host_stats') {
+      if (f.value !== 'true' && f.value !== 'false') return 'Choose on or off for host statistics.';
+      out[k] = f.value === 'true';
     } else {
       out[k] = f.value;
     }

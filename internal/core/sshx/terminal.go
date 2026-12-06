@@ -107,6 +107,10 @@ type Terminal struct {
 	reason  EndReason // why it ended on its own
 	exit    *int
 	closed  sync.Once
+
+	// stats runs the host statistics (T9.1), created on first use.
+	statsOnce sync.Once
+	stats     *statsSampler
 }
 
 // OpenTerminal opens a shell with a PTY of the given size on an endpoint
@@ -173,7 +177,7 @@ func (t *Terminal) start(ctx context.Context, size TerminalSize) error {
 }
 
 func (t *Terminal) open(size TerminalSize) error {
-	sess, err := t.client.NewSession()
+	sess, err := t.client.newSession()
 	if err != nil {
 		return err
 	}
@@ -288,8 +292,15 @@ func (t *Terminal) Resize(size TerminalSize) error {
 // or deleting the endpoint or host, ends the terminal. It returns
 // rbac.ErrForbidden, rbac.ErrNotMember, ErrSealed or ErrPinRevoked when
 // not.
+//
+// Running statistics stop when the host's host_stats setting is off now
+// (T9.1 Decision 9); the terminal itself goes on.
 func (t *Terminal) Recheck(ctx context.Context) error {
-	return t.s.recheck(ctx, t.actorID, t.workspaceID, t.client)
+	if err := t.s.recheck(ctx, t.actorID, t.workspaceID, t.client); err != nil {
+		return err
+	}
+	t.sampler().recheck(ctx)
+	return nil
 }
 
 // Close ends the terminal and its whole connection chain, and writes the
@@ -304,6 +315,8 @@ func (t *Terminal) Close(reason EndReason) error {
 		}
 		t.end(reason)
 		t.teardown()
+		// Statistics end with the terminal, their end event first.
+		statsErr := t.closeStats()
 		ev := newEvent(ActionSession, t.actorID, t.workspaceID, t.EndpointID)
 		ev.Details["host"] = auditID(t.HostID)
 		ev.Details["connection"] = t.Connection
@@ -322,6 +335,7 @@ func (t *Terminal) Close(reason EndReason) error {
 		if aerr := t.s.audit.Append(ctx, ev); aerr != nil {
 			err = fmt.Errorf("writing audit event: %w", aerr)
 		}
+		err = errors.Join(statsErr, err)
 	})
 	return err
 }

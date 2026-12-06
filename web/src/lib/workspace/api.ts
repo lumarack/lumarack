@@ -260,6 +260,7 @@ export const settingKeys = [
   'ssh_port',
   'default_tags',
   'terminal_font_size',
+  'host_stats',
 ] as const;
 
 export type SettingKey = (typeof settingKeys)[number];

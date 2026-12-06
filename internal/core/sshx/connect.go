@@ -58,8 +58,10 @@ type Client struct {
 	jumps  []*ssh.Client
 }
 
-// NewSession opens a session on the target.
-func (c *Client) NewSession() (*ssh.Session, error) { return c.client.NewSession() }
+// newSession opens a session on the target. It is unexported: only sshx
+// starts sessions, so that no other package can run a command on a host
+// (G11, T70; TestSessionCallers).
+func (c *Client) newSession() (*ssh.Session, error) { return c.client.NewSession() }
 
 // Close closes the target's connection, then each jump host's, nearest
 // first.

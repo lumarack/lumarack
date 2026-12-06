@@ -32,6 +32,11 @@ type Settings struct {
 	DefaultTags          *[]string `json:"default_tags,omitempty"`
 	// TerminalFontSize is the terminal's font size in CSS pixels (U1).
 	TerminalFontSize *int `json:"terminal_font_size,omitempty"`
+	// HostStats turns on the host statistics bar (T9.1): the fixed,
+	// read-only statistics command runs over open terminals. Off when no
+	// level sets it, because a forced command on the host would run
+	// instead on every poll (T9.1 Decision 9, T70).
+	HostStats *bool `json:"host_stats,omitempty"`
 }
 
 // Bounds on settings.
@@ -205,6 +210,7 @@ type ResolvedSettings struct {
 	SSHPort              Resolved[int]
 	DefaultTags          Resolved[[]string]
 	TerminalFontSize     Resolved[int]
+	HostStats            Resolved[bool]
 }
 
 func pick[T any](dst *Resolved[T], v *T, src Source) {
@@ -223,6 +229,7 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 	pick(&r.SSHPort, st.SSHPort, src)
 	pick(&r.DefaultTags, st.DefaultTags, src)
 	pick(&r.TerminalFontSize, st.TerminalFontSize, src)
+	pick(&r.HostStats, st.HostStats, src)
 }
 
 // SetFolderSettings replaces a folder's own settings. Referenced
@@ -511,7 +518,7 @@ func (r ResolvedSettings) values() map[string]any {
 		"environment": r.Environment.Value, "ssh_credential_profile": r.SSHCredentialProfile.Value,
 		"bmc_credential_profile": r.BMCCredentialProfile.Value, "jump_host": r.JumpHost.Value,
 		"ssh_user": r.SSHUser.Value, "ssh_port": r.SSHPort.Value, "default_tags": r.DefaultTags.Value,
-		"terminal_font_size": r.TerminalFontSize.Value,
+		"terminal_font_size": r.TerminalFontSize.Value, "host_stats": r.HostStats.Value,
 	}
 }
 
@@ -539,6 +546,7 @@ func resolve(chain []node, overrides Settings) (ResolvedSettings, error) {
 	setDefault(&r.SSHPort, def)
 	setDefault(&r.DefaultTags, def)
 	setDefault(&r.TerminalFontSize, def)
+	setDefault(&r.HostStats, def)
 	return r, nil
 }
 

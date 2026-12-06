@@ -8,6 +8,8 @@ export const chunkBytes = 32 << 10;
 /** Activity is reported at most this often; the server checks every 15 s. */
 export const activeEveryMs = 15_000;
 
+import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
+
 export type Phase = 'connecting' | 'connected' | 'closed';
 
 /** Why a terminal closed: a constant text and, for host keys, the code. */
@@ -66,12 +68,19 @@ export class TerminalSession {
   ended = $state<Ended | null>(null);
   /** The server records this terminal (T8.D3); known before any output. */
   recording = $state(false);
+  /** The latest host statistics sample (T9.1), numbers checked again here. */
+  stats = $state<HostStats | null>(null);
+  /** Why there is no sample, if the server said. */
+  statsState = $state<StatsState | null>(null);
 
   #socket: WebSocket | null;
   #write: (data: Uint8Array) => void;
   #error: Ended | null = null;
   #lastActive = -Infinity;
   #now: () => number;
+  /** Whether the bar wants statistics, and what the server was last told. */
+  #statsWanted = false;
+  #statsSent = false;
 
   /** socket is null when there is no session to open it with. */
   constructor(socket: WebSocket | null, write: (data: Uint8Array) => void, now: () => number = () => Date.now()) {
@@ -97,6 +106,17 @@ export class TerminalSession {
     if (m?.type === 'connected' && this.phase === 'connecting') {
       this.recording = m.recording === true;
       this.phase = 'connected';
+      this.#syncStats();
+    } else if (m && this.phase === 'connected' && m.type === 'stats') {
+      const st = statsOf(m);
+      if (!st || !this.#statsSent) return;
+      if ('sample' in st) {
+        this.stats = st.sample;
+        this.statsState = null;
+      } else {
+        this.stats = null;
+        this.statsState = st.state;
+      }
     } else if (m?.type === 'error' && typeof m.code === 'string' && typeof m.message === 'string') {
       this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512) };
     }
@@ -141,6 +161,26 @@ export class TerminalSession {
     if (now - this.#lastActive < activeEveryMs) return;
     this.#lastActive = now;
     this.#send('{"type":"active"}');
+  }
+
+  /**
+   * Turns host statistics on or off for this terminal (T9.1): on while its
+   * pane is focused, the bar on and the page visible. The server decides
+   * whether anything runs (host_stats); only the change is sent.
+   */
+  setStats(on: boolean) {
+    this.#statsWanted = on;
+    this.#syncStats();
+  }
+
+  #syncStats() {
+    const on = this.#statsWanted;
+    if (on === this.#statsSent || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return;
+    this.#statsSent = on;
+    // A state that only lasts until the bar is on again is cleared; the
+    // server answers again.
+    if (on && this.statsState && !finalStates.includes(this.statsState)) this.statsState = null;
+    this.#send(JSON.stringify({ type: 'stats', on }));
   }
 
   /** Closes the socket; the server ends the SSH chain as client_closed. */

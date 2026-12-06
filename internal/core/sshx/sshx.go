@@ -130,6 +130,9 @@ type Config struct {
 	// KeepaliveInterval is how often terminals probe their connection;
 	// zero means KeepaliveInterval.
 	KeepaliveInterval time.Duration
+	// StatsInterval is how often host statistics sample (T9.1); zero
+	// means every 5 s. Only tests change it.
+	StatsInterval time.Duration
 }
 
 // Service opens SSH connections to inventory endpoints and keeps their host
@@ -149,13 +152,16 @@ type Service struct {
 	// listBytes bounds what a listing reads from the device; shorter in
 	// tests.
 	listBytes int64
+	// statsSlots and statsTiming run host statistics (T9.1).
+	statsSlots  *statsSlots
+	statsTiming statsTiming
 }
 
 // New returns a service with the dependencies in c.
 func New(c Config) *Service {
 	s := &Service{db: c.DB, audit: c.Audit, authz: c.Authz, inv: c.Inventory, creds: c.Credentials,
 		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval,
-		listBytes: maxListBytes}
+		listBytes: maxListBytes, statsSlots: &statsSlots{byUser: map[string]int{}}, statsTiming: defaultStatsTiming}
 	if s.resolver == nil {
 		s.resolver = net.DefaultResolver
 	}
@@ -167,6 +173,9 @@ func New(c Config) *Service {
 	}
 	if s.keepalive <= 0 {
 		s.keepalive = KeepaliveInterval
+	}
+	if c.StatsInterval > 0 {
+		s.statsTiming.every = c.StatsInterval
 	}
 	return s
 }

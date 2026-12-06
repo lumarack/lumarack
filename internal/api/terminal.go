@@ -293,13 +293,15 @@ func (h *terminalHandlers) recheck(ctx context.Context, term *sshx.Terminal, liv
 	return reason
 }
 
-// controlMessage is a resize, {"type":"resize","cols":…,"rows":…}, or an
+// controlMessage is a resize, {"type":"resize","cols":…,"rows":…}; an
 // activity report, {"type":"active"}, which the browser sends from key,
-// paste and mouse events, at most once per check interval.
+// paste and mouse events, at most once per check interval; or the
+// statistics bar's switch, {"type":"stats","on":true|false} (T9.1).
 type controlMessage struct {
 	Type string `json:"type"`
 	Cols int    `json:"cols"`
 	Rows int    `json:"rows"`
+	On   *bool  `json:"on"`
 }
 
 // input relays the browser's messages: binary is input, text is a control
@@ -321,12 +323,17 @@ func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
 		ok := len(b) <= maxControlMessage && dec.Decode(&m) == nil && !dec.More()
-		if ok && m.Type == "active" && m.Cols == 0 && m.Rows == 0 {
+		if ok && m.Type == "active" && m.Cols == 0 && m.Rows == 0 && m.On == nil {
 			active.Store(true)
 			continue
 		}
+		if ok && m.Type == "stats" && m.Cols == 0 && m.Rows == 0 && m.On != nil {
+			// The service checks host_stats and the caps, and audits.
+			term.SetStats(ctx, *m.On, h.statsSink(ctx, conn))
+			continue
+		}
 		size := sshx.TerminalSize{}
-		if ok && m.Type == "resize" {
+		if ok && m.Type == "resize" && m.On == nil {
 			size = sshx.TerminalSize{Cols: m.Cols, Rows: m.Rows}
 		}
 		if !size.Valid() {
@@ -341,6 +348,50 @@ func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term
 				return sshx.EndRecordingFailed
 			}
 		}
+	}
+}
+
+// statsMessage is a statistics sample or state for the browser (T9.1):
+// numbers and a constant state only, never host output. Sizes are KiB,
+// rates bytes per second; cpu, rx and tx are null until two samples exist.
+type statsMessage struct {
+	Type      string      `json:"type"` // "stats"
+	State     string      `json:"state,omitempty"`
+	CPU       *float64    `json:"cpu,omitempty"`
+	MemTotal  *uint64     `json:"mem_total,omitempty"`
+	MemUsed   *uint64     `json:"mem_used,omitempty"`
+	SwapTotal *uint64     `json:"swap_total,omitempty"`
+	SwapUsed  *uint64     `json:"swap_used,omitempty"`
+	DiskTotal *uint64     `json:"disk_total,omitempty"`
+	DiskUsed  *uint64     `json:"disk_used,omitempty"`
+	Load      *[3]float64 `json:"load,omitempty"`
+	Uptime    *int64      `json:"uptime,omitempty"`
+	Rx        *float64    `json:"rx,omitempty"`
+	Tx        *float64    `json:"tx,omitempty"`
+}
+
+func statsMessageOf(u sshx.StatsUpdate) statsMessage {
+	m := statsMessage{Type: "stats", State: string(u.State)}
+	if s := u.Sample; s != nil {
+		m.State = ""
+		m.CPU, m.Rx, m.Tx = s.CPU, s.RxRate, s.TxRate
+		m.MemTotal, m.MemUsed, m.SwapTotal, m.SwapUsed = &s.MemTotal, &s.MemUsed, &s.SwapTotal, &s.SwapUsed
+		m.DiskTotal, m.DiskUsed, m.Load, m.Uptime = &s.DiskTotal, &s.DiskUsed, &s.Load, &s.Uptime
+	}
+	return m
+}
+
+// statsSink sends statistics updates on conn, each within the write
+// bound. Writes on a coder/websocket connection may run concurrently.
+func (h *terminalHandlers) statsSink(ctx context.Context, conn *websocket.Conn) func(sshx.StatsUpdate) {
+	return func(u sshx.StatsUpdate) {
+		b, err := json.Marshal(statsMessageOf(u))
+		if err != nil {
+			return
+		}
+		wctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
+		defer cancel()
+		_ = conn.Write(wctx, websocket.MessageText, b)
 	}
 }
 

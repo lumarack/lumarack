@@ -78,6 +78,7 @@ const settings = (env: string, font: number | null = null): Reply => ({
       ssh_port: unset,
       terminal_font_size: font === null ? unset : { value: font, source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
       default_tags: unset,
+      host_stats: unset,
     },
   },
 });
@@ -336,9 +337,9 @@ describe('terminal tabs', () => {
     await within(pane('db-01')).findByText('Connected');
 
     xt.all[0].data!('\x1b[?1;2c');
-    expect(prod.controls()).toEqual([]);
+    expect(prod.controls().filter((m) => m.type !== 'stats')).toEqual([]);
     expect(xt.all[0].key!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
-    expect(prod.controls()).toEqual([{ type: 'active' }]);
+    expect(prod.controls().filter((m) => m.type !== 'stats')).toEqual([{ type: 'active' }]);
 
     paste('db-01', 'uptime');
     expect(prod.input()).toBe('\x1b[?1;2cuptime');
@@ -580,7 +581,7 @@ describe('split panes', () => {
     expect(one.closedWith).toBeUndefined();
 
     expect(xt.all[0].key!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
-    expect(one.controls()).toEqual([{ type: 'active' }]);
+    expect(one.controls().filter((m) => m.type !== 'stats')).toEqual([{ type: 'active' }]);
     expect(two.sent).toEqual([]);
 
     await fireEvent.click(within(panes('db-01')[1]).getByRole('button', { name: 'Reconnect' }));
@@ -596,6 +597,74 @@ describe('split panes', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('multi-01 has several SSH endpoints');
     expect(FakeSocket.all).toHaveLength(1);
     expect(panes('db-01')).toHaveLength(1);
+  });
+});
+
+describe('host statistics bar (T9.1)', () => {
+  const statsBar = () => screen.getByRole('region', { name: /^Host statistics/ });
+  const statsSent = (s: FakeSocket) => s.controls().filter((m) => m.type === 'stats');
+
+  beforeEach(() => localStorage.removeItem('lumarack-stats-bar'));
+
+  it('follows the focused pane, turns off on a hidden page, and keeps its place per device', async () => {
+    await start();
+    const first = await openFromDetail('10.0.0.5');
+    first.receive('{"type":"connected"}');
+    await waitFor(() => expect(statsSent(first)).toEqual([{ type: 'stats', on: true }]));
+    expect(within(statsBar()).getByText('db-01')).toBeInTheDocument();
+    expect(within(statsBar()).getByText('prod')).toHaveClass('lr-env--prod');
+    first.receive('{"type":"stats","cpu":42,"mem_total":8000,"mem_used":6000,"disk_total":1000,"disk_used":400,"load":[0.25,0.5,1],"uptime":3600}');
+    expect(await within(statsBar()).findByText(/Mem 5.9 MiB \/ 7.8 MiB/)).toBeInTheDocument();
+    expect(within(statsBar()).getByText(/Disk \/ 40%/)).toBeInTheDocument();
+    expect(within(statsBar()).getByText('Up 1 h 0 min')).toBeInTheDocument();
+    // Hostile values from a buggy server read as unavailable.
+    first.receive('{"type":"stats","cpu":-1,"mem_total":-5,"mem_used":1,"load":"x","uptime":1e400}');
+    expect(await within(statsBar()).findByText('Mem unavailable')).toBeInTheDocument();
+    expect(within(statsBar()).getByText('Load unavailable')).toBeInTheDocument();
+
+    // A split moves the focus: the new pane is on, the old one off.
+    await shortcut('Equal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    const second = FakeSocket.all[1];
+    second.receive('{"type":"connected"}');
+    await waitFor(() => expect(statsSent(second)).toEqual([{ type: 'stats', on: true }]));
+    expect(statsSent(first).at(-1)).toEqual({ type: 'stats', on: false });
+    second.receive('{"type":"stats","state":"disabled"}');
+    expect(await within(statsBar()).findByText(/Host statistics are off for this host/)).toBeInTheDocument();
+
+    // A hidden page sends off; visible again, on.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(statsSent(second).at(-1)).toEqual({ type: 'stats', on: false }));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(statsSent(second).at(-1)).toEqual({ type: 'stats', on: true }));
+
+    // The place toggle moves the bar above the panes and is remembered.
+    expect(statsBar()).toHaveClass('bar--bottom');
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Move the statistics bar to the top' }));
+    expect(statsBar()).toHaveClass('bar--top');
+    expect(JSON.parse(localStorage.getItem('lumarack-stats-bar')!)).toEqual({ on: true, place: 'top' });
+    // Hiding the bar turns statistics off everywhere.
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Hide host statistics' }));
+    await waitFor(() => expect(statsSent(second).at(-1)).toEqual({ type: 'stats', on: false }));
+    expect(within(statsBar()).getByText('Statistics are hidden on this device.')).toBeInTheDocument();
+  });
+
+  it('works when storage is unavailable', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await waitFor(() => expect(statsSent(sock)).toEqual([{ type: 'stats', on: true }]));
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Move the statistics bar to the top' }));
+    expect(statsBar()).toHaveClass('bar--top');
+    vi.restoreAllMocks();
   });
 });
 

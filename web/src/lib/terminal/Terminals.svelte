@@ -8,12 +8,17 @@
 -->
 <script lang="ts">
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import { untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import X from '@lucide/svelte/icons/x';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
   import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
+  import type { TerminalSession } from './session.svelte';
+  import StatsBar from './StatsBar.svelte';
+  import { loadPrefs, savePrefs, type BarPrefs } from './stats';
   import TerminalPane from './TerminalPane.svelte';
 
   interface Props {
@@ -41,6 +46,45 @@
     if (on && !has) recorded = [...recorded, id];
     else if (!on && has) recorded = recorded.filter((r) => r !== id);
   }
+
+  /** Each terminal pane's session, for the statistics bar (T9.1). */
+  const sessions = new SvelteMap<number, TerminalSession>();
+  function setSession(id: number, s: TerminalSession | null) {
+    if (s) sessions.set(id, s);
+    else sessions.delete(id);
+  }
+
+  /** The bar's switch and place: per device, never workspace data. */
+  let prefs = $state<BarPrefs>(loadPrefs());
+  function setPrefs(p: BarPrefs) {
+    prefs = p;
+    savePrefs(p);
+  }
+  let pageVisible = $state(typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  $effect(() => {
+    const on = () => (pageVisible = document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  });
+
+  /** The front tab's focused terminal pane: the one the bar follows. */
+  const statsPane = $derived.by(() => {
+    if (!front) return null;
+    const panes = tabs.panesOf(front).filter((p) => p.kind === 'terminal');
+    return panes.find((p) => p.id === front.focused) ?? (panes.length === 1 ? panes[0] : null);
+  });
+
+  // Statistics run only for the focused pane, while the bar is on and the
+  // page visible; every other terminal is told off.
+  $effect(() => {
+    const target = prefs.on && pageVisible ? (statsPane?.id ?? null) : null;
+    const all = [...sessions];
+    // A session sends its switch once it connects; only the target and the
+    // set of sessions are this effect's to follow.
+    untrack(() => {
+      for (const [id, s] of all) s.setStats(id === target);
+    });
+  });
 
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
@@ -209,6 +253,9 @@
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
   {/if}
+  {#if tabs.tabs.length > 0 && prefs.place === 'top'}
+    {@render bar()}
+  {/if}
   <div class="area" bind:this={area}>
     <!-- Panes render from one flat list, so a split or a move never remounts a terminal. -->
     {#each tabs.panes as p (p.id)}
@@ -248,6 +295,7 @@
               onRecording={(on) => setRecorded(p.id, on)}
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
+              onSession={(s) => setSession(p.id, s)}
             />
           {/key}
           {/if}
@@ -279,7 +327,22 @@
       />
     {/each}
   </div>
+  {#if tabs.tabs.length > 0 && prefs.place === 'bottom'}
+    {@render bar()}
+  {/if}
 </div>
+
+{#snippet bar()}
+  <StatsBar
+    pane={statsPane}
+    session={statsPane ? (sessions.get(statsPane.id) ?? null) : null}
+    on={prefs.on}
+    place={prefs.place}
+    onToggle={() => setPrefs({ ...prefs, on: !prefs.on })}
+    onPlace={() => setPrefs({ ...prefs, place: prefs.place === 'bottom' ? 'top' : 'bottom' })}
+  />
+{/snippet}
+
 
 <style>
   .terminals {

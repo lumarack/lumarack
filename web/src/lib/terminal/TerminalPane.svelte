@@ -39,9 +39,11 @@
     isShortcut: (e: KeyboardEvent) => boolean;
     onReconnect: () => void;
     onShowHostKey: () => void;
+    /** Told this pane's terminal session, for the statistics bar (T9.1); null when it goes. */
+    onSession?: (session: TerminalSession | null) => void;
   }
 
-  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onRecording, onReconnect, onShowHostKey }: Props = $props();
+  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onRecording, onReconnect, onShowHostKey, onSession }: Props = $props();
 
   const api = getApi();
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
@@ -149,6 +151,7 @@
       }
       const s = new TerminalSession(api.terminalSocket(path, clamp(t.cols, 500), clamp(t.rows, 200), ticket), (d) => t.write(d));
       session = s;
+      onSession?.(s);
       t.onData((d) => s.input(d));
       // Mouse reports in some modes: one byte per character.
       t.onBinary((d) => s.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
@@ -173,6 +176,7 @@
       el.removeEventListener('pointerdown', onPointer, true);
       el.removeEventListener('wheel', onPointer, { capture: true });
       session?.close();
+      onSession?.(null);
       term?.dispose();
       term = null;
     };

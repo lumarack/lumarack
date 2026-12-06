@@ -27,7 +27,7 @@
     type ResolvedSettings,
     type SettingKey,
   } from './api';
-  import { profileReason } from './detail';
+  import { hostStatsHelp, profileReason } from './detail';
   import {
     addressHelp,
     buildSetup,
@@ -76,6 +76,7 @@
     sshPort: '',
     jumpHost: '',
     fontSize: '',
+    hostStats: '',
     tags: '',
   });
   let errors = $state<FormErrors>({});
@@ -368,6 +369,15 @@
             {#if err('terminal_font_size')}<p id="{uid}-terminal_font_size-error" class="lr-field__error">{err('terminal_font_size')}</p>
             {:else}<p id="{uid}-terminal_font_size-help" class="lr-field__help">{hint('terminal_font_size')}</p>{/if}
           </div>
+        </div>
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-stats">Host statistics</label>
+          <select id="{uid}-stats" class="lr-input" bind:value={form.hostStats} aria-describedby="{uid}-stats-help">
+            <option value="">Inherit</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+          <p id="{uid}-stats-help" class="lr-field__help">{hint('host_stats')}. {hostStatsHelp}</p>
         </div>
       </div>
       <div class="lr-field">
