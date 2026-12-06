@@ -319,7 +319,7 @@ describe('command palette', () => {
     await waitFor(() => expect(activeOption()).toHaveTextContent('New host'));
     await waitFor(() => expect(screen.queryByText('Searching hosts…')).toBeNull());
     await key('Enter');
-    expect(await screen.findByRole('dialog', { name: 'New host outside any folder' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'New host' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
   });
 

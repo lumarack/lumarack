@@ -24,7 +24,6 @@
   import {
     canEdit,
     createFolder,
-    createHost,
     deleteFolder,
     getHost,
     deleteHost,
@@ -43,6 +42,8 @@
   import Detail from './Detail.svelte';
   import { inheritedChanges, sameChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
+  import NewHostDialog from './NewHostDialog.svelte';
+  import type { CreatedHost } from './api';
   import Palette from './Palette.svelte';
   import { openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
@@ -85,6 +86,8 @@
   let opening: TreeModel | null = null;
 
   let edit = $state<Edit | null>(null);
+  /** The host just created with the New host dialog, for its next steps; cleared on dismiss. */
+  let created = $state<CreatedHost | null>(null);
   let name = $state('');
   let editError = $state('');
   let busy = $state(false);
@@ -473,14 +476,6 @@
       if (e.parent) m.setExpanded(folderKey(e.parent), true);
       await refresh(m);
       selectKey(m, folderKey(res.data.id));
-    } else if (e.mode === 'new-host') {
-      const res = await createHost(api, ws, name, e.parent);
-      if (!res.ok) return errorText(res);
-      const group = e.parent ? folderKey(e.parent) : unfiledKey;
-      m.setExpanded(group, true);
-      await refresh(m);
-      await m.loadHosts(group);
-      selectKey(m, hostKey(group, res.data.id));
     } else if (e.mode === 'rename') {
       const r = e.row;
       const res =
@@ -490,7 +485,7 @@
       if (!res.ok) return errorText(res);
       await refresh(m);
       selectKey(m, r.key);
-    } else {
+    } else if (e.mode === 'delete') {
       const r = e.row;
       const res = r.kind === 'folder' ? await deleteFolder(api, ws, r.folder!.id) : await deleteHost(api, ws, r.host!.id);
       if (!res.ok) return errorText(res);
@@ -499,6 +494,33 @@
     }
     return '';
   }
+
+  /** After the New host dialog created a host: show it in the tree, select it, and list its next steps. */
+  async function hostCreated(h: CreatedHost, another: boolean) {
+    const m = model;
+    if (!m) return;
+    const group = h.folderId ? folderKey(h.folderId) : unfiledKey;
+    m.setExpanded(group, true);
+    await refresh(m);
+    await m.loadHosts(group);
+    selectKey(m, hostKey(group, h.id));
+    created = h;
+    if (!another) edit = null;
+  }
+
+  /** Folders with their paths, for the New host dialog's folder choice. */
+  const folderChoices = $derived.by(() => {
+    const m = model;
+    if (!m) return [];
+    return m.folders.map((f) => ({ id: f.id, path: m.pathOf(f.id) })).sort((a, b) => a.path.join(' / ').localeCompare(b.path.join(' / ')));
+  });
+
+  /** Hosts the tree has loaded, for the jump host choice. */
+  const loadedHosts = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const list of Object.values(model?.lists ?? {})) for (const h of list.hosts) seen.set(h.id, h.name);
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  });
 
   async function refresh(m: TreeModel) {
     const err = await m.reload();
@@ -898,6 +920,25 @@
   <aside class="pane detail" aria-label="Detail">
     {#if (selected?.kind === 'host' || selected?.kind === 'folder') && model && current}
       {@const m = model}
+      {#if created && selected.host?.id === created.id}
+        {@const c = created}
+        <section class="next" aria-label="Next steps for {c.name}">
+          <h2 class="label">Next steps for {c.name}</h2>
+          <ul class="small">
+            {#if c.endpoints.length === 0}
+              <li>Add an endpoint below to reach the host.</li>
+            {/if}
+            {#if c.endpoints.some((e) => e.kind === 'ssh')}
+              <li>An admin confirms each SSH endpoint's host key below before anyone connects.</li>
+              <li>Then open a terminal from the SSH endpoint.</li>
+            {/if}
+            {#if c.endpoints.some((e) => e.kind !== 'ssh')}
+              <li>An admin confirms each BMC or HTTPS certificate below before any credential is sent.</li>
+            {/if}
+          </ul>
+          <Button variant="ghost" onclick={() => (created = null)}>Dismiss</Button>
+        </section>
+      {/if}
       {#key `${current.id}:${selected.key}`}
         <Detail
           model={m}
@@ -975,7 +1016,17 @@
 {/if}
 
 {#if edit}
-  {#if edit.mode === 'delete'}
+  {#if edit.mode === 'new-host' && current}
+    <NewHostDialog
+      workspace={current}
+      folders={folderChoices}
+      folderId={edit.parent}
+      hosts={loadedHosts}
+      hostName={(id) => model?.hostName(id)}
+      onCreated={hostCreated}
+      onClose={() => (edit = null)}
+    />
+  {:else if edit.mode === 'delete'}
     {@const r = edit.row}
     <Dialog title="Delete {kindWord(r)} {r.label}?" onClose={close}>
       <form class="dialog-form" onsubmit={submit}>
@@ -994,9 +1045,7 @@
     {@const title =
       edit.mode === 'rename'
         ? `Rename ${kindWord(edit.row)} ${edit.row.label}`
-        : edit.mode === 'new-folder'
-          ? `New folder ${where(edit.parent, false)}`
-          : `New host ${where(edit.parent, true)}`}
+        : `New folder ${where(edit.parent, false)}`}
     <Dialog {title} onClose={close}>
       <form class="dialog-form" onsubmit={submit}>
         <Input label="Name" name="name" required autocomplete="off" bind:value={name} error={editError} />
@@ -1012,6 +1061,24 @@
 {/if}
 
 <style>
+  .next {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3);
+    background: var(--bg-200);
+    border-left: 4px solid var(--accent);
+    border-radius: var(--radius-sm);
+  }
+  .next h2 {
+    margin: 0;
+  }
+  .next ul {
+    margin: 0;
+    padding-left: var(--space-4);
+  }
   /* Pane widths are layout dimensions, kept here in one place. */
   .workspace {
     --tree-width: minmax(14rem, 18rem);

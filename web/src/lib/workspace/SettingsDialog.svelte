@@ -9,7 +9,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { settingKeys, type OwnSettings, type ProfileName, type SettingKey, type Settings } from './api';
-  import { formOf, ownOf, profileKeys, profileReason, settingLabels, sourceText, valueText, type Subject } from './detail';
+  import { defaultFontSize, maxFontSize, minFontSize, formOf, ownOf, profileKeys, profileReason, settingLabels, sourceText, valueText, type Subject } from './detail';
 
   interface Props {
     title: string;
@@ -129,7 +129,7 @@
           <input
             {id}
             class="lr-input lr-input--mono"
-            inputmode={k === 'ssh_port' ? 'numeric' : undefined}
+            inputmode={k === 'ssh_port' || k === 'terminal_font_size' ? 'numeric' : undefined}
             autocomplete="off"
             bind:value={form[k].value}
             disabled={!form[k].set}
@@ -140,6 +140,7 @@
           {#if isFixed(k)}{profileReason}{:else}{inherited(k)}{/if}
           {#if k === 'default_tags'} One key:value tag per line.{/if}
           {#if k === 'jump_host'} Lists the hosts loaded in the tree.{/if}
+          {#if k === 'terminal_font_size'} {minFontSize} to {maxFontSize}; terminals use {defaultFontSize} when nothing sets it.{/if}
         </p>
       </fieldset>
     {/each}

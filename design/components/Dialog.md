@@ -7,4 +7,5 @@ A modal dialog for one decision: create, rename, confirm a delete. It is a `role
 - Server errors are shown inside the dialog, under the field they concern; the dialog stays open so nothing typed is lost.
 - The panel uses `bg-100`, `radius-lg` and `shadow-popover`, which is reserved for dialogs, menus and the command palette.
 - A list of what an action changes uses `lr-dialog__list`, with values in `lr-dialog__value`: "environment **staging** → **prod**".
+- A form with several sections (the New host dialog) uses the wide variant, `lr-dialog--wide` (44rem), and stays one column below that width.
 - When the action is not offered, `lr-dialog__notice` says why, in body text on `bg-200` with a `status-warn` edge, and the dialog has only a Close button: "Only workspace admins can make this move…".

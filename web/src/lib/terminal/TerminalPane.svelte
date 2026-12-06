@@ -6,6 +6,8 @@
   text. A paste with a line break into a prod host asks first.
 -->
 <script lang="ts">
+  import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
+  import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
@@ -16,7 +18,8 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { terminalPath } from '../workspace/api';
+  import { hostFontSize, terminalPath } from '../workspace/api';
+  import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import { hostKeyCodes, TerminalSession } from './session.svelte';
   import type { Edge, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
@@ -50,6 +53,17 @@
   let failure = $state('');
   let pasteText = $state<string | null>(null);
   let term: Xterm | null = null;
+  /** The font size on screen: the host's terminal_font_size, then this pane's zoom (not stored). */
+  let fontSize = $state(defaultFontSize);
+
+  /** Zooms this pane only; the host's setting is unchanged. */
+  function zoom(step: number) {
+    const next = Math.min(maxFontSize, Math.max(minFontSize, fontSize + step));
+    if (next === fontSize || !term) return;
+    fontSize = next;
+    term.setFontSize(next);
+    term.fit();
+  }
 
   /** Pastes above this many characters are refused rather than queued. */
   const maxPaste = 1 << 20;
@@ -106,13 +120,16 @@
     el.addEventListener('wheel', onPointer, { capture: true, passive: true });
 
     (async () => {
+      // Read with the module, so the size costs no extra wait.
+      const size = hostFontSize(api, tab.workspace, tab.hostId);
       const { createXterm, webglSupported } = await import('./xterm');
+      fontSize = (await size) ?? defaultFontSize;
       if (gone) return;
       if (!webglSupported()) {
         failure = 'This browser cannot draw the terminal: WebGL 2 is turned off or not available.';
         return;
       }
-      const t = await createXterm(el);
+      const t = await createXterm(el, fontSize);
       if (gone) {
         t.dispose();
         return;
@@ -195,6 +212,26 @@
         <span role="status">Connected</span>
       {/if}
     </span>
+    <button
+      type="button"
+      class="act"
+      aria-label="Smaller text in this pane ({fontSize})"
+      title="Smaller text"
+      disabled={!ready || fontSize <= minFontSize}
+      onclick={() => zoom(-1)}
+    >
+      <AArrowDown size={16} aria-hidden="true" />
+    </button>
+    <button
+      type="button"
+      class="act"
+      aria-label="Larger text in this pane ({fontSize})"
+      title="Larger text"
+      disabled={!ready || fontSize >= maxFontSize}
+      onclick={() => zoom(1)}
+    >
+      <AArrowUp size={16} aria-hidden="true" />
+    </button>
     {#if onSplit}
       <button type="button" class="act" aria-label="Split right: terminal on {tab.hostName}" title="Split right (Alt+Shift+=)" onclick={() => onSplit('right')}>
         <Columns2 size={16} aria-hidden="true" />
@@ -288,9 +325,14 @@
     border-radius: var(--radius-md);
   }
 
-  .act:hover {
+  .act:hover:not(:disabled) {
     background: var(--bg-200);
     color: var(--ink-100);
+  }
+
+  .act:disabled {
+    cursor: default;
+    opacity: 0.5;
   }
 
   .act:focus-visible {

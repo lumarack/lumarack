@@ -93,6 +93,7 @@ const (
 	CodeInvalidEnvironment = "invalid_environment"
 	CodeInvalidSSHUser     = "invalid_ssh_user"
 	CodeInvalidJumpHost    = "invalid_jump_host"
+	CodeInvalidFontSize    = "invalid_font_size"
 	CodeIncompleteEndpoint = "incomplete_endpoint"
 	CodeTooManyEndpoints   = "too_many_endpoints"
 	CodeDuplicateHost      = "duplicate_host"
@@ -131,6 +132,8 @@ type Settings struct {
 	SSHPort     int       `json:"ssh_port,omitempty"`
 	JumpHost    string    `json:"jump_host,omitempty"`
 	DefaultTags *[]string `json:"default_tags,omitempty"`
+	// TerminalFontSize is carried in JSON only (U1); CSV has no column.
+	TerminalFontSize int `json:"terminal_font_size,omitempty"`
 }
 
 // Endpoint is one endpoint of an imported host. Port 0 means the kind's
@@ -250,6 +253,9 @@ func checkSettings(s *Settings, d *Doc, line int) {
 	}
 	if s.SSHPort != 0 && (s.SSHPort < 1 || s.SSHPort > 65535) {
 		d.addError(line, "ssh_port", CodeInvalidPort)
+	}
+	if s.TerminalFontSize != 0 && (s.TerminalFontSize < org.MinTerminalFontSize || s.TerminalFontSize > org.MaxTerminalFontSize) {
+		d.addError(line, "terminal_font_size", CodeInvalidFontSize)
 	}
 	if s.JumpHost != "" {
 		if c, err := org.CleanName(s.JumpHost); err != nil {

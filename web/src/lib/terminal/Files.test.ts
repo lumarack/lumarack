@@ -85,6 +85,7 @@ const settings = (env: string): Reply => ({
       jump_host: unset,
       ssh_user: unset,
       ssh_port: unset,
+      terminal_font_size: unset,
       default_tags: unset,
     },
   },

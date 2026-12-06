@@ -11,6 +11,7 @@ export const settingLabels: Record<SettingKey, string> = {
   ssh_user: 'SSH user',
   ssh_port: 'SSH port',
   default_tags: 'Default tags',
+  terminal_font_size: 'Terminal font size',
 };
 
 export const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
@@ -61,6 +62,21 @@ export function formOf(own: OwnSettings, keys: readonly SettingKey[]): Form {
   return out;
 }
 
+/** Bounds of terminal_font_size, as the server checks them (U1). */
+export const minFontSize = 8;
+export const maxFontSize = 32;
+/** The terminal's font size when nothing sets one. */
+export const defaultFontSize = 14;
+export const fontSizeHelp = `The terminal font size must be a whole number from ${minFontSize} to ${maxFontSize}.`;
+
+/** A typed font size, or null when it is not a whole number in bounds. */
+export function fontSizeOf(text: string): number | null {
+  const t = text.trim();
+  if (!/^\d{1,2}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= minFontSize && n <= maxFontSize ? n : null;
+}
+
 /** Tags typed one per line, without blank lines. */
 export function linesOf(text: string): string[] {
   return text
@@ -86,6 +102,10 @@ export function ownOf(form: Form, before: OwnSettings, fixed: readonly SettingKe
     if (k === 'ssh_port') {
       if (!/^\d{1,5}$/.test(f.value.trim())) return 'The SSH port must be a whole number between 1 and 65535.';
       out[k] = Number(f.value.trim());
+    } else if (k === 'terminal_font_size') {
+      const n = fontSizeOf(f.value);
+      if (n === null) return fontSizeHelp;
+      out[k] = n;
     } else if (k === 'default_tags') {
       out[k] = linesOf(f.value);
     } else {

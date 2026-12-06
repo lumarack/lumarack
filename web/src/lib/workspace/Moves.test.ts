@@ -41,6 +41,7 @@ function settings(env: string | null, bmc: string | null, bmcName: string | null
         jump_host: unset,
         ssh_user: unset,
         ssh_port: unset,
+        terminal_font_size: unset,
         default_tags: unset,
       },
     },

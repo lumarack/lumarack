@@ -30,6 +30,8 @@ type Settings struct {
 	SSHUser              *string   `json:"ssh_user,omitempty"`
 	SSHPort              *int      `json:"ssh_port,omitempty"`
 	DefaultTags          *[]string `json:"default_tags,omitempty"`
+	// TerminalFontSize is the terminal's font size in CSS pixels (U1).
+	TerminalFontSize *int `json:"terminal_font_size,omitempty"`
 }
 
 // Bounds on settings.
@@ -39,6 +41,9 @@ const (
 	// MaxDefaultTags is how many default tags one level may set.
 	MaxDefaultTags = 32
 	maxTagValueLen = 128
+	// MinTerminalFontSize and MaxTerminalFontSize bound terminal_font_size.
+	MinTerminalFontSize = 8
+	MaxTerminalFontSize = 32
 )
 
 // Environments are the environment values, matching the design tokens.
@@ -128,6 +133,9 @@ func (st Settings) Validate() error {
 	if st.SSHPort != nil && (*st.SSHPort < 1 || *st.SSHPort > 65535) {
 		return bad("ssh_port")
 	}
+	if st.TerminalFontSize != nil && (*st.TerminalFontSize < MinTerminalFontSize || *st.TerminalFontSize > MaxTerminalFontSize) {
+		return bad("terminal_font_size")
+	}
 	if st.DefaultTags != nil {
 		tags := *st.DefaultTags
 		if len(tags) > MaxDefaultTags {
@@ -196,6 +204,7 @@ type ResolvedSettings struct {
 	SSHUser              Resolved[string]
 	SSHPort              Resolved[int]
 	DefaultTags          Resolved[[]string]
+	TerminalFontSize     Resolved[int]
 }
 
 func pick[T any](dst *Resolved[T], v *T, src Source) {
@@ -213,6 +222,7 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 	pick(&r.SSHUser, st.SSHUser, src)
 	pick(&r.SSHPort, st.SSHPort, src)
 	pick(&r.DefaultTags, st.DefaultTags, src)
+	pick(&r.TerminalFontSize, st.TerminalFontSize, src)
 }
 
 // SetFolderSettings replaces a folder's own settings. Referenced
@@ -501,6 +511,7 @@ func (r ResolvedSettings) values() map[string]any {
 		"environment": r.Environment.Value, "ssh_credential_profile": r.SSHCredentialProfile.Value,
 		"bmc_credential_profile": r.BMCCredentialProfile.Value, "jump_host": r.JumpHost.Value,
 		"ssh_user": r.SSHUser.Value, "ssh_port": r.SSHPort.Value, "default_tags": r.DefaultTags.Value,
+		"terminal_font_size": r.TerminalFontSize.Value,
 	}
 }
 
@@ -527,6 +538,7 @@ func resolve(chain []node, overrides Settings) (ResolvedSettings, error) {
 	setDefault(&r.SSHUser, def)
 	setDefault(&r.SSHPort, def)
 	setDefault(&r.DefaultTags, def)
+	setDefault(&r.TerminalFontSize, def)
 	return r, nil
 }
 

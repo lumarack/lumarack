@@ -1,0 +1,198 @@
+// The New host dialog (U1): one request for the host and its parts,
+// inheritance shown with its source, profiles by name with T45 respected,
+// paste to fill, refusals placed, and Create another.
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Api, apiContext } from '../api';
+import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { settingKeys } from './api';
+import NewHostDialog from './NewHostDialog.svelte';
+
+const ws = '/api/workspaces/w1';
+const unset = { value: null, source: 'default' };
+const fromFra = (value: unknown, name?: string) => ({
+  value,
+  source: 'folder',
+  folderId: 'f1',
+  path: ['Frankfurt'],
+  ...(name !== undefined ? { name } : {}),
+});
+const folderSettings = {
+  status: 200,
+  body: {
+    settings: {},
+    resolved: {
+      ...Object.fromEntries(settingKeys.map((k) => [k, k.endsWith('_profile') ? { ...unset, name: null } : unset])),
+      environment: fromFra('prod'),
+      ssh_credential_profile: fromFra('p1', 'DC1 root key'),
+    },
+  },
+};
+const profiles = {
+  status: 200,
+  body: {
+    profiles: [
+      { id: 'p1', name: 'DC1 root key', kind: 'ssh', username: 'root' },
+      { id: 'p2', name: 'DC1 iDRAC', kind: 'bmc', username: 'root' },
+    ],
+  },
+};
+const created = (over: Record<string, unknown> = {}) => ({
+  status: 201,
+  body: { id: 'h9', folderId: 'f1', name: 'web-01', notes: '', endpoints: [], tags: [], ...over },
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+async function show(role: 'admin' | 'operator', routes: Record<string, Reply | Reply[]> = {}) {
+  const server = fakeServer({
+    'GET /api/session': { status: 200, body: operator },
+    [`GET ${ws}/credential-profiles`]: profiles,
+    [`GET ${ws}/folders/f1/settings`]: folderSettings,
+    ...routes,
+  });
+  const api = new Api(() => {});
+  await api.session();
+  const onCreated = vi.fn();
+  const onClose = vi.fn();
+  render(NewHostDialog, {
+    context: apiContext(api),
+    props: {
+      workspace: { id: 'w1', role },
+      folders: [{ id: 'f1', path: ['Frankfurt'] }],
+      folderId: 'f1',
+      hosts: [{ id: 'h2', name: 'bastion' }],
+      hostName: (id: string) => (id === 'h2' ? 'bastion' : undefined),
+      onCreated,
+      onClose,
+    },
+  });
+  const dialog = screen.getByRole('dialog', { name: 'New host' });
+  await within(dialog).findAllByText('prod, from Frankfurt');
+  return { server, dialog, onCreated, onClose };
+}
+
+const field = (dialog: HTMLElement, label: string) => within(dialog).getByLabelText(label);
+const type = (el: HTMLElement, value: string) => fireEvent.input(el, { target: { value } });
+
+describe('NewHostDialog', () => {
+  it('starts on the name in the selected folder and shows what the host inherits', async () => {
+    const { dialog } = await show('admin');
+    expect(document.activeElement).toBe(field(dialog, 'Name'));
+    expect(field(dialog, 'Folder')).toHaveDisplayValue('Frankfurt');
+    expect(field(dialog, 'Environment')).toHaveDisplayValue('Inherit');
+    expect(within(dialog).getByText('DC1 root key, from Frankfurt')).toBeInTheDocument();
+    expect(within(dialog).getByText('14, the default')).toBeInTheDocument();
+    // Profiles by name only.
+    expect(within(field(dialog, 'SSH key or password')).getByRole('option', { name: 'DC1 root key' })).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain('root@');
+  });
+
+  it('creates the host with its endpoints, tags and own settings in one request', async () => {
+    const { server, dialog, onCreated } = await show('admin', {
+      [`POST ${ws}/hosts`]: created({ endpoints: [{ id: 'e1', hostId: 'h9', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '' }] }),
+    });
+    await type(field(dialog, 'Name'), 'web-01');
+    await type(field(dialog, 'ssh address'), '10.0.0.5');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add BMC' }));
+    await type(field(dialog, 'bmc address'), '10.0.1.5');
+    await fireEvent.change(field(dialog, 'BMC driver'), { target: { value: 'idrac' } });
+    await fireEvent.change(field(dialog, 'BMC login'), { target: { value: 'p2' } });
+    await type(field(dialog, 'Terminal font size'), '18');
+    await type(field(dialog, 'Tags'), 'role:web');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'h9' }), false));
+    expect(server.writes()).toHaveLength(1);
+    expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({
+      name: 'web-01',
+      folderId: 'f1',
+      endpoints: [
+        { kind: 'ssh', address: '10.0.0.5', port: 0, driver: '' },
+        { kind: 'bmc', address: '10.0.1.5', port: 0, driver: 'idrac' },
+      ],
+      tags: ['role:web'],
+      // The inherited environment and SSH profile are not copied.
+      settings: { bmc_credential_profile: 'p2', terminal_font_size: 18 },
+    });
+  });
+
+  it('shows a non-admin the inherited profiles read-only with the reason, and sends none (T45)', async () => {
+    const { server, dialog } = await show('operator', { [`POST ${ws}/hosts`]: created() });
+    const ssh = field(dialog, 'SSH key or password');
+    expect(ssh).toHaveAttribute('readonly');
+    expect(ssh).toHaveValue('DC1 root key');
+    expect(field(dialog, 'BMC login')).toHaveValue('None');
+    expect(within(dialog).getAllByText(/Only workspace admins can change credential profiles\./)).toHaveLength(2);
+    await type(field(dialog, 'Name'), 'web-01');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(server.writes()).toHaveLength(1));
+    expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({ name: 'web-01', folderId: 'f1' });
+  });
+
+  it('fills the fields from a pasted user@host:port, locally', async () => {
+    const { server, dialog } = await show('admin');
+    const address = field(dialog, 'ssh address');
+    const data = { getData: () => 'deploy@10.0.0.5:2222' };
+    await fireEvent.paste(address, { clipboardData: data });
+    expect(address).toHaveValue('10.0.0.5');
+    expect(field(dialog, 'ssh port')).toHaveValue('2222');
+    expect(field(dialog, 'SSH user')).toHaveValue('deploy');
+    expect(field(dialog, 'Name')).toHaveValue('10.0.0.5');
+    expect(server.writes()).toHaveLength(0);
+  });
+
+  it('checks fields before sending and puts the server refusal at its endpoint', async () => {
+    const { server, dialog } = await show('admin', {
+      [`POST ${ws}/hosts`]: {
+        status: 400,
+        body: { error: 'Endpoint 1: The address must be an IP address or DNS name, not loopback, link-local or multicast.', part: 'endpoints[0]' },
+      },
+    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    expect(within(dialog).getByText('Give the host a name.')).toBeInTheDocument();
+    expect(field(dialog, 'Name')).toHaveAttribute('aria-invalid', 'true');
+    expect(server.writes()).toHaveLength(0);
+
+    await type(field(dialog, 'Name'), 'web-01');
+    await type(field(dialog, 'ssh address'), '127.0.0.1');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    const msg = await within(dialog).findByText(/^The address must be an IP address/);
+    expect(field(dialog, 'ssh address')).toHaveAttribute('aria-invalid', 'true');
+    expect(field(dialog, 'ssh address').getAttribute('aria-describedby')).toBe(msg.id);
+  });
+
+  it('stays open for another host with the folder and settings kept', async () => {
+    const { server, dialog, onCreated } = await show('admin', {
+      [`POST ${ws}/hosts`]: [created(), created({ id: 'h10', name: 'web-02' })],
+    });
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Create another' }));
+    await fireEvent.change(field(dialog, 'Environment'), { target: { value: 'lab' } });
+    await type(field(dialog, 'Name'), 'web-01');
+    await type(field(dialog, 'ssh address'), '10.0.0.5');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    expect(await within(dialog).findByText('Created web-01.')).toBeInTheDocument();
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'h9' }), true);
+    expect(field(dialog, 'Name')).toHaveValue('');
+    expect(field(dialog, 'ssh address')).toHaveValue('');
+    expect(field(dialog, 'Environment')).toHaveDisplayValue('lab');
+    expect(document.activeElement).toBe(field(dialog, 'Name'));
+    await type(field(dialog, 'Name'), 'web-02');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
+    expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({ name: 'web-02', folderId: 'f1', settings: { environment: 'lab' } });
+  });
+
+  it('offers a way to create a profile when none exists, without secret fields', async () => {
+    const { dialog } = await show('admin', { [`GET ${ws}/credential-profiles`]: { status: 200, body: { profiles: [] } } });
+    const links = await within(dialog).findAllByRole('link', { name: 'create one in Credential profiles' });
+    expect(links[0]).toHaveAttribute('href', '/credentials?w=w1');
+    expect(dialog.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('closes on Escape without sending anything', async () => {
+    const { server, dialog, onClose } = await show('admin');
+    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+    expect(server.writes()).toHaveLength(0);
+  });
+});

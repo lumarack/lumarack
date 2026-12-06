@@ -37,7 +37,7 @@ func TestFolderSettingsInherit(t *testing.T) {
 		!slices.Equal(env.Path, []string{"Frankfurt"}) {
 		t.Fatalf("response %s", rec.Body)
 	}
-	if port := got.Resolved["ssh_port"]; port.Value != nil || port.Source != "default" || len(got.Resolved) != 7 {
+	if port := got.Resolved["ssh_port"]; port.Value != nil || port.Source != "default" || len(got.Resolved) != 8 {
 		t.Fatalf("unset setting: %s", rec.Body)
 	}
 }

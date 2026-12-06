@@ -22,6 +22,8 @@ export interface Xterm {
   /** The graphics context was lost; the terminal cannot draw any more. */
   onLost(f: () => void): void;
   focus(): void;
+  /** Changes the font size; the caller fits the terminal again. */
+  setFontSize(size: number): void;
   dispose(): void;
 }
 
@@ -66,15 +68,16 @@ export function themeFromCSS(): ITheme {
   return theme as ITheme;
 }
 
-export async function createXterm(el: HTMLElement): Promise<Xterm> {
+/** Creates a terminal with fontSize in CSS pixels (U1: the host's resolved terminal_font_size). */
+export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm> {
   try {
-    await document.fonts?.load('14px "JetBrains Mono"');
+    await document.fonts?.load(`${fontSize}px "JetBrains Mono"`);
   } catch {
     // The fallback monospace font still works.
   }
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-    fontSize: 14,
+    fontSize,
     theme: themeFromCSS(),
     scrollback: 5000,
     // OSC 8 links do nothing; there is no clipboard or web links addon.
@@ -115,6 +118,7 @@ export async function createXterm(el: HTMLElement): Promise<Xterm> {
     onResize: (f) => void term.onResize((e) => f(e.cols, e.rows)),
     onLost: (f) => void webgl.onContextLoss(f),
     focus: () => term.focus(),
+    setFontSize: (size) => (term.options.fontSize = size),
     dispose: () => {
       observer.disconnect();
       media?.removeEventListener('change', retheme);
