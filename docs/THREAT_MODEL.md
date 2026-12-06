@@ -1,6 +1,6 @@
 # Lumarack Threat Model
 
-Scope: Lumarack v1.0, server mode (web), and the v1.1 server operations features (T7.1: health endpoints, metrics, audit export). The desktop app (v1.1) and fleet operations (v1.2+) get their own sections when they are designed.
+Scope: Lumarack v1.0, server mode (web), the v1.1 server operations features (T7.1: health endpoints, metrics, audit export), and the v1.1 Windows desktop app (T8.D1 onward, section 6.10). Fleet operations (v1.2+) get their own section when they are designed.
 
 This document answers four questions: what we protect, from whom, what must always hold, and which control in which task makes it hold. Every security-relevant brief references the goals (G-numbers) and threats (T-numbers) it addresses, and the security-reviewer subagent checks changes against it.
 
@@ -31,6 +31,8 @@ Update this file whenever a feature adds an asset, a trust boundary or an actor.
 | B5 | Lumarack process ↔ disk | SQLite database, unseal key file, backups. |
 | B6 | Lumarack process ↔ local shell on the server | The admin CLI (`lumarack admin …`). |
 | B7 | Upstream ↔ build | Go modules, npm packages, GitHub Actions, release pipeline. |
+| B8 | Desktop WebView ↔ desktop Go process | The WebView2 page reaches Go only through in-process requests to `http://wails.localhost/` and Wails runtime messages; no socket (T8.D1). |
+| B9 | Desktop process ↔ other local users and processes | The data directory under `%LOCALAPPDATA%`, the Windows Credential Manager, the WebView2 profile. |
 
 ## 3. Adversaries
 
@@ -43,6 +45,7 @@ Update this file whenever a feature adds an asset, a trust boundary or an actor.
 | X5 | Attacker on the management network | Can intercept, downgrade or redirect traffic between Lumarack and BMCs or hosts. |
 | X6 | Attacker with read access to disk or backups | Stolen backup, VM snapshot, disk image, or a backup copied to a less protected place. |
 | X7 | Supply-chain attacker | Publishes a malicious dependency version or compromises a CI action. |
+| X8 | Other local user on a desktop machine | A different Windows account on the same machine, with no administrator rights. |
 
 ## 4. Out of scope and accepted risks
 
@@ -52,6 +55,7 @@ Stated explicitly so nobody assumes otherwise:
 - **A malicious admin.** Admins can view credentials by design. Their actions are audited, which is the control.
 - **A compromised user workstation.** Malware in the operator's browser acts as the operator.
 - **Physical attacks and side channels** on the Lumarack host.
+- **Malware running as the desktop user.** It can read the desktop's Credential Manager entry and the process memory while unsealed, like any compromised workstation. The keychain option protects against other users (X8) and copied disks (X6), not against this; passphrase-only mode keeps the vault closed at rest even then.
 - **Denial of service by authenticated admins and operators.** Bounded resources limit accidents, not determined insiders.
 - **Truncating or rewriting the audit log with database write access (T17, v1.0).** Whoever can write the database can drop the append-only triggers, delete the newest events, or rebuild the whole chain with valid hashes; the chain alone cannot detect that. The server logs an `audit chain head` line (with an `anchor=SEQ:HASH` value) at startup, hourly when it changed, and on shutdown; keep the server log somewhere the database's writers cannot reach, and run `lumarack audit verify --anchor SEQ:HASH` with an anchor from it to detect truncation or rewriting below that point. Audit export (T7.1c) closes this for events already exported: an off-host copy with the hash-chain fields, checked by `lumarack audit verify-export`, detects truncation or rewriting of anything it holds. Events written but not yet exported (normally under a second, longer while the receiver is down) remain exposed.
 
@@ -70,6 +74,7 @@ These are invariants. A change that breaks one is a critical finding.
 | G7 | Credentials are only ever sent to a device whose identity has been verified (pinned certificate or host key). |
 | G8 | A fresh or misconfigured install is not reachable from the network and holds no usable secrets until an admin completes setup. |
 | G9 | While the vault is sealed, Lumarack makes no authenticated connection to any BMC or host. |
+| G10 | The desktop app opens no network listener, loads no remote content in its WebView, and keeps its data readable only by the Windows user who runs it (and SYSTEM). |
 
 ## 6. Threats and controls
 
@@ -175,6 +180,17 @@ Status: **done** (merged and tested), **planned** (in a task), **gap** (no task 
 | T43 | Outbound data leak through the UI (fonts, analytics, CDNs) | No outbound requests; fonts and assets served from the binary; CSP blocks third-party origins | T0.3, T0.4 | done (verify) |
 | T54 | Unauthenticated health endpoints disclose more than liveness (X1): version, counts, host names, paths, setup state | `/healthz` and `/readyz` answer only a status and `sealed` or `unsealed` (an uninitialized vault reads `sealed`), keep the Host allowlist (T22), CSP and `no-store`, and are never served on a BMC host (T4.2). The sealed state is accepted disclosure: a sealed server makes no authenticated connection (G9) and the unseal endpoint is admin-only and rate-limited (T6) | T7.1 | **done** (T7.1a): `internal/api/server.go`; tests `TestHealthAndReady`, `TestHealthRefusals` |
 | T55 | Metrics endpoint exposes the server or the inventory (X1, X3): an open listener on the network, label values that name hosts, addresses, users, workspaces or endpoints, unbounded cardinality, or a web page reading it through DNS rebinding | Off by default; its own plain-HTTP listener serving only `GET /metrics`, never on the app's listener or BMC hosts; a non-loopback listener needs a bearer token of 32 or more characters from a private file, compared in constant time; requests with `Origin` or `Sec-Fetch-*` refused, and without a token only a loopback `Host`; the writer drops any label value that is not 1 to 32 characters of `a-z0-9_`, and the only labels are `sink` and `side` | T7.1 | **done** (T7.1b): `internal/metrics`, `cmd/server/ops.go`; tests `TestHandler`, `TestWriteDropsUnsafeLabels`, `TestOpsMetrics`, `TestOpsConfig` |
+
+### 6.10 Desktop (B8, B9)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T57 | Another local user (X8) reads or replaces the desktop's database, backups, WebView profile, log or unseal key | The data directory `%LOCALAPPDATA%\Lumarack` is created with a protected DACL (full control for the user's SID and SYSTEM only, inherited by every file), set again at every launch through a handle that does not follow links; when an existing directory was not private, every entry is checked (no link, foreign owner, extra hard link or explicit entry for another account); a reparse point for the directory or a top-level entry is refused; a second launch exits before it touches the directory; the unseal key lives in the user's Credential Manager (DPAPI, `CRED_PERSIST_LOCAL_MACHINE`), never in the directory | T8.D1 | done |
+| T58 | A copied disk, profile or data directory (X6) is decrypted offline | The same envelope vault as the server (T7, T11): the DEK only wrapped, the passphrase slot under Argon2id with the floor checked; the keychain key is in the Credential Manager, not the data directory, and DPAPI ties it to the user's logon secret; no plaintext DEK on disk; API answers are `no-store`, so the WebView cache holds none | T8.D1 | done |
+| T59 | Remote content in the WebView (X3, X4): a navigation, `window.open`, frame or image from another origin that reaches the API or the Wails runtime | No remote content: WebView2 gets a proxy whose name never resolves, and a host-resolver rule that resolves no name, as browser arguments (Wails v3 `AdditionalBrowserArgs`), so no local listener can stand in for it, and only `http://wails.localhost/` is answered, in process, before the network (remote and loopback fetch, image, frame, popup and navigation checked blocked on Windows 11); every `/wails/*` runtime path answers 404; the API still refuses other origins (Origin, CSRF, T19); the page CSP is unchanged (T21, T43); devtools, the context menu, file drop, swipe navigation, autofill, SmartScreen and every WebView permission are off | T8.D1 | done |
+| T60 | The IPC surface is wider than the API: script in the page calls Go functions that skip `rbac.Authorize` or the audit, reads the injected session, or reaches user management on a single-user install | No Wails bound methods; every feature is an existing API route with its declaration, `rbac.Authorize` and audit; the `/api/desktop/*` routes exist only in desktop mode and are declared like every route; the session token stays in Go memory, `Cookie` from the WebView is replaced and `Set-Cookie` removed; login, logout, password, web setup, user, member and session-policy routes answer 404 on desktop; the Wails runtime routes (`/wails/*`) answer 404, so page script reaches no Wails function | T8.D1 | done |
+| T61 | Other local processes or users (X8), or a web page through DNS rebinding, reach a desktop listener | The desktop opens no socket in T8.D1. A later listener (T8.D2) must bind to loopback only and require a per-launch secret on every request | T8.D1, T8.D2 | done |
+| T62 | A tampered desktop binary or update (X7) | Until T8.D5 the desktop is built from source only and not released; T8.D5 adds Authenticode signing and an installer, T8.D6 a signed, opt-in update channel | T8.D5, T8.D6 | gap until T8.D5 |
 
 ## 7. Review of merged work
 

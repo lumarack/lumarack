@@ -5,10 +5,14 @@
   (children) with the sealed-vault banner.
   A 401 on any call that needs a session, or reaching the session's
   expiresAt, returns to login.
+  In the desktop app (T8.D1, GET /api/desktop answers) there is no login:
+  desktop setup replaces web setup, the desktop process adds the local
+  user's session to every call, a 401 just starts over, and Lock (seal the
+  vault) replaces Log out and the password change.
 -->
 <script lang="ts">
   import { onDestroy, type Snippet } from 'svelte';
-  import { Api, errorText, setApi, type Session, type VaultState } from '../api';
+  import { Api, errorText, setApi, type DesktopStatus, type Session, type VaultState } from '../api';
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Button from '../components/Button.svelte';
@@ -16,12 +20,13 @@
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
+  import DesktopSetupForm from './DesktopSetupForm.svelte';
   import SetupForm from './SetupForm.svelte';
   import VaultBanner from './VaultBanner.svelte';
 
   let { children }: { children: Snippet } = $props();
 
-  type View = 'loading' | 'failed' | 'setup' | 'login' | 'password' | 'workspace';
+  type View = 'loading' | 'failed' | 'setup' | 'desktop-setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
   let session = $state<Session | null>(null);
@@ -30,6 +35,8 @@
   /** Confirms a finished action, such as a password change. */
   let notice = $state('');
   let loggingOut = $state(false);
+  /** Set in the desktop app only (T8.D1). */
+  let desktop = $state<DesktopStatus | null>(null);
   /** Whether the user may run discovery in some workspace; viewers get no link (T5.3c). */
   let canDiscover = $state(false);
 
@@ -51,6 +58,16 @@
 
   /** message, if any, is shown above the login form. */
   function signedOut(message = '') {
+    if (desktop) {
+      // No login on desktop: the next call gets a new local session.
+      generation++;
+      signOuts++;
+      clearTimeout(expiryTimer);
+      session = null;
+      vault = null;
+      void start();
+      return;
+    }
     generation++;
     signOuts++;
     clearTimeout(expiryTimer);
@@ -63,7 +80,11 @@
   }
 
   const api = setApi(new Api(() => signedOut()));
-  setShell({ logout: () => void logout(), instanceAdmin: () => session?.user.instanceAdmin ?? false });
+  setShell({
+    logout: () => void (desktop ? lock() : logout()),
+    instanceAdmin: () => session?.user.instanceAdmin ?? false,
+    desktop: () => desktop !== null,
+  });
   applyStoredTheme();
 
   /**
@@ -161,6 +182,28 @@
   async function start() {
     view = 'loading';
     error = '';
+    const d = await api.desktopStatus();
+    if (d.ok) {
+      desktop = d.data;
+      if (d.data.setupRequired) {
+        view = 'desktop-setup';
+        return;
+      }
+      const res = await api.session();
+      if (res.ok) signedIn(res.data);
+      else {
+        error = errorText(res);
+        view = 'failed';
+      }
+      return;
+    }
+    // The server answers 404: this is the web app.
+    if (d.status !== 404) {
+      error = errorText(d);
+      view = 'failed';
+      return;
+    }
+    desktop = null;
     const setup = await api.setupStatus();
     if (!setup.ok) {
       error = errorText(setup);
@@ -178,6 +221,17 @@
       error = errorText(res);
       view = 'failed';
     }
+  }
+
+  /** Desktop: seals the vault; the banner then asks for the passphrase. */
+  async function lock() {
+    if (loggingOut) return;
+    loggingOut = true;
+    error = '';
+    const res = await api.desktopLock();
+    loggingOut = false;
+    if (!res.ok) error = `The vault could not be locked. ${errorText(res)}`;
+    void refreshVault();
   }
 
   async function logout() {
@@ -220,10 +274,14 @@
     {#if session}
       <div class="account">
         <span class="small">{session.user.username}</span>
-        {#if view === 'workspace'}
-          <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
+        {#if desktop}
+          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
+        {:else}
+          {#if view === 'workspace'}
+            <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
+          {/if}
+          <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
         {/if}
-        <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
       </div>
     {/if}
   </header>
@@ -243,6 +301,8 @@
     </div>
   {:else if view === 'setup'}
     <main class="center"><SetupForm onSetup={signedIn} onGone={start} /></main>
+  {:else if view === 'desktop-setup' && desktop}
+    <main class="center"><DesktopSetupForm keychainAvailable={desktop.keychainAvailable} onDone={start} /></main>
   {:else if view === 'login'}
     <main class="center">
       {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}

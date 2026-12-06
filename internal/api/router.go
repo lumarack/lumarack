@@ -93,6 +93,8 @@ type router struct {
 	// streamRoutes are the streaming download and upload routes, also
 	// served outside the API's request timeout.
 	streamRoutes []string
+	// desktop leaves out the routes refusedOnDesktop names (T8.D1).
+	desktop bool
 }
 
 // newRouter returns a router on its own mux. The mux is reachable only
@@ -152,6 +154,9 @@ func csrfFrom(ctx context.Context) string {
 // undeclared access, a pattern without a method, or a workspace route
 // without a {workspace} wildcard: these are programming errors.
 func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
+	if rt.desktop && refusedOnDesktop(pattern) {
+		return // answered by notFound (T8.D1 Decision 4)
+	}
 	rt.declare(pattern, a)
 	if a.kind == accessPublic {
 		rt.mux.HandleFunc(pattern, h)
@@ -264,7 +269,7 @@ func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 		_ = rc.SetWriteDeadline(time.Now().Add(streamIdle))
 		switch r.Method {
 		case http.MethodGet:
-			if v := r.Header.Values("Sec-Fetch-Site"); len(v) != 1 || v[0] != "same-origin" {
+			if !sameOriginFetch(r, rt.desktop) {
 				writeError(w, http.StatusForbidden, "The request did not come from this site.")
 				return
 			}
@@ -288,6 +293,19 @@ func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 		}
 		next(w, r)
 	})
+}
+
+// sameOriginFetch reports whether a GET says it came from this site. On
+// desktop, WebView2 does not hand Sec-Fetch-Site to the in-process handler,
+// so a missing header is accepted there: no other origin can load in the
+// WebView (T59), and the host check still applies. A header that is sent
+// must still say same-origin.
+func sameOriginFetch(r *http.Request, desktop bool) bool {
+	v := r.Header.Values("Sec-Fetch-Site")
+	if desktop && len(v) == 0 {
+		return true
+	}
+	return len(v) == 1 && v[0] == "same-origin"
 }
 
 // liveSession lets a long-lived handler check its session again.
@@ -387,6 +405,9 @@ var publicWrites = map[string]bool{
 	"POST /api/setup":  true,
 	"POST /api/login":  true,
 	"POST /api/logout": true,
+	// Desktop mode only: no user exists yet, and the handler has no socket
+	// (T8.D1 Decision 2).
+	"POST /api/desktop/setup": true,
 }
 
 // passwordChangeRoutes are the only authenticated routes a session may call

@@ -65,6 +65,8 @@
 
   const api = getApi();
   const shell = getShell();
+  /** The desktop app has no terminal (it needs a WebSocket) and no BMC proxy yet (T8.D2). */
+  const desktop = shell?.desktop?.() ?? false;
 
   let workspaces = $state<Workspace[]>([]);
   let current = $state<Workspace | null>(null);
@@ -169,7 +171,7 @@
 
   /** Opens a BMC panel; production asks first, and the confirming click opens it. */
   function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
-    if (!current || !canConnect) return;
+    if (!current || !canConnect || desktop) return;
     const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e };
     if (environment === 'prod') panel = { target, phase: 'confirm' };
     else void launchPanel(target);
@@ -184,7 +186,7 @@
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
-    if (!current || !canConnect) return;
+    if (!current || !canConnect || (desktop && kind === 'terminal')) return;
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
@@ -657,11 +659,11 @@
     if (h && canConnect) {
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
-        out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+        if (!desktop) out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
         out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
       }
-      for (const e of selectedPanels) {
+      for (const e of desktop ? [] : selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
         out.push({ id: `panel:${e.id}`, label, run: () => requestPanel(h, env, e) });
       }
@@ -697,7 +699,7 @@
     if (ws && editable) out.push({ id: 'import', label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
-    if (shell) out.push({ id: 'logout', label: 'Log out', run: shell.logout });
+    if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
     for (const w of workspaces) {
       if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${w.role})`, run: () => void open(w) });
     }
@@ -903,9 +905,9 @@
           row={selected}
           onRename={renameRow}
           onChanged={() => refresh(m)}
-          onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
+          onOpenTerminal={canConnect && selected.host && !desktop ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
-          onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
+          onOpenPanel={canConnect && selected.host && !desktop ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}

@@ -1,10 +1,16 @@
 BIN := bin/lumarack$(shell go env GOEXE)
+DESKTOP_BIN := bin/lumarack-desktop.exe
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build test lint vuln check clean web dev test-web lint-web tokens release-snapshot
+.PHONY: build desktop test lint vuln check clean web dev test-web lint-web tokens release-snapshot
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
+
+# Build the Windows desktop app (T8.D1), from any OS: Wails on WebView2
+# needs no cgo. The desktop tag selects the real main over the stub.
+desktop: web
+	GOOS=windows CGO_ENABLED=0 go build -tags desktop,production -trimpath -ldflags "-H windowsgui" -o $(DESKTOP_BIN) ./cmd/desktop
 
 test:
 	go test -race ./...

@@ -508,6 +508,57 @@ func (s *Service) ChangePassphrase(ctx context.Context, current, next []byte) er
 	return s.repo.updateSlot(ctx, keySlot{ID: slot.ID, Mode: ModePassphrase, WrappedDEK: wrapped, KDFParams: raw})
 }
 
+// AddKeySlot wraps the DEK under key (the raw 32-byte unseal key, see
+// ParseKey) and stores it as the vault's key slot, so key alone unseals the
+// vault from then on. The vault must be unsealed, and passphrase must unwrap
+// the DEK in memory: enabling a new way in needs the existing secret, not
+// just an unlocked app. While sealed it returns ErrSealed before looking at
+// either secret. A vault that already has a key slot returns ErrSlotExists.
+func (s *Service) AddKeySlot(ctx context.Context, passphrase, key []byte) error {
+	if !s.unsealed() {
+		return ErrSealed
+	}
+	if len(key) != keySize {
+		return ErrInvalidKey
+	}
+	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseLen {
+		return ErrUnsealFailed
+	}
+	slot, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		return err
+	}
+	stored, err := s.unwrapPassphrase(ctx, slot, passphrase)
+	if err != nil {
+		return err
+	}
+	defer zero(stored)
+	var wrapped []byte
+	err = s.withDEK(func(dek []byte) error {
+		if subtle.ConstantTimeCompare(stored, dek) != 1 {
+			return ErrUnsealFailed
+		}
+		var err error
+		wrapped, err = wrapDEK(key, dek, ModeKey)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return s.repo.insertSlot(ctx, keySlot{ID: id.New(), Mode: ModeKey, WrappedDEK: wrapped, KDFParams: []byte("{}")})
+}
+
+// RemoveKeySlot deletes the vault's key slot, so the key no longer unseals
+// it. The vault must be unsealed (ErrSealed), and the passphrase slot stays:
+// the last unseal method is never removed (ErrLastSlot). Without a key slot
+// it returns ErrModeNotEnabled.
+func (s *Service) RemoveKeySlot(ctx context.Context) error {
+	if !s.unsealed() {
+		return ErrSealed
+	}
+	return s.repo.deleteSlot(ctx, ModeKey)
+}
+
 // withDEK runs fn with the DEK held under a read lock, or returns ErrSealed.
 func (s *Service) withDEK(fn func(dek []byte) error) error {
 	s.mu.RLock()

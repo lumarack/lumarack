@@ -40,3 +40,39 @@ jobs:
 
       - name: make build
         run: make build
+
+      # Cross-compiles the Windows desktop app with the real frontend.
+      - name: make desktop
+        run: make desktop
+
+  desktop:
+    name: desktop (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+
+      # The Credential Manager, the data directory ACL and junction checks
+      # run only on Windows. -race needs cgo on Windows, so it is left out.
+      - name: Windows tests
+        run: go test ./internal/desktop/... ./internal/desktopapp/... ./internal/api/... ./internal/core/vault/... ./internal/core/auth/...
+
+      - name: Lint the Windows desktop code
+        run: golangci-lint run --build-tags desktop,production ./internal/desktop/... ./internal/desktopapp/... ./cmd/desktop/...
+
+      - name: Build the desktop app
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+        run: go build -tags desktop,production -trimpath -ldflags "-H windowsgui" -o bin/lumarack-desktop.exe ./cmd/desktop

@@ -33,6 +33,12 @@ type repository interface {
 	// if any slot exists. The check and the insert are one transaction.
 	initialize(ctx context.Context, slots []keySlot) error
 	updateSlot(ctx context.Context, slot keySlot) error
+	// insertSlot adds a slot to an initialized vault, or returns
+	// ErrSlotExists if its mode already has one.
+	insertSlot(ctx context.Context, slot keySlot) error
+	// deleteSlot removes the slot of mode, refusing to remove the last
+	// slot (ErrLastSlot) or a mode without one (ErrModeNotEnabled).
+	deleteSlot(ctx context.Context, mode Mode) error
 	secretRepository
 }
 
@@ -128,6 +134,60 @@ func (r sqlRepository) updateSlot(ctx context.Context, s keySlot) error {
 		return fmt.Errorf("updating vault key: %w", err)
 	}
 	return requireOneRow(res, ErrModeNotEnabled)
+}
+
+func (r sqlRepository) insertSlot(ctx context.Context, s keySlot) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("adding vault key: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var total, same int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(s.Mode)).Scan(&total, &same); err != nil {
+		return fmt.Errorf("adding vault key: %w", err)
+	}
+	switch {
+	case total == 0:
+		return ErrNotInitialized
+	case same > 0:
+		return ErrSlotExists
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
+		s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
+		return fmt.Errorf("adding vault key: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("adding vault key: %w", err)
+	}
+	return nil
+}
+
+func (r sqlRepository) deleteSlot(ctx context.Context, mode Mode) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("removing vault key: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var total, same int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(mode)).Scan(&total, &same); err != nil {
+		return fmt.Errorf("removing vault key: %w", err)
+	}
+	switch {
+	case same == 0:
+		return ErrModeNotEnabled
+	case total <= 1:
+		return ErrLastSlot
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vault_keys WHERE mode = ?`, string(mode)); err != nil {
+		return fmt.Errorf("removing vault key: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("removing vault key: %w", err)
+	}
+	return nil
 }
 
 func (r secretStore) insertSecret(ctx context.Context, s secretRow) error {

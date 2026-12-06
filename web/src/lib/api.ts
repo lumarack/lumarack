@@ -30,6 +30,20 @@ export interface SetupInput {
 
 export type VaultState = 'uninitialized' | 'sealed' | 'unsealed';
 
+/** GET /api/desktop: the desktop app's local mode (T8.D1); the server answers 404. */
+export interface DesktopStatus {
+  setupRequired: boolean;
+  keychainAvailable: boolean;
+  keychainEnabled: boolean;
+  vault: VaultState;
+}
+
+/** POST /api/desktop/setup's answer; warning says the keychain could not be turned on. */
+export interface DesktopSetup {
+  keychainEnabled: boolean;
+  warning?: string;
+}
+
 /** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =
   | { kind: 'unauthorized'; status: 401; message: string; code?: string }
@@ -123,6 +137,22 @@ const vaultStates: readonly string[] = ['uninitialized', 'sealed', 'unsealed'];
 
 function isVaultState(data: unknown): data is { state: VaultState } {
   return !!data && typeof data === 'object' && 'state' in data && vaultStates.includes(String(data.state));
+}
+
+function isDesktopStatus(data: unknown): data is DesktopStatus {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  return (
+    typeof d.setupRequired === 'boolean' &&
+    typeof d.keychainAvailable === 'boolean' &&
+    typeof d.keychainEnabled === 'boolean' &&
+    vaultStates.includes(String(d.vault))
+  );
+}
+
+function isDesktopSetup(data: unknown): data is DesktopSetup {
+  if (!data || typeof data !== 'object' || !('keychainEnabled' in data) || typeof data.keychainEnabled !== 'boolean') return false;
+  return !('warning' in data) || typeof data.warning === 'string';
 }
 
 export class Api {
@@ -357,6 +387,35 @@ export class Api {
   /** Unseals the vault with its passphrase; only instance admins may (T6). */
   unseal(passphrase: string): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/vault/unseal', { passphrase }, true);
+  }
+
+  /**
+   * The desktop app's local mode (T8.D1). The server answers 404, which
+   * means this is the web app; any other failure is an error.
+   */
+  async desktopStatus(): Promise<ApiResult<DesktopStatus>> {
+    const res = await this.#request<unknown>('GET', '/api/desktop', undefined, false);
+    if (!res.ok) return res;
+    if (!isDesktopStatus(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data };
+  }
+
+  /** Desktop first-run setup: the vault passphrase and whether Windows keeps an unseal key. */
+  async desktopSetup(passphrase: string, keychain: boolean): Promise<ApiResult<DesktopSetup>> {
+    const res = await this.#request<unknown>('POST', '/api/desktop/setup', { passphrase, keychain }, false);
+    if (!res.ok) return res;
+    if (!isDesktopSetup(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data };
+  }
+
+  /** Seals the vault on desktop (Lock). */
+  desktopLock(): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/desktop/lock', {}, true);
+  }
+
+  /** Turns the Windows keychain on (with the vault passphrase) or off. */
+  desktopKeychain(enabled: boolean, passphrase = ''): Promise<ApiResult<undefined>> {
+    return this.#request('PUT', '/api/desktop/keychain', { enabled, passphrase }, true);
   }
 }
 

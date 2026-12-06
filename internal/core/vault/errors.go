@@ -12,6 +12,8 @@ var (
 	// no detail about which part was wrong.
 	ErrUnsealFailed      = errors.New("unseal failed")
 	ErrModeNotEnabled    = errors.New("unseal mode is not enabled")
+	ErrSlotExists        = errors.New("unseal mode is already enabled")
+	ErrLastSlot          = errors.New("the last unseal method cannot be removed")
 	ErrNoUnsealMethod    = errors.New("at least one unseal method is required")
 	ErrEmptyPassphrase   = errors.New("passphrase must not be empty")
 	ErrWeakPassphrase    = errors.New("passphrase is too short")

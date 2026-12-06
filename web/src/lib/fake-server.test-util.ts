@@ -19,7 +19,9 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>) {
   const fn = vi.fn(async (path: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
     calls.push({ method, path, init });
-    const entry = routes[`${method} ${path}`];
+    // The server has no desktop routes (T8.D1): unless a test plays the
+    // desktop app, GET /api/desktop is a 404 as on the real server.
+    const entry = routes[`${method} ${path}`] ?? (`${method} ${path}` === 'GET /api/desktop' ? { status: 404 } : undefined);
     if (!entry) throw new TypeError(`unexpected request ${method} ${path}`);
     const reply = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]) : entry;
     const headers = new Headers(reply.headers);

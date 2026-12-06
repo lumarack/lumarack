@@ -1,6 +1,7 @@
 import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
+import { shellContext } from '../shell';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
 import Workspace from '../workspace/Workspace.svelte';
 import { FakeSocket, stubSockets } from './fake-socket.test-util';
@@ -102,7 +103,7 @@ const hostKey = (id: string, name: string, ep: string): Reply => ({
 /** The fake server's routes; a test may change a reply after start. */
 let routes: Record<string, Reply | Reply[]> = {};
 
-async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {} } = {}) {
+async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {}, desktop = false } = {}) {
   history.replaceState(null, '', '/?w=w1&host=h1');
   fakeServer((routes = {
     'GET /api/session': [{ status: 200, body: operator }, { status: 401, body: { error: 'no session' } }],
@@ -131,7 +132,9 @@ async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUn
   }));
   const api = new Api(onUnauthorized);
   await api.session();
-  render(Workspace, { context: apiContext(api) });
+  const context = new Map<symbol, unknown>([...apiContext(api)]);
+  if (desktop) for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => true, desktop: () => true })) context.set(k, v);
+  render(Workspace, { context });
   await within(aside()).findByText('10.0.0.5:22');
 }
 
@@ -231,6 +234,17 @@ describe('terminal tabs', () => {
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(await screen.findByRole('option', { name: /Toggle light/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Open terminal/ })).not.toBeInTheDocument();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('gives the desktop app no Open terminal action (no WebSocket there, T8.D1)', async () => {
+    await start('operator', { desktop: true });
+    expect(within(aside()).queryByRole('button', { name: /Open terminal/ })).not.toBeInTheDocument();
+    await shortcut('KeyT');
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByRole('option', { name: /Lock \(seal the vault\)/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Open terminal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /BMC panel/ })).not.toBeInTheDocument();
     expect(FakeSocket.all).toHaveLength(0);
   });
 
