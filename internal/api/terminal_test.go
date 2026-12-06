@@ -333,11 +333,28 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 		t.Fatal(err)
 	}
 	h := ch.h
+	// Handlers of hijacked WebSocket connections outlive srv.Close and
+	// still write audit events as their sessions end; the cleanup waits
+	// for them so the database is closed, and on Windows its file can be
+	// removed, only after the last one returns.
+	var handlers sync.WaitGroup
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
 		r.Host = testHost // the allowed host; httptest listens on an IP
 		h.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
+	// Runs before srv.Close and after the dialed connections' CloseNow.
+	t.Cleanup(func() {
+		done := make(chan struct{})
+		go func() { handlers.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("terminal handlers still running after the test")
+		}
+	})
 	th.url = "ws" + strings.TrimPrefix(srv.URL, "http")
 	return th
 }
