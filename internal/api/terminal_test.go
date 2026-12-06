@@ -180,7 +180,8 @@ func (hugeInfo) ModTime() time.Time { return time.Time{} }
 func (hugeInfo) IsDir() bool        { return false }
 func (hugeInfo) Sys() any           { return nil }
 
-// hostileReader never answers opening /hostile/hang for reading.
+// hostileReader never answers opening /hostile/hang for reading, and
+// fails reading /hostile/short after 4 bytes.
 type hostileReader struct {
 	sftp.FileReader
 	hangs chan struct{}
@@ -195,7 +196,29 @@ func (h hostileReader) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		<-r.Context().Done()
 		return nil, os.ErrClosed
 	}
-	return h.FileReader.Fileread(r)
+	ra, err := h.FileReader.Fileread(r)
+	if err == nil && r.Filepath == "/hostile/short" {
+		ra = shortReader{ra}
+	}
+	return ra, err
+}
+
+// shortReader fails every read past the first 4 bytes of /hostile/short,
+// as a device that drops the transfer midway.
+type shortReader struct{ io.ReaderAt }
+
+func (s shortReader) ReadAt(p []byte, off int64) (int, error) {
+	if off >= 4 {
+		return 0, os.ErrPermission
+	}
+	if len(p) > int(4-off) {
+		p = p[:4-off]
+	}
+	n, err := s.ReaderAt.ReadAt(p, off)
+	if err == nil {
+		err = os.ErrPermission
+	}
+	return n, err
 }
 
 func (s *shellServer) count(d int) {

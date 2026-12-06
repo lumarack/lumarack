@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,11 +33,16 @@ type fakeDesktop struct {
 	locks      []string
 	switches   []string
 	tokenErr   error
+	// statusPanic, when set, is what Status panics with.
+	statusPanic any
 }
 
 func (d *fakeDesktop) Status(context.Context) (desktop.Status, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.statusPanic != nil {
+		panic(d.statusPanic)
+	}
 	return desktop.Status{SetupRequired: !d.setUp, KeychainAvailable: true, KeychainEnabled: d.keychain,
 		Vault: vault.StateSealed}, nil
 }
@@ -472,5 +479,126 @@ func TestSameOriginFetch(t *testing.T) {
 		if got := sameOriginFetch(r, c.desktop); got != c.want {
 			t.Errorf("%v desktop=%t: got %t", c.values, c.desktop, got)
 		}
+	}
+}
+
+// A panic in a handler stops at the in-process handler, which Wails
+// serves without a recover: the WebView gets a 500, and a panic other
+// than http.ErrAbortHandler is logged without its value.
+func TestDesktopRecover(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		v       any
+		wantLog string
+	}{
+		"abort":         {v: http.ErrAbortHandler},
+		"value":         {v: "secret-value", wantLog: "panic=string"},
+		"runtime error": {v: runtimeError(), wantLog: "interface conversion"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newDesktopHarness(t)
+			var logs bytes.Buffer
+			cfg := h.s.cfg
+			cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			h.h = NewServer(cfg).Handler()
+			h.d.mu.Lock()
+			h.d.statusPanic = tc.v
+			h.d.mu.Unlock()
+			rec := h.do(t, http.MethodGet, "/api/desktop", "", nil)
+			if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Something went wrong") {
+				t.Fatalf("got %d %q", rec.Code, rec.Body)
+			}
+			got := logs.String()
+			if strings.Contains(got, "secret-value") {
+				t.Fatalf("the panic's value reached the log: %s", got)
+			}
+			if tc.wantLog == "" {
+				if strings.Contains(got, "panic") {
+					t.Fatalf("an abort was logged: %s", got)
+				}
+			} else if !strings.Contains(got, "panic serving request") || !strings.Contains(got, tc.wantLog) ||
+				!strings.Contains(got, "path=/api/desktop") {
+				t.Fatalf("log %s", got)
+			}
+		})
+	}
+}
+
+func runtimeError() (v any) {
+	defer func() { v = recover() }()
+	var x any = 1
+	_ = x.(string) //nolint:forcetypeassert // the panic is the point
+	return nil
+}
+
+// The response is held until the handler returns: a panic midway through
+// a body, after its header, is still a 500 without the body or the
+// headers that described it, so the WebView sees a failed download and
+// not a short file. A handler that returns gets its response as written,
+// and Set-Cookie never reaches the WebView, even when added after the
+// first write (Wails' Windows writer applies the header only at the end).
+// The recorder's live Header() is what Wails reads.
+func TestDesktopRecoverStarted(t *testing.T) {
+	t.Parallel()
+	const failed = `{"error":"Something went wrong. Try again."}` + "\n"
+	setCookie := func(w http.ResponseWriter) {
+		http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "leak", Secure: true, HttpOnly: true}) // #nosec G124 -- test
+	}
+	for name, tc := range map[string]struct {
+		h          http.HandlerFunc
+		wantCode   int
+		wantLength string
+		wantBody   string
+	}{
+		"short body": {h: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "10")
+			w.Header().Set("Content-Disposition", "attachment")
+			_, _ = w.Write([]byte("abcd"))
+			panic(http.ErrAbortHandler)
+		}, wantCode: http.StatusInternalServerError, wantBody: failed},
+		"header only": {h: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusOK)
+			panic(http.ErrAbortHandler)
+		}, wantCode: http.StatusInternalServerError, wantBody: failed},
+		"flushed": {h: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("abcd"))
+			_ = http.NewResponseController(w).Flush()
+			panic("other")
+		}, wantCode: http.StatusInternalServerError, wantBody: failed},
+		"not started": {h: func(w http.ResponseWriter, _ *http.Request) {
+			setCookie(w)
+			w.Header().Set("Content-Length", "10")
+			w.Header().Set("Content-Disposition", "attachment")
+			panic(http.ErrAbortHandler)
+		}, wantCode: http.StatusInternalServerError, wantBody: failed},
+		"complete": {h: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "4")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("ab"))
+			_ = http.NewResponseController(w).Flush()
+			_, _ = w.Write([]byte("cd"))
+			setCookie(w)
+		}, wantCode: http.StatusCreated, wantLength: "4", wantBody: "abcd"},
+		"nothing written": {h: func(w http.ResponseWriter, _ *http.Request) { setCookie(w) },
+			wantCode: http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+DesktopHost+"/api/x", nil)
+			desktopRecover(discardLogger(), desktopSession(&fakeDesktop{}, discardLogger(), tc.h)).ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode || rec.Header().Get("Content-Length") != tc.wantLength ||
+				rec.Body.String() != tc.wantBody {
+				t.Fatalf("got %d, length %q, body %q", rec.Code, rec.Header().Get("Content-Length"), rec.Body)
+			}
+			if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
+				t.Fatalf("Set-Cookie reached the WebView: %v", v)
+			}
+			if tc.wantCode >= 500 && rec.Header().Get("Content-Disposition") != "" {
+				t.Fatal("an error kept the body's Content-Disposition")
+			}
+		})
 	}
 }
