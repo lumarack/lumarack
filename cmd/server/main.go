@@ -233,6 +233,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping discovery scans", "err", err)
 		}
 	}()
+	// Deferred after the audit head and before the server runs, so it runs
+	// after the server has ended every terminal and its recording, and
+	// before the final head and the database close.
+	recordings, stopRecordings, err := compose.StartRecordings(ctx, cfg.dataDir, db.DB, auditLog, authz, inv, vlt, logger)
+	if err != nil {
+		return err
+	}
+	defer stopRecordings()
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	var bmc api.BMCProxy // nil interface: the proxy is off
 	if cfg.bmcDomain != "" {
@@ -273,6 +281,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Backups: importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
+		Recordings:     recordings,
 		Files:          ssh,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,

@@ -12,6 +12,7 @@
   import { onMount, tick } from 'svelte';
   import { getApi } from '../api';
   import { getShell } from '../shell';
+  import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -29,13 +30,15 @@
     onSplit?: (edge: Edge) => void;
     /** Closes this pane; absent when it is the tab's only pane. */
     onClose?: () => void;
+    /** Told whether the server records this pane's terminal (T8.D3). */
+    onRecording?: (recording: boolean) => void;
     /** Keys the workspace handles (tab shortcuts); xterm leaves them alone. */
     isShortcut: (e: KeyboardEvent) => boolean;
     onReconnect: () => void;
     onShowHostKey: () => void;
   }
 
-  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onReconnect, onShowHostKey }: Props = $props();
+  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onRecording, onReconnect, onShowHostKey }: Props = $props();
 
   const api = getApi();
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
@@ -61,6 +64,10 @@
     if (code === 'session_ended' || code === 'expired') void api.send('GET', '/api/session');
   });
   const env = $derived(tab.environment ?? 'none');
+  $effect(() => {
+    onRecording?.(session?.recording ?? false);
+    return () => onRecording?.(false);
+  });
   const lineCount = (t: string) => t.replace(/(\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length;
   const clamp = (n: number, max: number) => Math.min(Math.max(Math.floor(n) || 1, 1), max);
 
@@ -166,10 +173,16 @@
   });
 </script>
 
-<section class="pane" class:hidden={!visible} aria-label="Terminal on {tab.hostName}">
+<section class="pane" class:hidden={!visible} aria-label="Terminal on {tab.hostName}{session?.recording ? ', recorded' : ''}">
   <header class="head edge-{env}" class:focused>
     <span class="label name">{tab.hostName}</span>
     <EnvironmentTag environment={tab.environment} />
+    {#if session?.recording}
+      <!-- T8.D3: a recorded terminal says so in words, before any output. -->
+      <span class="recording" title="The workspace's policy records this terminal's output. Admins and you can play it back.">
+        <Badge status="warn" label="Recording" />
+      </span>
+    {/if}
     <span class="mono-small muted">{tab.endpoint}</span>
     <span class="state small">
       {#if failure}

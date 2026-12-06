@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -229,6 +232,11 @@ type terminalHarness struct {
 	ep    inventory.Endpoint
 	now   time.Time
 	cfg   *Config // the harness server's config, for a server of its own
+	// rec records terminals (T8.D3); its policy is off until a test sets
+	// it. recDir holds its files, and free is the free disk space it sees.
+	rec    *recording.Service
+	recDir string
+	free   *atomic.Uint64
 }
 
 func newTerminalHarness(t *testing.T) terminalHarness {
@@ -239,12 +247,23 @@ func newTerminalHarness(t *testing.T) terminalHarness {
 // newTerminalHarnessWith is newTerminalHarness with more configuration.
 func newTerminalHarnessWith(t *testing.T, more func(*Config)) terminalHarness {
 	t.Helper()
+	return newTerminalHarnessRec(t, more, nil)
+}
+
+// newTerminalHarnessRec is newTerminalHarnessWith with the recording
+// service's configuration tuned too (T8.D3).
+func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recording.Config)) terminalHarness {
+	t.Helper()
 	shell := newShellServer(t)
 	now := time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC) // an hour before the fake sessions expire
 	var inv *inventory.Service
 	var authz *rbac.Service
 	var svc *sshx.Service
 	var saved *Config
+	var rec *recording.Service
+	recDir := filepath.Join(t.TempDir(), "recordings")
+	free := &atomic.Uint64{}
+	free.Store(100 << 30)
 	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, a *rbac.Service, v *vault.Service) {
 		saved = cfg
 		inv, authz = inventory.New(db.DB, log, a), a
@@ -252,13 +271,24 @@ func newTerminalHarnessWith(t *testing.T, more func(*Config)) terminalHarness {
 		svc = sshx.New(sshx.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv,
 			Credentials: cfg.Credentials.(sshx.Credentials), Vault: v, Dialer: shell})
 		cfg.HostKeys, cfg.Terminals, cfg.Files = svc, svc, svc
+		var err error
+		rcfg := recording.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv, Vault: v,
+			Dir: recDir, FreeSpace: func(string) (uint64, error) { return free.Load(), nil }}
+		if recTune != nil {
+			recTune(&rcfg)
+		}
+		if rec, err = recording.New(rcfg); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Recordings = rec
 		cfg.terminalCheckInterval, cfg.terminalPingInterval = 20*time.Millisecond, 50*time.Millisecond
 		cfg.filesCheckInterval = 20 * time.Millisecond
 		if more != nil {
 			more(cfg)
 		}
 	})
-	th := terminalHarness{credentialHarness: ch, inv: inv, rbac: authz, shell: shell, ssh: svc, now: now, cfg: saved}
+	th := terminalHarness{credentialHarness: ch, inv: inv, rbac: authz, shell: shell, ssh: svc, now: now, cfg: saved,
+		rec: rec, recDir: recDir, free: free}
 	var err error
 	if th.host, err = inv.CreateHost(t.Context(), "u-root", ch.a.ID, inventory.NewHost{Name: "db-01"}); err != nil {
 		t.Fatal(err)

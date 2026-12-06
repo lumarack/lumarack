@@ -122,3 +122,45 @@ export async function createXterm(el: HTMLElement): Promise<Xterm> {
     },
   };
 }
+
+/** A read-only terminal that plays a recording (T8.D3). */
+export interface XtermPlayer {
+  /** Output as text; xterm parses it, it never becomes HTML. */
+  write(data: string): void;
+  reset(): void;
+  resize(cols: number, rows: number): void;
+  dispose(): void;
+}
+
+/**
+ * Creates a player: the same xterm, renderer, theme and protections as a
+ * terminal (no links, clipboard or title; logging off), with input off.
+ */
+export async function createPlayer(el: HTMLElement, cols: number, rows: number): Promise<XtermPlayer> {
+  try {
+    await document.fonts?.load('14px "JetBrains Mono"');
+  } catch {
+    // The fallback monospace font still works.
+  }
+  const term = new Terminal({
+    fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+    fontSize: 14,
+    theme: themeFromCSS(),
+    cols,
+    rows,
+    scrollback: 5000,
+    disableStdin: true,
+    cursorBlink: false,
+    linkHandler: { activate: () => {} },
+    allowProposedApi: false,
+    logLevel: 'off',
+  });
+  term.loadAddon(new WebglAddon());
+  term.open(el);
+  return {
+    write: (data) => term.write(data),
+    reset: () => term.reset(),
+    resize: (c, r) => term.resize(c, r),
+    dispose: () => term.dispose(),
+  };
+}

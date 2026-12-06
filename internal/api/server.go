@@ -87,6 +87,9 @@ type Config struct {
 	Backups Backups
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
+	// Recordings records terminals and plays recordings back (T8.D3);
+	// nil records no terminal and answers 500 on its routes (tests).
+	Recordings Recordings
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
@@ -289,6 +292,8 @@ func (s *Server) routes() http.Handler {
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
+	th.rec = s.cfg.Recordings
+	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}
