@@ -22,15 +22,21 @@ $zip = Join-Path $Destination "nsis-$Version.zip"
 $tries = 0
 while ($true) {
     $tries++
-    try {
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $zip -MaximumRedirection 10
-        break
-    } catch {
-        # SourceForge mirrors fail now and then; the hash check below is
-        # what makes any mirror acceptable.
-        if ($tries -ge 3) { throw }
-        Start-Sleep -Seconds (5 * $tries)
-    }
+    # curl.exe (part of Windows 10 and later), not Invoke-WebRequest:
+    # SourceForge answers PowerShell's browser-like user agent with an HTML
+    # download page instead of the file.
+    & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --max-redirs 10 `
+        --proto '=https' --output $zip $Url
+    if ($LASTEXITCODE -eq 0) { break }
+    # SourceForge mirrors fail now and then; the hash check below is what
+    # makes any mirror acceptable.
+    if ($tries -ge 3) { throw "downloading nsis-$Version.zip failed (curl exit $LASTEXITCODE)" }
+    Start-Sleep -Seconds (5 * $tries)
+}
+$magic = [IO.File]::ReadAllBytes($zip)[0..1]
+if ($magic[0] -ne 0x50 -or $magic[1] -ne 0x4B) {
+    Remove-Item -LiteralPath $zip -Force
+    throw "the download of nsis-$Version.zip is not a zip archive (an HTML page from SourceForge?)"
 }
 $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 if ($got -ne $Sha256) {
