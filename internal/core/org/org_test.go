@@ -188,6 +188,15 @@ func TestWorkspaceRefusals(t *testing.T) {
 	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with a discovery range: %v", err)
 	}
+	e.exec(t, `DELETE FROM discovery_ranges`)
+	// A recording alone keeps the workspace until its retention ends (T8.D3).
+	e.exec(t, `INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES ('k1', x'00', zeroblob(12), 't')`)
+	e.exec(t, `INSERT INTO recordings (id, workspace_id, user_id, username, host_id, host_name, environment,
+		endpoint_id, connection_id, key_secret, started_at, status) VALUES ('r1', ?, 'u', 'u', 'h', 'h', '', 'e', 'c',
+		'k1', 't', 'complete')`, a.ID)
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("delete with a recording: %v", err)
+	}
 	e.folder(t, a.ID, "", "DC1")
 	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with folders: %v", err)

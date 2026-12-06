@@ -61,12 +61,13 @@ func (e env) member(t *testing.T, userID, workspaceID string, role Role) {
 // planRows maps each row of the roles table in docs/PLAN.md to the
 // permissions it grants.
 var planRows = map[string][]Permission{
-	"View inventory, Redfish status":         {PermView},
-	"Connect via SSH, SFTP, BMC panel, KVM":  {PermConnect},
-	"Power actions, virtual media":           {PermPower},
-	"Edit hosts and folders, run discovery":  {PermEdit},
-	"View or export credential contents":     {PermViewCredentials},
-	"Manage users, roles, vault, workspaces": {PermManageWorkspace, PermManageCredentials, PermTrustHostKeys},
+	"View inventory, Redfish status":                        {PermView},
+	"Connect via SSH, SFTP, BMC panel, KVM":                 {PermConnect},
+	"Power actions, virtual media":                          {PermPower},
+	"Edit hosts and folders, run discovery":                 {PermEdit},
+	"View or export credential contents":                    {PermViewCredentials},
+	"View every terminal recording (members see their own)": {PermViewRecordings},
+	"Manage users, roles, vault, workspaces":                {PermManageWorkspace, PermManageCredentials, PermTrustHostKeys},
 }
 
 // TestRoleTableMatchesPlan reads the roles table from docs/PLAN.md and checks
@@ -164,7 +165,7 @@ func TestAuthorizeWorkspace(t *testing.T) {
 		e.member(t, string(r), "w1", r)
 	}
 	all := []Permission{PermView, PermConnect, PermPower, PermEdit, PermViewCredentials, PermManageWorkspace,
-		PermManageCredentials, PermTrustHostKeys}
+		PermManageCredentials, PermTrustHostKeys, PermViewRecordings}
 	for _, r := range []Role{RoleAdmin, RoleOperator, RoleViewer} {
 		for _, p := range all {
 			err := e.s.Authorize(t.Context(), string(r), p, "w1")

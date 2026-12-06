@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"time"
 
 	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
@@ -31,6 +32,7 @@ import (
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/recording"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -206,4 +208,53 @@ func (s Snapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, er
 		return nil, ie.BackupFile{}, err
 	}
 	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
+}
+
+// RecordingsDirName is the recordings directory inside the data directory
+// (T8.D3).
+const RecordingsDirName = "recordings"
+
+// StartRecordings builds the terminal recording service (T8.D3) on
+// <dataDir>/recordings, closes the recordings a previous process left
+// running, and purges expired recordings every recording.PurgeInterval
+// until the returned stop function runs. Call stop after the terminals
+// have ended, before the database closes.
+func StartRecordings(ctx context.Context, dataDir string, db *sql.DB, log *audit.Log, authz *rbac.Service,
+	inv *inventory.Service, vlt *vault.Service, logger *slog.Logger) (*recording.Service, func(), error) {
+	rec, err := recording.New(recording.Config{DB: db, Audit: log, Authz: authz, Inventory: inv, Vault: vlt,
+		Dir: filepath.Join(dataDir, RecordingsDirName), Logger: logger})
+	if err != nil {
+		return nil, nil, err
+	}
+	n, err := rec.Recover(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("closing interrupted recordings: %w", err)
+	}
+	if n > 0 {
+		logger.Info("terminal recordings interrupted by the last shutdown", "recordings", n)
+	}
+	pctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(recording.PurgeInterval)
+		defer ticker.Stop()
+		for {
+			if n, err := rec.Purge(pctx); err != nil && pctx.Err() == nil {
+				logger.Warn("purging expired recordings", "err", err)
+			} else if n > 0 {
+				logger.Info("purged expired recordings", "recordings", n)
+			}
+			select {
+			case <-pctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return rec, func() {
+		cancel()
+		<-done
+		rec.Wait()
+	}, nil
 }

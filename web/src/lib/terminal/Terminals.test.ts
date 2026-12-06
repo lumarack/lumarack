@@ -139,7 +139,8 @@ async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUn
 }
 
 const aside = () => screen.getByRole('complementary', { name: 'Detail' });
-const pane = (name: string) => screen.getByRole('region', { name: `Terminal on ${name}` });
+const pane = (name: string) =>
+  screen.getByRole('region', { name: (n: string) => n === `Terminal on ${name}` || n === `Terminal on ${name}, recorded` });
 const bar = () => screen.getByRole('list', { name: 'Terminals' });
 
 /** Opens a terminal from the detail panel and waits for its socket. */
@@ -207,6 +208,26 @@ describe('terminal tabs', () => {
     await screen.findAllByText('Connected');
     prod.receive(new TextEncoder().encode('ok'));
     expect(new TextDecoder().decode(xt.all[0].written[0])).toBe('ok');
+  });
+
+  it('says Recording in the pane and its tab when the server records the terminal (T8.D3)', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    expect(within(pane('db-01')).queryByText('Recording')).not.toBeInTheDocument();
+    sock.receive('{"type":"connected","recording":true}');
+    expect(await within(pane('db-01')).findByText('Recording')).toBeInTheDocument();
+    expect(within(bar()).getByText('Recording')).toBeInTheDocument();
+    expect(pane('db-01')).toHaveAccessibleName('Terminal on db-01, recorded');
+  });
+
+  it('shows no Recording label when the server does not record, and explains a recording refusal', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    expect(screen.queryByText('Recording')).not.toBeInTheDocument();
+    sock.end(1000, 'recording_failed');
+    expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent(/recording stopped/);
   });
 
   it('shows a refused host key as text, with no shell, and leads to the key', async () => {

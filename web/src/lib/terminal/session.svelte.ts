@@ -31,6 +31,8 @@ const endTexts: Record<string, string> = {
   shutdown: 'The server is shutting down.',
   pin_revoked: 'The host key pin was reset or removed.',
   error: 'Something went wrong on the server. Check the server log.',
+  recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
+  recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',
 };
 
 const lostText = 'The connection to the server was lost.';
@@ -62,6 +64,8 @@ function parse(text: string): Record<string, unknown> | null {
 export class TerminalSession {
   phase = $state<Phase>('connecting');
   ended = $state<Ended | null>(null);
+  /** The server records this terminal (T8.D3); known before any output. */
+  recording = $state(false);
 
   #socket: WebSocket | null;
   #write: (data: Uint8Array) => void;
@@ -91,6 +95,7 @@ export class TerminalSession {
     if (typeof e.data !== 'string') return;
     const m = parse(e.data);
     if (m?.type === 'connected' && this.phase === 'connecting') {
+      this.recording = m.recording === true;
       this.phase = 'connected';
     } else if (m?.type === 'error' && typeof m.code === 'string' && typeof m.message === 'string') {
       this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512) };

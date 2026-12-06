@@ -61,6 +61,9 @@ const malformed = 'The server sent an answer the app does not understand. Reload
 
 /** How long a request may take before it counts as unreachable. */
 const timeoutMs = 30_000;
+/** A text download (a recording) may take longer than a JSON call. */
+const textTimeoutMs = 120_000;
+const tooLarge = 'The answer is larger than the app accepts.';
 
 /** Formats a Retry-After wait for people: "1 second", "40 seconds", "15 minutes". */
 export function formatWait(seconds: number): string {
@@ -284,6 +287,41 @@ export class Api {
     if (!out.ok) return { ...out, body: data };
     if (isValid && !isValid(out.data)) return { ok: false, kind: 'error', status: out.status, message: malformed, body: undefined };
     return { ok: true, status: out.status, data: out.data as T };
+  }
+
+  /**
+   * GETs a text body of at most max bytes from this server's API, for data
+   * the page parses itself (a recording's .cast, T8.D3); it is never
+   * rendered. A refusal reads the JSON error as every call does.
+   */
+  async getText(path: string, max: number): Promise<ApiResult<string>> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('getText: not an API path');
+    let res: Response;
+    try {
+      res = await this.#fetch(path, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(textTimeoutMs),
+      });
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: unreachable };
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const data = await readJSON(res);
+      return this.#result<string>(res.status, data, res.headers.get('Retry-After'), true);
+    }
+    const length = Number(res.headers.get('Content-Length') ?? '0');
+    if (length > max) return { ok: false, kind: 'error', status: res.status, message: tooLarge };
+    let text: string;
+    try {
+      text = await res.text();
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: unreachable };
+    }
+    if (text.length > max) return { ok: false, kind: 'error', status: res.status, message: tooLarge };
+    return { ok: true, status: res.status, data: text };
   }
 
   /**

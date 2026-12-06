@@ -153,6 +153,7 @@ User passwords are hashed with Argon2id. TOTP is optional in v1.0; an admin can 
 | Power actions, virtual media | Yes | Yes | No |
 | Edit hosts and folders, run discovery | Yes | Yes | No |
 | View or export credential contents | Yes | No | No |
+| View every terminal recording (members see their own) | Yes | No | No |
 | Manage users, roles, vault, workspaces | Yes | No | No |
 
 All permission checks go through a single function in the `rbac` package. Handlers never implement their own checks.
@@ -373,9 +374,9 @@ Server tasks are numbered T7.x and need no hardware. Desktop tasks are numbered 
 
 ### 8. Desktop (Windows)
 
-- [ ] T8.D1 Wails shell and local single-user vault with the OS keychain (`docs/tasks/T8.D1-desktop-shell.md`): T8.D1a desktop mode in the core and API (a key slot that can be added and removed, the local user and its in-memory session, lock, setup, Windows Credential Manager and a per-user ACL on `%LOCALAPPDATA%\Lumarack`, no new dependency); T8.D1b the Wails shell in `cmd/desktop` serving the existing API in process with no listener, no bound Go methods, no remote content, and the desktop screens in the frontend; a Windows build in CI (T57-T62)
-- [ ] T8.D2 Loopback transport, BMC panels and port forwarding (`docs/tasks/T8.D2-desktop-proxy.md`): `internal/compose` shared by both shells; one `127.0.0.1` listener (random port, `SO_EXCLUSIVEADDRUSE`, same-Windows-user peer check) that answers only ticketed WebSocket upgrades for `wails.localhost` (reached through a WebView host-resolver mapping, so the terminal is back) and the unchanged BMC proxy on `<endpoint-id>.lumarack.localhost`, whose panels open in the default browser; local SSH port forwards (`ssh.forward`), loopback only and bounded; lock ends everything (T61, T63-T65)
-- [ ] T8.D3 Session recording (`.cast`) and the audit player (brief after T8.D1)
+- [x] T8.D1 Wails shell and local single-user vault with the OS keychain (`docs/tasks/T8.D1-desktop-shell.md`): T8.D1a desktop mode in the core and API (a key slot that can be added and removed, the local user and its in-memory session, lock, setup, Windows Credential Manager and a per-user ACL on `%LOCALAPPDATA%\Lumarack`, no new dependency); T8.D1b the Wails shell in `cmd/desktop` serving the existing API in process with no listener, no bound Go methods, no remote content, and the desktop screens in the frontend; a Windows build in CI (T57-T62)
+- [x] T8.D2 Loopback transport, BMC panels and port forwarding (`docs/tasks/T8.D2-desktop-proxy.md`): `internal/compose` shared by both shells; one `127.0.0.1` listener (random port, `SO_EXCLUSIVEADDRUSE`, same-Windows-user peer check) that answers only ticketed WebSocket upgrades for `wails.localhost` (reached through a WebView host-resolver mapping, so the terminal is back) and the unchanged BMC proxy on `<endpoint-id>.lumarack.localhost`, whose panels open in the default browser; local SSH port forwards (`ssh.forward`), loopback only and bounded; lock ends everything (T61, T63-T65)
+- [ ] T8.D3 Session recording (`.cast`) and the audit player (`docs/tasks/T8.D3-recording.md`): on server and desktop, off by default, per workspace `off`, `prod` or `all` set by a workspace admin (`recording.policy`), a visible Recording indicator; output and resizes only (no input) as asciinema v2, encrypted under a per-recording key the DEK wraps (the backup's STREAM framing, no new crypto), bounded (32 MiB, 24 h, 16 GiB in all, 1 GiB free), fail closed, retention per workspace; `ssh.recording` start and end events with the file's SHA-256, checked on every read; playback and download in a read-only xterm.js for workspace admins (`view_recordings`) and the user themself, audited as `ssh.recording.read` (T66, T67)
 - [ ] T8.D4 Inventory file import and export between web and desktop (brief after T8.D1)
 - [ ] T8.D5 Authenticode code signing and an installer for the desktop app (brief after T8.D1)
 - [ ] T8.D6 Signed, opt-in auto-update for the desktop app (brief after T8.D5)

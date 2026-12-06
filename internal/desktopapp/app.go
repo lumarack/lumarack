@@ -198,6 +198,14 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		}
 	})
 
+	// Appended before the listener's closer, so it runs after it: the
+	// terminals and their recordings have ended before the purge stops.
+	recordings, stopRecordings, err := compose.StartRecordings(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, logger)
+	if err != nil {
+		return nil, err // Open's deferred Close stops what started
+	}
+	a.closers = append(a.closers, stopRecordings)
+
 	orgs := org.New(db.DB, auditLog, authz)
 	var bmc api.BMCProxy // nil interface: off without a listener
 	if opts.Listener != nil {
@@ -222,6 +230,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:   ssh,
+		Recordings:  recordings,
 		Files:       ssh,
 		Users:       users,
 		Members:     authz,

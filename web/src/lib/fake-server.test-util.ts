@@ -5,6 +5,8 @@ import { vi } from 'vitest';
 export interface Reply {
   status: number;
   body?: unknown;
+  /** A raw text body instead of JSON. */
+  text?: string;
   headers?: Record<string, string>;
 }
 
@@ -26,7 +28,7 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>) {
     const reply = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]) : entry;
     const headers = new Headers(reply.headers);
     if (reply.body !== undefined) headers.set('Content-Type', 'application/json');
-    const body = reply.body === undefined ? null : JSON.stringify(reply.body);
+    const body = reply.text !== undefined ? reply.text : reply.body === undefined ? null : JSON.stringify(reply.body);
     return new Response(body, { status: reply.status, headers });
   });
   vi.stubGlobal('fetch', fn);

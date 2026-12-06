@@ -34,6 +34,13 @@
   /** The one-pane tab being dragged, and the pane edge under the pointer. */
   let dragTab = $state<number | null>(null);
   let dropAt = $state<{ pane: number; edge: Edge } | null>(null);
+  /** Panes whose terminal the server records (T8.D3). */
+  let recorded = $state<number[]>([]);
+  function setRecorded(id: number, on: boolean) {
+    const has = recorded.includes(id);
+    if (on && !has) recorded = [...recorded, id];
+    else if (!on && has) recorded = recorded.filter((r) => r !== id);
+  }
 
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
@@ -183,6 +190,9 @@
           {#each envs as env (env)}
             <EnvironmentTag environment={env} />
           {/each}
+          {#if tabs.panesOf(t).some((p) => recorded.includes(p.id))}
+            <span class="rec small">Recording</span>
+          {/if}
         </button>
         <button
           type="button"
@@ -235,6 +245,7 @@
               {isShortcut}
               onSplit={tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              onRecording={(on) => setRecorded(p.id, on)}
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
             />
@@ -334,6 +345,10 @@
   .close:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
+  }
+
+  .rec {
+    color: var(--ink-200);
   }
 
   .name {

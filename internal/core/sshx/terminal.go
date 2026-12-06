@@ -56,12 +56,18 @@ const (
 	EndKeepalive     EndReason = "keepalive"
 	EndShutdown      EndReason = "shutdown"
 	EndError         EndReason = "error"
+	// EndRecordingFailed: the terminal had to be recorded and its
+	// recording failed or reached a limit (T8.D3 Decision 5).
+	EndRecordingFailed EndReason = "recording_failed"
+	// EndRecordingUnavailable: the terminal had to be recorded and its
+	// recording could not start.
+	EndRecordingUnavailable EndReason = "recording_unavailable"
 )
 
 func (r EndReason) valid() bool {
 	switch r {
 	case EndClientClosed, EndRemoteExit, EndSessionEnded, EndExpired, EndAccessRevoked, EndPinRevoked, EndSealed,
-		EndKeepalive, EndShutdown, EndError, EndIdle:
+		EndKeepalive, EndShutdown, EndError, EndIdle, EndRecordingFailed, EndRecordingUnavailable:
 		return true
 	}
 	return false

@@ -16,8 +16,13 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 )
+
+// msgRecordingUnavailable is the refusal when a terminal must be recorded
+// and cannot be.
+const msgRecordingUnavailable = "This terminal must be recorded, but recording is unavailable (disk space or the recordings quota). Ask an admin."
 
 // Terminals is what the HTTP layer needs from the sshx service for
 // terminals. The service checks connect again and audits every terminal.
@@ -66,6 +71,7 @@ var errTerminalLimit = errors.New("terminal limit")
 // terminalHandlers serves browser terminals over WebSockets.
 type terminalHandlers struct {
 	terms   Terminals
+	rec     Recordings // nil records nothing (tests)
 	logger  *slog.Logger
 	now     func() time.Time
 	opens   *limiter
@@ -138,6 +144,19 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		return
 	}
 
+	// Whether this terminal must be recorded is decided before it
+	// connects; one that must and cannot is refused (T8.D3 Decision 5).
+	var plan recording.Plan
+	if h.rec != nil {
+		if plan, err = h.rec.Plan(ctx, sess.User.ID, sess.User.Username, ws, hostID); err != nil {
+			if !errors.Is(err, recording.ErrUnavailable) {
+				h.logger.Error("planning recording", "err", err)
+			}
+			h.refuse(ctx, conn, string(sshx.EndRecordingUnavailable), msgRecordingUnavailable)
+			return
+		}
+	}
+
 	term, err := h.terms.OpenTerminal(ctx, sess.User.ID, ws, hostID, endpointID, size)
 	if err != nil {
 		if errors.Is(err, sshx.ErrNotAudited) {
@@ -153,12 +172,29 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		h.refuse(ctx, conn, code, msg)
 		return
 	}
+	var rec *recording.Recorder
+	if h.rec != nil {
+		rec, err = h.rec.Start(ctx, plan, term.EndpointID, term.Connection,
+			recording.Size{Cols: size.Cols, Rows: size.Rows})
+		if err != nil {
+			if cerr := term.Close(sshx.EndRecordingUnavailable); cerr != nil {
+				h.logger.Error("closing terminal", "terminal", term, "err", cerr)
+			}
+			h.refuse(ctx, conn, string(sshx.EndRecordingUnavailable), msgRecordingUnavailable)
+			return
+		}
+	}
 	reason := h.recheck(ctx, term, live, false)
 	switch {
 	case lt.stopReason() != "":
 		reason = lt.stopReason()
 	case reason == "":
-		reason = h.run(ctx, conn, term, lt, live, sess)
+		reason = h.run(ctx, conn, term, lt, live, sess, rec)
+	}
+	if rec != nil {
+		if err := rec.Close(string(reason)); err != nil {
+			h.logger.Error("closing recording", "recording", rec.ID(), "err", err)
+		}
 	}
 	if err := term.Close(reason); err != nil {
 		h.logger.Error("closing terminal", "terminal", term, "err", err)
@@ -183,7 +219,7 @@ func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, cod
 
 // run relays the terminal until it ends and returns why.
 func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal, lt *liveTerminal,
-	live liveSession, sess auth.Session) sshx.EndReason {
+	live liveSession, sess auth.Session, rec *recording.Recorder) sshx.EndReason {
 	// Reads and writes on conn must not use a context that ends with the
 	// terminal: coder/websocket closes the connection when one does, and
 	// the close frame with the reason would be lost. Reads end when conn
@@ -192,7 +228,12 @@ func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	wctx, wcancel := context.WithTimeout(connCtx, terminalWriteTimeout)
-	err := conn.Write(wctx, websocket.MessageText, []byte(`{"type":"connected"}`))
+	// The browser shows the recording indicator before any output.
+	connected := []byte(`{"type":"connected"}`)
+	if rec != nil {
+		connected = []byte(`{"type":"connected","recording":true}`)
+	}
+	err := conn.Write(wctx, websocket.MessageText, connected)
 	wcancel()
 	if err != nil {
 		return sshx.EndClientClosed
@@ -200,8 +241,8 @@ func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *
 
 	var active atomic.Bool
 	ended := make(chan sshx.EndReason, 3)
-	go func() { ended <- h.input(connCtx, conn, term, &active) }()
-	go func() { ended <- h.output(connCtx, conn, term) }()
+	go func() { ended <- h.input(connCtx, conn, term, &active, rec) }()
+	go func() { ended <- h.output(connCtx, conn, term, rec) }()
 	go func() {
 		if r := h.ping(ctx, connCtx, conn); r != "" {
 			ended <- r
@@ -264,7 +305,7 @@ type controlMessage struct {
 // input relays the browser's messages: binary is input, text is a control
 // message. Anything else closes the socket.
 func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal,
-	active *atomic.Bool) sshx.EndReason {
+	active *atomic.Bool, rec *recording.Recorder) sshx.EndReason {
 	for {
 		kind, b, err := conn.Read(ctx)
 		if err != nil {
@@ -295,15 +336,29 @@ func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term
 		if err := term.Resize(size); err != nil {
 			return sshx.EndError
 		}
+		if rec != nil {
+			if err := rec.Resize(recording.Size{Cols: size.Cols, Rows: size.Rows}); err != nil {
+				return sshx.EndRecordingFailed
+			}
+		}
 	}
 }
 
 // output relays the terminal's output in chunks of at most terminalChunk.
 // It returns when the shell ended or the browser stopped reading.
-func (h *terminalHandlers) output(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal) sshx.EndReason {
+// With a recording, output is recorded before it is sent, so the browser
+// never shows what the recording missed; a failed recording ends the
+// terminal (T8.D3 Decision 5).
+func (h *terminalHandlers) output(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal,
+	rec *recording.Recorder) sshx.EndReason {
 	buf := make([]byte, terminalChunk)
 	for {
 		n, err := term.Read(buf)
+		if n > 0 && rec != nil {
+			if rerr := rec.Output(buf[:n]); rerr != nil {
+				return sshx.EndRecordingFailed
+			}
+		}
 		if n > 0 {
 			wctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 			werr := conn.Write(wctx, websocket.MessageBinary, buf[:n])

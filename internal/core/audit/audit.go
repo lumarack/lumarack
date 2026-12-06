@@ -105,23 +105,93 @@ func (l *Log) Append(ctx context.Context, e Event) error {
 // transaction on a store.DB does (BEGIN IMMEDIATE), so that reading the head
 // and inserting the next event cannot interleave with another writer.
 func (l *Log) AppendTx(ctx context.Context, tx *sql.Tx, e Event) error {
+	_, err := l.AppendTxSeq(ctx, tx, e)
+	return err
+}
+
+// AppendTxSeq is AppendTx that also returns the event's seq, for a record
+// that must point at its event (EventAt).
+func (l *Log) AppendTxSeq(ctx context.Context, tx *sql.Tx, e Event) (int64, error) {
 	r, err := l.prepare(e)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var head Head
 	err = tx.QueryRowContext(ctx, `SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&head.Seq, &head.Hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("reading audit head: %w", err)
+		return 0, fmt.Errorf("reading audit head: %w", err)
 	}
 	r.seq, r.prv = head.Seq+1, head.Hash
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_events (id, seq, ts, user_id, workspace_id, target, action, result, details, prev_hash, hash)
 		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
 		r.id, r.seq, r.ts, r.user, r.workspace, r.target, r.action, r.result, r.details, r.prv, r.hash()); err != nil {
-		return fmt.Errorf("writing audit event: %w", err)
+		return 0, fmt.Errorf("writing audit event: %w", err)
 	}
-	return nil
+	return r.seq, nil
+}
+
+// ErrNoEvent means EventAt found no event at that seq.
+var ErrNoEvent = errors.New("no audit event at that seq")
+
+// ErrEventBroken means the event at that seq does not match its own hash,
+// or the next event does not link to it.
+var ErrEventBroken = errors.New("the audit event fails its hash or chain link")
+
+// EventAt returns the event at seq, with its details decoded, after
+// checking that the row recomputes to its stored hash and that the next
+// row, if any, links to it. Rewriting one event then means rewriting the
+// whole chain after it, which the published heads and the export catch
+// (T17); Verify checks the whole chain.
+func (l *Log) EventAt(ctx context.Context, seq int64) (Event, error) {
+	var r row
+	var user, ws sql.NullString
+	var stored string
+	err := l.db.QueryRowContext(ctx, `SELECT seq, id, ts, user_id, workspace_id, target, action, result, details,
+		prev_hash, hash FROM audit_events WHERE seq = ?`, seq).Scan(&r.seq, &r.id, &r.ts, &user, &ws, &r.target,
+		&r.action, &r.result, &r.details, &r.prv, &stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, ErrNoEvent
+	}
+	if err != nil {
+		return Event{}, fmt.Errorf("reading audit event: %w", err)
+	}
+	r.user, r.workspace = user.String, ws.String
+	if r.hash() != stored {
+		return Event{}, ErrEventBroken
+	}
+	var next string
+	err = l.db.QueryRowContext(ctx, `SELECT prev_hash FROM audit_events WHERE seq = ?`, seq+1).Scan(&next)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return Event{}, fmt.Errorf("reading audit event: %w", err)
+	case next != stored:
+		return Event{}, ErrEventBroken
+	}
+	e := Event{UserID: r.user, WorkspaceID: r.workspace, Target: r.target, Action: r.action, Result: r.result}
+	if err := json.Unmarshal([]byte(r.details), &e.Details); err != nil {
+		return Event{}, fmt.Errorf("reading audit event details: %w", err)
+	}
+	return e, nil
+}
+
+// HasEvent reports whether an event with action exists whose details hold
+// every key with its string value in match. It scans the log; it is for
+// rare checks such as startup recovery, not for request paths.
+func (l *Log) HasEvent(ctx context.Context, action string, match map[string]string) (bool, error) {
+	q := `SELECT EXISTS (SELECT 1 FROM audit_events WHERE action = ?`
+	args := []any{action}
+	for k, v := range match {
+		q += ` AND json_extract(details, ?) = ?`
+		args = append(args, "$."+k, v)
+	}
+	q += `)`
+	var found bool
+	if err := l.db.QueryRowContext(ctx, q, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("searching audit events: %w", err)
+	}
+	return found, nil
 }
 
 func (l *Log) prepare(e Event) (row, error) {

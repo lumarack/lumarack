@@ -285,3 +285,62 @@ func TestConflictingAnchorsAreRejected(t *testing.T) {
 	}
 	verifyOK(t, l, h, h) // the same anchor twice is fine
 }
+
+// TestAppendTxSeqAndEventAt: AppendTxSeq returns the seq that EventAt
+// reads back with its details (T8.D3).
+func TestAppendTxSeqAndEventAt(t *testing.T) {
+	t.Parallel()
+	l, db := newLog(t)
+	ctx := t.Context()
+	if err := l.Append(ctx, Event{Target: "instance", Action: "test.first", Result: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, err := l.AppendTxSeq(ctx, tx, Event{UserID: "u", WorkspaceID: "w", Target: "recording:r", Action: "test.second",
+		Result: "success", Details: map[string]any{"sha256": "abc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if seq != 2 {
+		t.Fatalf("seq = %d, want 2", seq)
+	}
+	e, err := l.EventAt(ctx, seq)
+	if err != nil || e.Action != "test.second" || e.UserID != "u" || e.WorkspaceID != "w" || e.Details["sha256"] != "abc" {
+		t.Errorf("EventAt = %+v, %v", e, err)
+	}
+	if e, err := l.EventAt(ctx, 1); err != nil || e.UserID != "" || e.Action != "test.first" {
+		t.Errorf("EventAt(1) = %+v, %v", e, err)
+	}
+	if _, err := l.EventAt(ctx, 9); !errors.Is(err, ErrNoEvent) {
+		t.Errorf("EventAt(9) = %v, want ErrNoEvent", err)
+	}
+	if ok, err := l.HasEvent(ctx, "test.second", map[string]string{"sha256": "abc"}); err != nil || !ok {
+		t.Errorf("HasEvent = %v, %v", ok, err)
+	}
+	if ok, _ := l.HasEvent(ctx, "test.second", map[string]string{"sha256": "abd"}); ok {
+		t.Error("HasEvent matched another value")
+	}
+	// An edited event fails its hash; editing its hash too breaks the link
+	// from the next event.
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER audit_events_no_update`); err != nil {
+		t.Skipf("no update trigger to drop: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE audit_events SET details = '{"sha256":"zzz"}' WHERE seq = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.EventAt(ctx, 2); !errors.Is(err, ErrEventBroken) {
+		t.Errorf("edited event = %v, want ErrEventBroken", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE audit_events SET hash = 'x' WHERE seq = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.EventAt(ctx, 1); !errors.Is(err, ErrEventBroken) {
+		t.Errorf("rehashed event = %v, want ErrEventBroken", err)
+	}
+}

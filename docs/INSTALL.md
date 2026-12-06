@@ -256,6 +256,8 @@ Prometheus metrics are off by default; turn them on with `LUMARACK_METRICS_LISTE
 
 Watch the free space of the data volume with your host monitoring. Version 1.0 never prunes the audit log. Each backup is a full copy of the database: manual and encrypted backups are kept until you delete them, up to three pre-migration copies are kept automatically, and an upgrade needs room for one more. Unauthenticated and refused requests are rate-limited before they reach the audit log; other events are bounded by per-user limits. So the log grows slowly, but it keeps growing.
 
+Terminal recordings, when a workspace turns them on, live in `recordings/` in the data volume. They take at most 16 GiB in all and need 1 GiB free: below that, recorded terminals are refused (`docs/CONFIGURATION.md`, "Terminal recordings").
+
 On a full disk, changes to Lumarack's own data (inventory, credentials, users, roles, settings) are refused, because they write their audit event in the same transaction. Logins and setup are undone when their event cannot be written. Actions on devices (power actions, SSH and BMC connections) can still reach the device before their event fails to write; the request then answers with an error and the server log has a `writing audit event` line. Treat any such line as a gap in the audit log. Free space (for example by moving old backups off the volume) and everything works again. Audit retention is planned for v1.1.
 
 ## Logs

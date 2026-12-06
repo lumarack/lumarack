@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/compose"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/store"
@@ -20,10 +21,11 @@ import (
 const maxWideBackupFiles = 1000
 
 // dataPaths are the paths the permission check covers: the data
-// directory, the database, the backup directory and the files in it.
+// directory, the database, the backup directory and the files in it, and
+// the recordings directory (T8.D3).
 func dataPaths(dataDir string) []string {
 	backups := filepath.Join(dataDir, store.BackupDirName)
-	paths := []string{dataDir, filepath.Join(dataDir, dbFileName), backups}
+	paths := []string{dataDir, filepath.Join(dataDir, dbFileName), backups, filepath.Join(dataDir, compose.RecordingsDirName)}
 	entries, _ := os.ReadDir(backups)
 	for i, e := range entries {
 		if i == maxWideBackupFiles {

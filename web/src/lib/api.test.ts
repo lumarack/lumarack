@@ -260,3 +260,22 @@ describe('formatWait', () => {
     expect(formatWait(seconds)).toBe(text);
   });
 });
+
+describe('Api.getText (T8.D3)', () => {
+  it('returns a text body within the bound, refuses a larger one, and reads errors as JSON', async () => {
+    const srv = fakeServer({
+      'GET /api/a': { status: 200, text: 'line\n' },
+      'GET /api/big': { status: 200, text: 'x'.repeat(11) },
+      'GET /api/long': { status: 200, text: 'x', headers: { 'Content-Length': '999' } },
+      'GET /api/gone': { status: 410, body: { error: 'The file is missing.' } },
+    });
+    const api = new Api(() => {});
+    expect(await api.getText('/api/a', 10)).toEqual({ ok: true, status: 200, data: 'line\n' });
+    expect((await api.getText('/api/big', 10)).ok).toBe(false);
+    expect((await api.getText('/api/long', 10)).ok).toBe(false);
+    const gone = await api.getText('/api/gone', 10);
+    expect(gone.ok === false && gone.message).toBe('The file is missing.');
+    expect(srv.calls[0].init).toMatchObject({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    await expect(api.getText('//evil/api/x', 10)).rejects.toThrow();
+  });
+});

@@ -266,7 +266,7 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace'}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : []), ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : []), ['/recordings', 'Recordings'], ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
         {/each}
       </nav>
