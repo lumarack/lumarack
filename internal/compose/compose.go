@@ -1,0 +1,209 @@
+// Package compose holds the service wiring that the web server
+// (cmd/server) and the desktop app (internal/desktopapp) share: the Redfish
+// collector, discovery, the session purge, the backup store and the BMC
+// proxy with its session pool (T8.D2 Decision 7). Each shell keeps its own
+// start and shutdown order; these helpers only build and start the parts.
+package compose
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"time"
+
+	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
+	"github.com/lumarack/lumarack/internal/bmc/proxy"
+	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
+	bmcsession "github.com/lumarack/lumarack/internal/bmc/session"
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/discovery"
+	ie "github.com/lumarack/lumarack/internal/core/importexport"
+	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+const (
+	// CollectorStopTimeout bounds the wait for the collector at shutdown.
+	CollectorStopTimeout = time.Minute
+	// SessionPurgeInterval is how often expired sessions are deleted.
+	SessionPurgeInterval = 15 * time.Minute
+)
+
+// StartCollector starts the Redfish collector (T5.1) and returns it, for
+// the API to read its cache, with the function that stops it and waits for
+// its polls. It polls only while the vault is unsealed, so a later unseal
+// needs no wiring. With an interval of 0 it is returned unstarted, its
+// cache empty.
+func StartCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
+	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger,
+) (*rf.Collector, func(), error) {
+	reader := bmcredfish.New(pins, inv, creds)
+	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds,
+		Vault: vlt, Audit: auditLog, Logger: logger})
+	if err != nil {
+		return nil, nil, err
+	}
+	if interval == 0 {
+		logger.Info("Redfish collector off", "redfish_interval", "0")
+		return c, func() {}, nil
+	}
+	logger.Info("Redfish collector on", "redfish_interval", interval.String())
+	cctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(cctx)
+	}()
+	return c, func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(CollectorStopTimeout):
+			// Polls end within 45 s and audit writes within 5 s; past
+			// that, shutdown goes on rather than hang.
+			logger.Error("Redfish collector did not stop in time", "timeout", CollectorStopTimeout.String())
+		}
+	}, nil
+}
+
+// StartDiscovery builds the discovery service (T5.3b) over the real
+// prober, and marks runs a previous process left running as interrupted.
+func StartDiscovery(ctx context.Context, db *sql.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
+	logger *slog.Logger) (*discovery.Service, error) {
+	d := discovery.New(discovery.Config{DB: db, Audit: log, Authz: authz, Inventory: inv,
+		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: OwnPrefixes, Logger: logger})
+	n, err := d.MarkInterrupted(ctx)
+	if err != nil {
+		_ = d.Close(ctx)
+		return nil, err
+	}
+	if n > 0 {
+		logger.Info("discovery runs interrupted by the last shutdown", "runs", n)
+	}
+	return d, nil
+}
+
+// OwnPrefixes returns this machine's interface addresses with their prefix
+// lengths, so a scan skips them and the broadcast addresses of their
+// subnets (T5.3 Decision 3).
+func OwnPrefixes() ([]netip.Prefix, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("listing interface addresses: %w", err)
+	}
+	var out []netip.Prefix
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		ones, _ := n.Mask.Size()
+		if ok {
+			ip = ip.Unmap()
+			if ip.Is4() && ones > 32 {
+				ones -= 96
+			}
+			out = append(out, netip.PrefixFrom(ip, ones))
+		}
+	}
+	return out, nil
+}
+
+// PurgeSessions deletes expired sessions every SessionPurgeInterval until
+// ctx is cancelled.
+func PurgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
+	ticker := time.NewTicker(SessionPurgeInterval)
+	defer ticker.Stop()
+	for {
+		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("purging expired sessions", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// BMCProxyConfig configures BMCProxy.
+type BMCProxyConfig struct {
+	// Domain, Port and Scheme are proxy.Config's.
+	Domain, Port, Scheme string
+	Pins                 *tlslegacy.PinService
+	Inventory            *inventory.Service
+	Credentials          *credential.Service
+	Audit                *audit.Log
+	Logger               *slog.Logger
+	// ClientIP returns a request's client address for audit events; nil
+	// uses the remote address.
+	ClientIP func(*http.Request) string
+}
+
+// BMCProxy builds the BMC proxy (T4.2) over the session pool (T4.3),
+// which shares driver logins. No driver is registered before T4.4b, so
+// every endpoint is served directly through the pin service.
+func BMCProxy(cfg BMCProxyConfig) *proxy.Service {
+	return proxy.New(proxy.Config{Domain: cfg.Domain, Port: cfg.Port, Scheme: cfg.Scheme, Pins: cfg.Pins,
+		Upstreams: bmcsession.New(bmcsession.Config{Pins: cfg.Pins, Settings: cfg.Inventory, Credentials: cfg.Credentials,
+			Audit: cfg.Audit, Drivers: drivers.Registry{}, Direct: proxy.Direct(cfg.Pins), Logger: cfg.Logger}),
+		Audit: cfg.Audit, Logger: cfg.Logger, ClientIP: cfg.ClientIP})
+}
+
+// Snapshots adapts *store.DB to the backup service.
+type Snapshots struct{ *store.DB }
+
+// BackupNamed takes a plain database backup.
+func (s Snapshots) BackupNamed(ctx context.Context, name string) (ie.BackupFile, error) {
+	i, err := s.DB.BackupNamed(ctx, name)
+	if errors.Is(err, store.ErrBackupExists) {
+		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
+	}
+	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
+}
+
+// BackupFiles lists the backups.
+func (s Snapshots) BackupFiles() ([]ie.BackupFile, error) {
+	files, err := s.DB.BackupFiles()
+	out := make([]ie.BackupFile, 0, len(files))
+	for _, f := range files {
+		out = append(out, ie.BackupFile{Name: f.Name, Size: f.Size})
+	}
+	return out, err
+}
+
+// SealedBackupNamed takes an encrypted backup.
+func (s Snapshots) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (ie.BackupFile, error) {
+	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
+	if errors.Is(err, store.ErrBackupExists) {
+		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
+	}
+	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
+}
+
+// OpenBackupFile opens a backup for download.
+func (s Snapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, error) {
+	f, i, err := s.DB.OpenBackupFile(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%w: %w", ie.ErrBackupNotFound, err)
+		}
+		return nil, ie.BackupFile{}, err
+	}
+	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
+}

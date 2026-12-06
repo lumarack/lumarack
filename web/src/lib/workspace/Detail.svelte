@@ -41,6 +41,8 @@
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
   import EndpointDialog from './EndpointDialog.svelte';
   import HostKey from './HostKey.svelte';
+  import PortForwards from './PortForwards.svelte';
+  import { getShell } from '../shell';
   import ConsoleLock from './ConsoleLock.svelte';
   import RedfishStatus from './RedfishStatus.svelte';
   import TLSPin from './TLSPin.svelte';
@@ -73,6 +75,9 @@
   }
 
   let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null, onFleet, onRedfishChanged }: Props = $props();
+
+  /** Port forwarding is desktop-only (T8.D2). */
+  const desktop = getShell()?.desktop?.() ?? false;
 
   type Open =
     | { kind: 'notes' }
@@ -310,6 +315,9 @@
                   {#key addr(e)}
                     <HostKey {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
                   {/key}
+                  {#if desktop && onOpenTerminal}
+                    <PortForwards {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                  {/if}
                 {:else}
                   <!-- A new address or port removes the pin on the server; read it again. -->
                   {#key addr(e)}

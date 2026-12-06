@@ -139,7 +139,10 @@ func (h desktopHarness) csrf(t *testing.T) http.Header {
 }
 
 func desktopPatterns() []string {
-	return []string{"GET /api/desktop", "POST /api/desktop/setup", "POST /api/desktop/lock", "PUT /api/desktop/keychain"}
+	return []string{"GET /api/desktop", "POST /api/desktop/setup", "POST /api/desktop/lock", "PUT /api/desktop/keychain",
+		"POST /api/desktop/socket-ticket",
+		"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/forwards",
+		"GET /api/workspaces/{workspace}/forwards", "DELETE /api/workspaces/{workspace}/forwards/{id}"}
 }
 
 func TestDesktopModeOffByDefault(t *testing.T) {
@@ -187,9 +190,12 @@ func TestDesktopRoutes(t *testing.T) {
 	reviewed := map[string]string{
 		"GET /api/desktop":        "public",
 		"POST /api/desktop/setup": "public",
-		"GET /api/session":        "authenticated",
-		"GET /api/vault/status":   "authenticated",
-		"GET /api/workspaces":     "authenticated",
+		// A single-use ticket for one upgrade on the loopback listener,
+		// in process only, behind the session, Origin and CSRF (T8.D2).
+		"POST /api/desktop/socket-ticket": "authenticated",
+		"GET /api/session":                "authenticated",
+		"GET /api/vault/status":           "authenticated",
+		"GET /api/workspaces":             "authenticated",
 	}
 	seen := 0
 	for _, rt := range h.s.apiRoutes {

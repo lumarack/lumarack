@@ -1,4 +1,4 @@
-package main
+package compose
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 // interrupted at start, and Close returns.
 func TestStartDiscovery(t *testing.T) {
 	t.Parallel()
-	db, err := openStore(t.Context(), t.TempDir())
+	db, err := openTestStore(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestStartDiscovery(t *testing.T) {
 	lg := audit.New(db.DB)
 	authz := rbac.New(db.DB, lg)
 	var logs bytes.Buffer
-	d, err := startDiscovery(t.Context(), db.DB, lg, authz, inventory.New(db.DB, lg, authz),
+	d, err := StartDiscovery(t.Context(), db.DB, lg, authz, inventory.New(db.DB, lg, authz),
 		slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestStartDiscovery(t *testing.T) {
 // IPv4 ones unmapped, so NewPlan can skip their subnets' broadcast.
 func TestOwnPrefixes(t *testing.T) {
 	t.Parallel()
-	own, err := ownPrefixes()
+	own, err := OwnPrefixes()
 	if err != nil {
 		t.Fatal(err)
 	}

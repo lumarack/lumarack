@@ -622,6 +622,64 @@ export function bmcTicket(api: Api, ws: string, host: string, ep: string) {
   return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
 }
 
+/** Desktop (T8.D2): the app opens the panel in the default browser and answers no URL. */
+export function bmcPanelDesktop(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { opened: true } => isObj(d) && d.opened === true;
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
+}
+
+/** A running local port forward on desktop (T8.D2): 127.0.0.1:localPort to remoteHost:remotePort through an SSH endpoint. */
+export interface PortForward {
+  id: string;
+  hostId: string;
+  endpointId: string;
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  started: string;
+  connections: number;
+}
+
+function portForwardOf(v: unknown): PortForward | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.hostId) || !isStr(v.endpointId) || !isStr(v.remoteHost) || !isStr(v.started)) return null;
+  const port = (n: unknown, min: number) => typeof n === 'number' && Number.isInteger(n) && n >= min && n <= 65535;
+  if (!port(v.localPort, 1) || !port(v.remotePort, 1) || typeof v.connections !== 'number') return null;
+  return {
+    id: v.id,
+    hostId: v.hostId,
+    endpointId: v.endpointId,
+    localPort: v.localPort as number,
+    remoteHost: v.remoteHost,
+    remotePort: v.remotePort as number,
+    started: v.started,
+    connections: v.connections,
+  };
+}
+
+/** The caller's port forwards in the workspace (desktop only). */
+export async function listForwards(api: Api, ws: string): Promise<ApiResult<PortForward[]>> {
+  const res = await api.send('GET', `${base(ws)}/forwards`, undefined, listOf('forwards', portForwardOf));
+  if (!res.ok) return res;
+  return { ok: true, status: res.status, data: res.data.forwards.map((v) => portForwardOf(v)!) };
+}
+
+/** Starts a port forward; localPort 0 takes any free port. */
+export async function openForward(
+  api: Api,
+  ws: string,
+  host: string,
+  ep: string,
+  body: { localPort: number; remoteHost: string; remotePort: number },
+): Promise<ApiResult<PortForward>> {
+  const ok = (d: unknown): d is PortForward => portForwardOf(d) !== null;
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/forwards`, body, ok);
+}
+
+/** Stops one of the caller's port forwards. */
+export function stopForward(api: Api, ws: string, id: string) {
+  return api.send<undefined>('DELETE', `${base(ws)}/forwards/${enc(id)}`);
+}
+
 /** An endpoint's console lock (T4.3b2): who holds the BMC's single-user console, and since when. */
 export interface ConsoleLock {
   inUse: boolean;

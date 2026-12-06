@@ -11,6 +11,7 @@
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
   import { getApi } from '../api';
+  import { getShell } from '../shell';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -37,6 +38,8 @@
   let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onReconnect, onShowHostKey }: Props = $props();
 
   const api = getApi();
+  /** Desktop (T8.D2): each socket needs a single-use ticket first. */
+  const desktop = getShell()?.desktop?.() ?? false;
   let screen = $state<HTMLDivElement>();
   let session = $state<TerminalSession | null>(null);
   let ready = $state(false);
@@ -110,7 +113,17 @@
       term = t;
       t.fit();
       const path = terminalPath(tab.workspace, tab.hostId, tab.endpointId);
-      const s = new TerminalSession(api.terminalSocket(path, clamp(t.cols, 500), clamp(t.rows, 200)), (d) => t.write(d));
+      let ticket: string | undefined;
+      if (desktop) {
+        const res = await api.socketTicket();
+        if (gone) return;
+        if (!res.ok) {
+          failure = 'The terminal could not be opened. Reconnect to try again.';
+          return;
+        }
+        ticket = res.data;
+      }
+      const s = new TerminalSession(api.terminalSocket(path, clamp(t.cols, 500), clamp(t.rows, 200), ticket), (d) => t.write(d));
       session = s;
       t.onData((d) => s.input(d));
       // Mouse reports in some modes: one byte per character.

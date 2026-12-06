@@ -10,7 +10,8 @@ export interface Shell {
   instanceAdmin: () => boolean;
   /**
    * Whether this is the desktop app (T8.D1): one local user, no password
-   * login, no terminal or BMC panel yet. Absent means the web app.
+   * login; terminals take a socket ticket and BMC panels open in the
+   * default browser (T8.D2). Absent means the web app.
    */
   desktop?: () => boolean;
 }

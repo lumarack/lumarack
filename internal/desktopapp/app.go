@@ -1,32 +1,30 @@
-// Package desktopapp assembles the desktop app (T8.D1): it opens the local
-// database in the private data directory, builds the same core services as
-// the server, unlocks the vault from the OS keychain, and returns the API's
-// handler in desktop mode for the Wails shell (cmd/desktop) to serve in
-// process. It opens no socket.
+// Package desktopapp assembles the desktop app (T8.D1, T8.D2): it opens
+// the local database in the private data directory, builds the same core
+// services as the server, unlocks the vault from the OS keychain, and
+// returns the API's handler in desktop mode for the Wails shell
+// (cmd/desktop) to serve in process. On the loopback listener the shell
+// gives it, it serves ticketed WebSocket upgrades and the BMC proxy.
 //
-// The service wiring follows cmd/server's run, without what the desktop
-// does not have yet: the BMC proxy (T8.D2), metrics, audit export and TLS.
+// The services are built with internal/compose, which cmd/server shares;
+// the desktop has no metrics, audit export or TLS.
 package desktopapp
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/api"
-	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
-	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
+	"github.com/lumarack/lumarack/internal/compose"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -49,10 +47,11 @@ const (
 	maxLogBytes = 5 << 20
 	// WebViewDirName holds the WebView2 user data folder.
 	WebViewDirName = "webview"
+	// BMCDomain is the parent of the desktop's BMC proxy hosts,
+	// <endpoint-id>.lumarack.localhost:<port> (T8.D2 Decision 3).
+	BMCDomain = "lumarack.localhost"
 
-	redfishInterval      = 5 * time.Minute
-	sessionPurgeInterval = 15 * time.Minute
-	collectorStopTimeout = time.Minute
+	redfishInterval = 5 * time.Minute
 )
 
 // Options configures Open.
@@ -70,6 +69,13 @@ type Options struct {
 	// RedfishInterval overrides the collector's interval; zero means 5
 	// minutes, a negative value turns the collector off (tests).
 	RedfishInterval time.Duration
+	// Listener is the loopback listener (desktop.ListenLoopback), which
+	// the app serves until Close; nil serves nothing and turns the BMC
+	// proxy off (tests).
+	Listener net.Listener
+	// OpenURL opens a BMC panel's URL in the default browser
+	// (desktop.OpenBrowser).
+	OpenURL func(string) error
 }
 
 // App is the assembled desktop app.
@@ -145,7 +151,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	purged := make(chan struct{})
 	go func() {
 		defer close(purged)
-		purgeSessions(bg, users, logger)
+		compose.PurgeSessions(bg, users, logger)
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
@@ -159,13 +165,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	if interval == 0 {
 		interval = redfishInterval
 	}
-	collector, stopCollector, err := startCollector(bg, max(interval, 0), pins, inv, creds, vlt, auditLog, logger)
+	collector, stopCollector, err := compose.StartCollector(bg, max(interval, 0), pins, inv, creds, vlt, auditLog, logger)
 	if err != nil {
 		stopBG()
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
-	disc, err := startDiscovery(ctx, db, auditLog, authz, inv, logger)
+	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
 	if err != nil {
 		stopCollector()
 		stopBG()
@@ -193,6 +199,12 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	})
 
 	orgs := org.New(db.DB, auditLog, authz)
+	var bmc api.BMCProxy // nil interface: off without a listener
+	if opts.Listener != nil {
+		port := strconv.Itoa(opts.Listener.Addr().(*net.TCPAddr).Port)
+		bmc = compose.BMCProxy(compose.BMCProxyConfig{Domain: BMCDomain, Port: port, Scheme: "http", Pins: pins,
+			Inventory: inv, Credentials: creds, Audit: auditLog, Logger: logger})
+	}
 	srv := api.NewServer(api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
@@ -207,7 +219,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Redfish:      redfish,
 		Discovery:    disc,
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: ie.NewBackups(ie.BackupConfig{Store: snapshots{db}, Audit: auditLog, Authz: authz,
+		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:   ssh,
 		Files:       ssh,
@@ -216,8 +228,31 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Audit:       auditLog,
 		UsernameKey: userKey,
 		Desktop:     a.desktop,
+		DesktopOpen: opts.OpenURL,
+		BMC:         bmc,
+		Forwards:    ssh,
+		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
+			return desktop.ListenLoopback(ctx, port, logger)
+		},
 	})
 	a.handler = srv.Handler()
+	if opts.Listener != nil {
+		// Serve's shutdown ends the terminals, SFTP connections, BMC
+		// sessions and relays and waits for their events; it runs first on
+		// Close, before the collector stops and the database closes.
+		sctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			if err := srv.Serve(sctx, opts.Listener); err != nil {
+				logger.Error("loopback listener", "err", err)
+			}
+		}()
+		a.closers = append(a.closers, func() {
+			stop()
+			<-served
+		})
+	}
 	return a, nil
 }
 
@@ -255,127 +290,6 @@ func logHead(ctx context.Context, log *audit.Log, logger *slog.Logger) {
 	logger.Info("audit chain head", "seq", h.Seq, "hash", h.Hash, "anchor", h.String())
 }
 
-func purgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
-	ticker := time.NewTicker(sessionPurgeInterval)
-	defer ticker.Stop()
-	for {
-		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
-			logger.Warn("purging expired sessions", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// startCollector starts the Redfish collector, which polls only while the
-// vault is unsealed. With an interval of 0 it is returned unstarted.
-func startCollector(ctx context.Context, interval time.Duration, pins *tlslegacy.PinService, inv *inventory.Service,
-	creds *credential.Service, vlt *vault.Service, auditLog *audit.Log, logger *slog.Logger,
-) (*rf.Collector, func(), error) {
-	reader := bmcredfish.New(pins, inv, creds)
-	c, err := rf.New(rf.Config{Interval: interval, Reader: reader, Pins: reader, Endpoints: inv, Profiles: creds,
-		Vault: vlt, Audit: auditLog, Logger: logger})
-	if err != nil {
-		return nil, nil, err
-	}
-	if interval == 0 {
-		return c, func() {}, nil
-	}
-	cctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.Run(cctx)
-	}()
-	return c, func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(collectorStopTimeout):
-			logger.Error("Redfish collector did not stop in time", "timeout", collectorStopTimeout.String())
-		}
-	}, nil
-}
-
-func startDiscovery(ctx context.Context, db *store.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
-	logger *slog.Logger) (*discovery.Service, error) {
-	d := discovery.New(discovery.Config{DB: db.DB, Audit: log, Authz: authz, Inventory: inv,
-		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: ownPrefixes, Logger: logger})
-	if _, err := d.MarkInterrupted(ctx); err != nil {
-		_ = d.Close(ctx)
-		return nil, err
-	}
-	return d, nil
-}
-
-// ownPrefixes returns this machine's interface prefixes, which a scan
-// skips (T5.3 Decision 3).
-func ownPrefixes() ([]netip.Prefix, error) {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, fmt.Errorf("listing interface addresses: %w", err)
-	}
-	var out []netip.Prefix
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip, ok := netip.AddrFromSlice(n.IP)
-		ones, _ := n.Mask.Size()
-		if ok {
-			ip = ip.Unmap()
-			if ip.Is4() && ones > 32 {
-				ones -= 96
-			}
-			out = append(out, netip.PrefixFrom(ip, ones))
-		}
-	}
-	return out, nil
-}
-
-// snapshots adapts the store to the backup service.
-type snapshots struct{ *store.DB }
-
-func (s snapshots) BackupNamed(ctx context.Context, name string) (ie.BackupFile, error) {
-	i, err := s.DB.BackupNamed(ctx, name)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s snapshots) BackupFiles() ([]ie.BackupFile, error) {
-	files, err := s.DB.BackupFiles()
-	out := make([]ie.BackupFile, 0, len(files))
-	for _, f := range files {
-		out = append(out, ie.BackupFile{Name: f.Name, Size: f.Size})
-	}
-	return out, err
-}
-
-func (s snapshots) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (ie.BackupFile, error) {
-	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s snapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, error) {
-	f, i, err := s.DB.OpenBackupFile(name)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = fmt.Errorf("%w: %w", ie.ErrBackupNotFound, err)
-		}
-		return nil, ie.BackupFile{}, err
-	}
-	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
-}
-
 // OpenLog opens the desktop log in dataDir for appending, after moving a
 // log past 5 MiB to LogFileName.1 (one copy kept). The log never holds a
 // secret (AGENTS.md).
@@ -395,18 +309,33 @@ func OpenLog(dataDir string) (*os.File, error) {
 }
 
 // BrowserArgs are the WebView2 switches the shell passes through Wails'
-// AdditionalBrowserArgs (T8.D1 Decision 8, T59). Every network request
-// goes to a proxy whose name never resolves: the host resolver answers
-// "not found" for every name, so nothing is looked up in DNS, and no local
-// user can stand in for the proxy by listening on a loopback port.
-// <-loopback> removes Chromium's implicit proxy bypass for localhost. So no
-// remote or local content loads, and neither a navigation nor a popup can
-// leave the app. The app's own http://wails.localhost/ requests are
-// answered in process before the network and never reach the resolver or
-// the proxy. Wails also turns SmartScreen off, which would send every URL
-// to Microsoft. Wails joins the switches with spaces, hence the quotes.
-var BrowserArgs = []string{
-	"--proxy-server=http://proxy.invalid:9",
-	"--proxy-bypass-list=<-loopback>",
-	`--host-resolver-rules="MAP * ~NOTFOUND"`,
+// AdditionalBrowserArgs (T8.D1 Decision 8, T59; T8.D2 Decision 1). Every
+// network request goes to a proxy whose name never resolves: the host
+// resolver answers "not found" for every name, so nothing is looked up in
+// DNS, and no local user can stand in for the proxy by listening on a
+// loopback port. <-loopback> removes Chromium's implicit proxy bypass for
+// localhost. So no remote or local content loads, and neither a navigation
+// nor a popup can leave the app. The app's own http://wails.localhost/
+// requests are answered in process before the network and never reach the
+// resolver or the proxy.
+//
+// With a loopback port, wails.localhost alone is mapped to
+// 127.0.0.1:<port> and bypasses the dead proxy: only what Wails does not
+// answer in process goes there, which is the terminal's WebSocket upgrade,
+// with its Host and Origin unchanged. IP literals and every other name stay
+// blocked. Wails also turns SmartScreen off, which would send every URL to
+// Microsoft. Wails joins the switches with spaces, hence the quotes.
+func BrowserArgs(port int) []string {
+	if port <= 0 || port > 65535 {
+		return []string{
+			"--proxy-server=http://proxy.invalid:9",
+			"--proxy-bypass-list=<-loopback>",
+			`--host-resolver-rules="MAP * ~NOTFOUND"`,
+		}
+	}
+	return []string{
+		"--proxy-server=http://proxy.invalid:9",
+		"--proxy-bypass-list=<-loopback>;" + api.DesktopHost,
+		`--host-resolver-rules="MAP ` + api.DesktopHost + " 127.0.0.1:" + strconv.Itoa(port) + `, MAP * ~NOTFOUND"`,
+	}
 }

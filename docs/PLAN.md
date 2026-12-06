@@ -374,7 +374,7 @@ Server tasks are numbered T7.x and need no hardware. Desktop tasks are numbered 
 ### 8. Desktop (Windows)
 
 - [ ] T8.D1 Wails shell and local single-user vault with the OS keychain (`docs/tasks/T8.D1-desktop-shell.md`): T8.D1a desktop mode in the core and API (a key slot that can be added and removed, the local user and its in-memory session, lock, setup, Windows Credential Manager and a per-user ACL on `%LOCALAPPDATA%\Lumarack`, no new dependency); T8.D1b the Wails shell in `cmd/desktop` serving the existing API in process with no listener, no bound Go methods, no remote content, and the desktop screens in the frontend; a Windows build in CI (T57-T62)
-- [ ] T8.D2 Localhost BMC proxy and port forwarding (brief after T8.D1)
+- [ ] T8.D2 Loopback transport, BMC panels and port forwarding (`docs/tasks/T8.D2-desktop-proxy.md`): `internal/compose` shared by both shells; one `127.0.0.1` listener (random port, `SO_EXCLUSIVEADDRUSE`, same-Windows-user peer check) that answers only ticketed WebSocket upgrades for `wails.localhost` (reached through a WebView host-resolver mapping, so the terminal is back) and the unchanged BMC proxy on `<endpoint-id>.lumarack.localhost`, whose panels open in the default browser; local SSH port forwards (`ssh.forward`), loopback only and bounded; lock ends everything (T61, T63-T65)
 - [ ] T8.D3 Session recording (`.cast`) and the audit player (brief after T8.D1)
 - [ ] T8.D4 Inventory file import and export between web and desktop (brief after T8.D1)
 - [ ] T8.D5 Authenticode code signing and an installer for the desktop app (brief after T8.D1)

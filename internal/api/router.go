@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -373,6 +374,12 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		h(w, r.WithContext(ctx), rt.live(token))
 	})
+}
+
+// isWebSocketRoute reports whether r matches a declared WebSocket route.
+func (rt *router) isWebSocketRoute(r *http.Request) bool {
+	_, pattern := rt.mux.Handler(r)
+	return pattern != "" && slices.Contains(rt.wsRoutes, pattern)
 }
 
 // isWebSocketUpgrade reports whether r asks for a WebSocket upgrade.

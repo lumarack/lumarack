@@ -113,8 +113,11 @@ func (w *noCookieWriter) finish() { w.strip() }
 func (w *noCookieWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type desktopHandlers struct {
-	d      Desktop
-	logger *slog.Logger
+	d       Desktop
+	logger  *slog.Logger
+	tickets *socketTickets
+	// onLock ends what the locking session holds open.
+	onLock func(ref string)
 }
 
 func (h *desktopHandlers) register(rt *router) {
@@ -122,6 +125,7 @@ func (h *desktopHandlers) register(rt *router) {
 	rt.handle("POST /api/desktop/setup", public(), h.setup)
 	rt.handle("POST /api/desktop/lock", instance(rbac.PermManageVault), h.lock)
 	rt.handle("PUT /api/desktop/keychain", instance(rbac.PermManageVault), h.keychain)
+	rt.handle("POST /api/desktop/socket-ticket", authenticated(), h.socketTicket)
 }
 
 type desktopStatusJSON struct {
@@ -209,7 +213,11 @@ func (h *desktopHandlers) setup(w http.ResponseWriter, r *http.Request) {
 // lock seals the vault.
 func (h *desktopHandlers) lock(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
-	if err := h.d.Lock(r.Context(), sess.User.ID); err != nil {
+	err := h.d.Lock(r.Context(), sess.User.ID)
+	if live, ok := liveFrom(r.Context()); ok && h.onLock != nil {
+		h.onLock(live.key)
+	}
+	if err != nil {
 		// Sealed either way; only the event is missing.
 		h.internalError(w, "locking", err)
 		return

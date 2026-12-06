@@ -5,8 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,45 +14,6 @@ import (
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/store"
 )
-
-// storeSnapshots adapts *store.DB to the backup service.
-type storeSnapshots struct{ *store.DB }
-
-func (s storeSnapshots) BackupNamed(ctx context.Context, name string) (ie.BackupFile, error) {
-	i, err := s.DB.BackupNamed(ctx, name)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s storeSnapshots) BackupFiles() ([]ie.BackupFile, error) {
-	files, err := s.DB.BackupFiles()
-	out := make([]ie.BackupFile, 0, len(files))
-	for _, f := range files {
-		out = append(out, ie.BackupFile{Name: f.Name, Size: f.Size})
-	}
-	return out, err
-}
-
-func (s storeSnapshots) SealedBackupNamed(ctx context.Context, name string, seal func(context.Context, io.Writer, io.Reader) error) (ie.BackupFile, error) {
-	i, err := s.DB.SealedBackupNamed(ctx, name, seal)
-	if errors.Is(err, store.ErrBackupExists) {
-		err = fmt.Errorf("%w: %w", ie.ErrBackupExists, err)
-	}
-	return ie.BackupFile{Name: i.Name, Size: i.Size, SHA256: i.SHA256}, err
-}
-
-func (s storeSnapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, error) {
-	f, i, err := s.DB.OpenBackupFile(name)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = fmt.Errorf("%w: %w", ie.ErrBackupNotFound, err)
-		}
-		return nil, ie.BackupFile{}, err
-	}
-	return f, ie.BackupFile{Name: i.Name, Size: i.Size}, nil
-}
 
 // maxWideBackupFiles bounds how many backup files the permission check
 // stats.

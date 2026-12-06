@@ -1,6 +1,13 @@
 # cmd/desktop
 
-The Lumarack desktop app for Windows (T8.D1, `docs/tasks/T8.D1-desktop-shell.md`): a Wails v2 window around WebView2 that serves the same frontend and API as the server, in process, with no network listener.
+The Lumarack desktop app for Windows (T8.D1, `docs/tasks/T8.D1-desktop-shell.md`): a Wails v3 window around WebView2 that serves the same frontend and API as the server, in process.
+
+Its only socket (T8.D2, `docs/tasks/T8.D2-desktop-proxy.md`) is a loopback listener on `127.0.0.1` with a random port. The listener is exclusive, and it closes any connection from another Windows user's process. It answers two kinds of request:
+
+- the terminal's WebSocket upgrades to `ws://wails.localhost/` that carry a single-use ticket. The WebView reaches this name through a host-resolver mapping in its browser arguments.
+- the BMC proxy hosts `<endpoint-id>.lumarack.localhost:<port>`, which the default browser opens for BMC panels.
+
+Port forwards each get a loopback listener of their own.
 
 Build it on Windows (or cross-compile from any OS) after building the frontend:
 

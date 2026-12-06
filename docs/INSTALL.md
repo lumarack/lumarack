@@ -390,9 +390,11 @@ The container is the supported way to run Lumarack. For the bare binary on Windo
 
 ## Desktop app (Windows, preview)
 
-`lumarack-desktop.exe` runs Lumarack for one person on one Windows 10 or 11 computer, with no server and no network listener. It is built from source only, for now: it is not released or signed yet (T8.D5). The full design is in [T8.D1](tasks/T8.D1-desktop-shell.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
+`lumarack-desktop.exe` runs Lumarack for one person on one Windows 10 or 11 computer, with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own Windows account. It is built from source only, for now: it is not released or signed yet (T8.D5). The full design is in [T8.D1](tasks/T8.D1-desktop-shell.md), [T8.D2](tasks/T8.D2-desktop-proxy.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
 
 - **Build:** `make desktop` (Go and Node, as for the server) writes `bin/lumarack-desktop.exe`. It needs the WebView2 runtime, which Windows 11 and current Windows 10 already have.
 - **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with Windows**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under Admin.
 - **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
-- **Not yet on desktop:** the SSH terminal, the BMC console proxy and session recording (T8.D2, T8.D3).
+- **BMC panels** open in your default web browser, each on its own address `http://<endpoint-id>.lumarack.localhost:<port>`, through the same pinned proxy as the server. Use Edge, Chrome or Firefox: they resolve `*.localhost` to this computer. A panel stops working when you lock the app or close it.
+- **Port forwards** (in an SSH endpoint's detail) open `127.0.0.1:<local port>` on this computer to a destination as the SSH host sees it, like `ssh -L`. Any program you run can use an open forward, and so can any web page open in your browser, BMC panels included; other Windows accounts cannot. Stop a forward when you are done with it, above all one to a plain-HTTP or WebSocket service. Lock stops every forward. There are no remote or SOCKS forwards.
+- **Not yet on desktop:** session recording (T8.D3).
