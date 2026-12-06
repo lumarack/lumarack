@@ -146,6 +146,19 @@ func TestDesktopEndToEnd(t *testing.T) {
 	if rec := call(t, h, http.MethodPost, "/api/admin/workspaces", `{"name":"Home lab"}`, csrf); rec.Code != http.StatusCreated {
 		t.Fatalf("create workspace: %d %s", rec.Code, rec.Body)
 	}
+	// The update notice is wired (T8.D6): not asked yet, and a build
+	// without a release version does not check.
+	rec = call(t, h, http.MethodGet, "/api/update", "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"supported":false,"asked":false`) {
+		t.Fatalf("update status: %d %s", rec.Code, rec.Body)
+	}
+	rec = call(t, h, http.MethodPut, "/api/update", `{"enabled":false,"prereleases":false}`, csrf)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"asked":true`) {
+		t.Fatalf("update answer: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(t, h, http.MethodPost, "/api/update/open", "{}", csrf); rec.Code != http.StatusConflict {
+		t.Fatalf("open without an update: %d %s", rec.Code, rec.Body)
+	}
 	if rec := call(t, h, http.MethodPost, "/api/desktop/lock", "{}", csrf); rec.Code != http.StatusNoContent {
 		t.Fatalf("lock: %d %s", rec.Code, rec.Body)
 	}

@@ -22,6 +22,7 @@
   import PasswordForm from './PasswordForm.svelte';
   import DesktopSetupForm from './DesktopSetupForm.svelte';
   import SetupForm from './SetupForm.svelte';
+  import UpdateNotice from './UpdateNotice.svelte';
   import VaultBanner from './VaultBanner.svelte';
 
   let { children }: { children: Snippet } = $props();
@@ -320,6 +321,9 @@
   {:else if session}
     {#if vault === 'sealed'}
       <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
+    {/if}
+    {#if desktop && session.user.instanceAdmin && view === 'workspace'}
+      <UpdateNotice />
     {/if}
     {@render children()}
   {/if}

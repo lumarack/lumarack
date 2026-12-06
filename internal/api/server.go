@@ -137,6 +137,9 @@ type Config struct {
 	// the forward routes.
 	Forwards      Forwards
 	DesktopListen ListenFunc
+	// Updates, when set, serves the desktop's update notice (T8.D6); the
+	// server never sets it, and its routes are then absent.
+	Updates Updates
 
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
@@ -324,6 +327,9 @@ func (s *Server) routes() http.Handler {
 		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal}).register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
+	}
+	if s.cfg.Updates != nil {
+		(&updateHandlers{u: s.cfg.Updates, logger: s.logger}).register(rt)
 	}
 	rt.notFound()
 	s.apiRoutes = rt.routes

@@ -38,6 +38,20 @@ export interface DesktopStatus {
   vault: VaultState;
 }
 
+/**
+ * GET /api/update: the desktop's update notice (T8.D6). latest is a
+ * strict SemVer version or null; the server never sends a URL.
+ */
+export interface UpdateStatus {
+  supported: boolean;
+  asked: boolean;
+  enabled: boolean;
+  prereleases: boolean;
+  current: string;
+  latest: string | null;
+  checkedAt: string | null;
+}
+
 /** POST /api/desktop/setup's answer; warning says the keychain could not be turned on. */
 export interface DesktopSetup {
   keychainEnabled: boolean;
@@ -150,6 +164,22 @@ function isDesktopStatus(data: unknown): data is DesktopStatus {
     typeof d.keychainAvailable === 'boolean' &&
     typeof d.keychainEnabled === 'boolean' &&
     vaultStates.includes(String(d.vault))
+  );
+}
+
+const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+
+function isUpdateStatus(data: unknown): data is UpdateStatus {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  return (
+    typeof d.supported === 'boolean' &&
+    typeof d.asked === 'boolean' &&
+    typeof d.enabled === 'boolean' &&
+    typeof d.prereleases === 'boolean' &&
+    (d.current === '' || (typeof d.current === 'string' && d.current.length <= 64 && semver.test(d.current))) &&
+    (d.latest === null || (typeof d.latest === 'string' && d.latest.length <= 64 && semver.test(d.latest))) &&
+    (d.checkedAt === null || typeof d.checkedAt === 'string')
   );
 }
 
@@ -512,6 +542,27 @@ export class Api {
   /** Turns the Windows keychain on (with the vault passphrase) or off. */
   desktopKeychain(enabled: boolean, passphrase = ''): Promise<ApiResult<undefined>> {
     return this.#request('PUT', '/api/desktop/keychain', { enabled, passphrase }, true);
+  }
+
+  /** The desktop's update notice (T8.D6); instance admins only, 404 on the server. */
+  async updateStatus(): Promise<ApiResult<UpdateStatus>> {
+    return this.#updateResult(await this.#request<unknown>('GET', '/api/update', undefined, true));
+  }
+
+  /** Stores the answer to "Check for updates?" (audited) and returns the new state. */
+  async setUpdate(enabled: boolean, prereleases: boolean): Promise<ApiResult<UpdateStatus>> {
+    return this.#updateResult(await this.#request<unknown>('PUT', '/api/update', { enabled, prereleases }, true));
+  }
+
+  /** Opens the newer release's page in the default browser; the desktop builds the URL. */
+  openRelease(): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/update/open', {}, true);
+  }
+
+  #updateResult(res: ApiResult<unknown>): ApiResult<UpdateStatus> {
+    if (!res.ok) return res;
+    if (!isUpdateStatus(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data };
   }
 }
 

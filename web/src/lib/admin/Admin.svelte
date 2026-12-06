@@ -6,6 +6,7 @@
   import { getShell } from '../shell';
   import Backups from './Backups.svelte';
   import Keychain from './Keychain.svelte';
+  import Updates from './Updates.svelte';
 
   const shell = getShell();
   const admin = shell?.instanceAdmin() ?? false;
@@ -16,6 +17,7 @@
   <h1 class="heading-2">Administration</h1>
   {#if admin}
     {#if desktop}<Keychain />{/if}
+    {#if desktop}<Updates />{/if}
     <Backups />
   {:else}
     <p class="body">Only instance admins can use this page.</p>

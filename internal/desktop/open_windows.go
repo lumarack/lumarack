@@ -7,6 +7,8 @@ import (
 	"net/url"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/lumarack/lumarack/internal/update"
 )
 
 // OpenBrowser opens an http URL in the user's default browser through
@@ -17,6 +19,21 @@ func OpenBrowser(u string) error {
 	if err != nil || p.Scheme != "http" || p.Host == "" {
 		return errors.New("only http URLs are opened")
 	}
+	return shellOpen(u)
+}
+
+// OpenReleasePage opens a Lumarack release page in the default browser
+// (T8.D6 Decision 4): only a URL that update.ValidReleaseURL accepts, that
+// is https://github.com/lumarack/lumarack/releases/tag/v<version>.
+func OpenReleasePage(u string) error {
+	if !update.ValidReleaseURL(u) {
+		return errors.New("only Lumarack release pages are opened")
+	}
+	return shellOpen(u)
+}
+
+// shellOpen hands u to ShellExecuteW's "open" verb.
+func shellOpen(u string) error {
 	verb, err := windows.UTF16PtrFromString("open")
 	if err != nil {
 		return err

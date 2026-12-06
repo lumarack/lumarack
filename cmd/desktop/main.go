@@ -101,7 +101,8 @@ func run() error {
 	log.Info("starting lumarack desktop", "version", appVersion(), "data_dir", dir, "loopback_port", ln.Port())
 
 	core, err := desktopapp.Open(ctx, desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
-		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser})
+		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser,
+		OpenRelease: desktop.OpenReleasePage})
 	if err != nil {
 		log.Error("starting", "err", err)
 		return err
