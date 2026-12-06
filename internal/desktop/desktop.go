@@ -1,7 +1,8 @@
 // Package desktop is the desktop shell's local mode (T8.D1): first-run
 // setup of the single local user and the vault, the unlock at launch from
 // the OS keychain, lock, the keychain switch, the in-memory session of the
-// local user, and the per-user data directory.
+// local user, the local user's workspace (T8.D4), and the per-user data
+// directory.
 //
 // It composes the core services and knows nothing about Wails or HTTP; the
 // API (internal/api) serves it to the WebView and cmd/desktop wires it.
@@ -22,6 +23,8 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -38,6 +41,10 @@ const (
 // actor marks the desktop's events, as "startup" and "cli" mark the
 // server's.
 const actor = "desktop"
+
+// LocalWorkspaceName is the workspace desktop setup creates for the local
+// user (T8.D4 Decision 1).
+const LocalWorkspaceName = "Local"
 
 // keySize is the vault's unseal key size (AES-256).
 const keySize = 32
@@ -107,8 +114,23 @@ func (v vaultService) PrepareUnsealWithKey(ctx context.Context, key []byte) (Pen
 type Auth interface {
 	SetupComplete(ctx context.Context) (bool, error)
 	SetupLocal(ctx context.Context, passphrase []byte) (auth.User, error)
+	LocalUser(ctx context.Context) (auth.User, error)
 	LocalSession(ctx context.Context) (string, auth.Session, error)
 	Check(ctx context.Context, token string) (auth.Session, error)
+}
+
+// Workspaces is what the desktop needs from the org service to give the
+// local user a workspace.
+type Workspaces interface {
+	AllWorkspaces(ctx context.Context) ([]org.Workspace, error)
+	CreateWorkspace(ctx context.Context, actorID, name, color string) (org.Workspace, error)
+}
+
+// Members is what the desktop needs from the RBAC service to make the
+// local user a member of its workspaces.
+type Members interface {
+	Memberships(ctx context.Context, userID string) ([]rbac.Membership, error)
+	SetMembership(ctx context.Context, actorID, userID, workspaceID string, role rbac.Role) error
 }
 
 // AuditLog receives the desktop's events.
@@ -122,6 +144,10 @@ type Config struct {
 	Auth     Auth
 	Audit    AuditLog
 	Keychain Keychain
+	// Workspaces and Members give the local user its workspace; nil
+	// leaves workspaces alone (tests).
+	Workspaces Workspaces
+	Members    Members
 	// DataDir names the install; the keychain target is derived from it,
 	// so two data directories never share a key.
 	DataDir string
@@ -136,6 +162,8 @@ type Service struct {
 	auth     Auth
 	audit    AuditLog
 	keychain Keychain
+	spaces   Workspaces
+	members  Members
 	target   string
 	logger   *slog.Logger
 	now      func() time.Time
@@ -146,6 +174,10 @@ type Service struct {
 
 	sessMu sync.Mutex
 	token  string // the local user's session token; guarded by sessMu
+
+	// wsMu serializes EnsureWorkspaces, so two calls never create two
+	// workspaces.
+	wsMu sync.Mutex
 }
 
 // New returns the desktop service for cfg.
@@ -154,7 +186,7 @@ func New(cfg Config) *Service {
 		cfg.Now = time.Now
 	}
 	return &Service{vault: cfg.Vault, auth: cfg.Auth, audit: cfg.Audit, keychain: cfg.Keychain,
-		target: KeychainTarget(cfg.DataDir), logger: cfg.Logger, now: cfg.Now}
+		spaces: cfg.Workspaces, members: cfg.Members, target: KeychainTarget(cfg.DataDir), logger: cfg.Logger, now: cfg.Now}
 }
 
 // String keeps the session token out of formatted output.
@@ -214,7 +246,8 @@ func (s *Service) Setup(ctx context.Context, passphrase []byte, keychain bool) e
 		s.recordSetupFailure(ctx, "keychain_unavailable")
 		return ErrKeychainUnavailable
 	}
-	if _, err := s.auth.SetupLocal(ctx, passphrase); err != nil {
+	user, err := s.auth.SetupLocal(ctx, passphrase)
+	if err != nil {
 		if errors.Is(err, auth.ErrSetupDone) {
 			s.recordSetupFailure(ctx, "setup_done")
 			return ErrSetupDone
@@ -224,6 +257,10 @@ func (s *Service) Setup(ctx context.Context, passphrase []byte, keychain bool) e
 	}
 	s.record(ctx, audit.Event{Target: "desktop", Action: ActionSetup, Result: "success",
 		Details: map[string]any{"actor": actor, "keychain": keychain}})
+	if err := s.ensureWorkspaces(ctx, user.ID); err != nil && s.logger != nil {
+		// Setup is done; the next launch tries again (EnsureWorkspaces).
+		s.logger.Error("creating the local workspace", "err", err)
+	}
 	if !keychain {
 		return nil
 	}
@@ -404,6 +441,67 @@ func (s *Service) disableKeychain(ctx context.Context) error {
 	}
 	if err := s.keychain.Delete(s.target); err != nil {
 		return fmt.Errorf("deleting the key from the keychain: %w", err)
+	}
+	return nil
+}
+
+// EnsureWorkspaces gives the local user a workspace to work in (T8.D4
+// Decision 1): when the database has no workspace it creates
+// LocalWorkspaceName, and it makes the local user an admin of every
+// workspace it is not a member of yet. Each change is audited by the org
+// and RBAC services (workspace.create, membership.set with self). It does
+// nothing before setup. The shell calls it at every launch; setup calls it
+// too.
+//
+// The desktop has one user, who is the instance admin and may add itself
+// to any workspace anyway (T1.3), so this grants nothing new; it replaces
+// the member management that desktop mode leaves out (T8.D1 Decision 4).
+func (s *Service) EnsureWorkspaces(ctx context.Context) error {
+	if s.spaces == nil || s.members == nil {
+		return nil
+	}
+	user, err := s.auth.LocalUser(ctx)
+	if errors.Is(err, auth.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the local user: %w", err)
+	}
+	return s.ensureWorkspaces(ctx, user.ID)
+}
+
+func (s *Service) ensureWorkspaces(ctx context.Context, userID string) error {
+	if s.spaces == nil || s.members == nil {
+		return nil
+	}
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	all, err := s.spaces.AllWorkspaces(ctx)
+	if err != nil {
+		return fmt.Errorf("listing workspaces: %w", err)
+	}
+	if len(all) == 0 {
+		w, err := s.spaces.CreateWorkspace(ctx, userID, LocalWorkspaceName, "")
+		if err != nil {
+			return fmt.Errorf("creating the local workspace: %w", err)
+		}
+		all = append(all, w)
+	}
+	mine, err := s.members.Memberships(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("listing memberships: %w", err)
+	}
+	member := make(map[string]bool, len(mine))
+	for _, m := range mine {
+		member[m.WorkspaceID] = true
+	}
+	for _, w := range all {
+		if member[w.ID] {
+			continue
+		}
+		if err := s.members.SetMembership(ctx, userID, userID, w.ID, rbac.RoleAdmin); err != nil {
+			return fmt.Errorf("joining workspace: %w", err)
+		}
 	}
 	return nil
 }

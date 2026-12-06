@@ -13,12 +13,18 @@ func TestSetupLocal(t *testing.T) {
 	if _, _, err := e.s.LocalSession(ctx); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("session before setup: got %v, want ErrNotFound", err)
 	}
+	if _, err := e.s.LocalUser(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("local user before setup: got %v, want ErrNotFound", err)
+	}
 	u, err := e.s.SetupLocal(ctx, []byte("vault passphrase here"))
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	if u.Username != LocalUsername || !u.InstanceAdmin {
 		t.Fatalf("user = %+v", u)
+	}
+	if lu, err := e.s.LocalUser(ctx); err != nil || lu.ID != u.ID {
+		t.Fatalf("local user = %+v, %v", lu, err)
 	}
 	if string(e.vault.passphrase) != "vault passphrase here" {
 		t.Fatal("the vault was not set up with the passphrase")
@@ -89,5 +95,27 @@ func TestLocalSessionRefusesPasswordAccounts(t *testing.T) {
 	mustUser(t, e, LocalUsername, true)
 	if _, _, err := e.s.LocalSession(ctx); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
+	}
+	if _, err := e.s.LocalUser(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("local user: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestLocalUserMustBeInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	u, err := e.s.SetupLocal(ctx, []byte("vault passphrase here"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.ExecContext(ctx, `UPDATE users SET instance_admin = 0 WHERE id = ?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.LocalUser(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("local user without admin: got %v, want ErrNotFound", err)
+	}
+	if _, _, err := e.s.LocalSession(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session without admin: got %v, want ErrNotFound", err)
 	}
 }
