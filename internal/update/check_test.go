@@ -30,6 +30,7 @@ func testChecker(srv *httptest.Server, timeout time.Duration) *checker {
 	client.CheckRedirect = c.checkRedirect
 	client.Timeout = timeout
 	c.client = client
+	c.timeout = timeout
 	return c
 }
 
