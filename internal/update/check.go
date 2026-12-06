@@ -44,17 +44,18 @@ var (
 	ErrRedirect  = errors.New("redirect refused")
 )
 
-// checker asks GitHub for the latest releases. url, host and client are
-// fields only so that the package's own tests can point them at a fake
-// server; New always uses the constants.
+// checker asks GitHub for the latest releases. url, host, client and
+// timeout are fields only so that the package's own tests can point them at
+// a fake server; New always uses the constants.
 type checker struct {
-	url    string
-	host   string
-	client *http.Client
+	url     string
+	host    string
+	client  *http.Client
+	timeout time.Duration
 }
 
 func newChecker() *checker {
-	c := &checker{url: releasesURL, host: apiHost}
+	c := &checker{url: releasesURL, host: apiHost, timeout: requestTimeout}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	// Go's verification with the system roots; modern TLS only. Legacy TLS
 	// lives in internal/bmc/tlslegacy and never here.
@@ -89,7 +90,7 @@ type release struct {
 // tags and, unless prereleases is set, prereleases. found is false when no
 // release qualifies.
 func (c *checker) latest(ctx context.Context, prereleases bool) (v Version, found bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
 	if err != nil {
@@ -110,6 +111,13 @@ func (c *checker) latest(ctx context.Context, prereleases bool) (v Version, foun
 		return Version{}, false, fmt.Errorf("%w: not JSON", ErrMalformed)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if ctx.Err() != nil {
+		// A body cut off by the deadline can end in a clean EOF, which
+		// would otherwise read as malformed JSON. The context's deadline
+		// is never later than the client's, so it has always passed by
+		// the time a timed-out read returns.
+		return Version{}, false, errors.New("timed out")
+	}
 	if err != nil {
 		return Version{}, false, requestError(err)
 	}
