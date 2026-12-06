@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,10 @@ func TestImportExportRoutes(t *testing.T) {
 		h.Get("Cache-Control") != "no-store" || !strings.HasPrefix(h.Get("Content-Disposition"), `attachment; filename="A-inventory-`) ||
 		!strings.HasPrefix(rec.Body.String(), `"folder","host"`) {
 		t.Fatalf("export %d %v %s", rec.Code, h, rec.Body)
+	}
+	// The exact size, so a download cut short is never taken for a whole file (T8.D4).
+	if h.Get("Content-Length") != strconv.Itoa(rec.Body.Len()) {
+		t.Fatalf("export Content-Length %q for %d bytes", h.Get("Content-Length"), rec.Body.Len())
 	}
 	for _, p := range []string{"?format=xml", "", "?format=json&format=csv"} {
 		if rec := oh.do(t, req{method: "GET", path: a + "/export" + p, cookie: oh.viewer, header: sameOrigin()}); rec.Code != http.StatusBadRequest {

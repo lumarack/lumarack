@@ -379,11 +379,14 @@ func (s *Service) unlockUser(userID string) {
 }
 
 // Export writes the workspace's inventory as CSV or JSON (T6.1 Decision
-// 1): no secret, profile, pin, host key or ID. It is audited before any
-// byte is written; out is called then with the download's file name and
-// content type and returns where to write.
+// 1): no secret, profile, pin, host key or ID. The file is rendered in
+// memory first (it is bounded by the workspace caps), then audited, and
+// only then is out called with the download's file name, content type and
+// exact size, and returns where to write. So every failure but the write
+// itself comes before any byte is sent, and the size lets a client tell a
+// cut-short download from a complete one (T8.D4).
 func (s *Service) Export(ctx context.Context, actorID, workspaceID, format string,
-	out func(name, contentType string) io.Writer) error {
+	out func(name, contentType string, size int64) io.Writer) error {
 	ev := audit.Event{UserID: actorID, WorkspaceID: workspaceID, Target: "workspace:" + workspaceID, Action: ActionExport,
 		Result: "failure", Details: map[string]any{}}
 	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
@@ -419,16 +422,25 @@ func (s *Service) Export(ctx context.Context, actorID, workspaceID, format strin
 	for _, h := range d.Hosts {
 		endpoints += len(h.Endpoints)
 	}
+	var file bytes.Buffer
+	contentType := "application/json"
+	if format == FormatCSV {
+		contentType = "text/csv; charset=utf-8"
+		err = WriteCSV(&file, d)
+	} else {
+		err = WriteJSON(&file, d)
+	}
+	if err != nil {
+		return s.refused(ctx, ev, "error", fmt.Errorf("writing export: %w", err))
+	}
 	ev.Result = "success"
 	ev.Details["folders"], ev.Details["hosts"], ev.Details["endpoints"] = len(d.Folders), len(d.Hosts), endpoints
 	if err := s.cfg.Audit.Append(ctx, ev); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotAudited, err)
 	}
 	name := ws.Name + "-inventory-" + now.Format("20060102T150405Z") + "." + format
-	if format == FormatCSV {
-		return WriteCSV(out(name, "text/csv; charset=utf-8"), d)
-	}
-	return WriteJSON(out(name, "application/json"), d)
+	_, err = file.WriteTo(out(name, contentType, int64(file.Len())))
+	return err
 }
 
 // exportDoc reads the workspace into a Doc: folders with their own
