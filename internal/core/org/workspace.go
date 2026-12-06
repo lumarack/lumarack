@@ -108,8 +108,9 @@ func (s *Service) UpdateWorkspace(ctx context.Context, actorID, workspaceID stri
 }
 
 // DeleteWorkspace deletes an empty workspace: one without folders, hosts,
-// credential profiles, tags, smart folders or discovery runs. Its
-// memberships are deleted with it.
+// credential profiles, tags, smart folders, discovery runs or terminal
+// recordings (kept until their retention ends, T8.D3). Its memberships and
+// recording policy are deleted with it.
 func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error {
 	ev := newEvent(ActionWorkspaceDelete, actorID, "", "workspace:"+auditID(workspaceID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
@@ -127,7 +128,8 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 			EXISTS (SELECT 1 FROM tags WHERE workspace_id = ?1) OR
 			EXISTS (SELECT 1 FROM smart_folders WHERE workspace_id = ?1) OR
 			EXISTS (SELECT 1 FROM discovery_runs WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM discovery_ranges WHERE workspace_id = ?1)`, w.ID).Scan(&used); err != nil {
+			EXISTS (SELECT 1 FROM discovery_ranges WHERE workspace_id = ?1) OR
+			EXISTS (SELECT 1 FROM recordings WHERE workspace_id = ?1)`, w.ID).Scan(&used); err != nil {
 			return fmt.Errorf("checking workspace contents: %w", err)
 		}
 		if used {

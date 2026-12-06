@@ -54,6 +54,9 @@ const (
 	// sent to them (T44).
 	// Part of the plan's "manage ... vault" row.
 	PermTrustHostKeys Permission = "trust_host_keys"
+	// PermViewRecordings: list, play and download every terminal recording
+	// in the workspace; without it a member sees only their own (T8.D3).
+	PermViewRecordings Permission = "view_recordings"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -68,7 +71,7 @@ const (
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
 		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
-		PermTrustHostKeys: true},
+		PermTrustHostKeys: true, PermViewRecordings: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
 	RoleViewer:   {PermView: true},
 }
