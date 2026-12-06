@@ -640,3 +640,34 @@ func TestSFTPStreamAccess(t *testing.T) {
 		t.Fatalf("%d connections", conns)
 	}
 }
+
+// A download that fails after its header still aborts the connection on
+// the web server, so the browser sees a broken transfer and not a short
+// file (net/http recovers http.ErrAbortHandler; desktop mode has its own
+// recover, TestDesktopRecover).
+func TestSFTPDownloadAbortsMidway(t *testing.T) {
+	t.Parallel()
+	fh := newFilesHarness(t, nil)
+	if err := fh.seed.Mkdir("/hostile"); err != nil {
+		t.Fatal(err)
+	}
+	fh.put(t, "/hostile/short", strings.Repeat("x", 100<<10))
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		fh.http+fh.base(fh.a.ID)+"/file?"+url.Values{"path": {"/hostile/short"}}.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Origin", "http://"+testHost)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.AddCookie(&http.Cookie{Name: SessionCookie, Value: fh.ops}) // #nosec G124 -- request side
+	// The header may not have left the server's buffer before the abort:
+	// then the request itself fails.
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if b, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatalf("read a failed download as complete: %d, %d bytes", resp.StatusCode, len(b))
+	}
+}

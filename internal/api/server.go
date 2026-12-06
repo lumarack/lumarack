@@ -364,7 +364,7 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Desktop != nil {
 		// In process: the app only; BMC hosts never reach Wails' handler.
 		// The loopback listener: ticketed upgrades and the BMC proxy.
-		s.handler = forwardedClient(nil, hostDispatch(s.origins, nil, app, nil))
+		s.handler = desktopRecover(s.logger, forwardedClient(nil, hostDispatch(s.origins, nil, app, nil)))
 		return forwardedClient(nil, loopbackHandler(app, rt.isWebSocketRoute, s.tickets, s.cfg.BMC, bmc))
 	}
 	h := forwardedClient(s.cfg.TrustedProxies, hostDispatch(s.origins, s.cfg.BMC, app, bmc))

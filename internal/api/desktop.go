@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -67,8 +70,10 @@ func desktopSession(d Desktop, logger *slog.Logger, next http.Handler) http.Hand
 			}
 		}
 		nw := &noCookieWriter{ResponseWriter: w}
+		// Deferred, so that a panicking handler's Set-Cookie is stripped
+		// too before desktopRecover answers.
+		defer nw.finish()
 		next.ServeHTTP(nw, r)
-		nw.finish()
 	})
 }
 
@@ -105,12 +110,126 @@ func (w *noCookieWriter) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-// finish strips Set-Cookie from a handler that wrote nothing, before the
-// server or Wails sends the header on its own.
-func (w *noCookieWriter) finish() { w.strip() }
+// finish strips Set-Cookie when the handler returns or panics: from a
+// handler that wrote nothing, before the server or Wails sends the header
+// on its own, and from one added after the first write, which Wails'
+// Windows writer would still send since it applies the header only then.
+func (w *noCookieWriter) finish() {
+	w.wrote = true
+	w.Header().Del("Set-Cookie")
+}
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *noCookieWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// desktopRecover ends a panic in the in-process handler before it reaches
+// Wails, whose asset server has no recover: a panic there ends the whole
+// desktop process, where net/http would only drop the connection. The
+// loopback listener is served by net/http and is not wrapped.
+//
+// http.ErrAbortHandler (a download failing after its header) is expected
+// and only ends the response; any other panic is logged with the request's
+// method and path, the panic's type (its value only when it is a runtime
+// error, which carries no request data) and the stack, which has no
+// argument values beyond raw words.
+//
+// The response is held until the handler returns (heldWriter), so a
+// panic, even midway through a download, is answered with a 500 and none
+// of the body: the WebView sees a failed request, not a short file. (A
+// handler that returns normally after a failed write still sends what it
+// wrote; ending with panic(http.ErrAbortHandler), as the SFTP download
+// does, is what marks a response failed.)
+// Holding costs no streaming: Wails' Windows writer
+// (webview/responsewriter_windows.go) buffers the whole response anyway
+// and hands it to WebView2 only when the handler returns.
+func desktopRecover(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hw := &heldWriter{ResponseWriter: w}
+		defer func() {
+			v := recover()
+			if v == nil {
+				hw.send()
+				return
+			}
+			if v != http.ErrAbortHandler { //nolint:errorlint // net/http compares the same way
+				what := fmt.Sprintf("%T", v)
+				if re, ok := v.(runtime.Error); ok {
+					what = re.Error()
+				}
+				logger.Error("panic serving request", "method", r.Method, "path", r.URL.Path, "panic", what,
+					"stack", string(debug.Stack()))
+			}
+			hw.abort()
+		}()
+		next.ServeHTTP(hw, r)
+	})
+}
+
+// heldWriter keeps the status and body until send or abort. The body is
+// kept in the handler's chunks and each is released once handed on, so
+// that the response is in memory about once beside Wails' own buffer.
+type heldWriter struct {
+	http.ResponseWriter
+	code   int
+	chunks [][]byte
+}
+
+// WriteHeader keeps the first final status; Wails cannot send 1xx.
+func (w *heldWriter) WriteHeader(code int) {
+	if w.code == 0 && code >= 200 {
+		w.code = code
+	}
+}
+
+func (w *heldWriter) Write(b []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	if len(b) > 0 {
+		w.chunks = append(w.chunks, bytes.Clone(b))
+	}
+	return len(b), nil
+}
+
+// FlushError is what http.ResponseController calls first, before Unwrap.
+// Nothing can be flushed early: Wails' Windows writer does not flush
+// either.
+func (w *heldWriter) FlushError() error {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	return nil
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer, for
+// deadlines.
+func (w *heldWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// send hands on a response whose handler returned. A handler that wrote
+// nothing hands on nothing, and Wails answers as it did before.
+func (w *heldWriter) send() {
+	if w.code == 0 {
+		return
+	}
+	w.ResponseWriter.WriteHeader(w.code)
+	for i, c := range w.chunks {
+		w.chunks[i] = nil
+		if _, err := w.ResponseWriter.Write(c); err != nil {
+			break
+		}
+	}
+	w.chunks = nil
+}
+
+// abort answers a request whose handler panicked with a 500, dropping
+// what it wrote and the headers that described that body.
+func (w *heldWriter) abort() {
+	w.chunks = nil
+	for _, k := range []string{"Content-Length", "Content-Disposition", "Content-Encoding", "Content-Range"} {
+		w.Header().Del(k)
+	}
+	writeError(w.ResponseWriter, http.StatusInternalServerError, "Something went wrong. Try again.")
+}
 
 type desktopHandlers struct {
 	d       Desktop
