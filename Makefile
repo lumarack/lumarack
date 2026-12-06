@@ -2,7 +2,7 @@ BIN := bin/lumarack$(shell go env GOEXE)
 DESKTOP_BIN := bin/lumarack-desktop.exe
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build desktop test lint vuln check clean web dev test-web lint-web tokens release-snapshot
+.PHONY: build desktop test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -11,6 +11,15 @@ build: web
 # needs no cgo. The desktop tag selects the real main over the stub.
 desktop: web
 	GOOS=windows CGO_ENABLED=0 go build -tags desktop,production -trimpath -ldflags "-H windowsgui" -o $(DESKTOP_BIN) ./cmd/desktop
+
+# Build the desktop app and its per-user installer (T8.D5) into
+# dist-desktop/, on Windows, as the release does. Needs NSIS 3.13: run
+# packaging/windows/install-nsis.ps1 -Destination <dir> (it checks the
+# pinned SHA-256) and set MAKENSIS to the makensis.exe it prints. Then try
+# it with packaging/windows/smoke-test.ps1.
+DESKTOP_VERSION ?= 0.0.0-dev
+desktop-installer: web
+	powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -Version $(DESKTOP_VERSION)
 
 test:
 	go test -race ./...

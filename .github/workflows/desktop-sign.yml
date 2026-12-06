@@ -1,0 +1,109 @@
+# SIGNING SLOT (T8.D5 Decision 4, docs/tasks/T8.D5-installer.md): builds
+# the Windows desktop app and its installer, Authenticode-signed by Azure
+# Artifact Signing through OIDC federation (no secret), and smoke-tests
+# them. Called only by release.yml, and only when the repository variable
+# WINDOWS_SIGNING is `azure`; nothing else can start it.
+#
+# It is a workflow of its own on purpose: its OIDC tokens name this file
+# (job_workflow_ref), not release.yml, so nothing running here can obtain a
+# cosign certificate or provenance with the identity users verify
+# (release.yml@refs/tags/v...). Its environment, `windows-signing`, is the
+# only one the Azure federated credential trusts, so the release job cannot
+# get a signing token either.
+name: Desktop sign
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  desktop-signed:
+    name: desktop (signed)
+    runs-on: windows-latest
+    # Add a deployment rule (tags v* only) to this environment in the
+    # repository settings; the federated credential names it.
+    environment: windows-signing
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # OIDC token for the Azure login that signs
+    steps:
+      - name: Check the tag
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $re = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if ($env:REF_TYPE -ne 'tag' -or $env:TAG -notmatch $re) { throw "refusing to sign from ref '$env:TAG'" }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+          path: web/build
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $makensis = ./packaging/windows/install-nsis.ps1 -Destination "$env:RUNNER_TEMP\nsis"
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The Azure CLI on the runner, logged in with this job's OIDC token
+      # for the app registration's federated credential. The token is masked
+      # before it reaches a command line.
+      - name: Log in to Azure
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $token = (Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } `
+            -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange").value
+          Write-Output "::add-mask::$token"
+          az login --service-principal --username $env:AZURE_CLIENT_ID --tenant $env:AZURE_TENANT_ID `
+            --federated-token $token --allow-no-subscriptions --output none
+          if ($LASTEXITCODE -ne 0) { throw 'az login failed' }
+
+      - name: Build and sign the app and the installer
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          ./packaging/windows/build.ps1 -Version $env:TAG.Substring(1) -OutDir dist-desktop `
+            -SignScript packaging/windows/sign.ps1
+
+      - name: Log out of Azure
+        if: always()
+        shell: pwsh
+        run: az logout
+
+      - name: Install, start and uninstall
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $v = $env:TAG.Substring(1)
+          ./packaging/windows/smoke-test.ps1 -Version $v -TestDataRemoval `
+            -Setup "dist-desktop/lumarack-desktop_${v}_windows_amd64_setup.exe" `
+            -Exe "dist-desktop/lumarack-desktop_${v}_windows_amd64.exe"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop
+          path: dist-desktop
+          if-no-files-found: error
+          retention-days: 1

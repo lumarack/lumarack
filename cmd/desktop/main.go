@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -42,8 +43,12 @@ func main() {
 func run() error {
 	fs := flag.NewFlagSet("lumarack-desktop", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", `data directory, which must be private to you (default %LOCALAPPDATA%\Lumarack)`)
+	removeData := fs.Bool("remove-data", false, "delete the default data directory and its Credential Manager key, then exit (the uninstaller's opt-in)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return err
+	}
+	if *removeData {
+		return removeDefaultData(*dataDir)
 	}
 	dir := *dataDir
 	if dir == "" {
@@ -93,10 +98,10 @@ func run() error {
 	}
 	defer func() { _ = logFile.Close() }()
 	logOut.set(logFile)
-	log.Info("starting lumarack desktop", "version", version(), "data_dir", dir, "loopback_port", ln.Port())
+	log.Info("starting lumarack desktop", "version", appVersion(), "data_dir", dir, "loopback_port", ln.Port())
 
 	core, err := desktopapp.Open(ctx, desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
-		Logger: log, Version: version(), Listener: ln, OpenURL: desktop.OpenBrowser})
+		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser})
 	if err != nil {
 		log.Error("starting", "err", err)
 		return err
@@ -111,6 +116,28 @@ func run() error {
 			filepath.Join(dir, desktopapp.LogFileName))
 	}
 	log.Info("stopped")
+	return nil
+}
+
+// removeDefaultData is the uninstaller's "Delete my data" (T8.D5 Decision
+// 5). It touches only the default data directory, so a mistyped --data-dir
+// can never point it at another folder, and it runs before anything opens
+// the directory, so a running app (which keeps files in it open) makes it
+// fail without deleting anything.
+func removeDefaultData(dataDir string) error {
+	if dataDir != "" {
+		return errors.New("--remove-data removes only the default data directory; do not pass --data-dir")
+	}
+	dir, err := desktop.DefaultDataDir()
+	if err != nil {
+		return err
+	}
+	switch err := desktop.RemoveData(dir, desktop.SystemKeychain()); {
+	case errors.Is(err, desktop.ErrDataInUse):
+		return fmt.Errorf("your Lumarack data was not deleted: it is in use. It is still in %s; see docs/INSTALL.md, \"Uninstalling\"", dir)
+	case err != nil:
+		return fmt.Errorf("your Lumarack data was not deleted completely: %w", err)
+	}
 	return nil
 }
 
@@ -206,7 +233,14 @@ func noWailsRuntime(next http.Handler) http.Handler {
 	})
 }
 
-func version() string {
+// version is set only by the release build's linker flags
+// (-X main.version=1.1.0); a build from source falls back to build info.
+var version string
+
+func appVersion() string {
+	if version != "" {
+		return version
+	}
 	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
 		return bi.Main.Version
 	}

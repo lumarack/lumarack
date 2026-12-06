@@ -1,6 +1,8 @@
-# Dry run of the release (T6.4): `goreleaser check` and a snapshot build of
-# the archives, checksums, SBOMs and both platform images, with no tag, no
-# upload, no push and no signature. Runs when the release configuration or
+# Dry run of the release (T6.4, T8.D5): `goreleaser check` and a snapshot
+# build of the archives, checksums, SBOMs and both platform images, and the
+# Windows desktop app and installer built, installed, started and
+# uninstalled on windows-latest, with no tag, no upload, no push and no
+# signature (the Authenticode slot is never used here). Runs when the release configuration or
 # what it builds from changes, and weekly, so a broken release is found
 # before a tag is pushed. Read-only token, no secret.
 name: Release check
@@ -12,10 +14,13 @@ on:
       - Dockerfile.release
       - .github/workflows/release.yml
       - .github/workflows/release-check.yml
+      - .github/workflows/desktop-sign.yml
       - go.mod
       - go.sum
       - web/package-lock.json
       - Makefile
+      - packaging/windows/**
+      - cmd/desktop/**
   push:
     branches: [main]
     paths:
@@ -23,10 +28,13 @@ on:
       - Dockerfile.release
       - .github/workflows/release.yml
       - .github/workflows/release-check.yml
+      - .github/workflows/desktop-sign.yml
       - go.mod
       - go.sum
       - web/package-lock.json
       - Makefile
+      - packaging/windows/**
+      - cmd/desktop/**
   schedule:
     - cron: "41 5 * * 1"
 
@@ -34,8 +42,96 @@ permissions:
   contents: read
 
 jobs:
+  # As in release.yml: the frontend once, handed to the other jobs.
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+          package-manager-cache: false
+
+      - name: Build the frontend
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-build
+          path: web/build
+          if-no-files-found: error
+          retention-days: 1
+
+  # The unsigned desktop job of release.yml, with a check version.
+  desktop:
+    name: desktop
+    needs: web
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+          path: web/build
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $makensis = ./packaging/windows/install-nsis.ps1 -Destination "$env:RUNNER_TEMP\nsis"
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the app and the installer
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -Version "0.0.0-check.$($env:GITHUB_SHA.Substring(0, 7))" -OutDir dist-desktop
+
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: |
+          $v = "0.0.0-check.$($env:GITHUB_SHA.Substring(0, 7))"
+          ./packaging/windows/smoke-test.ps1 -Version $v -TestDataRemoval `
+            -Setup "dist-desktop/lumarack-desktop_${v}_windows_amd64_setup.exe" `
+            -Exe "dist-desktop/lumarack-desktop_${v}_windows_amd64.exe"
+
+      # The same commit, Go and NSIS give the same bytes.
+      - name: Rebuild and compare
+        shell: pwsh
+        run: |
+          $v = "0.0.0-check.$($env:GITHUB_SHA.Substring(0, 7))"
+          $again = Join-Path $env:RUNNER_TEMP 'rebuild'
+          ./packaging/windows/build.ps1 -Version $v -OutDir $again
+          foreach ($f in Get-ChildItem dist-desktop) {
+            $a = (Get-FileHash $f.FullName).Hash
+            $b = (Get-FileHash (Join-Path $again $f.Name)).Hash
+            if ($a -ne $b) { throw "$($f.Name) is not reproducible" }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop
+          path: dist-desktop
+          if-no-files-found: error
+          retention-days: 1
+
   snapshot:
     name: snapshot
+    needs: [web, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -49,16 +145,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version-file: web/.nvmrc
-          package-manager-cache: false
+          name: web-build
+          path: web/build
 
-      - name: Build the frontend
-        working-directory: web
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop
+          path: dist-desktop
 
       # Same pinned BuildKit as release.yml.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -68,6 +163,18 @@ jobs:
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.57.2
+
+      - name: Desktop SBOM
+        run: |
+          set -eu
+          v="0.0.0-check.${GITHUB_SHA::7}"
+          cd dist-desktop
+          test "$(ls | sort | tr '\n' ' ')" = "lumarack-desktop_${v}_windows_amd64.exe lumarack-desktop_${v}_windows_amd64_setup.exe "
+          syft scan "file:lumarack-desktop_${v}_windows_amd64.exe" \
+            --output "spdx-json=lumarack-desktop_${v}_windows_amd64.exe.sbom.json" --enrich none
+          # The app's Go modules are in it.
+          jq -e '[.packages[].name] | index("github.com/wailsapp/wails/v3")' \
+            "lumarack-desktop_${v}_windows_amd64.exe.sbom.json" > /dev/null
 
       - name: goreleaser check
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -86,8 +193,11 @@ jobs:
       - name: Check the artifacts
         run: |
           set -eu
+          (cd dist-desktop && sha256sum --ignore-missing -c ../dist/checksums.txt)
+          for f in dist-desktop/*; do grep -q "  ${f#dist-desktop/}\$" dist/checksums.txt; done
           cd dist
-          sha256sum -c checksums.txt
+          sha256sum --ignore-missing -c checksums.txt
+          while read -r _ name; do test -f "$name" || test -f "../dist-desktop/$name"; done < checksums.txt
           # Every archive has an SBOM, and checksums.txt covers it.
           for a in ./*.tar.gz ./*.zip; do grep -q " ${a#./}.sbom.json\$" checksums.txt; done
           v=$(jq -r .version metadata.json)

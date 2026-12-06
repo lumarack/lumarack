@@ -322,7 +322,9 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | --- | --- |
 | `lumarack_<version>_linux_amd64.tar.gz`, `…_linux_arm64.tar.gz`, `…_windows_amd64.zip` | the server binary (frontend embedded), `LICENSE`, `README.md`, `SECURITY.md` |
 | `<archive>.sbom.json` | an SPDX software bill of materials for each archive |
-| `checksums.txt` | SHA-256 of every archive and SBOM |
+| `lumarack-desktop_<version>_windows_amd64_setup.exe` | the desktop app's installer ([Desktop app](#desktop-app-windows)) |
+| `lumarack-desktop_<version>_windows_amd64.exe`, `….exe.sbom.json` | the desktop app itself, to run without installing, and its SPDX SBOM |
+| `checksums.txt` | SHA-256 of every archive, desktop file and SBOM |
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
 
@@ -390,13 +392,61 @@ Lumarack makes no outbound connection you did not configure: only to the BMCs an
 
 The container is the supported way to run Lumarack. For the bare binary on Windows, read the crash-dump note in [CONFIGURATION.md](CONFIGURATION.md#windows-crash-dumps) and restrict the data directory with ACLs; a verified way to keep Windows Error Reporting from writing full dumps is still to be confirmed (T6.3).
 
-## Desktop app (Windows, preview)
+## Desktop app (Windows)
 
-`lumarack-desktop.exe` runs Lumarack for one person on one Windows 10 or 11 computer, with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own Windows account. It is built from source only, for now: it is not released or signed yet (T8.D5). The full design is in [T8.D1](tasks/T8.D1-desktop-shell.md), [T8.D2](tasks/T8.D2-desktop-proxy.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
+The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 computer (64-bit), with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own Windows account. The design is in [T8.D1](tasks/T8.D1-desktop-shell.md), [T8.D2](tasks/T8.D2-desktop-proxy.md), [T8.D5](tasks/T8.D5-installer.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
 
-- **Build:** `make desktop` (Go and Node, as for the server) writes `bin/lumarack-desktop.exe`. It needs the WebView2 runtime, which Windows 11 and current Windows 10 already have.
+### Verifying the desktop app
+
+**The installer and the app are not Authenticode-signed yet.** When you start the installer, Windows SmartScreen shows "Windows protected your PC" and "Unknown publisher". That means only that Windows cannot tell who made the file. It is not a malware finding, and it is not proof that the file is genuine either. Until releases are signed, the check below is what tells you the file came from this repository's release workflow and was not changed. Do it before you click **More info → Run anyway**, and never run an installer that fails it.
+
+In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`:
+
+```powershell
+$Version = '1.1.0'
+$File = "lumarack-desktop_${Version}_windows_amd64_setup.exe"
+$Identity = "https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$Version"
+$Issuer = 'https://token.actions.githubusercontent.com'
+$Base = "https://github.com/lumarack/lumarack/releases/download/v$Version"
+foreach ($f in 'checksums.txt', 'checksums.txt.sigstore.json', $File) { Invoke-WebRequest -UseBasicParsing "$Base/$f" -OutFile $f }
+```
+
+```powershell
+cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-identity $Identity --certificate-oidc-issuer $Issuer checksums.txt
+```
+
+```powershell
+$line = Get-Content checksums.txt | Where-Object { $_ -match "^[0-9a-f]{64}  $([regex]::Escape($File))$" }
+if ($line -and ($line -split '  ')[0] -eq (Get-FileHash $File -Algorithm SHA256).Hash.ToLower()) { "OK: $File" } else { "FAILED: do not run $File" }
+```
+
+`cosign verify-blob` must print `Verified OK`, and the last command must print `OK`. The signature proves that `checksums.txt` came from the release workflow at that tag, and the hash proves that your file is the one it lists. Use the same steps for `lumarack-desktop_<version>_windows_amd64.exe` if you want the app without installing. With the [GitHub CLI](https://cli.github.com/) you can also check the build-provenance attestation, which names the workflow run, commit and runner:
+
+```powershell
+gh attestation verify $File --repo lumarack/lumarack --signer-workflow lumarack/lumarack/.github/workflows/release.yml --source-ref "refs/tags/v$Version" --deny-self-hosted-runners
+```
+
+### Installing
+
+Run the verified installer. It installs for your Windows account only, without admin rights, into `%LOCALAPPDATA%\Programs\Lumarack`, and adds **Lumarack** to the Start menu and to **Settings → Apps → Installed apps**. It adds no service and nothing that starts with Windows, and it downloads nothing.
+
+- **WebView2:** the app needs the Microsoft Edge WebView2 Runtime, which Windows 11 and current Windows 10 already have. If it is missing, the installer says so and stops. Install the Evergreen runtime from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/), then run the installer again.
+- **Unattended:** `lumarack-desktop_<version>_windows_amd64_setup.exe /S` installs silently, and `/D=<folder>`, given last and without quotes, chooses another folder inside your user profile. Exit codes: `0` installed, `2` Lumarack is running (close it), `3` not 64-bit Windows 10 or later, `4` no WebView2 runtime, `5` the folder is outside your profile (other users of the computer could change the program there) or inside `%LOCALAPPDATA%\Lumarack`.
+- **Upgrading:** close Lumarack and run the newer installer. It replaces the program in place and keeps your data, which the new version migrates at its first start (after a backup, as on the server). Going back to an older version is not supported.
+- **Without installing:** the verified `lumarack-desktop_<version>_windows_amd64.exe` runs from any folder and uses the same data directory.
+- **From source:** `make desktop` (Go and Node, as for the server) writes `bin/lumarack-desktop.exe`. `make desktop-installer` builds the installer too, on Windows, with NSIS 3.13 (see the [Makefile](../Makefile)).
+
+### Using it
+
 - **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with Windows**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under Admin.
-- **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
+- **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, `recordings\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
 - **BMC panels** open in your default web browser, each on its own address `http://<endpoint-id>.lumarack.localhost:<port>`, through the same pinned proxy as the server. Use Edge, Chrome or Firefox: they resolve `*.localhost` to this computer. A panel stops working when you lock the app or close it.
 - **Port forwards** (in an SSH endpoint's detail) open `127.0.0.1:<local port>` on this computer to a destination as the SSH host sees it, like `ssh -L`. Any program you run can use an open forward, and so can any web page open in your browser, BMC panels included; other Windows accounts cannot. Stop a forward when you are done with it, above all one to a plain-HTTP or WebSocket service. Lock stops every forward. There are no remote or SOCKS forwards.
-- **Not yet on desktop:** session recording (T8.D3).
+
+### Uninstalling
+
+Close Lumarack, then uninstall it from **Settings → Apps → Installed apps**. The uninstaller removes the program, its Start-menu entry and its Installed-apps entry, and **keeps your data** in `%LOCALAPPDATA%\Lumarack`, so a later install finds your vault again.
+
+To delete your data as well, tick **Delete my data** in the uninstaller and confirm. That deletes `%LOCALAPPDATA%\Lumarack` (vault, hosts, backups and recordings on this computer) and the Lumarack key in Credential Manager, for good. Encrypted backups you copied elsewhere are not touched. A silent uninstall (`"%LOCALAPPDATA%\Programs\Lumarack\Uninstall Lumarack.exe" /S`) never deletes data.
+
+If the data could not be deleted (the uninstaller says so, usually because Lumarack or its WebView was still running), delete it by hand: close Lumarack, delete the `%LOCALAPPDATA%\Lumarack` folder and any `%LOCALAPPDATA%\Lumarack.removing-…` folder (what a stopped removal left behind), and in **Credential Manager → Windows Credentials** remove the generic credentials whose names start with `Lumarack/vault-key/`.
