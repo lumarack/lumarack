@@ -71,6 +71,12 @@ sboms:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # The Windows desktop app, its installer and the app's SBOM (T8.D5), built
+  # on windows-latest by the workflow and handed to this job before
+  # GoReleaser runs, so checksums.txt, its cosign signature and the
+  # provenance attestation cover them too.
+  extra_files:
+    - glob: ./dist-desktop/lumarack-desktop_*
 
 # cosign keyless (GitHub OIDC): one signature over checksums.txt covers every
 # archive and SBOM. The bundle holds the signature, the certificate naming
@@ -140,6 +146,8 @@ release:
   # The maintainer reads the draft and publishes it by hand.
   draft: true
   replace_existing_draft: false
+  extra_files:
+    - glob: ./dist-desktop/lumarack-desktop_*
   prerelease: auto
   footer: |
     Verify before installing: docs/INSTALL.md, "Verifying a release".

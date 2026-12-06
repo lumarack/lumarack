@@ -1,6 +1,7 @@
 # Build output
 /bin/
 /dist/
+/dist-desktop/
 /data/
 /web/build/*
 !/web/build/.gitkeep

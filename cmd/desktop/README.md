@@ -22,4 +22,6 @@ make desktop        # bin/lumarack-desktop.exe
 
 `make desktop` runs `go build -tags desktop,production -ldflags "-H windowsgui"` with `GOOS=windows CGO_ENABLED=0`. Without both the `desktop` and `production` tags this package builds a stub (Wails turns devtools on in non-production builds) that only says how to build it, so `go build ./...` and `go test ./...` work everywhere.
 
-The app keeps its data in `%LOCALAPPDATA%\Lumarack` (`--data-dir` overrides it) and needs the WebView2 Evergreen runtime, which ships with Windows 11 and current Windows 10. The binary is not signed and not released yet (T8.D5).
+The app keeps its data in `%LOCALAPPDATA%\Lumarack` (`--data-dir` overrides it) and needs the WebView2 Evergreen runtime, which ships with Windows 11 and current Windows 10.
+
+Releases (T8.D5, `docs/tasks/T8.D5-installer.md`) ship the app and a per-user NSIS installer, both built by `packaging/windows/build.ps1` in `release.yml` and covered by the release's cosign-signed `checksums.txt` and provenance attestation; they are not Authenticode-signed yet. `--remove-data` deletes the default data directory and its Credential Manager key and exits: only the uninstaller's opt-in "Delete my data" uses it. `make desktop-installer` builds both locally, and `packaging/windows/smoke-test.ps1` installs, starts and uninstalls them.
