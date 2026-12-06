@@ -365,18 +365,20 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 
 ## v1.1 task list
 
-Server tasks are numbered T7.x and need no hardware. Desktop tasks are placeholders until the open item "Should desktop (v1.1) start with Windows only?" is decided; their briefs are written then.
+Server tasks are numbered T7.x and need no hardware. Desktop tasks are numbered T8.Dx. The desktop is Windows only in v1.1 (see Decisions); each task after T8.D1 gets its brief when the one before it is merged.
 
 ### 7. Server operations
 
-- [ ] T7.1 Server operations (`docs/tasks/T7.1-server-ops.md`): T7.1a `/healthz` (liveness plus sealed or unsealed, nothing else) and `/readyz` (503 while sealed), never on BMC hosts, and `lumarack healthcheck` for the distroless image with a compose healthcheck (T54); T7.1b Prometheus `/metrics`, off by default, on its own listener with a bearer token required off loopback, hand-written text exposition, fixed label values only (T55); T7.1c audit export as JSON lines (file or stdout) and RFC 5424 syslog (TCP+TLS or UDP), pulled from the database with a persisted per-destination cursor, at least once, never blocking audit writes, with the hash-chain fields and `lumarack audit verify-export`; settings in operator config only, changes audited (T17, T56)
+- [x] T7.1 Server operations (`docs/tasks/T7.1-server-ops.md`, done in PR #100): T7.1a `/healthz` (liveness plus sealed or unsealed, nothing else) and `/readyz` (503 while sealed), never on BMC hosts, and `lumarack healthcheck` for the distroless image with a compose healthcheck (T54); T7.1b Prometheus `/metrics`, off by default, on its own listener with a bearer token required off loopback, hand-written text exposition, fixed label values only (T55); T7.1c audit export as JSON lines (file or stdout) and RFC 5424 syslog (TCP+TLS or UDP), pulled from the database with a persisted per-destination cursor, at least once, never blocking audit writes, with the hash-chain fields and `lumarack audit verify-export`; settings in operator config only, changes audited (T17, T56)
 
-### 8. Desktop (placeholders)
+### 8. Desktop (Windows)
 
-- [ ] T8.D1 Wails shell and local single-user vault with the OS keychain (brief after the platform decision)
+- [ ] T8.D1 Wails shell and local single-user vault with the OS keychain (`docs/tasks/T8.D1-desktop-shell.md`): T8.D1a desktop mode in the core and API (a key slot that can be added and removed, the local user and its in-memory session, lock, setup, Windows Credential Manager and a per-user ACL on `%LOCALAPPDATA%\Lumarack`, no new dependency); T8.D1b the Wails shell in `cmd/desktop` serving the existing API in process with no listener, no bound Go methods, no remote content, and the desktop screens in the frontend; a Windows build in CI (T57-T62)
 - [ ] T8.D2 Localhost BMC proxy and port forwarding (brief after T8.D1)
 - [ ] T8.D3 Session recording (`.cast`) and the audit player (brief after T8.D1)
 - [ ] T8.D4 Inventory file import and export between web and desktop (brief after T8.D1)
+- [ ] T8.D5 Authenticode code signing and an installer for the desktop app (brief after T8.D1)
+- [ ] T8.D6 Signed, opt-in auto-update for the desktop app (brief after T8.D5)
 
 ## Decisions
 
@@ -384,10 +386,11 @@ Server tasks are numbered T7.x and need no hardware. Desktop tasks are placehold
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.
 - License: AGPL-3.0 with a Contributor License Agreement (keeps a future commercial edition possible).
+- Desktop v1.1 is Windows only; macOS and Linux desktop packages come in v1.3 (decided 2026-12-06).
 
 ## Open items
 
 - [ ] Secure the name: GitHub org, lumarack.com / lumarack.dev, Docker Hub, trademark check (TMview, classes 9 and 42).
 - [ ] Legal review of the CLA draft before accepting the first external contribution.
 - [ ] Real hardware available for the v1.0 acceptance test: which iDRAC, iLO and Supermicro models are on hand?
-- [ ] Should desktop (v1.1) start with Windows only?
+- [x] Should desktop (v1.1) start with Windows only? Yes, Windows only; macOS and Linux in v1.3 (see Decisions).

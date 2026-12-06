@@ -155,6 +155,9 @@ type NewUser struct {
 	Username      string
 	Password      []byte
 	InstanceAdmin bool
+	// passwordless stores no password hash, so the account can never log
+	// in by password (SetupLocal).
+	passwordless bool
 }
 
 // CreateUser creates an account.
@@ -174,12 +177,15 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool, act
 	if !usernamePattern.MatchString(u.Username) {
 		return User{}, ErrInvalidUsername
 	}
-	if err := checkPassword(u.Password); err != nil {
-		return User{}, err
-	}
-	hash, err := s.hash(ctx, u.Password)
-	if err != nil {
-		return User{}, err
+	var hash string // empty for a passwordless account: no hash parses, so no login succeeds
+	if !u.passwordless {
+		if err := checkPassword(u.Password); err != nil {
+			return User{}, err
+		}
+		var err error
+		if hash, err = s.hash(ctx, u.Password); err != nil {
+			return User{}, err
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)

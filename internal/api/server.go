@@ -118,6 +118,11 @@ type Config struct {
 	// Requests, when set, counts requests by side (app or BMC proxy) for
 	// the metrics listener (T7.1b).
 	Requests *RequestCounts
+	// Desktop, when set, turns on desktop mode for the desktop shell
+	// (T8.D1): the server is served in process to the WebView only,
+	// answers DesktopHost over http, and ignores Addr, TLSCertificate,
+	// TrustedProxies, AllowedHosts and BMC. The server never sets it.
+	Desktop Desktop
 
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
@@ -163,6 +168,10 @@ func NewServer(cfg Config) *Server {
 	if cfg.RBAC == nil {
 		cfg.RBAC = denyAll{}
 	}
+	if cfg.Desktop != nil {
+		cfg.TLSCertificate, cfg.BMCCertificate, cfg.TrustedProxies, cfg.BMC = nil, nil, nil, nil
+		cfg.AllowedHosts = []string{DesktopHost}
+	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
 		terminals: newTerminalRegistry(), files: newFilesRegistry()}
 	s.srv = &http.Server{
@@ -179,6 +188,9 @@ func NewServer(cfg Config) *Server {
 // with TLS or a trusted proxy, http only on a loopback listen address
 // without either, and none otherwise (T1.7b).
 func originScheme(cfg Config) string {
+	if cfg.Desktop != nil {
+		return "http" // http://wails.localhost, answered in process
+	}
 	if cfg.TLSCertificate != nil || len(cfg.TrustedProxies) > 0 {
 		return "https"
 	}
@@ -224,6 +236,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() http.Handler {
 	rt := newRouter(s.cfg.Auth, s.cfg.RBAC, s.cfg.Audit, s.logger, s.cfg.Now)
 	rt.origins = s.origins
+	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
@@ -269,6 +282,9 @@ func (s *Server) routes() http.Handler {
 	}
 	fh.register(rt)
 	newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
+	if s.cfg.Desktop != nil {
+		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger}).register(rt)
+	}
 	rt.notFound()
 	s.apiRoutes = rt.routes
 
@@ -291,6 +307,9 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
 	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(mux))))
+	if s.cfg.Desktop != nil {
+		app = desktopSession(s.cfg.Desktop, s.logger, app)
+	}
 	var bmc http.Handler
 	if s.cfg.BMC != nil {
 		// The proxy sets its own security headers (T4.2).
