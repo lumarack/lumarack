@@ -34,7 +34,7 @@ func TestHealthz(t *testing.T) {
 		wantCode int
 		wantBody string
 	}{
-		{name: "get", method: http.MethodGet, path: "/healthz", wantCode: http.StatusOK, wantBody: "ok"},
+		{name: "get", method: http.MethodGet, path: "/healthz", wantCode: http.StatusOK, wantBody: `{"status":"ok","vault":"sealed"}` + "\n"},
 		{name: "post without origin", method: http.MethodPost, path: "/healthz", wantCode: http.StatusForbidden},
 		{name: "unknown asset", method: http.MethodGet, path: "/nope.js", wantCode: http.StatusNotFound},
 	}

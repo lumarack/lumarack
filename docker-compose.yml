@@ -31,6 +31,15 @@ services:
       core: 0
     tmpfs:
       - /tmp:size=256m,mode=0700,uid=65532,gid=65532
+    # Liveness: `lumarack healthcheck` asks /healthz on its own listener with
+    # the same settings (the image has no shell or curl). A sealed vault is
+    # healthy: a restart would seal it again. Use /readyz to wait for unseal.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lumarack", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     ports:
       - "${LUMARACK_HTTPS_PORT:-443}:8443"
     environment:
@@ -44,6 +53,10 @@ services:
       LUMARACK_REDFISH_INTERVAL: ${LUMARACK_REDFISH_INTERVAL:-5m}
       # Optional unseal key file; see the secrets section below.
       # LUMARACK_VAULT_KEY_FILE: /run/secrets/vault_key
+      # Audit export for a SIEM (docs/CONFIGURATION.md, "Audit export"): JSON
+      # lines on stdout, or a file in a mounted directory, or syslog over TLS.
+      # LUMARACK_AUDIT_EXPORT_FILE: "-"
+      # LUMARACK_AUDIT_EXPORT_SYSLOG_ADDRESS: siem.example.com:6514
     volumes:
       - data:/data
       - ./certs:/etc/lumarack/tls:ro

@@ -120,7 +120,7 @@ func TestUncheckedRoutesAreReviewed(t *testing.T) {
 
 // outerRoutes are the only patterns Server.routes may register on the outer
 // mux; every API route goes through the router.
-var outerRoutes = map[string]bool{`"GET /healthz"`: true, `"/api/"`: true, `"/"`: true}
+var outerRoutes = map[string]bool{`"GET /healthz"`: true, `"GET /readyz"`: true, `"/api/"`: true, `"/"`: true}
 
 // TestHandlersOnlyThroughRouter (T13) scans the non-test sources of
 // internal/api and its subpackages and fails on any way to register a
