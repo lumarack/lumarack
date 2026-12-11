@@ -39,6 +39,9 @@ var (
 	// ErrPinRevoked: a host key the connection was checked against is no
 	// longer pinned (reset, replaced, or its endpoint or host deleted).
 	ErrPinRevoked = errors.New("a host key pin of the connection was reset or changed")
+	// ErrDetached: Detach on a detached terminal, or Attach on an attached
+	// one (T9.2a).
+	ErrDetached = errors.New("the terminal is already detached or attached")
 )
 
 // EndReason says why a terminal ended. It is recorded in the end event.
@@ -62,12 +65,16 @@ const (
 	// EndRecordingUnavailable: the terminal had to be recorded and its
 	// recording could not start.
 	EndRecordingUnavailable EndReason = "recording_unavailable"
+	// EndDetachExpired: the terminal was detached from its window and no
+	// other window attached it in time (T9.2a).
+	EndDetachExpired EndReason = "detach_expired"
 )
 
 func (r EndReason) valid() bool {
 	switch r {
 	case EndClientClosed, EndRemoteExit, EndSessionEnded, EndExpired, EndAccessRevoked, EndPinRevoked, EndSealed,
-		EndKeepalive, EndShutdown, EndError, EndIdle, EndRecordingFailed, EndRecordingUnavailable:
+		EndKeepalive, EndShutdown, EndError, EndIdle, EndRecordingFailed, EndRecordingUnavailable,
+		EndDetachExpired:
 		return true
 	}
 	return false
@@ -108,6 +115,11 @@ type Terminal struct {
 	exit    *int
 	closed  sync.Once
 
+	// gate is closed while the terminal is attached to a window; Read
+	// waits on it, so nothing is read while it is detached (T9.2a).
+	gateMu sync.Mutex
+	gate   chan struct{}
+
 	// stats runs the host statistics (T9.1), created on first use.
 	statsOnce sync.Once
 	stats     *statsSampler
@@ -135,7 +147,8 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 	ev.Details["connection"] = c.ID
 	ev.Details["phase"] = "start"
 	t := &Terminal{Connection: c.ID, HostID: c.HostID, EndpointID: c.EndpointID, s: s, actorID: actorID,
-		workspaceID: workspaceID, client: c, ended: make(chan struct{})}
+		workspaceID: workspaceID, client: c, ended: make(chan struct{}), gate: make(chan struct{})}
+	close(t.gate)
 	if err := t.start(cctx, size); err != nil {
 		_ = c.Close()
 		return nil, s.auditFailure(ctx, ev, err)
@@ -259,7 +272,17 @@ func (t *Terminal) EndReason() EndReason {
 }
 
 // Read reads the PTY's output. It returns io.EOF once the shell ended.
+// While the terminal is detached, Read waits until it is attached again or
+// ends: nothing is read, so the SSH channel's window applies back-pressure
+// and no output is buffered (T9.2a).
 func (t *Terminal) Read(p []byte) (int, error) {
+	t.gateMu.Lock()
+	gate := t.gate
+	t.gateMu.Unlock()
+	select {
+	case <-gate:
+	case <-t.ended:
+	}
 	n, err := t.out.Read(p)
 	t.bytesOut.Add(int64(n))
 	if errors.Is(err, io.ErrClosedPipe) {
@@ -300,6 +323,77 @@ func (t *Terminal) Recheck(ctx context.Context) error {
 		return err
 	}
 	t.sampler().recheck(ctx)
+	return nil
+}
+
+// Detach stops reading the terminal's output until Attach, turns its host
+// statistics off, which frees their slot in the per-user cap, and writes the
+// ssh.session event with phase detach (T9.2a). A Read already running
+// returns what it reads. The caller bounds how long the terminal stays
+// detached. It returns ErrDetached if the terminal is detached already, and
+// an error, leaving it attached, if the event could not be written.
+func (t *Terminal) Detach(ctx context.Context) error {
+	t.gateMu.Lock()
+	defer t.gateMu.Unlock()
+	if !isClosed(t.gate) {
+		return ErrDetached
+	}
+	if err := t.moveEvent(ctx, "detach"); err != nil {
+		return err
+	}
+	t.gate = make(chan struct{})
+	t.SetStats(ctx, false, nil)
+	return nil
+}
+
+// Attach resumes reading after Detach and writes the ssh.session event with
+// phase attach. It returns ErrDetached if the terminal is attached, and an
+// error, leaving it detached, if the event could not be written.
+func (t *Terminal) Attach(ctx context.Context) error {
+	t.gateMu.Lock()
+	defer t.gateMu.Unlock()
+	if isClosed(t.gate) {
+		return ErrDetached
+	}
+	if err := t.moveEvent(ctx, "attach"); err != nil {
+		return err
+	}
+	close(t.gate)
+	return nil
+}
+
+// AttachRefused records that actorID offered a valid ticket for this
+// terminal but was refused, because the user, app session or route did not
+// match it: an ssh.session failure event with phase attach in the
+// terminal's workspace, so its owner's trail shows the attempt (T71). code
+// is a constant word, never the ticket.
+func (t *Terminal) AttachRefused(ctx context.Context, actorID, code string) error {
+	ev := newEvent(ActionSession, actorID, t.workspaceID, t.EndpointID)
+	ev.Details["host"] = auditID(t.HostID)
+	ev.Details["connection"] = t.Connection
+	ev.Details["phase"] = "attach"
+	ev.Details["error"] = auditID(code)
+	ev.Result = "failure"
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
+	defer cancel()
+	if err := t.s.audit.Append(actx, ev); err != nil {
+		return fmt.Errorf("writing audit event: %w", err)
+	}
+	return nil
+}
+
+// moveEvent writes the ssh.session event of a detach or attach, with the
+// connection ID of the terminal's ssh.connect event.
+func (t *Terminal) moveEvent(ctx context.Context, phase string) error {
+	ev := newEvent(ActionSession, t.actorID, t.workspaceID, t.EndpointID)
+	ev.Details["host"] = auditID(t.HostID)
+	ev.Details["connection"] = t.Connection
+	ev.Details["phase"] = phase
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
+	defer cancel()
+	if err := t.s.audit.Append(actx, ev); err != nil {
+		return fmt.Errorf("writing audit event: %w", err)
+	}
 	return nil
 }
 

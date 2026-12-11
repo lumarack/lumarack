@@ -9,12 +9,10 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
-	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -78,17 +76,23 @@ type terminalHandlers struct {
 	reg     *terminalRegistry
 	checkIn time.Duration // terminalCheckInterval; shorter in tests
 	pingIn  time.Duration
+	// attachIn ends a detached terminal nobody attached (T9.2a).
+	attachIn time.Duration
+	tickets  *reattachTickets
 }
 
 func newTerminalHandlers(t Terminals, reg *terminalRegistry, logger *slog.Logger, now func() time.Time) *terminalHandlers {
 	return &terminalHandlers{terms: t, logger: logger, now: now, reg: reg,
 		opens:   newLimiter(terminalOpensPerUser, terminalOpenWindow, limiterKeys, now),
-		checkIn: terminalCheckInterval, pingIn: terminalPingInterval}
+		checkIn: terminalCheckInterval, pingIn: terminalPingInterval, attachIn: terminalAttachTimeout,
+		tickets: newReattachTickets(now)}
 }
 
 func (h *terminalHandlers) register(rt *router) {
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal",
 		workspace(rbac.PermConnect), h.serve)
+	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach",
+		workspace(rbac.PermConnect), h.attach)
 }
 
 // serve upgrades the request and runs one terminal until either side ends
@@ -122,16 +126,23 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		return
 	}
 	// The request's context ends when the handler returns; the terminal
-	// lives on its own, ended by the registry or by either side.
+	// lives on its own, ended by the registry or by its holder.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
 	lt := &liveTerminal{cancel: cancel}
 	if err := h.reg.add(sess.User.ID, live.key, lt); err != nil {
+		cancel()
 		h.logger.Info("terminal refused", "user_id", sess.User.ID, "reason", "limit")
 		h.refuse(ctx, conn, "limit", "Too many open terminals. Close some and try again.")
 		return
 	}
-	defer h.reg.remove(sess.User.ID, live.key, lt)
+	// Once held, the holder frees the slot when the terminal ends.
+	held := false
+	defer func() {
+		if !held {
+			cancel()
+			h.reg.remove(sess.User.ID, live.key, lt)
+		}
+	}()
 	if ok, _ := h.opens.take(sess.User.ID); !ok {
 		h.logger.Info("terminal refused", "user_id", sess.User.ID, "reason", "rate")
 		h.refuse(ctx, conn, "rate", "Too many terminals opened. Wait and try again.")
@@ -185,12 +196,23 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		}
 	}
 	reason := h.recheck(ctx, term, live, false)
-	switch {
-	case lt.stopReason() != "":
+	if lt.stopReason() != "" {
 		reason = lt.stopReason()
-	case reason == "":
-		reason = h.run(ctx, conn, term, lt, live, sess, rec)
 	}
+	if reason != "" {
+		h.finish(term, rec, reason)
+		// The close frame carries the end reason.
+		closeEnded(conn, reason)
+		return
+	}
+	t := h.hold(ctx, cancel, lt, live, term, rec, sess.User.ID, ws, hostID, endpointID, sess.ExpiresAt)
+	held = true
+	go t.run()
+	t.serveSocket(conn, false)
+}
+
+// finish closes the recording and the terminal, which writes its end event.
+func (h *terminalHandlers) finish(term *sshx.Terminal, rec *recording.Recorder, reason sshx.EndReason) {
 	if rec != nil {
 		if err := rec.Close(string(reason)); err != nil {
 			h.logger.Error("closing recording", "recording", rec.ID(), "err", err)
@@ -199,12 +221,6 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 	if err := term.Close(reason); err != nil {
 		h.logger.Error("closing terminal", "terminal", term, "err", err)
 	}
-	// The close frame carries the end reason; an error closes with 1011.
-	code := websocket.StatusNormalClosure
-	if reason == sshx.EndError {
-		code = websocket.StatusInternalError
-	}
-	_ = conn.Close(code, string(reason))
 }
 
 // refuse sends an error message and closes with closeRefused.
@@ -215,66 +231,6 @@ func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, cod
 		_ = conn.Write(wctx, websocket.MessageText, b)
 	}
 	_ = conn.Close(closeRefused, code)
-}
-
-// run relays the terminal until it ends and returns why.
-func (h *terminalHandlers) run(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal, lt *liveTerminal,
-	live liveSession, sess auth.Session, rec *recording.Recorder) sshx.EndReason {
-	// Reads and writes on conn must not use a context that ends with the
-	// terminal: coder/websocket closes the connection when one does, and
-	// the close frame with the reason would be lost. Reads end when conn
-	// closes, writes with their own timeout.
-	connCtx := context.WithoutCancel(ctx)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wctx, wcancel := context.WithTimeout(connCtx, terminalWriteTimeout)
-	// The browser shows the recording indicator before any output.
-	connected := []byte(`{"type":"connected"}`)
-	if rec != nil {
-		connected = []byte(`{"type":"connected","recording":true}`)
-	}
-	err := conn.Write(wctx, websocket.MessageText, connected)
-	wcancel()
-	if err != nil {
-		return sshx.EndClientClosed
-	}
-
-	var active atomic.Bool
-	ended := make(chan sshx.EndReason, 3)
-	go func() { ended <- h.input(connCtx, conn, term, &active, rec) }()
-	go func() { ended <- h.output(connCtx, conn, term, rec) }()
-	go func() {
-		if r := h.ping(ctx, connCtx, conn); r != "" {
-			ended <- r
-		}
-	}()
-
-	check := time.NewTicker(h.checkIn)
-	defer check.Stop()
-	expiry := time.NewTimer(sess.ExpiresAt.Sub(h.now()))
-	defer expiry.Stop()
-	for {
-		select {
-		case r := <-ended:
-			// A logout or shutdown at the same moment wins: its reason is
-			// the one the audit event must carry.
-			if sr := lt.stopReason(); sr != "" {
-				return sr
-			}
-			return r
-		case <-ctx.Done():
-			if r := lt.stopReason(); r != "" {
-				return r
-			}
-			return sshx.EndShutdown
-		case <-expiry.C:
-			return sshx.EndExpired
-		case <-check.C:
-			if r := h.recheck(ctx, term, live, active.Swap(false)); r != "" {
-				return r
-			}
-		}
-	}
 }
 
 // recheck checks the session, permission, vault and pins, and returns why
@@ -295,8 +251,9 @@ func (h *terminalHandlers) recheck(ctx context.Context, term *sshx.Terminal, liv
 
 // controlMessage is a resize, {"type":"resize","cols":…,"rows":…}; an
 // activity report, {"type":"active"}, which the browser sends from key,
-// paste and mouse events, at most once per check interval; or the
-// statistics bar's switch, {"type":"stats","on":true|false} (T9.1).
+// paste and mouse events, at most once per check interval; the statistics
+// bar's switch, {"type":"stats","on":true|false} (T9.1); or a detach,
+// {"type":"detach"}, which gives the terminal up to another window (T9.2a).
 type controlMessage struct {
 	Type string `json:"type"`
 	Cols int    `json:"cols"`
@@ -304,17 +261,25 @@ type controlMessage struct {
 	On   *bool  `json:"on"`
 }
 
-// input relays the browser's messages: binary is input, text is a control
-// message. Anything else closes the socket.
-func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal,
-	active *atomic.Bool, rec *recording.Recorder) sshx.EndReason {
+// input relays the browser's messages on s: binary is input, text is a
+// control message. Anything else closes the socket. It returns why the
+// terminal must end, or "" once s gave the terminal up and closed: after a
+// detach, any message closes s and the terminal is not touched.
+func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason {
+	conn := s.conn
 	for {
 		kind, b, err := conn.Read(ctx)
+		if s.detached.Load() {
+			if err == nil {
+				_ = conn.Close(websocket.StatusPolicyViolation, "detached")
+			}
+			return ""
+		}
 		if err != nil {
 			return sshx.EndClientClosed
 		}
 		if kind == websocket.MessageBinary {
-			if _, err := term.Write(b); err != nil {
+			if _, err := t.term.Write(b); err != nil {
 				return sshx.EndError
 			}
 			continue
@@ -323,13 +288,19 @@ func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
 		ok := len(b) <= maxControlMessage && dec.Decode(&m) == nil && !dec.More()
-		if ok && m.Type == "active" && m.Cols == 0 && m.Rows == 0 && m.On == nil {
-			active.Store(true)
+		noSize := m.Cols == 0 && m.Rows == 0
+		switch {
+		case ok && m.Type == "active" && noSize && m.On == nil:
+			t.active.Store(true)
 			continue
-		}
-		if ok && m.Type == "stats" && m.Cols == 0 && m.Rows == 0 && m.On != nil {
+		case ok && m.Type == "stats" && noSize && m.On != nil:
 			// The service checks host_stats and the caps, and audits.
-			term.SetStats(ctx, *m.On, h.statsSink(ctx, conn))
+			t.term.SetStats(ctx, *m.On, t.statsSink(ctx, s))
+			continue
+		case ok && m.Type == "detach" && noSize && m.On == nil:
+			if r := t.detach(s); r != "" {
+				return r
+			}
 			continue
 		}
 		size := sshx.TerminalSize{}
@@ -340,11 +311,11 @@ func (h *terminalHandlers) input(ctx context.Context, conn *websocket.Conn, term
 			_ = conn.Close(websocket.StatusPolicyViolation, "invalid control message")
 			return sshx.EndClientClosed
 		}
-		if err := term.Resize(size); err != nil {
+		if err := t.term.Resize(size); err != nil {
 			return sshx.EndError
 		}
-		if rec != nil {
-			if err := rec.Resize(recording.Size{Cols: size.Cols, Rows: size.Rows}); err != nil {
+		if t.rec != nil {
+			if err := t.rec.Resize(recording.Size{Cols: size.Cols, Rows: size.Rows}); err != nil {
 				return sshx.EndRecordingFailed
 			}
 		}
@@ -381,10 +352,15 @@ func statsMessageOf(u sshx.StatsUpdate) statsMessage {
 	return m
 }
 
-// statsSink sends statistics updates on conn, each within the write
-// bound. Writes on a coder/websocket connection may run concurrently.
-func (h *terminalHandlers) statsSink(ctx context.Context, conn *websocket.Conn) func(sshx.StatsUpdate) {
+// statsSink sends statistics updates on s while s has the terminal, each
+// within the write bound. Writes on a coder/websocket connection may run
+// concurrently.
+func (t *heldTerminal) statsSink(ctx context.Context, s *termSocket) func(sshx.StatsUpdate) {
+	conn := s.conn
 	return func(u sshx.StatsUpdate) {
+		if t.sock.Load() != s {
+			return
+		}
 		b, err := json.Marshal(statsMessageOf(u))
 		if err != nil {
 			return
@@ -392,38 +368,6 @@ func (h *terminalHandlers) statsSink(ctx context.Context, conn *websocket.Conn) 
 		wctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 		defer cancel()
 		_ = conn.Write(wctx, websocket.MessageText, b)
-	}
-}
-
-// output relays the terminal's output in chunks of at most terminalChunk.
-// It returns when the shell ended or the browser stopped reading.
-// With a recording, output is recorded before it is sent, so the browser
-// never shows what the recording missed; a failed recording ends the
-// terminal (T8.D3 Decision 5).
-func (h *terminalHandlers) output(ctx context.Context, conn *websocket.Conn, term *sshx.Terminal,
-	rec *recording.Recorder) sshx.EndReason {
-	buf := make([]byte, terminalChunk)
-	for {
-		n, err := term.Read(buf)
-		if n > 0 && rec != nil {
-			if rerr := rec.Output(buf[:n]); rerr != nil {
-				return sshx.EndRecordingFailed
-			}
-		}
-		if n > 0 {
-			wctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
-			werr := conn.Write(wctx, websocket.MessageBinary, buf[:n])
-			cancel()
-			if werr != nil {
-				return sshx.EndClientClosed
-			}
-		}
-		if err != nil {
-			if r := term.EndReason(); r != "" {
-				return r
-			}
-			return sshx.EndError
-		}
 	}
 }
 
