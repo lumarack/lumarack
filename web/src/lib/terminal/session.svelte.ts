@@ -35,6 +35,8 @@ const endTexts: Record<string, string> = {
   error: 'Something went wrong on the server. Check the server log.',
   recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',
+  detach_expired: 'The terminal was not moved to another window in time and was closed.',
+  moved: 'The terminal moved to another window.',
 };
 
 const lostText = 'The connection to the server was lost.';

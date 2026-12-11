@@ -292,3 +292,93 @@ func decodeDetails(t *testing.T, raw string) map[string]any {
 	}
 	return d
 }
+
+// While detached, nothing is read: output the shell wrote meanwhile stays
+// in the channel, and Read returns it only after Attach. Detach and attach
+// write events with the terminal's connection; a second Detach or Attach is
+// refused (T9.2a).
+func TestTerminalDetachAttach(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	seq := e.lastSeq(t)
+	if err := term.Attach(t.Context()); !errors.Is(err, ErrDetached) {
+		t.Fatalf("attach while attached: %v", err)
+	}
+	if err := term.Detach(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Detach(t.Context()); !errors.Is(err, ErrDetached) {
+		t.Fatalf("second detach: %v", err)
+	}
+	if _, err := io.WriteString(term, "while-detached\n"); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(term).ReadString('\n')
+		got <- line
+	}()
+	select {
+	case line := <-got:
+		t.Fatalf("read %q while detached", line)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if term.bytesOut.Load() != 0 {
+		t.Fatal("output was read while detached")
+	}
+	if err := term.Attach(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case line := <-got:
+		if line != "echo: while-detached\r\n" {
+			t.Fatalf("read %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no output after attach")
+	}
+	var phases []string
+	for _, ev := range e.eventsAfter(t, seq) {
+		if ev.action != ActionSession || str(ev.details["connection"]) != term.Connection {
+			t.Fatalf("event %s", ev.raw)
+		}
+		phases = append(phases, str(ev.details["phase"]))
+	}
+	if strings.Join(phases, ",") != "detach,attach" {
+		t.Fatalf("phases %v", phases)
+	}
+}
+
+// A detached terminal that ends returns from Read at once.
+func TestTerminalDetachedClose(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := term.Detach(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := term.Read(make([]byte, 8)); done <- err }()
+	if err := term.Close(EndDetachExpired); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("read: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("read did not return")
+	}
+	ev := e.wantEvent(t, ActionSession, "success")
+	if ev.details["reason"] != "detach_expired" {
+		t.Fatalf("event %s", ev.raw)
+	}
+}

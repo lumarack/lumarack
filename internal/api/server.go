@@ -144,6 +144,8 @@ type Config struct {
 	// terminalCheckInterval and terminalPingInterval shorten the
 	// terminals' rechecks and pings in tests.
 	terminalCheckInterval, terminalPingInterval time.Duration
+	// terminalAttachTimeout shortens the detached terminals' deadline.
+	terminalAttachTimeout time.Duration
 	// filesCheckInterval, filesIdle and transferStall shorten the SFTP
 	// connections' checks, idle time and stall limit in tests.
 	filesCheckInterval, filesIdle, transferStall time.Duration
@@ -302,6 +304,9 @@ func (s *Server) routes() http.Handler {
 	}
 	if s.cfg.terminalPingInterval > 0 {
 		th.pingIn = s.cfg.terminalPingInterval
+	}
+	if s.cfg.terminalAttachTimeout > 0 {
+		th.attachIn = s.cfg.terminalAttachTimeout
 	}
 	th.register(rt)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)

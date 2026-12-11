@@ -421,3 +421,22 @@ func TestStatsOnRequestCap(t *testing.T) {
 		t.Fatalf("states %v", st[len(st)-2:])
 	}
 }
+
+// Detach turns running statistics off, so a detached terminal holds no
+// sampler (T9.2a).
+func TestStatsOffAtDetach(t *testing.T) {
+	t.Parallel()
+	_, term := statsEnv(t, statsDevice(goodOutput), ptrBool(true))
+	var s sink
+	term.SetStats(t.Context(), true, s.send)
+	waitFor(t, "a sample", func() bool { n, _ := s.count(); return n > 0 })
+	if !term.StatsRunning() {
+		t.Fatal("statistics not running")
+	}
+	if err := term.Detach(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if term.StatsRunning() {
+		t.Fatal("statistics still running after the detach")
+	}
+}
