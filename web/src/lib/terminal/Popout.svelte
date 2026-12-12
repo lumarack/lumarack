@@ -12,13 +12,20 @@
   import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
-  import { canMove, PopoutWindow } from './moves.svelte';
+  import { canMove, desktopLink, PopoutWindow, webLink } from './moves.svelte';
   import { TerminalTabs, type Pane } from './tabs.svelte';
   import Terminals from './Terminals.svelte';
 
   const tabs = new TerminalTabs();
   const api = getApi();
-  const pop = new PopoutWindow(tabs, getShell()?.userId?.() ?? null);
+  const desktop = getShell()?.desktop?.() ?? false;
+  // On the desktop, Go opened this window and the tickets come through its handoff (T9.2c).
+  const pop: PopoutWindow = new PopoutWindow(
+    tabs,
+    getShell()?.userId?.() ?? null,
+    location.search,
+    desktop ? desktopLink(api, () => pop.channel) : webLink,
+  );
   onMount(() => {
     const stop = pop.start();
     void recheck();
@@ -68,9 +75,9 @@
     else if (e.code === 'ArrowLeft') tabs.move(-1);
   }
 
-  /** A closed browser window ends its terminals: the browser asks first. */
+  /** A closed browser window ends its terminals: the browser asks first (not on the desktop, where Go closes it). */
   function beforeUnload(e: BeforeUnloadEvent) {
-    if (!pop.closing && [...tabs.sessions.values()].some((s) => s.phase === 'connected')) e.preventDefault();
+    if (!desktop && !pop.closing && [...tabs.sessions.values()].some((s) => s.phase === 'connected')) e.preventDefault();
   }
 
   const moveBack = {

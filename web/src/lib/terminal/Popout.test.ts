@@ -55,17 +55,25 @@ const settings = (env: string): Reply => ({
   },
 });
 
-async function start(opener: unknown, search = `?w=${w}`, { user = 'u2', hostSettings = settings('prod') } = {}) {
+let server: ReturnType<typeof fakeServer>;
+
+async function start(
+  opener: unknown,
+  search = `?w=${w}`,
+  { user = 'u2', hostSettings = settings('prod'), desktop = false, routes = {} as Record<string, Reply | Reply[]> } = {},
+) {
   history.replaceState(null, '', `/popout${search}`);
   vi.stubGlobal('opener', opener);
-  fakeServer({
+  server = fakeServer({
     'GET /api/session': { status: 200, body: operator },
     'GET /api/workspaces/w1/hosts/h1/settings': hostSettings,
+    ...routes,
   });
   const api = new Api(() => {});
   await api.session();
   const context = new Map<symbol, unknown>([...apiContext(api)]);
-  for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => false, userId: () => user })) context.set(k, v);
+  for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => false, userId: () => user, desktop: () => desktop }))
+    context.set(k, v);
   return render(Popout, { context });
 }
 
@@ -230,5 +238,83 @@ describe('pop-out window (T9.2b)', () => {
     await start(opener, '?w=../../x');
     expect(await screen.findByText(/not opened from Lumarack/)).toBeInTheDocument();
     expect(opener.postMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('desktop pop-out window (T9.2c)', () => {
+  const take = `DELETE /api/desktop/windows/${w}/handoff`;
+  const desktopRoutes = (handoff: Reply[]): Record<string, Reply | Reply[]> => ({
+    [take]: handoff,
+    'POST /api/desktop/socket-ticket': { status: 200, body: { ticket: 'S'.repeat(43) } },
+    'POST /api/desktop/windows/main/handoff': { status: 204 },
+    [`DELETE /api/desktop/windows/${w}`]: { status: 204 },
+  });
+  const none: Reply = { status: 404, body: { error: 'Nothing is moving to this window.' } };
+
+  it('takes its handoff once, moves the terminal back through the main window\'s, and never uses window.open or postMessage', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    await start(null, `?w=${w}`, { desktop: true, routes: desktopRoutes([none, { status: 200, body: { panes: [{ ...desc, ticket }] } }, none]) });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1), { timeout: 3000 });
+    const sock = FakeSocket.all[0];
+    expect(sock.url).toMatch(/\/hosts\/h1\/endpoints\/e1\/terminal\/attach$/);
+    // The reattach ticket and the loopback's socket ticket (T8.D2).
+    expect(sock.protocols).toContain(`lumarack.reattach.${ticket}`);
+    expect(sock.protocols).toContain(`lumarack.desktop.${'S'.repeat(43)}`);
+    expect(server.calls.filter((c) => c.method === 'DELETE' && c.path.endsWith('/handoff'))).toHaveLength(2);
+    sock.receive('{"type":"connected"}');
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Move back: db-01' }));
+    const back = 'B'.repeat(43);
+    sock.receive(JSON.stringify({ type: 'detached', ticket: back }));
+    await waitFor(() => expect(server.bodyOf('POST', '/api/desktop/windows/main/handoff')).toEqual({ panes: [{ ...desc, ticket: back }] }));
+    sock.end(4002, 'moved');
+    expect(await screen.findByText('This window holds no terminals.')).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('closes itself through the window route after moving everything back', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await start(null, `?w=${w}`, { desktop: true, routes: desktopRoutes([{ status: 200, body: { panes: [{ ...desc, ticket }] } }, none]) });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    const sock = FakeSocket.all[0];
+    sock.receive('{"type":"connected"}');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Close window' }));
+    sock.receive(JSON.stringify({ type: 'detached', ticket: 'C'.repeat(43) }));
+    await waitFor(() => expect(server.bodyOf('POST', '/api/desktop/windows/main/handoff')).toBeTruthy());
+    expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `/api/desktop/windows/${w}`)).toBe(false);
+    sock.end(4002, 'moved');
+    await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `/api/desktop/windows/${w}`)).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the terminal when the main window cannot take it', async () => {
+    const routes = desktopRoutes([{ status: 200, body: { panes: [{ ...desc, ticket }] } }, none]);
+    routes['POST /api/desktop/windows/main/handoff'] = { status: 429, body: { error: 'Too many terminals are moving.' } };
+    await start(null, `?w=${w}`, { desktop: true, routes });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    const sock = FakeSocket.all[0];
+    sock.receive('{"type":"connected"}');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Move back: db-01' }));
+    sock.receive(JSON.stringify({ type: 'detached', ticket: 'E'.repeat(43) }));
+    expect(await screen.findByText('The terminals could not move back. Try again.')).toBeInTheDocument();
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].protocols).toContain(`lumarack.reattach.${'E'.repeat(43)}`);
+  });
+
+  it('drops a malformed handoff whole and opens no socket', async () => {
+    await start(null, `?w=${w}`, { desktop: true, routes: desktopRoutes([{ status: 200, body: { panes: [{ ...desc, ticket }, { ...desc, ticket: 'x' }] } }]) });
+    expect(await screen.findByText(/the main window did not answer/)).toBeInTheDocument();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('closes an empty window through the window route', async () => {
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await start(null, `?w=${w}`, { desktop: true, routes: desktopRoutes([{ status: 200, body: { panes: [] } }]) });
+    expect(await screen.findByText(/the main window did not answer/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close window' }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `/api/desktop/windows/${w}`)).toBe(true));
+    expect(close).not.toHaveBeenCalled();
   });
 });

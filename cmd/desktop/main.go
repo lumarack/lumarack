@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	syswin "golang.org/x/sys/windows"
 
 	"github.com/lumarack/lumarack/internal/desktop"
@@ -81,7 +82,7 @@ func run() error {
 	// marks scans interrupted or writes the log. The handler and the log are
 	// filled in once the core is open, before the window loads.
 	var handler atomic.Pointer[http.Handler]
-	app := newApp(dir, ln.Port(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	app, windows := newApp(dir, ln.Port(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h := handler.Load(); h != nil {
 			(*h).ServeHTTP(w, r)
 			return
@@ -102,7 +103,7 @@ func run() error {
 
 	core, err := desktopapp.Open(ctx, desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser,
-		OpenRelease: desktop.OpenReleasePage})
+		OpenRelease: desktop.OpenReleasePage, Windows: windows})
 	if err != nil {
 		log.Error("starting", "err", err)
 		return err
@@ -164,10 +165,11 @@ func (l *lateWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// newApp builds the Wails application and its window (T8.D1 Decisions 2,
-// 3 and 8); port is the loopback listener's (T8.D2 Decision 1).
-func newApp(dir string, port int, handler http.Handler, log *slog.Logger) *application.App {
-	var win *application.WebviewWindow
+// newApp builds the Wails application and its main window (T8.D1
+// Decisions 2, 3 and 8); port is the loopback listener's (T8.D2 Decision
+// 1). The returned tracker opens the secondary windows (T9.2c).
+func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*application.App, *desktop.Windows) {
+	var main *application.WebviewWindow
 	app := application.New(application.Options{
 		Name:     "Lumarack",
 		Logger:   log,
@@ -177,46 +179,90 @@ func newApp(dir string, port int, handler http.Handler, log *slog.Logger) *appli
 		Assets: application.AssetOptions{Handler: handler, Middleware: noWailsRuntime},
 		Windows: application.WindowsOptions{
 			WebviewUserDataPath: filepath.Join(dir, desktopapp.WebViewDirName),
-			// No remote or local content, navigation or popup (T59).
+			// No remote or local content, navigation or popup (T59). The
+			// arguments are the application's, so every window has them.
 			AdditionalBrowserArgs: desktopapp.BrowserArgs(port),
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "lumarack-desktop-" + filepath.Base(desktop.KeychainTarget(dir)),
 			// Anything a second launch sends is ignored: it only brings
-			// the window back.
+			// the main window back.
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				if win != nil {
-					win.Restore()
-					win.Focus()
+				if main != nil {
+					main.Restore()
+					main.Focus()
 				}
 			},
 		},
 	})
-	deny := map[application.PermissionType]application.Permission{
-		application.PermissionMicrophone:    application.PermissionDeny,
-		application.PermissionCamera:        application.PermissionDeny,
-		application.PermissionGeolocation:   application.PermissionDeny,
-		application.PermissionNotifications: application.PermissionDeny,
-		application.PermissionClipboardRead: application.PermissionDeny,
-	}
-	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	windows := desktop.NewWindows(func(id, url string, closed func()) (desktop.Window, error) {
+		win := newWindow(app, windowOptions(id, url, nextScreen(app, main)))
+		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { closed() })
+		return win, nil
+	})
+	main = newWindow(app, windowOptions("", "/", nil))
+	// Closing the main window closes the others, and the app ends with
+	// the last.
+	main.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { windows.Shutdown() })
+	return app, windows
+}
+
+// newWindow is the one constructor of every window, main and secondary
+// (T9.2 Decision 4).
+func newWindow(app *application.App, o application.WebviewWindowOptions) *application.WebviewWindow {
+	return app.Window.NewWithOptions(o)
+}
+
+// windowOptions are the options of every window. A secondary window
+// differs from the main one only in its name, its URL (built by
+// desktop.WindowURL) and the screen it opens on (TestWindowOptions).
+// Devtools, the context menu, file drop, swipe navigation and autofill
+// are off, and every permission is denied (T59).
+func windowOptions(name, url string, screen *application.Screen) application.WebviewWindowOptions {
+	return application.WebviewWindowOptions{
+		Name:                       name,
 		Title:                      "Lumarack",
 		Width:                      1280,
 		Height:                     800,
 		MinWidth:                   960,
 		MinHeight:                  600,
-		URL:                        "/",
+		URL:                        url,
+		Screen:                     screen,
+		InitialPosition:            application.WindowCentered,
 		DevToolsEnabled:            false,
 		DefaultContextMenuDisabled: true,
 		EnableFileDrop:             false,
-		Permissions:                deny,
+		Permissions: map[application.PermissionType]application.Permission{
+			application.PermissionMicrophone:    application.PermissionDeny,
+			application.PermissionCamera:        application.PermissionDeny,
+			application.PermissionGeolocation:   application.PermissionDeny,
+			application.PermissionNotifications: application.PermissionDeny,
+			application.PermissionClipboardRead: application.PermissionDeny,
+		},
 		Windows: application.WindowsWindow{
 			EnableSwipeGestures:     false,
 			GeneralAutofillEnabled:  false,
 			PasswordAutosaveEnabled: false,
 		},
-	})
-	return app
+	}
+}
+
+// nextScreen is the screen beside the main window's (desktop.NextScreen),
+// or nil to centre on the main window's screen.
+func nextScreen(app *application.App, main *application.WebviewWindow) *application.Screen {
+	screens := app.Screen.GetAll()
+	if main == nil || len(screens) == 0 {
+		return nil
+	}
+	rects := make([]desktop.Rect, len(screens))
+	for i, s := range screens {
+		rects[i] = desktop.Rect{X: s.Bounds.X, Y: s.Bounds.Y, Width: s.Bounds.Width, Height: s.Bounds.Height}
+	}
+	b := main.Bounds()
+	if i := desktop.NextScreen(desktop.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}, rects); i >= 0 {
+		return screens[i]
+	}
+	return nil
 }
 
 // noWailsRuntime refuses every /wails/ path before Wails' own handlers see

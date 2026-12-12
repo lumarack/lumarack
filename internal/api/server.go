@@ -132,6 +132,9 @@ type Config struct {
 	// (desktop mode, T8.D2 Decision 3); nil answers 503 on the ticket
 	// route in desktop mode.
 	DesktopOpen func(url string) error
+	// DesktopWindows opens the desktop's secondary windows (desktop mode,
+	// T9.2c); nil answers 503 on the window route.
+	DesktopWindows DesktopWindows
 	// Forwards opens local port forwards and DesktopListen their loopback
 	// listeners (desktop mode only, T8.D2 Decision 4); nil answers 500 on
 	// the forward routes.
@@ -174,6 +177,9 @@ type Server struct {
 	tickets *socketTickets
 	// forwards are the desktop's running port forwards (T8.D2).
 	forwards *forwardRegistry
+	// handoffs hold reattach tickets moving between desktop windows
+	// (T9.2c).
+	handoffs *handoffs
 }
 
 // NewServer returns a server for cfg.
@@ -202,7 +208,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
 		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now),
-		forwards: newForwardRegistry(cfg.Logger)}
+		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
 	if cfg.Desktop == nil {
 		s.handler = served
@@ -332,6 +338,7 @@ func (s *Server) routes() http.Handler {
 		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal}).register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
+		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
 	}
 	if s.cfg.Updates != nil {
 		(&updateHandlers{u: s.cfg.Updates, logger: s.logger}).register(rt)
@@ -388,16 +395,22 @@ func (s *Server) routes() http.Handler {
 
 // endLocal ends everything the desktop's session ref holds open, at lock
 // (T8.D2 Decision 6): terminals, SFTP connections, port forwards and BMC
-// proxy sessions at once, rather than at their next recheck.
+// proxy sessions at once, rather than at their next recheck. The
+// secondary windows close, and the tickets moving between windows are
+// dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
 	if s.tickets != nil {
 		s.tickets.clear()
 	}
+	s.handoffs.clear()
 	s.terminals.closeSession(ref)
 	s.files.closeSession(ref)
 	s.forwards.closeSession(ref)
 	if s.cfg.BMC != nil {
 		s.cfg.BMC.EndAppSession(context.Background(), ref)
+	}
+	if s.cfg.DesktopWindows != nil {
+		s.cfg.DesktopWindows.CloseAll()
 	}
 }
 

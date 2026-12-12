@@ -553,6 +553,33 @@ export class Api {
     return { ok: true, status: res.status, data: res.data.ticket };
   }
 
+  /**
+   * Asks the desktop for a new window of a listed view under the page's
+   * window ID (T9.2c); Go builds its URL. The desktop never calls window.open.
+   */
+  openWindow(view: 'popout', window: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/desktop/windows', { view, window }, true);
+  }
+
+  /** Closes a secondary desktop window (its own Close window). */
+  closeWindow(window: string): Promise<ApiResult<undefined>> {
+    return this.#request('DELETE', `/api/desktop/windows/${encodeURIComponent(window)}`, undefined, true);
+  }
+
+  /** Holds moving terminals' reattach tickets for one desktop window, in process, for 30 s. */
+  giveHandoff(window: string, panes: unknown[]): Promise<ApiResult<undefined>> {
+    return this.#request('POST', `/api/desktop/windows/${encodeURIComponent(window)}/handoff`, { panes }, true);
+  }
+
+  /** Takes, once, what was handed to this desktop window; 404 while nothing waits. Checked by the caller. */
+  async takeHandoff(window: string): Promise<ApiResult<unknown[]>> {
+    const res = await this.#request<unknown>('DELETE', `/api/desktop/windows/${encodeURIComponent(window)}/handoff`, undefined, true);
+    if (!res.ok) return res;
+    const panes = (res.data as { panes?: unknown } | null)?.panes;
+    if (!Array.isArray(panes)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: panes };
+  }
+
   /** Seals the vault on desktop (Lock). */
   desktopLock(): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/desktop/lock', {}, true);

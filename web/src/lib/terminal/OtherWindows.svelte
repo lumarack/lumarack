@@ -1,13 +1,13 @@
 <!--
-  The pop-out windows of this browser and the hosts each holds (T9.2b), from
+  The pop-out windows of this browser or desktop app and the hosts each holds (T9.2b), from
   the window channel: descriptors only. Every host shows its environment.
   Show brings a window this page opened to the front.
 -->
 <script lang="ts">
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import type { MainWindows } from './moves.svelte';
+  import type { DesktopWindows, MainWindows } from './moves.svelte';
 
-  let { windows }: { windows: MainWindows } = $props();
+  let { windows }: { windows: MainWindows | DesktopWindows } = $props();
 </script>
 
 {#if windows.others.size > 0}

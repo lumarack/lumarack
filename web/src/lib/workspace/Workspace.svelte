@@ -56,7 +56,7 @@
   import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
-  import { canMove, MainWindows } from '../terminal/moves.svelte';
+  import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
   import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -153,10 +153,11 @@
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
   /**
-   * Pop-out windows (T9.2b), on the web only: the desktop never calls
+   * Pop-out windows: browser windows on the web (T9.2b); on the desktop,
+   * native windows that Go opens, since the desktop never calls
    * window.open (T9.2c). Panes that come back show at once.
    */
-  const windows = desktop ? null : new MainWindows(tabs, () => (fleet = null));
+  const windows = desktop ? new DesktopWindows(tabs, api, () => (fleet = null)) : new MainWindows(tabs, () => (fleet = null));
   onMount(() => windows?.start());
   const popOut = windows
     ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }

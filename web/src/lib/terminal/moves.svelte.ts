@@ -3,13 +3,18 @@
 // reattach tickets to the one other window by postMessage, and that window
 // attaches them; the old socket then closes as moved and its pane goes.
 // A move that does not arrive in time is attached again where it was.
-// The web app only: the desktop never calls window.open (T9.2c).
+// On the desktop (T9.2c) Go opens the windows and the tickets go through
+// its in-process handoff instead; see DesktopWindows and desktopLink.
 import { SvelteMap } from 'svelte/reactivity';
+import type { Api } from '../api';
 import type { TerminalTabs } from './tabs.svelte';
 import {
   channelMessageOf,
   fromWindow,
+  handoffOf,
   isWindowId,
+  mainWindowId,
+  maxWindowPanes,
   newWindowId,
   openChannel,
   popoutPath,
@@ -30,6 +35,8 @@ export const helloWaitMs = 10_000;
  */
 export const reclaimAfterMs = 25_000;
 const pollMs = 500;
+/** How often a desktop pop-out asks for its handoff while it waits. */
+const takePollMs = 250;
 
 type Moves = { id: number; handoff: PaneHandoff | null; at: number }[];
 
@@ -198,7 +205,96 @@ export type PopoutState = 'waiting' | 'ready' | 'orphan' | 'invalid';
 
 const rememberKey = (w: string) => `lumarack.popout.${w}`;
 
-/** The pop-out's side: asks its opener for panes, moves them back, says what it holds. */
+/**
+ * How a pop-out reaches the main window: its opener and postMessage on the
+ * web (webLink), the desktop's window route and handoff (desktopLink).
+ */
+export interface PopoutLink {
+  /** Whether the main window can take terminals back. */
+  hasMain(): boolean;
+  /** This window's panes, once; null when none came in time. */
+  receive(w: string, signal: AbortSignal): Promise<PaneHandoff[] | null>;
+  /** Hands panes back to the main window; false when that failed. */
+  sendBack(w: string, panes: PaneHandoff[]): Promise<boolean>;
+  /** Closes this window. */
+  closeSelf(w: string): void;
+}
+
+/** The opener, while it is open. */
+function openerOf(): Window | null {
+  const o = window.opener as Window | null;
+  return o && !o.closed ? o : null;
+}
+
+/** The web: the window that opened this one, by postMessage only (T9.2b). */
+export const webLink: PopoutLink = {
+  hasMain: () => openerOf() !== null,
+  receive(w, signal) {
+    const opener = openerOf();
+    if (!opener) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (v: PaneHandoff[] | null) => {
+        clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
+        signal.removeEventListener('abort', abort);
+        resolve(v);
+      };
+      const onMessage = (e: MessageEvent) => {
+        const m = fromWindow(e, (src) => src === window.opener);
+        if (m?.type === 'lumarack.panes' && m.window === w) done(m.panes);
+      };
+      const abort = () => done(null);
+      window.addEventListener('message', onMessage);
+      signal.addEventListener('abort', abort);
+      const timer = setTimeout(() => done(null), helloWaitMs);
+      post(opener, { type: 'lumarack.hello', window: w });
+    });
+  },
+  async sendBack(w, panes) {
+    const opener = openerOf();
+    if (!opener) return false;
+    post(opener, { type: 'lumarack.return', window: w, panes });
+    return true;
+  },
+  closeSelf: () => window.close(),
+};
+
+/** Asks the desktop for window w's handoff until it comes, the wait ends or signal aborts. */
+async function takeUntil(api: Api, w: string, ms: number, signal: AbortSignal): Promise<PaneHandoff[] | null> {
+  const end = Date.now() + ms;
+  while (!signal.aborted) {
+    const res = await api.takeHandoff(w);
+    if (res.ok) {
+      const panes = res.data.map(handoffOf);
+      // A malformed pane drops the whole handoff, as a malformed message does.
+      return panes.length > 0 && panes.length <= maxWindowPanes && panes.every((p) => p) ? (panes as PaneHandoff[]) : null;
+    }
+    if (res.status !== 404 || Date.now() > end) return null;
+    await new Promise((r) => setTimeout(r, takePollMs));
+  }
+  return null;
+}
+
+/**
+ * The desktop (T9.2c): the windows are not opener and child. Tickets go
+ * through Go's in-process handoff for one window, which that window takes
+ * once; the channel only says that a handoff waits (no ticket). The main
+ * window is open as long as the app is.
+ */
+export function desktopLink(api: Api, channel: () => BroadcastChannel | null): PopoutLink {
+  return {
+    hasMain: () => true,
+    receive: (w, signal) => takeUntil(api, w, helloWaitMs, signal),
+    async sendBack(_w, panes) {
+      const res = await api.giveHandoff(mainWindowId, panes);
+      if (res.ok) channel()?.postMessage({ type: 'handoff', window: mainWindowId });
+      return res.ok;
+    },
+    closeSelf: (w) => void api.closeWindow(w),
+  };
+}
+
+/** The pop-out's side: asks for its panes, moves them back, says what it holds. */
 export class PopoutWindow {
   state = $state<PopoutState>('waiting');
   /** Set by Close window: once the last pane has moved back, the window closes. */
@@ -206,27 +302,31 @@ export class PopoutWindow {
   readonly id: string | null;
   #tabs: TerminalTabs;
   #user: string | null;
+  #link: PopoutLink;
   #channel: BroadcastChannel | null = null;
 
-  /** user: the signed-in user's ID, to which what this window remembers is bound. */
-  constructor(tabs: TerminalTabs, user: string | null, search: string = location.search) {
+  /**
+   * user: the signed-in user's ID, to which what this window remembers is
+   * bound. link: webLink, or desktopLink on the desktop.
+   */
+  constructor(tabs: TerminalTabs, user: string | null, search: string = location.search, link: PopoutLink = webLink) {
     this.#tabs = tabs;
     this.#user = user;
+    this.#link = link;
     const w = new URLSearchParams(search).get('w');
     this.id = isWindowId(w) ? w : null;
   }
 
-  /** The opener, while it is open. */
-  #opener(): Window | null {
-    const o = window.opener as Window | null;
-    return o && !o.closed ? o : null;
+  /** The window channel, once started (desktopLink sends on it). */
+  get channel(): BroadcastChannel | null {
+    return this.#channel;
   }
 
   hasMain(): boolean {
-    return this.#opener() !== null;
+    return this.#link.hasMain();
   }
 
-  /** Starts the handshake; returns the cleanup. */
+  /** Starts asking for this window's panes; returns the cleanup. */
   start(): () => void {
     const w = this.id;
     if (!w) {
@@ -241,9 +341,11 @@ export class PopoutWindow {
       };
     const gone = () => ch?.postMessage({ type: 'gone', window: w });
     window.addEventListener('pagehide', gone);
+    const stop = new AbortController();
     // The page unmounts without unloading only when the session ends (log
     // out, expiry): nothing of this user's stays for the next one.
     const cleanup = () => {
+      stop.abort();
       window.removeEventListener('pagehide', gone);
       this.#forget();
       gone();
@@ -252,30 +354,21 @@ export class PopoutWindow {
 
     // A reload: the terminals ended with the old page; show where they were.
     const remembered = this.#remembered();
-    const opener = this.#opener();
-    if (remembered.length || !opener) {
+    if (remembered.length || !this.#link.hasMain()) {
       this.#orphan(remembered);
       return cleanup;
     }
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-    const onMessage = (e: MessageEvent) => {
-      const m = fromWindow(e, (src) => src === window.opener);
-      if (m?.type !== 'lumarack.panes' || m.window !== w || this.state !== 'waiting') return;
-      clearTimeout(timer);
-      this.#tabs.openGroup(m.panes);
+    void this.#link.receive(w, stop.signal).then((panes) => {
+      if (stop.signal.aborted || this.state !== 'waiting') return;
+      if (!panes) {
+        this.#orphan([]);
+        return;
+      }
+      this.#tabs.openGroup(panes);
       this.state = 'ready';
       this.announce();
-    };
-    window.addEventListener('message', onMessage);
-    timer = setTimeout(() => {
-      if (this.state === 'waiting') this.#orphan([]);
-    }, helloWaitMs);
-    post(opener, { type: 'lumarack.hello', window: w });
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
-      cleanup();
-    };
+    });
+    return cleanup;
   }
 
   #orphan(panes: PaneDescriptor[]) {
@@ -334,12 +427,13 @@ export class PopoutWindow {
     tabs.notice = '';
     const moves = await detachAll(tabs, ids);
     const panes = moves.flatMap((x) => x.handoff ?? []);
-    const opener = this.#opener();
-    if (opener && panes.length) {
-      post(opener, { type: 'lumarack.return', window: w, panes });
-      reclaimLater(tabs, moves);
-    } else for (const { id, handoff } of moves) if (handoff) tabs.reattach(id, handoff.ticket);
-    return panes.length > 0;
+    if (panes.length && (await this.#link.sendBack(w, panes))) reclaimLater(tabs, moves);
+    else {
+      for (const { id, handoff } of moves) if (handoff) tabs.reattach(id, handoff.ticket);
+      if (panes.length) tabs.notice = 'The terminals could not move back. Try again.';
+      return false;
+    }
+    return true;
   }
 
   /** Close window: moves every terminal back, then the window closes itself. */
@@ -347,7 +441,7 @@ export class PopoutWindow {
     const tabs = this.#tabs;
     const ids = tabs.panes.map((p) => p.id);
     if (ids.length === 0 || !this.hasMain()) {
-      window.close();
+      if (this.id) this.#link.closeSelf(this.id);
       return;
     }
     if (!canMove(tabs, ids)) {
@@ -363,6 +457,97 @@ export class PopoutWindow {
     const tabs = this.#tabs;
     tabs.closePane(id);
     this.announce();
-    if (this.closing && tabs.panes.length === 0) window.close();
+    if (this.closing && tabs.panes.length === 0 && this.id) this.#link.closeSelf(this.id);
+  }
+}
+
+/**
+ * The desktop main window's side (T9.2c): asks Go for a pop-out window,
+ * hands it the tickets through the in-process handoff, and takes back
+ * what pop-outs return. It has the same surface as MainWindows.
+ */
+export class DesktopWindows {
+  /** Pop-outs that say what they hold: descriptors only, by window ID. */
+  readonly others = new SvelteMap<string, PaneDescriptor[]>();
+  #tabs: TerminalTabs;
+  #api: Api;
+  #onReturn: () => void;
+  #channel: BroadcastChannel | null = null;
+  #taking = false;
+
+  constructor(tabs: TerminalTabs, api: Api, onReturn: () => void = () => {}) {
+    this.#tabs = tabs;
+    this.#api = api;
+    this.#onReturn = onReturn;
+  }
+
+  /** Starts listening; returns the cleanup. */
+  start(): () => void {
+    const ch = openChannel();
+    this.#channel = ch;
+    if (ch) {
+      ch.onmessage = (e) => {
+        const m = channelMessageOf(e.data);
+        if (m?.type === 'state') {
+          if (m.panes.length) this.others.set(m.window, m.panes);
+          else this.others.delete(m.window);
+        } else if (m?.type === 'gone') this.others.delete(m.window);
+        else if (m?.type === 'handoff' && m.window === mainWindowId) void this.#take();
+      };
+      ch.postMessage({ type: 'query' });
+    }
+    return () => ch?.close();
+  }
+
+  /** Takes what pop-outs handed back, and shows it. */
+  async #take() {
+    if (this.#taking) return;
+    this.#taking = true;
+    try {
+      const res = await this.#api.takeHandoff(mainWindowId);
+      if (!res.ok) return;
+      const panes = res.data.map(handoffOf);
+      if (panes.length === 0 || panes.length > maxWindowPanes || panes.some((p) => !p)) return;
+      this.#tabs.notice = '';
+      this.#tabs.openGroup(panes as PaneHandoff[]);
+      this.#onReturn();
+    } finally {
+      this.#taking = false;
+    }
+  }
+
+  /** Opens a pop-out window for the panes and moves their terminals there. */
+  async popOut(ids: number[]): Promise<boolean> {
+    const tabs = this.#tabs;
+    if (!canMove(tabs, ids)) return false;
+    tabs.notice = '';
+    const w = newWindowId();
+    const opened = await this.#api.openWindow('popout', w);
+    if (!opened.ok) {
+      tabs.notice = opened.message;
+      return false;
+    }
+    const moves = await detachAll(tabs, ids);
+    const panes = moves.flatMap((x) => x.handoff ?? []);
+    const given = panes.length ? await this.#api.giveHandoff(w, panes) : null;
+    if (!given?.ok) {
+      // The terminals stay here; the empty window goes.
+      for (const { id, handoff } of moves) if (handoff) tabs.reattach(id, handoff.ticket);
+      void this.#api.closeWindow(w);
+      if (given) tabs.notice = given.message;
+      return false;
+    }
+    this.#channel?.postMessage({ type: 'handoff', window: w });
+    reclaimLater(tabs, moves);
+    return true;
+  }
+
+  /** Go places and focuses the windows; the page cannot. */
+  focus(_w: string): boolean {
+    return false;
+  }
+
+  canFocus(_w: string): boolean {
+    return false;
   }
 }
