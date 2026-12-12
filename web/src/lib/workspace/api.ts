@@ -9,6 +9,8 @@ export interface Workspace {
   id: string;
   name: string;
   role: Role;
+  /** Whether rbac grants the caller run_fleet here (T9.3c); the server decides each run. */
+  runFleet: boolean;
 }
 
 export interface Folder {
@@ -69,7 +71,7 @@ function listOf<T>(key: string, item: (v: unknown) => T | null) {
 
 function workspaceOf(v: unknown): Workspace | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || !isStr(v.role) || !roles.includes(v.role)) return null;
-  return { id: v.id, name: v.name, role: v.role as Role };
+  return { id: v.id, name: v.name, role: v.role as Role, runFleet: v.runFleet === true };
 }
 
 function folderOf(v: unknown): Folder | null {

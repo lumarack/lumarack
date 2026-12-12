@@ -46,6 +46,8 @@
   let desktop = $state<DesktopStatus | null>(null);
   /** Whether the user may run discovery in some workspace; viewers get no link (T5.3c). */
   let canDiscover = $state(false);
+  /** Whether the user is admin of some workspace: the Members link (T9.3c), not on desktop. */
+  let canManageMembers = $state(false);
 
   /** setTimeout's largest delay; a longer session is checked again then. */
   const maxTimerMs = 2 ** 31 - 1;
@@ -81,6 +83,7 @@
     session = null;
     vault = null;
     canDiscover = false;
+    canManageMembers = false;
     error = message;
     notice = '';
     view = 'login';
@@ -121,6 +124,7 @@
     const res = await listWorkspaces(api);
     if (gen !== generation || !session) return;
     canDiscover = res.ok && res.data.some((w) => canEdit(w.role));
+    canManageMembers = res.ok && res.data.some((w) => w.role === 'admin');
   }
 
   /**
@@ -274,7 +278,7 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : []), ['/recordings', 'Recordings'], ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings'], ...(canManageMembers && !desktop ? [['/members', 'Members']] : []), ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
         {/each}
       </nav>

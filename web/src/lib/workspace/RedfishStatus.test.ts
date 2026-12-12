@@ -117,7 +117,7 @@ describe('tree indicators', () => {
 });
 
 describe('RedfishStatus', () => {
-  const workspace = { id: 'w1', name: 'Client A', role: 'viewer' as const };
+  const workspace = { id: 'w1', name: 'Client A', role: 'viewer' as const, runFleet: false };
 
   function show() {
     return render(RedfishStatus, { context: apiContext(new Api(() => {})), props: { workspace, hostId: 'h1', endpointId: 'e1', hostName: 'db-01' } });

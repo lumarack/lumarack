@@ -9,7 +9,7 @@ const ws = '/api/workspaces/w1';
 const epPath = `GET ${ws}/hosts/h1/endpoints/e1/redfish`;
 const postPath = `POST ${ws}/hosts/h1/endpoints/e1/redfish/power`;
 const all = ['On', 'GracefulShutdown', 'ForceOff', 'GracefulRestart'];
-const workspace = { id: 'w1', name: 'Client A', role: 'operator' as const };
+const workspace = { id: 'w1', name: 'Client A', role: 'operator' as const, runFleet: false };
 
 /** An endpoint status whose one System offers the given types; undefined leaves the field out, as for a viewer. */
 const withTypes = (types: string[] | undefined, over: Record<string, unknown> = {}, power = 'On') => ({

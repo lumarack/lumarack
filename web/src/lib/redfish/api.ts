@@ -143,7 +143,8 @@ const invisible: readonly [number, number][] = [
   [0xe0100, 0xe01ef],
 ];
 
-const isUnsafe = (ch: string) => {
+/** Whether ch is a character that could reorder, hide or disguise text around it. */
+export const isUnsafe = (ch: string) => {
   if (unsafeCategory.test(ch)) return true;
   const cp = ch.codePointAt(0)!;
   return invisible.some(([lo, hi]) => cp >= lo && cp <= hi);

@@ -296,6 +296,7 @@ func (s *Server) routes() http.Handler {
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	oh := newOrgHandlers(s.cfg.Org, s.logger)
 	oh.names = s.cfg.Credentials
+	oh.authz = s.cfg.RBAC
 	oh.register(rt)
 	ih := newInventoryHandlers(s.cfg.Inventory, s.logger)
 	ih.names = s.cfg.Credentials
