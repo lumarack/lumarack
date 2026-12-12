@@ -233,3 +233,62 @@ func TestAuditChainMigrationRefusesExistingEvents(t *testing.T) {
 		}
 	}
 }
+
+// 0014 adds the run_fleet grant (T9.3a): existing memberships get 0, and
+// the grant is refused on any role but operator, including by a role change
+// that leaves it set.
+func TestMembershipFleetMigration(t *testing.T) {
+	t.Parallel()
+	db := openTemp(t)
+	ctx := t.Context()
+	entries, err := fs.ReadDir(embeddedMigrations(), ".")
+	if err != nil {
+		t.Fatalf("read migrations: %v", err)
+	}
+	before := fstest.MapFS{}
+	for _, e := range entries {
+		if e.Name() >= "0014" {
+			continue
+		}
+		b, err := fs.ReadFile(embeddedMigrations(), e.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		before[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	if err := migrate(ctx, db.DB, before); err != nil {
+		t.Fatalf("migrate to 0013: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name) VALUES ('ws-a', 'A')`,
+		`INSERT INTO users (id, username) VALUES ('u-1', 'alice'), ('u-2', 'bob'), ('u-3', 'carol')`,
+		`INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u-1', 'ws-a', 'admin'), ('u-2', 'ws-a', 'operator'), ('u-3', 'ws-a', 'viewer')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("setup %q: %v", q, err)
+		}
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	var granted int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM memberships WHERE fleet <> 0`).Scan(&granted); err != nil || granted != 0 {
+		t.Fatalf("grants after migration: %d, %v", granted, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE memberships SET fleet = 1 WHERE user_id = 'u-2'`); err != nil {
+		t.Fatalf("grant an operator: %v", err)
+	}
+	for name, q := range map[string]string{
+		"grant an admin":             `UPDATE memberships SET fleet = 1 WHERE user_id = 'u-1'`,
+		"grant a viewer":             `UPDATE memberships SET fleet = 1 WHERE user_id = 'u-3'`,
+		"grant other than 0 or 1":    `UPDATE memberships SET fleet = 2 WHERE user_id = 'u-2'`,
+		"demote and keep the grant":  `UPDATE memberships SET role = 'viewer' WHERE user_id = 'u-2'`,
+		"promote and keep the grant": `UPDATE memberships SET role = 'admin' WHERE user_id = 'u-2'`,
+		"insert a granted viewer": `INSERT INTO memberships (user_id, workspace_id, role, fleet)
+			VALUES ('u-x', 'ws-a', 'viewer', 1)`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "CHECK constraint") {
+			t.Errorf("%s: err = %v, want a CHECK constraint error", name, err)
+		}
+	}
+}

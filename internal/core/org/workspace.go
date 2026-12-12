@@ -137,19 +137,23 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 		}
 		// Each removed role is audited like rbac.RemoveMembership, so the
 		// log still shows who had access.
-		rows, err := tx.QueryContext(ctx, `DELETE FROM memberships WHERE workspace_id = ? RETURNING user_id, role`, w.ID)
+		rows, err := tx.QueryContext(ctx, `DELETE FROM memberships WHERE workspace_id = ? RETURNING user_id, role, fleet`, w.ID)
 		if err != nil {
 			return fmt.Errorf("deleting memberships: %w", err)
 		}
 		var removed []audit.Event
 		for rows.Next() {
 			var user, role string
-			if err := rows.Scan(&user, &role); err != nil {
+			var fleet int
+			if err := rows.Scan(&user, &role, &fleet); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("deleting memberships: %w", err)
 			}
 			m := newEvent(actionMembershipRemove, ev.UserID, w.ID, "user:"+auditID(user))
 			m.Details["role"], m.Details["reason"] = role, "workspace_deleted"
+			if fleet == 1 {
+				m.Details["fleet_cleared"] = true // T9.3a
+			}
 			removed = append(removed, m)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {

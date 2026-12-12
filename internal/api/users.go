@@ -21,7 +21,9 @@ type Users interface {
 // Members is what the HTTP layer needs to manage workspace memberships.
 type Members interface {
 	Members(ctx context.Context, workspaceID string) ([]rbac.Membership, error)
-	SetMember(ctx context.Context, actorID, workspaceID, username string, role rbac.Role) error
+	// SetMember sets the role and, when fleet is not nil, the run_fleet
+	// grant (T9.3a).
+	SetMember(ctx context.Context, actorID, workspaceID, username string, role rbac.Role, fleet *bool) error
 	RemoveMember(ctx context.Context, actorID, workspaceID, username string) error
 }
 
@@ -215,6 +217,8 @@ type memberJSON struct {
 	UserID   string `json:"userId"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	// Fleet is the run_fleet grant, set only on operators (T9.3a).
+	Fleet bool `json:"fleet"`
 }
 
 func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
@@ -230,7 +234,7 @@ func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
 		}
 		out := make([]memberJSON, 0, len(list))
 		for _, m := range list {
-			out = append(out, memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role)})
+			out = append(out, memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"members": out})
 	}
@@ -250,11 +254,14 @@ func (h *userHandlers) setMember(src workspaceSource) http.HandlerFunc {
 		}
 		var body struct {
 			Role string `json:"role"`
+			// Fleet omitted leaves an operator's run_fleet grant as it
+			// is; any role but operator clears it (T9.3a).
+			Fleet *bool `json:"fleet"`
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		if err := h.members.SetMember(r.Context(), actor(r), ws, username, rbac.Role(body.Role)); err != nil {
+		if err := h.members.SetMember(r.Context(), actor(r), ws, username, rbac.Role(body.Role), body.Fleet); err != nil {
 			h.memberError(w, "setting member", err)
 			return
 		}
@@ -289,6 +296,8 @@ func (h *userHandlers) memberError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusNotFound, "No such workspace, user or membership.")
 	case errors.Is(err, rbac.ErrInvalidRole):
 		writeError(w, http.StatusBadRequest, "The role must be admin, operator or viewer.")
+	case errors.Is(err, rbac.ErrFleetRole):
+		writeError(w, http.StatusBadRequest, "Only operators can be granted running commands on many hosts; admins have it already.")
 	default:
 		h.internalError(w, doing, err)
 	}

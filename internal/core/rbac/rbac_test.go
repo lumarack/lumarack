@@ -67,7 +67,9 @@ var planRows = map[string][]Permission{
 	"Edit hosts and folders, run discovery":                 {PermEdit},
 	"View or export credential contents":                    {PermViewCredentials},
 	"View every terminal recording (members see their own)": {PermViewRecordings},
-	"Manage users, roles, vault, workspaces":                {PermManageWorkspace, PermManageCredentials, PermTrustHostKeys},
+	// Operators hold it only by grant (TestRunFleetGrant), not by role.
+	"Run one command on many hosts (Run Command, MultiExec)": {PermRunFleet},
+	"Manage users, roles, vault, workspaces":                 {PermManageWorkspace, PermManageCredentials, PermTrustHostKeys},
 }
 
 // TestRoleTableMatchesPlan reads the roles table from docs/PLAN.md and checks
@@ -165,7 +167,7 @@ func TestAuthorizeWorkspace(t *testing.T) {
 		e.member(t, string(r), "w1", r)
 	}
 	all := []Permission{PermView, PermConnect, PermPower, PermEdit, PermViewCredentials, PermManageWorkspace,
-		PermManageCredentials, PermTrustHostKeys, PermViewRecordings}
+		PermManageCredentials, PermTrustHostKeys, PermViewRecordings, PermRunFleet}
 	for _, r := range []Role{RoleAdmin, RoleOperator, RoleViewer} {
 		for _, p := range all {
 			err := e.s.Authorize(t.Context(), string(r), p, "w1")
@@ -451,7 +453,7 @@ func TestMembersByUsername(t *testing.T) {
 	e.user(t, "root", true)
 	e.user(t, "Bob", false)
 
-	if err := e.s.SetMember(ctx, "root", "w1", "bob", RoleOperator); err != nil {
+	if err := e.s.SetMember(ctx, "root", "w1", "bob", RoleOperator, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.s.Members(ctx, "w1")
@@ -461,7 +463,7 @@ func TestMembersByUsername(t *testing.T) {
 	if _, err := e.s.Members(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing workspace: %v", err)
 	}
-	if err := e.s.SetMember(ctx, "root", "w1", "bo", RoleViewer); !errors.Is(err, ErrNotFound) {
+	if err := e.s.SetMember(ctx, "root", "w1", "bo", RoleViewer, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("prefix: %v", err)
 	}
 	if err := e.s.RemoveMember(ctx, "root", "w1", "bob\n"); !errors.Is(err, ErrNotFound) {
@@ -477,6 +479,151 @@ func TestMembersByUsername(t *testing.T) {
 		`membership.remove success root user:Bob w1 {}`,
 	}
 	if got := e.auditRows(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestRunFleetGrant covers T9.3a (T73): admins hold run_fleet by role,
+// operators only by grant, viewers never; the grant is refused on any role
+// but operator, kept when the role stays operator, cleared by any other
+// role so that a later promotion does not bring it back, and every change
+// is audited.
+func TestRunFleetGrant(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w1")
+	e.workspace(t, "w2")
+	e.user(t, "root", true)
+	for _, u := range []string{"adm", "op", "view"} {
+		e.user(t, u, false)
+	}
+	e.member(t, "adm", "w1", RoleAdmin)
+	e.member(t, "op", "w1", RoleOperator)
+	e.member(t, "op", "w2", RoleOperator)
+	e.member(t, "view", "w1", RoleViewer)
+	yes, no := true, false
+
+	allowed := func(user, ws string) bool {
+		t.Helper()
+		err := e.s.Authorize(ctx, user, PermRunFleet, ws)
+		if err != nil && !errors.Is(err, ErrForbidden) {
+			t.Fatalf("authorize %s in %s: %v", user, ws, err)
+		}
+		return err == nil
+	}
+	fleet := func(user, ws string) bool {
+		t.Helper()
+		got, err := e.s.Members(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range got {
+			if m.UserID == user {
+				return m.Fleet
+			}
+		}
+		t.Fatalf("%s is not a member of %s", user, ws)
+		return false
+	}
+
+	if !allowed("adm", "w1") || allowed("op", "w1") || allowed("view", "w1") {
+		t.Fatal("before any grant: want only the admin allowed")
+	}
+	// The grant, on an operator, in one workspace only.
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if !allowed("op", "w1") || allowed("op", "w2") || !fleet("op", "w1") {
+		t.Fatal("grant: want op allowed in w1 only")
+	}
+	// Omitted keeps it; the grant gives nothing else.
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, nil); err != nil || !allowed("op", "w1") {
+		t.Fatalf("role set again without fleet: %v, allowed %v", err, allowed("op", "w1"))
+	}
+	for _, p := range []Permission{PermManageWorkspace, PermViewCredentials, PermViewRecordings} {
+		if err := e.s.Authorize(ctx, "op", p, "w1"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("granted operator %s: %v", p, err)
+		}
+	}
+	// Refused on a viewer and on an admin, before and after the lookup.
+	if err := e.s.SetMember(ctx, "root", "w1", "view", RoleViewer, &yes); !errors.Is(err, ErrFleetRole) {
+		t.Errorf("grant on a viewer: %v", err)
+	}
+	if err := e.s.SetMembershipFleet(ctx, "root", "adm", "w1", RoleAdmin, &yes); !errors.Is(err, ErrFleetRole) {
+		t.Errorf("grant on an admin: %v", err)
+	}
+	if allowed("view", "w1") || fleet("view", "w1") || fleet("adm", "w1") {
+		t.Fatal("a refused grant was stored")
+	}
+	// false is accepted on any role and changes nothing for an admin.
+	if err := e.s.SetMember(ctx, "root", "w1", "adm", RoleAdmin, &no); err != nil || !allowed("adm", "w1") {
+		t.Fatalf("fleet false on an admin: %v", err)
+	}
+	// Demotion clears the grant, and promotion back does not restore it.
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleViewer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	if allowed("op", "w1") || fleet("op", "w1") {
+		t.Fatal("demote and promote: the grant came back")
+	}
+	// Promotion to admin clears it too (admins hold run_fleet by role).
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleAdmin, nil); err != nil || fleet("op", "w1") || !allowed("op", "w1") {
+		t.Fatalf("promotion to admin: %v", err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, nil); err != nil || allowed("op", "w1") {
+		t.Fatalf("admin back to operator: %v, allowed %v", err, allowed("op", "w1"))
+	}
+	// An explicit revoke; and removal ends it with the membership.
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, &no); err != nil || allowed("op", "w1") {
+		t.Fatalf("revoke: %v", err)
+	}
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.RemoveMember(ctx, "root", "w1", "op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Authorize(ctx, "op", PermRunFleet, "w1"); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("after removal: %v", err)
+	}
+	// Added again: no grant.
+	if err := e.s.SetMember(ctx, "root", "w1", "op", RoleOperator, nil); err != nil || allowed("op", "w1") {
+		t.Fatalf("re-added: %v", err)
+	}
+
+	got := e.auditRows(t)
+	want := []string{
+		`membership.set success actor user:adm w1 {"role":"admin"}`,
+		`membership.set success actor user:op w1 {"role":"operator"}`,
+		`membership.set success actor user:op w2 {"role":"operator"}`,
+		`membership.set success actor user:view w1 {"role":"viewer"}`,
+		`membership.set success root user:op w1 {"fleet":true,"fleet_granted":true,"role":"operator"}`,
+		`membership.set success root user:op w1 {"role":"operator"}`,
+		`membership.set failure root user w1 {"error":"only operators can be granted run_fleet","fleet":true,"role":"viewer","username":"view"}`,
+		`membership.set failure root user:adm w1 {"error":"only operators can be granted run_fleet","fleet":true,"role":"admin"}`,
+		`membership.set success root user:adm w1 {"fleet":false,"role":"admin"}`,
+		`membership.set success root user:op w1 {"fleet_cleared":true,"role":"viewer"}`,
+		`membership.set success root user:op w1 {"role":"operator"}`,
+		`membership.set success root user:op w1 {"fleet":true,"fleet_granted":true,"role":"operator"}`,
+		`membership.set success root user:op w1 {"fleet_cleared":true,"role":"admin"}`,
+		`membership.set success root user:op w1 {"role":"operator"}`,
+		`membership.set success root user:op w1 {"fleet":true,"fleet_granted":true,"role":"operator"}`,
+		`membership.set success root user:op w1 {"fleet":false,"fleet_cleared":true,"role":"operator"}`,
+		`membership.set success root user:op w1 {"fleet":true,"fleet_granted":true,"role":"operator"}`,
+		`membership.remove success root user:op w1 {"fleet_cleared":true}`,
+		`membership.set success root user:op w1 {"role":"operator"}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
