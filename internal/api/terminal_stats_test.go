@@ -137,7 +137,7 @@ func TestTerminalStats(t *testing.T) {
 		t.Fatalf("events %v", evs)
 	}
 	// The terminal itself still works.
-	send(t, c, websocket.MessageBinary, "still here\n")
+	typeIn(t, c, "still here\n")
 	for {
 		typ, b := read(t, c)
 		if typ == websocket.MessageBinary {

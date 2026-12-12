@@ -205,7 +205,7 @@ func TestDesktopLoopbackTerminal(t *testing.T) {
 	if typ, b := read(t, c); typ != websocket.MessageText || string(b) != `{"type":"connected"}` {
 		t.Fatalf("first message %v %s", typ, b)
 	}
-	send(t, c, websocket.MessageBinary, "hi\n")
+	typeIn(t, c, "hi\n")
 	if _, b := read(t, c); string(b) != "echo: hi\r\n" {
 		t.Fatalf("echo %q", b)
 	}

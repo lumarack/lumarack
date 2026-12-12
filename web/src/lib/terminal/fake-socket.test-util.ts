@@ -50,10 +50,24 @@ export class FakeSocket {
     return this.sent.filter((d): d is string => typeof d === 'string').map((d) => JSON.parse(d));
   }
 
-  /** Input sent, decoded. */
+  /** Typed input sent (frames tagged 0x00, T9.4), decoded. */
   input(): string {
+    return this.#frames(0x00);
+  }
+
+  /** Mirror frames sent (tagged 0x01, live MultiExec), decoded. */
+  mirrored(): string {
+    return this.#frames(0x01);
+  }
+
+  #frames(tag: number): string {
     const dec = new TextDecoder();
-    return this.sent.filter((d): d is Uint8Array => typeof d !== 'string').map((d) => dec.decode(d)).join('');
+    const bins = this.sent.filter((d): d is Uint8Array => typeof d !== 'string');
+    if (bins.some((d) => d.length === 0 || d[0] > 0x01)) throw new Error('an input frame without a valid tag');
+    return bins
+      .filter((d) => d[0] === tag)
+      .map((d) => dec.decode(d.subarray(1)))
+      .join('');
   }
 }
 

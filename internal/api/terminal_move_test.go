@@ -51,7 +51,7 @@ func (th terminalHarness) attach(t *testing.T, cookie, v string) *websocket.Conn
 
 func echo(t *testing.T, c *websocket.Conn, marker string) {
 	t.Helper()
-	send(t, c, websocket.MessageBinary, marker+"\n")
+	typeIn(t, c, marker+"\n")
 	if typ, b := read(t, c); typ != websocket.MessageBinary || string(b) != "echo: "+marker+"\r\n" {
 		t.Fatalf("echo %v %q", typ, b)
 	}
@@ -104,7 +104,7 @@ func TestTerminalMove(t *testing.T) {
 	v = detachTerm(t, c2)
 	c3 := th.attach(t, th.ops, v)
 	echo(t, c3, "again")
-	send(t, c3, websocket.MessageBinary, "exit\n")
+	typeIn(t, c3, "exit\n")
 	if code, reason := closed(t, c3); code != websocket.StatusNormalClosure || reason != "remote_exit" {
 		t.Fatalf("close %d %q", code, reason)
 	}
@@ -314,7 +314,7 @@ func TestTerminalDetachedInput(t *testing.T) {
 	th := newTerminalHarness(t)
 	c1 := th.open(t, th.ops)
 	v := detachTerm(t, c1)
-	send(t, c1, websocket.MessageBinary, "LATE-INPUT\n")
+	typeIn(t, c1, "LATE-INPUT\n")
 	if code, _ := closed(t, c1); code != websocket.StatusPolicyViolation {
 		t.Fatalf("close %d", code)
 	}
@@ -351,7 +351,7 @@ func TestTerminalMoveRecorded(t *testing.T) {
 	}
 	send(t, c2, websocket.MessageText, `{"type":"resize","cols":120,"rows":33}`)
 	echo(t, c2, "second-window")
-	send(t, c2, websocket.MessageBinary, "exit\n")
+	typeIn(t, c2, "exit\n")
 	closed(t, c2)
 	waitUntil(t, "recording end", func() bool { return len(th.events(t, recording.ActionRecording)) == 2 })
 	list := th.do(t, req{method: "GET", path: "/api/workspaces/" + th.a.ID + "/recordings", cookie: th.ops})

@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import { untrack } from 'svelte';
@@ -15,6 +16,8 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
+  import BroadcastBar from './BroadcastBar.svelte';
+  import BroadcastPicker from './BroadcastPicker.svelte';
   import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
@@ -39,9 +42,21 @@
     move?: { kind: 'out' | 'back'; can: (ids: number[]) => boolean; run: (ids: number[]) => void };
     /** A pane's terminal moved to another window. */
     onMoved?: (pane: Pane) => void;
+    /** rbac grants run_fleet in the workspace (T9.4): "Broadcast to…" is offered. */
+    canBroadcast?: boolean;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved }: Props = $props();
+  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false }: Props =
+    $props();
+
+  const broadcast = $derived(tabs.broadcast);
+  /** The connected terminal panes of this window: what a group can hold. */
+  const connected = $derived(tabs.panes.filter((p) => p.kind === 'terminal' && sessions.get(p.id)?.phase === 'connected'));
+  // A group whose panes all closed ends.
+  $effect(() => {
+    const b = broadcast;
+    if (b.id !== null && b.members.every((id) => !tabs.pane(id))) untrack(() => b.stop());
+  });
 
   let area = $state<HTMLDivElement>();
   /** The one-pane tab being dragged, and the pane edge under the pointer. */
@@ -246,6 +261,17 @@
             <span class="rec small">Recording</span>
           {/if}
         </button>
+        {#if canBroadcast && tabs.panesOf(t).some((p) => p.kind === 'terminal')}
+          <button
+            type="button"
+            class="close"
+            aria-label="Broadcast to…: {names}"
+            title="Broadcast to the terminals of this tab"
+            onclick={() => broadcast.pick(tabs.panesOf(t).filter((p) => p.kind === 'terminal').map((p) => p.id))}
+          >
+            <Radio size={16} aria-hidden="true" />
+          </button>
+        {/if}
         {#if move && move.can(paneIds(t.layout))}
           <button
             type="button"
@@ -271,6 +297,9 @@
   </ul>
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
+  {/if}
+  {#if broadcast.id !== null}
+    <BroadcastBar {broadcast} pane={(id) => tabs.pane(id)} />
   {/if}
   {#if tabs.tabs.length > 0 && prefs.place === 'top'}
     {@render bar()}
@@ -322,6 +351,9 @@
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
               onSession={(s) => setSession(p.id, s)}
+              broadcastMode={broadcast.modeOf(p.id)}
+              onBroadcast={canBroadcast ? () => broadcast.pick([p.id]) : undefined}
+              onTyped={(d) => broadcast.mirror(p.id, d)}
             />
           {/key}
           {/if}
@@ -357,6 +389,15 @@
     {@render bar()}
   {/if}
 </div>
+
+{#if broadcast.picking !== null}
+  <BroadcastPicker
+    panes={connected}
+    chosen={broadcast.picking}
+    onStart={(ids, ws, prodTyped) => broadcast.start(ids, ws, prodTyped)}
+    onClose={() => (broadcast.picking = null)}
+  />
+{/if}
 
 {#snippet bar()}
   <StatsBar

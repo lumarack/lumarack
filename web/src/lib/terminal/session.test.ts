@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { Api } from '../api';
 import { fakeServer, operator } from '../fake-server.test-util';
 import { FakeSocket, stubSockets } from './fake-socket.test-util';
-import { activeEveryMs, chunkBytes, chunks, endText, TerminalSession } from './session.svelte';
+import { activeEveryMs, chunkBytes, chunks, endText, frameMirror, frameTyped, TerminalSession } from './session.svelte';
 
 let sockets: FakeSocket[];
 beforeEach(() => {
@@ -71,7 +71,10 @@ describe('terminal session', () => {
 
   it('splits large input into messages below the server limit', () => {
     const big = 'x'.repeat(chunkBytes * 2 + 10);
-    expect(chunks(big).map((c) => c.length)).toEqual([chunkBytes, chunkBytes, 10]);
+    // Each frame is the tag byte and up to chunkBytes of input (T9.4).
+    expect(chunks(big).map((c) => c.length)).toEqual([chunkBytes + 1, chunkBytes + 1, 11]);
+    expect(chunks(big).every((c) => c[0] === frameTyped)).toBe(true);
+    expect(chunks('y', frameMirror)[0]).toEqual(Uint8Array.of(frameMirror, 0x79));
     const { sock, s } = open();
     sock.receive('{"type":"connected"}');
     s.input(big);

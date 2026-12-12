@@ -10,6 +10,7 @@
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Radio from '@lucide/svelte/icons/radio';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
@@ -50,6 +51,12 @@
     moveKind?: 'out' | 'back';
     /** The terminal moved to another window: the pane can go. */
     onMoved?: () => void;
+    /** How this pane receives broadcast input (T9.4), or null outside a group. */
+    broadcastMode?: 'line' | 'live' | null;
+    /** Opens "Broadcast to…" with this pane chosen; absent without run_fleet. */
+    onBroadcast?: () => void;
+    /** What the user typed or pasted here, for live broadcast; never the terminal's own answers. */
+    onTyped?: (data: string | Uint8Array<ArrayBuffer>) => void;
   }
 
   let {
@@ -67,7 +74,26 @@
     onMove,
     moveKind = 'out',
     onMoved,
+    broadcastMode = null,
+    onBroadcast,
+    onTyped,
   }: Props = $props();
+
+  /**
+   * Set while a key or paste of the user is being handled, so that only
+   * the input it makes is mirrored to the group: xterm also answers the
+   * remote's queries by itself, and those answers must not reach the other
+   * panes (T9.4).
+   */
+  let userInput = false;
+  function byUser(run: () => void) {
+    userInput = true;
+    try {
+      run();
+    } finally {
+      queueMicrotask(() => (userInput = false));
+    }
+  }
 
   const api = getApi();
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
@@ -128,14 +154,18 @@
     notice = '';
     if (!text || session?.phase !== 'connected') return;
     if (text.length > maxPaste) notice = 'The paste is larger than 1 MiB and was not sent.';
+    // Live broadcast (T9.4): a paste with line breaks or controls would run
+    // on every member, prod ones included, audited by byte count only.
+    else if (broadcastMode === 'live' && /[\x00-\x08\x0a-\x1f\x7f]/.test(text))
+      notice = 'In live mode, a paste with line breaks or control characters is not sent. Use the broadcast line instead.';
     else if (prod && /[\x00-\x08\x0a-\x1f\x7f]/.test(text)) pasteText = text;
-    else term?.paste(text);
+    else byUser(() => term?.paste(text));
   }
 
   function confirmPaste() {
     const text = pasteText;
     pasteText = null;
-    if (text !== null && session?.phase === 'connected') term?.paste(text);
+    if (text !== null && session?.phase === 'connected') byUser(() => term?.paste(text));
   }
 
   const onPointer = () => session?.active();
@@ -187,13 +217,20 @@
         : new TerminalSession(api.terminalSocket(path, cols, rows, ticket), (d) => t.write(d));
       session = s;
       onSession?.(s);
-      t.onData((d) => s.input(d));
-      // Mouse reports in some modes: one byte per character.
+      t.onData((d) => {
+        s.input(d);
+        if (userInput) onTyped?.(d);
+      });
+      // Mouse reports in some modes: one byte per character. Never mirrored.
       t.onBinary((d) => s.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
       t.onResize((c, r) => s.resize(c, r));
       t.onKey((e) => {
         if (isShortcut(e)) return false;
         if (e.type === 'keydown') s.active();
+        if (e.type === 'keydown' || e.type === 'keypress') {
+          userInput = true;
+          queueMicrotask(() => (userInput = false));
+        }
         return true;
       });
       t.onLost(() => s.close({ code: 'display_lost', message: 'The browser stopped drawing the terminal. Reconnect to continue.' }));
@@ -229,10 +266,21 @@
   });
 </script>
 
-<section class="pane" class:hidden={!visible} aria-label="Terminal on {tab.hostName}{session?.recording ? ', recorded' : ''}">
+<section
+  class="pane"
+  class:hidden={!visible}
+  class:broadcast={!!broadcastMode}
+  aria-label="Terminal on {tab.hostName}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
+>
   <header class="head edge-{env}" class:focused>
     <span class="label name">{tab.hostName}</span>
     <EnvironmentTag environment={tab.environment} />
+    {#if broadcastMode}
+      <!-- T9.4: a member pane says so in words, beside the environment. -->
+      <span class="bcast small" title="Input you broadcast reaches this terminal.">
+        <Radio size={14} aria-hidden="true" />Broadcast: {broadcastMode}
+      </span>
+    {/if}
     {#if session?.recording}
       <!-- T8.D3: a recorded terminal says so in words, before any output. -->
       <span class="recording" title="The workspace's policy records this terminal's output. Admins and you can play it back.">
@@ -275,6 +323,18 @@
     >
       <AArrowUp size={16} aria-hidden="true" />
     </button>
+    {#if onBroadcast}
+      <button
+        type="button"
+        class="act"
+        aria-label="Broadcast to…: terminal on {tab.hostName}"
+        title="Broadcast to several terminals"
+        disabled={session?.phase !== 'connected'}
+        onclick={onBroadcast}
+      >
+        <Radio size={16} aria-hidden="true" />
+      </button>
+    {/if}
     {#if onMove}
       {@const label = moveKind === 'out' ? 'Pop out' : 'Move back'}
       <button
@@ -349,6 +409,22 @@
 
   .hidden {
     display: none;
+  }
+
+  /* A broadcast member: an edge all round, in the broadcast token (T9.4). */
+  .pane.broadcast {
+    outline: 2px solid var(--broadcast);
+    outline-offset: -2px;
+  }
+
+  .bcast {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-2);
+    border: 1px solid var(--broadcast);
+    border-radius: var(--radius-md);
+    color: var(--broadcast);
   }
 
   .head {

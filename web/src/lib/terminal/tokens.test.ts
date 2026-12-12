@@ -35,3 +35,12 @@ describe('terminal tokens', () => {
     expect(contrast(term.get('fg')![theme], term.get('selection')![theme])).toBeGreaterThanOrEqual(4.5);
   });
 });
+
+describe('broadcast token (T9.4)', () => {
+  const all = new Map(tokens.map((t) => [t.name, t.value]));
+  it.each(['light', 'dark'] as const)('reads as text on every surface it is used on (%s)', (theme) => {
+    for (const bg of ['bg-000', 'bg-100', 'bg-200', 'terminal-bg']) {
+      expect(contrast(all.get('broadcast')![theme], all.get(bg)![theme]), bg).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
