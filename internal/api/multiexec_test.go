@@ -474,9 +474,24 @@ func TestMultiExecMirror(t *testing.T) {
 			t.Fatalf("frame %q: close %d", bad, code)
 		}
 	}
-	typeIn(t, out, "exit\n")
-	closed(t, out)
-	waitUntil(t, "dropped frames logged", func() bool { return strings.Contains(th.logs.String(), "mirror frames dropped") })
+	for _, c := range []*websocket.Conn{c1, c2, out} {
+		typeIn(t, c, "exit\n")
+		closed(t, c)
+	}
+	// The log buffer is read only once every terminal (six) wrote its end
+	// event: each logs before its end event, and nothing writes after.
+	waitUntil(t, "every terminal ended", func() bool {
+		n := 0
+		for _, e := range th.events(t, sshx.ActionSession) {
+			if strings.Contains(e.details, `"phase":"end"`) {
+				n++
+			}
+		}
+		return n == 6
+	})
+	if !strings.Contains(th.logs.String(), "mirror frames dropped") {
+		t.Fatal("the dropped mirror frames were not logged")
+	}
 	var all strings.Builder
 	for _, e := range th.events(t, ActionMultiExec, sshx.ActionSession) {
 		all.WriteString(e.details)
