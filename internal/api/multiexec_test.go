@@ -378,6 +378,7 @@ func TestMultiExecLimits(t *testing.T) {
 		if i == maxGroupsPerUser && (m.State != "refused" || m.Code != "groups") {
 			t.Fatalf("fifth group %+v", m)
 		}
+		drain(c)
 	}
 	g := gid(10)
 	for _, bad := range []string{
