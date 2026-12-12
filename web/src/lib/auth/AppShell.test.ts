@@ -655,6 +655,23 @@ describe('discovery link', () => {
   });
 });
 
+describe('run command and members links (T9.3c)', () => {
+  const session = { 'GET /api/setup': setupDone, 'GET /api/session': { status: 200, body: operator }, 'GET /api/vault/status': unsealed };
+  const member = (role: string): Reply => ({ status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', role }] } });
+
+  it('shows Run command to an operator and Members to a workspace admin only', async () => {
+    fakeServer({ ...session, 'GET /api/workspaces': member('operator') });
+    const { unmount } = start();
+    expect(await screen.findByRole('link', { name: 'Run command' })).toHaveAttribute('href', '/runs');
+    expect(screen.queryByRole('link', { name: 'Members' })).not.toBeInTheDocument();
+    unmount();
+    vi.unstubAllGlobals();
+    fakeServer({ ...session, 'GET /api/workspaces': member('admin') });
+    start();
+    expect(await screen.findByRole('link', { name: 'Members' })).toHaveAttribute('href', '/members');
+  });
+});
+
 describe('administration link', () => {
   const base = {
     'GET /api/setup': setupDone,

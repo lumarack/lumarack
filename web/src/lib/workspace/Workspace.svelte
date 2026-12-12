@@ -14,6 +14,7 @@
   import Trash from '@lucide/svelte/icons/trash-2';
   import Download from '@lucide/svelte/icons/download';
   import Upload from '@lucide/svelte/icons/upload';
+  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
   import ImportDialog from '../importexport/ImportDialog.svelte';
   import { errorText, getApi } from '../api';
@@ -120,6 +121,24 @@
     return null;
   }
   const selectedFleet = $derived(fleetSourceOf(selected));
+
+  /** Whether rbac grants run_fleet here (T9.3c); the server decides each run. */
+  const canRunFleet = $derived(!!current?.runFleet);
+
+  /**
+   * Run Command with the tree's selection as its targets (T9.3c): the
+   * selected host, a folder's subtree or a smart folder. IDs only; the
+   * server resolves the hosts.
+   */
+  function runCommand(r: Row | null = selected) {
+    const ws = current;
+    if (!ws) return;
+    const q = new URLSearchParams({ w: ws.id });
+    if (r?.kind === 'host' && r.host) q.append('host', r.host.id);
+    else if (r?.kind === 'folder' && r.folder) q.set('folder', r.folder.id);
+    else if (r?.kind === 'smart' && r.smart) q.set('smart', r.smart.id);
+    void goto(`/runs?${q}`);
+  }
 
   /** Leaves the fleet view; focus goes to the active tab, if any. */
   async function backToTabs() {
@@ -745,6 +764,11 @@
     if (ws) out.push({ id: 'export', label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
     if (ws && editable) out.push({ id: 'import', label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws && canRunFleet) {
+      const r = selected;
+      const on = r && (r.kind === 'host' || r.kind === 'folder' || r.kind === 'smart') ? ` on ${r.label}` : '';
+      out.push({ id: 'run-command', label: `Run command${on}…`, run: () => runCommand(r) });
+    }
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
     for (const w of workspaces) {
@@ -831,6 +855,9 @@
         <Button variant="ghost" onclick={() => (transfer = 'export')}>{#snippet icon()}<Download />{/snippet}Export</Button>
         {#if editable}
           <Button variant="ghost" disabled={!model} onclick={() => (transfer = 'import')}>{#snippet icon()}<Upload />{/snippet}Import</Button>
+        {/if}
+        {#if canRunFleet}
+          <Button variant="ghost" onclick={() => runCommand()}>{#snippet icon()}<SquareTerminal />{/snippet}Run command</Button>
         {/if}
       </div>
 
@@ -997,6 +1024,10 @@
       {#if selectedFleet}
         {@const src = selectedFleet}
         <Button onclick={() => (fleet = src)}>{#snippet icon()}<Activity />{/snippet}Fleet status</Button>
+      {/if}
+      {#if canRunFleet && selected.kind === 'smart'}
+        {@const r = selected}
+        <Button onclick={() => runCommand(r)}>{#snippet icon()}<SquareTerminal />{/snippet}Run command on {r.label}</Button>
       {/if}
     {:else}
       <h2 class="pane-title label">Detail</h2>

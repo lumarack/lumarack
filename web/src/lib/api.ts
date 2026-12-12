@@ -344,14 +344,34 @@ export class Api {
     }
     const length = Number(res.headers.get('Content-Length') ?? '0');
     if (length > max) return { ok: false, kind: 'error', status: res.status, message: tooLarge };
-    let text: string;
+    // Read at most max bytes: a streamed answer has no Content-Length,
+    // and the tab must not buffer more than it accepts.
+    const chunks: Uint8Array[] = [];
+    let size = 0;
     try {
-      text = await res.text();
+      if (res.body) {
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > max) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, kind: 'error', status: res.status, message: tooLarge };
+          }
+          chunks.push(value);
+        }
+      }
     } catch {
       return { ok: false, kind: 'error', status: 0, message: unreachable };
     }
-    if (text.length > max) return { ok: false, kind: 'error', status: res.status, message: tooLarge };
-    return { ok: true, status: res.status, data: text };
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) {
+      all.set(c, at);
+      at += c.byteLength;
+    }
+    return { ok: true, status: res.status, data: new TextDecoder().decode(all) };
   }
 
   /**

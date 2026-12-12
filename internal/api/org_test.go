@@ -174,6 +174,33 @@ func TestMyWorkspacesListsOnlyMemberships(t *testing.T) {
 	}
 }
 
+// TestMyWorkspacesRunFleet: the list tells each member whether rbac grants
+// them run_fleet (T9.3c): admins always, operators only by grant.
+func TestMyWorkspacesRunFleet(t *testing.T) {
+	t.Parallel()
+	var authz *rbac.Service
+	oh := newOrgHarnessWith(t, func(_ *Config, _ *store.DB, _ *audit.Log, a *rbac.Service) { authz = a })
+	runFleet := func(tok string) bool {
+		t.Helper()
+		rec := oh.do(t, req{method: "GET", path: "/api/workspaces", cookie: tok})
+		got := decodeInto[map[string][]workspaceJSON](t, rec.Body.Bytes())["workspaces"]
+		if rec.Code != http.StatusOK || len(got) != 1 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		return got[0].RunFleet
+	}
+	if runFleet(oh.ops) || runFleet(oh.viewer) || !runFleet(oh.otherTeam) {
+		t.Fatal("before the grant")
+	}
+	grant := true
+	if err := authz.SetMembershipFleet(t.Context(), "u-root", "u-ops", oh.a.ID, rbac.RoleOperator, &grant); err != nil {
+		t.Fatal(err)
+	}
+	if !runFleet(oh.ops) || runFleet(oh.viewer) {
+		t.Fatal("after the grant")
+	}
+}
+
 func TestFolderEndpoints(t *testing.T) {
 	t.Parallel()
 	oh := newOrgHarness(t)

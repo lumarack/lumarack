@@ -5,14 +5,15 @@ import { fakeServer, type Reply } from '../fake-server.test-util';
 import Workspace from './Workspace.svelte';
 
 const replaceState = vi.hoisted(() => vi.fn());
-vi.mock('$app/navigation', () => ({ replaceState }));
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', () => ({ replaceState, goto }));
 
 const ws = '/api/workspaces/w1';
-const workspaces = (role: string): Reply => ({
+const workspaces = (role: string, runFleet = false): Reply => ({
   status: 200,
   body: {
     workspaces: [
-      { id: 'w1', name: 'Client A', color: '', role },
+      { id: 'w1', name: 'Client A', color: '', role, runFleet },
       { id: 'w2', name: 'Client B', color: '', role: 'viewer' },
     ],
   },
@@ -69,6 +70,7 @@ async function key(k: string) {
 beforeEach(() => {
   history.replaceState(null, '', '/');
   replaceState.mockClear();
+  goto.mockClear();
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -326,5 +328,37 @@ describe('workspace', () => {
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('option', { name: 'Toggle light and dark theme' });
     expect(!!screen.queryByRole('option', { name: 'Discover devices' })).toBe(shown);
+  });
+
+  it('opens Run Command with the selection from the toolbar, the palette and a smart folder (T9.3c)', async () => {
+    routes('operator', {
+      'GET /api/workspaces': workspaces('operator', true),
+      [`GET ${ws}/smart-folders`]: { status: 200, body: { smartFolders: [{ id: 's1', name: 'Racked', corrupt: false }] } },
+      [`GET ${ws}/smart-folders/s1/hosts?limit=500`]: frankfurtHosts,
+    });
+    start();
+    await tree();
+    await fireEvent.click(screen.getByRole('button', { name: 'Run command' }));
+    expect(goto).toHaveBeenLastCalledWith('/runs?w=w1');
+
+    await fireEvent.click(item('Smart folders'));
+    await fireEvent.click(await screen.findByRole('treeitem', { name: /Racked/ }));
+    const aside = screen.getByRole('complementary', { name: 'Detail' });
+    await fireEvent.click(within(aside).getByRole('button', { name: 'Run command on Racked' }));
+    expect(goto).toHaveBeenLastCalledWith('/runs?w=w1&smart=s1');
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: 'Run command on Racked…' }));
+    await waitFor(() => expect(goto).toHaveBeenLastCalledWith('/runs?w=w1&smart=s1'));
+  });
+
+  it('offers no Run Command without the grant', async () => {
+    routes('operator');
+    start();
+    await tree();
+    expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByRole('option', { name: 'Toggle light and dark theme' });
+    expect(screen.queryByRole('option', { name: /Run command/ })).not.toBeInTheDocument();
   });
 });

@@ -29,8 +29,11 @@ type Org interface {
 
 // orgHandlers serves workspaces and the folder tree.
 type orgHandlers struct {
-	org    Org
-	names  ProfileNamer // nil: settings show no profile names
+	org   Org
+	names ProfileNamer // nil: settings show no profile names
+	// authz answers whether the caller may run commands on many hosts in
+	// each of their workspaces (T9.3c); nil lists no grant.
+	authz  Authorizer
 	logger *slog.Logger
 }
 
@@ -75,6 +78,9 @@ type workspaceJSON struct {
 	Name  string `json:"name"`
 	Color string `json:"color"`
 	Role  string `json:"role,omitempty"`
+	// RunFleet tells the caller whether rbac grants them run_fleet in the
+	// workspace, so the UI offers Run Command; the server decides each run.
+	RunFleet bool `json:"runFleet,omitempty"`
 }
 
 type folderJSON struct {
@@ -127,6 +133,14 @@ func (h *orgHandlers) myWorkspaces(w http.ResponseWriter, r *http.Request) {
 	for _, m := range list {
 		j := toWorkspaceJSON(m.Workspace)
 		j.Role = m.Role
+		if h.authz != nil {
+			err := h.authz.Authorize(r.Context(), actor(r), rbac.PermRunFleet, m.ID)
+			if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
+				h.internalError(w, "listing workspaces", err)
+				return
+			}
+			j.RunFleet = err == nil
+		}
 		out = append(out, j)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
