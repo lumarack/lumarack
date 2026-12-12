@@ -6,7 +6,7 @@
 //   origin is the app's and whose source is the expected window. Never by
 //   BroadcastChannel, which every same-origin document receives.
 // - The BroadcastChannel carries descriptors only: which window holds which
-//   panes, and that a window closed.
+//   panes, that a window closed, and on the desktop that a handoff waits.
 // - Every message is checked by shape; anything else is dropped whole.
 import type { Environment } from '../types';
 import type { TerminalTarget } from './tabs.svelte';
@@ -20,6 +20,8 @@ export interface PaneHandoff extends PaneDescriptor {
 }
 
 export const channelName = 'lumarack-windows';
+/** The desktop main window, as a handoff target (T9.2c); never a window ID. */
+export const mainWindowId = 'main';
 export const popoutPath = '/popout';
 /** A window's ID: the same shape the desktop window route takes (T9.2c). */
 export const windowIdPattern = /^[a-z0-9]{16}$/;
@@ -140,12 +142,19 @@ export interface WindowGone {
 export interface WindowQuery {
   type: 'query';
 }
-export type ChannelMessage = WindowState | WindowGone | WindowQuery;
+/** Desktop (T9.2c): a handoff waits for window w, or the main window. Never the tickets. */
+export interface HandoffWaiting {
+  type: 'handoff';
+  window: string;
+}
+export type ChannelMessage = WindowState | WindowGone | WindowQuery | HandoffWaiting;
 
 /** v as a channel message if its shape is exact; anything with a ticket is dropped. */
 export function channelMessageOf(v: unknown): ChannelMessage | null {
   if (!isObj(v)) return null;
   if (v.type === 'query') return Object.keys(v).length === 1 ? { type: 'query' } : null;
+  if (v.type === 'handoff')
+    return Object.keys(v).length === 2 && (v.window === mainWindowId || isWindowId(v.window)) ? { type: 'handoff', window: v.window as string } : null;
   if (!isWindowId(v.window)) return null;
   if (v.type === 'gone') return Object.keys(v).length === 2 ? { type: 'gone', window: v.window } : null;
   if (v.type !== 'state' || Object.keys(v).length !== 3 || !Array.isArray(v.panes) || v.panes.length > maxWindowPanes) return null;

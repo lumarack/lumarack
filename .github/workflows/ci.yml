@@ -68,6 +68,10 @@ jobs:
       - name: Windows tests
         run: go test ./internal/desktop/... ./internal/desktopapp/... ./internal/api/... ./internal/core/vault/... ./internal/core/auth/...
 
+      # Every desktop window's options equal the main window's (T9.2c).
+      - name: Desktop shell tests
+        run: go test -tags desktop,production ./cmd/desktop/...
+
       - name: Lint the Windows desktop code
         run: golangci-lint run --build-tags desktop,production ./internal/desktop/... ./internal/desktopapp/... ./cmd/desktop/...
 

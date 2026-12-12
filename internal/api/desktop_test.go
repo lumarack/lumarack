@@ -98,7 +98,7 @@ type desktopHarness struct {
 	fa *fakeAuth
 }
 
-func newDesktopHarness(t *testing.T) desktopHarness {
+func newDesktopHarness(t *testing.T, opts ...func(*Config)) desktopHarness {
 	t.Helper()
 	fa := &fakeAuth{}
 	d := &fakeDesktop{auth: fa}
@@ -108,6 +108,9 @@ func newDesktopHarness(t *testing.T) desktopHarness {
 	cfg.RBAC = &fakeRBAC{grants: map[string]map[string]bool{
 		"u-" + auth.LocalUsername: {string(rbac.PermManageVault): true},
 	}}
+	for _, o := range opts {
+		o(&cfg)
+	}
 	s := NewServer(cfg)
 	return desktopHarness{h: s.Handler(), s: s, d: d, fa: fa}
 }
@@ -148,6 +151,8 @@ func (h desktopHarness) csrf(t *testing.T) http.Header {
 func desktopPatterns() []string {
 	return []string{"GET /api/desktop", "POST /api/desktop/setup", "POST /api/desktop/lock", "PUT /api/desktop/keychain",
 		"POST /api/desktop/socket-ticket",
+		"POST /api/desktop/windows", "DELETE /api/desktop/windows/{window}",
+		"POST /api/desktop/windows/{window}/handoff", "DELETE /api/desktop/windows/{window}/handoff",
 		"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/forwards",
 		"GET /api/workspaces/{workspace}/forwards", "DELETE /api/workspaces/{workspace}/forwards/{id}"}
 }
@@ -200,9 +205,17 @@ func TestDesktopRoutes(t *testing.T) {
 		// A single-use ticket for one upgrade on the loopback listener,
 		// in process only, behind the session, Origin and CSRF (T8.D2).
 		"POST /api/desktop/socket-ticket": "authenticated",
-		"GET /api/session":                "authenticated",
-		"GET /api/vault/status":           "authenticated",
-		"GET /api/workspaces":             "authenticated",
+		// Secondary windows (T9.2c): a listed view and a window ID only, Go
+		// builds the URL; the handoff relays reattach tickets, whose attach
+		// route checks the user, session and terminal (T71, T72). In
+		// process only, behind the session, Origin and CSRF.
+		"POST /api/desktop/windows":                    "authenticated",
+		"DELETE /api/desktop/windows/{window}":         "authenticated",
+		"POST /api/desktop/windows/{window}/handoff":   "authenticated",
+		"DELETE /api/desktop/windows/{window}/handoff": "authenticated",
+		"GET /api/session":                             "authenticated",
+		"GET /api/vault/status":                        "authenticated",
+		"GET /api/workspaces":                          "authenticated",
 	}
 	seen := 0
 	for _, rt := range h.s.apiRoutes {

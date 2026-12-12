@@ -81,6 +81,9 @@ type Options struct {
 	// update notice (desktop.OpenReleasePage, T8.D6); nil leaves the
 	// notice without its button.
 	OpenRelease func(string) error
+	// Windows opens the secondary windows (desktop.Windows, T9.2c); nil
+	// answers 503 on the window route (tests).
+	Windows api.DesktopWindows
 }
 
 // App is the assembled desktop app.
@@ -255,18 +258,19 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:   ssh,
-		Recordings:  recordings,
-		Files:       ssh,
-		Users:       users,
-		Members:     authz,
-		Audit:       auditLog,
-		UsernameKey: userKey,
-		Desktop:     a.desktop,
-		DesktopOpen: opts.OpenURL,
-		BMC:         bmc,
-		Forwards:    ssh,
-		Updates:     updates,
+		Terminals:      ssh,
+		Recordings:     recordings,
+		Files:          ssh,
+		Users:          users,
+		Members:        authz,
+		Audit:          auditLog,
+		UsernameKey:    userKey,
+		Desktop:        a.desktop,
+		DesktopOpen:    opts.OpenURL,
+		DesktopWindows: opts.Windows,
+		BMC:            bmc,
+		Forwards:       ssh,
+		Updates:        updates,
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},

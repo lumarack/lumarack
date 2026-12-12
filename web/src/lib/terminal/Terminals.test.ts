@@ -110,10 +110,11 @@ const hostKey = (id: string, name: string, ep: string): Reply => ({
 
 /** The fake server's routes; a test may change a reply after start. */
 let routes: Record<string, Reply | Reply[]> = {};
+let server: ReturnType<typeof fakeServer>;
 
 async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {}, desktop = false } = {}) {
   history.replaceState(null, '', '/?w=w1&host=h1');
-  fakeServer((routes = {
+  server = fakeServer((routes = {
     'GET /api/session': [{ status: 200, body: operator }, { status: 401, body: { error: 'no session' } }],
     'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', color: '', role }] } },
     [`GET ${ws}/folders`]: { status: 200, body: { folders: [{ id: 'f1', parentId: null, name: 'Frankfurt', sortOrder: 0 }] } },
@@ -810,12 +811,82 @@ describe('pop-out windows (T9.2b)', () => {
     expect(sock.controls()).not.toContainEqual({ type: 'detach' });
   });
 
-  it('offers no pop out on desktop, nor before a terminal connects', async () => {
+  it('offers no pop out before a terminal connects', async () => {
+    await start('operator', { desktop: true });
+    routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
+    await openFromDetail('10.0.0.5');
+    await screen.findByText(/Connecting/);
+    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+  });
+});
+
+describe('desktop pop-out windows (T9.2c)', () => {
+  const ticket = 'R'.repeat(43);
+  beforeEach(() => vi.stubGlobal('open', vi.fn()));
+
+  async function connected() {
     await start('operator', { desktop: true });
     routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
-    await screen.findByText('Connected');
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    return sock;
+  }
+
+  it('asks Go for the window, hands the ticket to it through the handoff, and never calls window.open', async () => {
+    const sock = await connected();
+    routes['POST /api/desktop/windows'] = { status: 201 };
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
+    const asked = server.bodyOf('POST', '/api/desktop/windows');
+    expect(asked).toEqual({ view: 'popout', window: expect.stringMatching(/^[a-z0-9]{16}$/) });
+    const give = `/api/desktop/windows/${asked.window}/handoff`;
+    routes[`POST ${give}`] = { status: 204 };
+    sock.receive(JSON.stringify({ type: 'detached', ticket }));
+    await waitFor(() =>
+      expect(server.bodyOf('POST', give)).toEqual({
+        panes: [{ workspace: 'w1', hostId: 'h1', hostName: 'db-01', environment: 'prod', endpointId: 'e1', endpoint: '10.0.0.5:22', ticket }],
+      }),
+    );
+    expect(window.open).not.toHaveBeenCalled();
+    sock.end(4002, 'moved');
+    expect(await screen.findByText('The terminal on db-01 moved to another window.')).toBeInTheDocument();
+  });
+
+  it('says why when Go opens no window, and detaches nothing', async () => {
+    const sock = await connected();
+    routes['POST /api/desktop/windows'] = { status: 429, body: { error: 'Lumarack has 8 windows open. Close one, then try again.' } };
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    expect(await screen.findByText(/8 windows open/)).toBeInTheDocument();
+    expect(sock.controls()).not.toContainEqual({ type: 'detach' });
+  });
+
+  it('keeps the terminal and closes the empty window when the handoff is refused', async () => {
+    const sock = await connected();
+    routes['POST /api/desktop/windows'] = { status: 201 };
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
+    const w = server.bodyOf('POST', '/api/desktop/windows').window;
+    routes[`POST /api/desktop/windows/${w}/handoff`] = { status: 404, body: { error: 'That window is not open.' } };
+    routes[`DELETE /api/desktop/windows/${w}`] = { status: 204 };
+    sock.receive(JSON.stringify({ type: 'detached', ticket }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].protocols).toContain(`lumarack.reattach.${ticket}`);
+    await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `/api/desktop/windows/${w}`)).toBe(true));
+  });
+
+  it('takes back what a pop-out handed to the main window', async () => {
+    const handoff = { workspace: 'w1', hostId: 'h3', hostName: 'lab-01', environment: 'lab', endpointId: 'e3', endpoint: '10.0.3.5:22', ticket };
+    history.replaceState(null, '', '/?w=w1&host=h1');
+    await start('operator', { desktop: true });
+    routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket: 'S'.repeat(43) } };
+    routes['DELETE /api/desktop/windows/main/handoff'] = [{ status: 200, body: { panes: [handoff] } }, { status: 404, body: { error: 'none' } }];
+    // A pop-out says, over the channel and without the ticket, that a handoff waits.
+    const ch = new BroadcastChannel('lumarack-windows');
+    ch.postMessage({ type: 'handoff', window: 'main' });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1), { timeout: 3000 });
+    ch.close();
+    expect(FakeSocket.all[0].url).toMatch(/\/hosts\/h3\/endpoints\/e3\/terminal\/attach$/);
+    expect(FakeSocket.all[0].protocols).toContain(`lumarack.reattach.${ticket}`);
+    expect(within(pane('lab-01')).getByText('lab')).toBeInTheDocument();
   });
 });

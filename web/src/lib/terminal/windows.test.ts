@@ -51,6 +51,12 @@ describe('window protocol shapes', () => {
     expect(channelMessageOf({ type: 'query' })).toEqual({ type: 'query' });
     expect(channelMessageOf({ type: 'query', window: win })).toBeNull();
     expect(channelMessageOf({ type: 'lumarack.panes', window: win, panes: [{ ...desc, ticket }] })).toBeNull();
+    // Desktop (T9.2c): a handoff waits; never its tickets.
+    expect(channelMessageOf({ type: 'handoff', window: 'main' })).toEqual({ type: 'handoff', window: 'main' });
+    expect(channelMessageOf({ type: 'handoff', window: win })).toEqual({ type: 'handoff', window: win });
+    expect(channelMessageOf({ type: 'handoff', window: 'Main' })).toBeNull();
+    expect(channelMessageOf({ type: 'handoff', window: win, panes: [{ ...desc, ticket }] })).toBeNull();
+    expect(channelMessageOf({ type: 'handoff', window: win, ticket })).toBeNull();
   });
 });
 

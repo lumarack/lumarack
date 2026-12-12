@@ -1,0 +1,263 @@
+package desktop
+
+import (
+	"errors"
+	"net/url"
+	"regexp"
+	"sync"
+)
+
+// The desktop's secondary windows (T9.2c). The page cannot call Wails, so
+// it asks for a window through POST /api/desktop/windows; the API calls
+// Windows.Open, which checks the request, builds the in-process URL
+// itself and asks the shell (cmd/desktop) for a window from the same
+// constructor as the main window. Nothing from the request but the view
+// name, from a fixed list, and the window ID, from a fixed pattern,
+// reaches the URL.
+
+// MaxWindows bounds the app's windows, the main window included.
+const MaxWindows = 8
+
+// ViewPopout is the pop-out view: /popout?w=<id>, a window holding
+// terminals moved out of another window (T9.2b, T9.2c).
+const ViewPopout = "popout"
+
+// MainWindowID names the main window as a handoff target. It never
+// matches WindowIDPattern, so no secondary window can take its name.
+const MainWindowID = "main"
+
+// WindowIDPattern is a secondary window's ID: chosen by the page that asks
+// for it (crypto.getRandomValues), checked here.
+var WindowIDPattern = regexp.MustCompile(`^[a-z0-9]{16}$`)
+
+// Window errors.
+var (
+	// ErrBadView is returned for a view that is not on the list.
+	ErrBadView = errors.New("not a window view")
+	// ErrBadWindowID is returned for an ID that does not match
+	// WindowIDPattern.
+	ErrBadWindowID = errors.New("not a window ID")
+	// ErrTooManyWindows is returned when MaxWindows are open.
+	ErrTooManyWindows = errors.New("too many windows are open")
+	// ErrWindowExists is returned for an ID already in use.
+	ErrWindowExists = errors.New("a window with this ID is open")
+	// ErrWindowsClosed is returned once the app is closing.
+	ErrWindowsClosed = errors.New("the app is closing")
+)
+
+// viewPaths maps each view to its page.
+var viewPaths = map[string]string{ViewPopout: "/popout"}
+
+// WindowURL is the in-process URL of view for the window id: a path and a
+// query the shell resolves against the app's own origin, never anything
+// the request chose.
+func WindowURL(view, id string) (string, error) {
+	path, ok := viewPaths[view]
+	if !ok {
+		return "", ErrBadView
+	}
+	if !WindowIDPattern.MatchString(id) {
+		return "", ErrBadWindowID
+	}
+	return path + "?" + url.Values{"w": {id}}.Encode(), nil
+}
+
+// Window is a secondary window the shell opened.
+type Window interface {
+	// Close closes the window. The shell then calls its closed function.
+	Close()
+}
+
+// OpenWindowFunc opens a secondary window named id at the in-process url.
+// The shell calls closed once the window has closed, however that
+// happened; it is bound to this window's slot, never to the ID alone.
+type OpenWindowFunc func(id, url string, closed func()) (Window, error)
+
+// Windows tracks the secondary windows: at most MaxWindows-1 beside the
+// main window, each under its own ID. Its methods are safe for concurrent
+// use. The shell's window calls (open, close) run without the lock held,
+// since a closing window calls Closed from the UI thread.
+type Windows struct {
+	open OpenWindowFunc
+
+	mu   sync.Mutex
+	wins map[string]*slot
+	done bool
+}
+
+// slot is one window's place under its ID. Open keeps the window only in
+// the slot it reserved, so a slot dropped by CloseAll and taken again by
+// another Open never holds a window that no map can reach.
+type slot struct {
+	win    Window // nil while opening
+	closed bool   // the window closed while it opened
+}
+
+// NewWindows returns a tracker that opens windows with open.
+func NewWindows(open OpenWindowFunc) *Windows {
+	return &Windows{open: open, wins: map[string]*slot{}}
+}
+
+// Open opens a window of view under id.
+func (w *Windows) Open(view, id string) error {
+	u, err := WindowURL(view, id)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	switch _, taken := w.wins[id]; {
+	case w.done:
+		w.mu.Unlock()
+		return ErrWindowsClosed
+	case taken:
+		w.mu.Unlock()
+		return ErrWindowExists
+	case len(w.wins) >= MaxWindows-1:
+		w.mu.Unlock()
+		return ErrTooManyWindows
+	}
+	sl := &slot{} // held while the shell opens it
+	w.wins[id] = sl
+	w.mu.Unlock()
+
+	win, err := w.open(id, u, func() { w.closed(id, sl) })
+	w.mu.Lock()
+	if err != nil || win == nil {
+		if w.wins[id] == sl {
+			delete(w.wins, id)
+		}
+		w.mu.Unlock()
+		if err == nil {
+			err = errors.New("no window")
+		}
+		return err
+	}
+	if w.wins[id] == sl && !w.done && !sl.closed {
+		sl.win = win
+		w.mu.Unlock()
+		return nil
+	}
+	// CloseAll or Shutdown ran while it opened, or the window closed
+	// already: it closes too, and its slot goes.
+	if w.wins[id] == sl {
+		delete(w.wins, id)
+	}
+	w.mu.Unlock()
+	win.Close()
+	return ErrWindowsClosed
+}
+
+// Has reports whether a secondary window id is open.
+func (w *Windows) Has(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	sl, ok := w.wins[id]
+	return ok && sl.win != nil
+}
+
+// Count is the number of secondary windows, open or opening.
+func (w *Windows) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.wins)
+}
+
+// closed forgets the slot sl of id once its window has closed. A window
+// still opening marks its slot, and Open drops it.
+func (w *Windows) closed(id string, sl *slot) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	sl.closed = true
+	if w.wins[id] == sl && sl.win != nil {
+		delete(w.wins, id)
+	}
+}
+
+// Close closes the secondary window id and reports whether it was open.
+func (w *Windows) Close(id string) bool {
+	w.mu.Lock()
+	sl, ok := w.wins[id]
+	if !ok || sl.win == nil {
+		w.mu.Unlock()
+		return false
+	}
+	delete(w.wins, id)
+	w.mu.Unlock()
+	sl.win.Close()
+	return true
+}
+
+// CloseAll closes every secondary window (desktop Lock). A window still
+// opening is closed once it is open.
+func (w *Windows) CloseAll() {
+	w.mu.Lock()
+	var wins []Window
+	for id, sl := range w.wins {
+		delete(w.wins, id)
+		if sl.win != nil {
+			wins = append(wins, sl.win)
+		}
+	}
+	w.mu.Unlock()
+	for _, win := range wins {
+		win.Close()
+	}
+}
+
+// Shutdown closes every secondary window and refuses new ones: the main
+// window is closing, or the app exits.
+func (w *Windows) Shutdown() {
+	w.mu.Lock()
+	w.done = true
+	w.mu.Unlock()
+	w.CloseAll()
+}
+
+// Rect is an area on the desktop, in the shell's screen coordinates.
+type Rect struct{ X, Y, Width, Height int }
+
+func (r Rect) contains(x, y int) bool {
+	return x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+r.Height
+}
+
+// NextScreen is the index of the screen a new window opens on: the
+// nearest screen to the right of the main window's screen, else the
+// nearest to its left, else any other, else the main window's own. The
+// main window's screen is the one holding its centre (the first screen
+// when none does). It returns -1 without screens.
+func NextScreen(main Rect, screens []Rect) int {
+	if len(screens) == 0 {
+		return -1
+	}
+	cx, cy := main.X+main.Width/2, main.Y+main.Height/2
+	own := 0
+	for i, s := range screens {
+		if s.contains(cx, cy) {
+			own = i
+			break
+		}
+	}
+	o := screens[own]
+	right, left, other := -1, -1, -1
+	for i, s := range screens {
+		switch {
+		case i == own:
+		case s.X >= o.X+o.Width:
+			if right < 0 || s.X < screens[right].X {
+				right = i
+			}
+		case s.X+s.Width <= o.X:
+			if left < 0 || s.X > screens[left].X {
+				left = i
+			}
+		case other < 0:
+			other = i
+		}
+	}
+	for _, i := range []int{right, left, other} {
+		if i >= 0 {
+			return i
+		}
+	}
+	return own
+}
