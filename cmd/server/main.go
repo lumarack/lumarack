@@ -242,6 +242,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		return err
 	}
 	defer stopRecordings()
+	// Deferred after the recordings, so it runs first: running command
+	// runs end as interrupted, with their events, before the database
+	// closes (T9.3b).
+	runs, stopRuns, err := compose.StartRuns(ctx, cfg.dataDir, db.DB, auditLog, authz, inv, vlt, ssh, logger)
+	if err != nil {
+		return err
+	}
+	defer stopRuns()
 	logger.Info("answering for hosts", "allowed_hosts", strings.Join(cfg.allowedHosts, ","))
 	var bmc api.BMCProxy // nil interface: the proxy is off
 	if cfg.bmcDomain != "" {
@@ -283,6 +291,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
 		Recordings:     recordings,
+		Runs:           runs,
 		Layouts:        prefs.New(db.DB),
 		Files:          ssh,
 		BMC:            bmc,

@@ -56,6 +56,9 @@ type Client struct {
 	Hops   []Hop
 	client *ssh.Client
 	jumps  []*ssh.Client
+	// actorID and workspaceID are whom and where Connect authenticated
+	// for; RunCommand refuses a client of another user or workspace.
+	actorID, workspaceID string
 }
 
 // newSession opens a session on the target. It is unexported: only sshx
@@ -297,7 +300,8 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID string, ho
 		}
 		return nil, i, kc, err
 	}
-	out := &Client{HostID: hops[len(hops)-1].host.ID, EndpointID: hops[len(hops)-1].ep.ID}
+	out := &Client{HostID: hops[len(hops)-1].host.ID, EndpointID: hops[len(hops)-1].ep.ID, actorID: actorID,
+		workspaceID: workspaceID}
 	for i := range hops {
 		h := &hops[i]
 		var conn net.Conn

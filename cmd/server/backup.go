@@ -22,10 +22,11 @@ const maxWideBackupFiles = 1000
 
 // dataPaths are the paths the permission check covers: the data
 // directory, the database, the backup directory and the files in it, and
-// the recordings directory (T8.D3).
+// the recordings directory (T8.D3) and the runs directory (T9.3b).
 func dataPaths(dataDir string) []string {
 	backups := filepath.Join(dataDir, store.BackupDirName)
-	paths := []string{dataDir, filepath.Join(dataDir, dbFileName), backups, filepath.Join(dataDir, compose.RecordingsDirName)}
+	paths := []string{dataDir, filepath.Join(dataDir, dbFileName), backups, filepath.Join(dataDir, compose.RecordingsDirName),
+		filepath.Join(dataDir, compose.RunsDirName)}
 	entries, _ := os.ReadDir(backups)
 	for i, e := range entries {
 		if i == maxWideBackupFiles {

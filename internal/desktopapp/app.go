@@ -220,6 +220,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err // Open's deferred Close stops what started
 	}
 	a.closers = append(a.closers, stopRecordings)
+	// Appended after the recordings, so it runs before them: running
+	// command runs end as interrupted before the database closes (T9.3b).
+	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, logger)
+	if err != nil {
+		return nil, err
+	}
+	a.closers = append(a.closers, stopRuns)
 
 	// The update notice (T8.D6): nothing is checked until the user said
 	// yes, and never in a build without a release version. It stops
@@ -261,6 +268,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:      ssh,
 		Recordings:     recordings,
+		Runs:           runs,
 		Layouts:        prefs.New(db.DB),
 		Files:          ssh,
 		Users:          users,
