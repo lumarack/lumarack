@@ -47,12 +47,12 @@ func TestTerminalRecorded(t *testing.T) {
 		t.Fatalf("first message %v %s", typ, b)
 	}
 	const marker = "MARKER-7c1d"
-	send(t, c, websocket.MessageBinary, marker+"\n")
+	typeIn(t, c, marker+"\n")
 	if _, b := read(t, c); string(b) != "echo: "+marker+"\r\n" {
 		t.Fatalf("echo %q", b)
 	}
 	send(t, c, websocket.MessageText, `{"type":"resize","cols":132,"rows":40}`)
-	send(t, c, websocket.MessageBinary, "exit\n") // not echoed by the shell
+	typeIn(t, c, "exit\n") // not echoed by the shell
 	if code, reason := closed(t, c); code != websocket.StatusNormalClosure || reason != "remote_exit" {
 		t.Fatalf("close %d %q", code, reason)
 	}
@@ -236,12 +236,12 @@ func TestTerminalRecordingLimit(t *testing.T) {
 	if _, b := read(t, c); string(b) != `{"type":"connected","recording":true}` {
 		t.Fatalf("first message %s", b)
 	}
-	send(t, c, websocket.MessageBinary, "first\n")
+	typeIn(t, c, "first\n")
 	if _, b := read(t, c); string(b) != "echo: first\r\n" {
 		t.Fatalf("echo %q", b)
 	}
 	const late = "LATE-MARKER-" + "0123456789012345678901234567890123456789012345678901234567890123456789"
-	send(t, c, websocket.MessageBinary, late+late+late+late+"\n")
+	typeIn(t, c, late+late+late+late+"\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for {

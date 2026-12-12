@@ -181,6 +181,35 @@ type heldTerminal struct {
 	// wake tells the pump a socket was attached; state tells run that the
 	// terminal was detached or attached.
 	wake, state chan struct{}
+
+	// inMu orders writes to the shell: typed input, mirror frames and
+	// MultiExec lines (T9.4), so a line never lands inside another write.
+	inMu sync.Mutex
+	// mirrorDropped counts mirror frames dropped because the terminal was
+	// not in a live group (T9.4).
+	mirrorDropped atomic.Int64
+	// lineBusy is set while a MultiExec line waits for or makes its write.
+	lineBusy atomic.Bool
+}
+
+// write sends input to the shell, one write at a time.
+func (t *heldTerminal) write(b []byte) error {
+	t.inMu.Lock()
+	defer t.inMu.Unlock()
+	_, err := t.term.Write(b)
+	return err
+}
+
+// writeIf writes b once it holds the input lock and ok still reports true;
+// otherwise it returns errNotMember and writes nothing.
+func (t *heldTerminal) writeIf(b []byte, ok func() bool) error {
+	t.inMu.Lock()
+	defer t.inMu.Unlock()
+	if !ok() {
+		return errNotMember
+	}
+	_, err := t.term.Write(b)
+	return err
 }
 
 // hold makes the holder of an open, rechecked terminal.
@@ -228,6 +257,13 @@ func (t *heldTerminal) run() {
 	t.outMu.Lock()
 	close(t.ending)
 	t.outMu.Unlock()
+	// The terminal leaves its MultiExec group before it ends. After
+	// ending is closed, so a join racing the end either is undone here or
+	// sees ending closed and does nothing.
+	t.h.mx.leave(t.ctx, t, leaveEnded)
+	if n := t.mirrorDropped.Load(); n > 0 {
+		t.h.logger.Info("mirror frames dropped", "connection", t.term, "frames", n)
+	}
 	t.h.tickets.drop(t)
 	t.h.finish(t.term, t.rec, reason)
 	t.reason = reason
@@ -268,6 +304,9 @@ func (t *heldTerminal) watch() sshx.EndReason {
 			if r := t.h.recheck(t.ctx, t.term, t.live, t.active.Swap(false)); r != "" {
 				return r
 			}
+			// run_fleet, the host's environment and live mode's idle
+			// time of a MultiExec member (T9.4).
+			t.h.mx.recheck(t.ctx, t)
 		case <-t.state:
 			attached := t.sock.Load() != nil
 			if gen := t.gen.Load(); !attached && (deadline == nil || gen != deadlineGen) {
@@ -403,6 +442,8 @@ func (t *heldTerminal) detach(s *termSocket) sshx.EndReason {
 	t.old = s
 	t.gen.Add(1)
 	signal(t.state)
+	// A group lives in one page: a moved pane leaves it (T9.4 Decision 6).
+	t.h.mx.leave(t.ctx, t, leaveMoved)
 	if b, err := json.Marshal(detachedMessage{Type: "detached", Ticket: v}); err == nil {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), terminalWriteTimeout)
 		_ = s.conn.Write(wctx, websocket.MessageText, b)

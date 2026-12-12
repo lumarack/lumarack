@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -170,6 +171,9 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 				if r.Type == "shell" {
 					go func() {
 						sc := bufio.NewScanner(ch)
+						// A PTY turns the CR of a MultiExec line into a
+						// newline; this shell ends a line at either.
+						sc.Split(scanCRLines)
 						for sc.Scan() {
 							if sc.Text() == "exit" {
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{3}))
@@ -184,6 +188,17 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 		}()
 	}
 	_ = sc.Wait()
+}
+
+// scanCRLines splits at a CR or an LF.
+func scanCRLines(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // hostileLister reports a size of 2^64-1 for /hostile/huge, as a hostile
@@ -484,6 +499,12 @@ func send(t *testing.T, c *websocket.Conn, typ websocket.MessageType, b string) 
 	}
 }
 
+// typeIn sends b as typed input: a binary frame tagged 0x00 (T9.4).
+func typeIn(t *testing.T, c *websocket.Conn, b string) {
+	t.Helper()
+	send(t, c, websocket.MessageBinary, "\x00"+b)
+}
+
 // closed reads until the server closes and returns the close status and
 // reason.
 func closed(t *testing.T, c *websocket.Conn) (websocket.StatusCode, string) {
@@ -560,12 +581,12 @@ func TestTerminalAcceptance(t *testing.T) {
 	th := newTerminalHarness(t)
 	c := th.open(t, th.ops)
 	const marker = "MARKER-51f0"
-	send(t, c, websocket.MessageBinary, marker+"\n")
+	typeIn(t, c, marker+"\n")
 	if typ, b := read(t, c); typ != websocket.MessageBinary || string(b) != "echo: "+marker+"\r\n" {
 		t.Fatalf("echo %v %q", typ, b)
 	}
 	send(t, c, websocket.MessageText, `{"type":"resize","cols":132,"rows":40}`)
-	send(t, c, websocket.MessageBinary, "exit\n")
+	typeIn(t, c, "exit\n")
 	if code, reason := closed(t, c); code != websocket.StatusNormalClosure || reason != "remote_exit" {
 		t.Fatalf("close %d %q", code, reason)
 	}
@@ -940,7 +961,7 @@ func TestTerminalIdle(t *testing.T) {
 					return
 				case <-time.After(25 * time.Millisecond):
 				}
-				if c.Write(context.Background(), websocket.MessageBinary, []byte("\x1b[1;1R")) != nil {
+				if c.Write(context.Background(), websocket.MessageBinary, []byte("\x00\x1b[1;1R")) != nil {
 					return
 				}
 			}
@@ -962,7 +983,7 @@ func TestTerminalIdle(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 		// Still open after more than twice the idle time: the echo comes back.
-		send(t, c, websocket.MessageBinary, "still here\n")
+		typeIn(t, c, "still here\n")
 		if typ, b := read(t, c); typ != websocket.MessageBinary || string(b) != "echo: still here\r\n" {
 			t.Fatalf("read %v %q", typ, b)
 		}

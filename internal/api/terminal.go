@@ -79,13 +79,15 @@ type terminalHandlers struct {
 	// attachIn ends a detached terminal nobody attached (T9.2a).
 	attachIn time.Duration
 	tickets  *reattachTickets
+	// mx serves MultiExec groups (T9.4).
+	mx *multiExec
 }
 
 func newTerminalHandlers(t Terminals, reg *terminalRegistry, logger *slog.Logger, now func() time.Time) *terminalHandlers {
 	return &terminalHandlers{terms: t, logger: logger, now: now, reg: reg,
 		opens:   newLimiter(terminalOpensPerUser, terminalOpenWindow, limiterKeys, now),
 		checkIn: terminalCheckInterval, pingIn: terminalPingInterval, attachIn: terminalAttachTimeout,
-		tickets: newReattachTickets(now)}
+		tickets: newReattachTickets(now), mx: newMultiExec(logger, now)}
 }
 
 func (h *terminalHandlers) register(rt *router) {
@@ -93,6 +95,9 @@ func (h *terminalHandlers) register(rt *router) {
 		workspace(rbac.PermConnect), h.serve)
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach",
 		workspace(rbac.PermConnect), h.attach)
+	// run_fleet on the route: the router checks it through rbac.Authorize
+	// on every line, not only at the terminals' rechecks (T9.4, T14).
+	rt.handle("POST /api/workspaces/{workspace}/multiexec/lines", workspace(rbac.PermRunFleet), h.mx.lines)
 }
 
 // serve upgrades the request and runs one terminal until either side ends
@@ -253,16 +258,24 @@ func (h *terminalHandlers) recheck(ctx context.Context, term *sshx.Terminal, liv
 // activity report, {"type":"active"}, which the browser sends from key,
 // paste and mouse events, at most once per check interval; the statistics
 // bar's switch, {"type":"stats","on":true|false} (T9.1); or a detach,
-// {"type":"detach"}, which gives the terminal up to another window (T9.2a).
+// {"type":"detach"}, which gives the terminal up to another window (T9.2a);
+// a MultiExec join, {"type":"group","group":"<id>","confirm":"prod"?}, or
+// leave, {"type":"group","group":null}; or live mode,
+// {"type":"live","on":true|false} (T9.4).
 type controlMessage struct {
-	Type string `json:"type"`
-	Cols int    `json:"cols"`
-	Rows int    `json:"rows"`
-	On   *bool  `json:"on"`
+	Type    string          `json:"type"`
+	Cols    int             `json:"cols"`
+	Rows    int             `json:"rows"`
+	On      *bool           `json:"on"`
+	Group   json.RawMessage `json:"group"`
+	Confirm string          `json:"confirm"`
 }
 
 // input relays the browser's messages on s: binary is input, text is a
-// control message. Anything else closes the socket. It returns why the
+// control message. Anything else closes the socket. A binary frame starts
+// with a tag (T9.4): 0x00 is typed input, 0x01 a mirror frame of live
+// MultiExec, written only while the terminal is in a live group and
+// otherwise dropped and counted. It returns why the
 // terminal must end, or "" once s gave the terminal up and closed: after a
 // detach, any message closes s and the terminal is not touched.
 func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason {
@@ -279,7 +292,15 @@ func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason 
 			return sshx.EndClientClosed
 		}
 		if kind == websocket.MessageBinary {
-			if _, err := t.term.Write(b); err != nil {
+			if len(b) == 0 || (b[0] != frameTyped && b[0] != frameMirror) {
+				_ = conn.Close(websocket.StatusPolicyViolation, "invalid input frame")
+				return sshx.EndClientClosed
+			}
+			if b[0] == frameMirror && !t.h.mx.mirror(t, len(b)-1) {
+				t.mirrorDropped.Add(1)
+				continue
+			}
+			if err := t.write(b[1:]); err != nil {
 				return sshx.EndError
 			}
 			continue
@@ -288,8 +309,16 @@ func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason 
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
 		ok := len(b) <= maxControlMessage && dec.Decode(&m) == nil && !dec.More()
+		// Only group messages carry group and confirm.
+		ok = ok && (m.Type == "group" || (m.Group == nil && m.Confirm == ""))
 		noSize := m.Cols == 0 && m.Rows == 0
 		switch {
+		case ok && m.Type == "group" && noSize && m.On == nil && m.Group != nil:
+			t.h.mx.control(ctx, t, m)
+			continue
+		case ok && m.Type == "live" && noSize && m.On != nil:
+			t.h.mx.control(ctx, t, m)
+			continue
 		case ok && m.Type == "active" && noSize && m.On == nil:
 			t.active.Store(true)
 			continue

@@ -8,6 +8,7 @@
 // it). Each tab's layout only says where its panes go.
 import { SvelteMap } from 'svelte/reactivity';
 import type { Environment } from '../types';
+import { Broadcast } from './multiexec.svelte';
 import type { TerminalSession } from './session.svelte';
 
 export interface TerminalTarget {
@@ -124,6 +125,8 @@ export class TerminalTabs {
   notice = $state('');
   /** Each terminal pane's session, for the statistics bar (T9.1) and moves (T9.2b). */
   readonly sessions = new SvelteMap<number, TerminalSession>();
+  /** The window's MultiExec group (T9.4). */
+  readonly broadcast = new Broadcast(this.sessions, (id) => this.pane(id));
   /** Reattach tickets by pane, taken once; never in state. */
   #tickets = new Map<number, string>();
   #next = 1;

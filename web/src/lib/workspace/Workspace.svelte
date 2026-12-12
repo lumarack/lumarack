@@ -768,6 +768,11 @@
       const r = selected;
       const on = r && (r.kind === 'host' || r.kind === 'folder' || r.kind === 'smart') ? ` on ${r.label}` : '';
       out.push({ id: 'run-command', label: `Run command${on}…`, run: () => runCommand(r) });
+      // MultiExec (T9.4): the picker starts with the focused pane chosen.
+      if (tabs.panes.some((p) => p.kind === 'terminal')) {
+        const at = focusedPane;
+        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at ? [at.id] : []) });
+      }
     }
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
@@ -971,6 +976,7 @@
         onDropHost={dropHost}
         move={popOut}
         onMoved={paneMoved}
+        canBroadcast={canRunFleet}
       />
     {:else}
       <div class="empty-state">

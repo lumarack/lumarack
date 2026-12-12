@@ -20,6 +20,7 @@
   --env-prod: #B91C1C;
   --env-staging: #4338CA;
   --env-lab: #0F766E;
+  --broadcast: #7E22CE;
   --status-ok: #15803D;
   --status-warn: #B45309;
   --status-crit: #B91C1C;
@@ -63,6 +64,7 @@
   --env-prod: #F87171;
   --env-staging: #A5B4FC;
   --env-lab: #2DD4BF;
+  --broadcast: #C084FC;
   --status-ok: #4ADE80;
   --status-warn: #FBBF24;
   --status-crit: #F87171;
@@ -107,6 +109,7 @@
     --env-prod: #F87171;
     --env-staging: #A5B4FC;
     --env-lab: #2DD4BF;
+    --broadcast: #C084FC;
     --status-ok: #4ADE80;
     --status-warn: #FBBF24;
     --status-crit: #F87171;

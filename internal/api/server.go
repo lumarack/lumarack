@@ -311,6 +311,10 @@ func (s *Server) routes() http.Handler {
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.rec = s.cfg.Recordings
+	th.mx.authz, th.mx.audit = s.cfg.RBAC, s.cfg.Audit
+	if s.cfg.Inventory != nil {
+		th.mx.hosts = s.cfg.Inventory
+	}
 	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
 	(&runHandlers{runs: s.cfg.Runs, logger: s.logger}).register(rt)

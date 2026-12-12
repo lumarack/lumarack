@@ -3,11 +3,20 @@
 // caller's write (xterm), never into state, a store or a log; error and
 // close texts are constants from the server or from this file, shown as text.
 
-/** Below the server's 64 KiB message limit. */
+/** Below the server's 64 KiB message limit, with the frame's tag byte. */
 export const chunkBytes = 32 << 10;
+
+/**
+ * Every input frame starts with a tag (T9.4): typed input, or a mirror
+ * frame of live MultiExec, which the server takes only on a terminal in a
+ * live group and otherwise drops.
+ */
+export const frameTyped = 0x00;
+export const frameMirror = 0x01;
 /** Activity is reported at most this often; the server checks every 15 s. */
 export const activeEveryMs = 15_000;
 
+import { isGroupId, groupStates, liveReasons, leaveReasons, joinCodes, type GroupState } from './multiexec';
 import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
 import { isTicket } from './windows';
 
@@ -49,12 +58,36 @@ export function endText(reason: string, connected: boolean): string {
   return endTexts[reason] ?? (connected ? lostText : failedText);
 }
 
-/** Splits input into messages of at most chunkBytes of UTF-8. */
-export function chunks(data: string | Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>[] {
+/** Splits input into frames of at most chunkBytes of UTF-8, each after the tag. */
+export function chunks(data: string | Uint8Array<ArrayBuffer>, tag = frameTyped): Uint8Array<ArrayBuffer>[] {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const out: Uint8Array<ArrayBuffer>[] = [];
-  for (let i = 0; i < bytes.length; i += chunkBytes) out.push(bytes.subarray(i, i + chunkBytes));
+  for (let i = 0; i < bytes.length; i += chunkBytes) {
+    const part = bytes.subarray(i, i + chunkBytes);
+    const frame = new Uint8Array(part.length + 1);
+    frame[0] = tag;
+    frame.set(part, 1);
+    out.push(frame);
+  }
   return out;
+}
+
+/** The last line of output kept for prompt detection, in characters. */
+const tailChars = 256;
+
+/**
+ * Whether a terminal's last output line ends like a password prompt
+ * (T9.4 Decision 3): "Password:", "[sudo] password for ann:",
+ * "Enter passphrase for key …:". Escape sequences are dropped first.
+ */
+export function looksLikePasswordPrompt(tail: string): boolean {
+  const line = tail
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)?/g, '')
+    .split(/\r\n|\r|\n/)
+    .pop()!
+    .trimEnd();
+  return /pass(word|phrase)[^:]{0,80}:$/i.test(line) || /password for \S+$/i.test(line);
 }
 
 function parse(text: string): Record<string, unknown> | null {
@@ -76,6 +109,13 @@ export class TerminalSession {
   stats = $state<HostStats | null>(null);
   /** Why there is no sample, if the server said. */
   statsState = $state<StatsState | null>(null);
+  /** This terminal's MultiExec group (T9.4), as the server last said; null outside any. */
+  group = $state<GroupState | null>(null);
+  /** The last output line looks like a password prompt (a boolean, never the output). */
+  passwordPrompt = $state(false);
+  /** The output's last characters, for prompt detection only; never state or a log. */
+  #tail = '';
+  #decoder = new TextDecoder();
 
   #socket: WebSocket | null;
   #write: (data: Uint8Array) => void;
@@ -118,7 +158,11 @@ export class TerminalSession {
     if (Object.prototype.toString.call(e.data) === '[object ArrayBuffer]') {
       // Output only after the server said the shell is open; what precedes
       // the detached message still belongs to this screen.
-      if (this.phase === 'connected' || this.phase === 'moving') this.#write(new Uint8Array(e.data));
+      if (this.phase === 'connected' || this.phase === 'moving') {
+        const bytes = new Uint8Array(e.data);
+        this.#write(bytes);
+        if (this.group) this.#watchPrompt(bytes);
+      }
       return;
     }
     if (typeof e.data !== 'string') return;
@@ -147,9 +191,37 @@ export class TerminalSession {
         this.stats = null;
         this.statsState = st.state;
       }
+    } else if (m && this.phase === 'connected' && m.type === 'group') {
+      this.#groupMessage(m);
+    } else if (m && this.phase === 'connected' && m.type === 'live') {
+      if (this.group && m.group === this.group.id && typeof m.on === 'boolean') {
+        const reason = typeof m.reason === 'string' && (liveReasons as readonly string[]).includes(m.reason) ? m.reason : '';
+        this.group = { ...this.group, live: m.on, liveReason: m.on ? '' : reason };
+      }
     } else if (m?.type === 'error' && typeof m.code === 'string' && typeof m.message === 'string') {
       this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512) };
     }
+  }
+
+  /** A join's answer or a removal: only for the group this pane asked to join. */
+  #groupMessage(m: Record<string, unknown>) {
+    const g = this.group;
+    if (!g || typeof m.state !== 'string' || !(groupStates as readonly string[]).includes(m.state)) return;
+    if (m.group !== null && m.group !== g.id) return;
+    const state = m.state as GroupState['state'];
+    const code = typeof m.code === 'string' && (joinCodes as readonly string[]).includes(m.code) ? m.code : '';
+    const reason = typeof m.reason === 'string' && (leaveReasons as readonly string[]).includes(m.reason) ? m.reason : '';
+    this.group = { ...g, state, live: state === 'joined' && m.live === true, code, reason, liveReason: '' };
+    if (state !== 'joined') {
+      this.passwordPrompt = false;
+      this.#tail = '';
+    }
+  }
+
+  #watchPrompt(bytes: Uint8Array) {
+    this.#tail = (this.#tail + this.#decoder.decode(bytes, { stream: true })).slice(-tailChars);
+    const prompt = looksLikePasswordPrompt(this.#tail);
+    if (prompt !== this.passwordPrompt) this.passwordPrompt = prompt;
   }
 
   #closed(e: CloseEvent) {
@@ -168,6 +240,9 @@ export class TerminalSession {
     this.#resolveDetach(null);
     this.phase = 'closed';
     this.ended = ended;
+    if (this.group) this.group = { ...this.group, state: 'left', live: false, reason: 'ended' };
+    this.passwordPrompt = false;
+    this.#tail = '';
     if (this.#socket) {
       this.#socket.onmessage = null;
       this.#socket.onclose = null;
@@ -181,6 +256,37 @@ export class TerminalSession {
   /** Keyboard, paste and mouse input from xterm, in chunks. */
   input(data: string | Uint8Array<ArrayBuffer>) {
     for (const c of chunks(data)) this.#send(c);
+  }
+
+  /** Live MultiExec: keystrokes another member pane received, as mirror frames. */
+  mirror(data: string | Uint8Array<ArrayBuffer>) {
+    if (this.group?.state !== 'joined' || !this.group.live) return;
+    for (const c of chunks(data, frameMirror)) this.#send(c);
+  }
+
+  /**
+   * Joins the MultiExec group id over this terminal's own socket (T9.4).
+   * confirmProd is the typed "prod", for a prod host. The server answers
+   * joined or refused.
+   */
+  joinGroup(id: string, confirmProd: boolean) {
+    if (!isGroupId(id) || this.phase !== 'connected') return;
+    this.group = { id, state: 'pending', live: false, code: '', reason: '', liveReason: '' };
+    this.#send(JSON.stringify(confirmProd ? { type: 'group', group: id, confirm: 'prod' } : { type: 'group', group: id }));
+  }
+
+  /** Leaves the group, if in one. */
+  leaveGroup() {
+    if (!this.group) return;
+    this.group = null;
+    this.passwordPrompt = false;
+    this.#tail = '';
+    this.#send('{"type":"group","group":null}');
+  }
+
+  /** Turns the group's live mode on or off; the server tells every member. */
+  setLive(on: boolean) {
+    if (this.group?.state === 'joined') this.#send(JSON.stringify({ type: 'live', on }));
   }
 
   resize(cols: number, rows: number) {
@@ -231,6 +337,8 @@ export class TerminalSession {
   detach(): Promise<string | null> {
     if (this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
     this.phase = 'moving';
+    // A group lives in one window: the server takes the terminal out of it.
+    if (this.group) this.group = { ...this.group, state: 'left', live: false, reason: 'moved' };
     // The server turns statistics off at a detach.
     this.#statsSent = false;
     this.stats = null;
