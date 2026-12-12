@@ -6,7 +6,9 @@
 // renders them from that list, so splitting, closing a neighbour or moving
 // a pane into another tab never remounts a terminal (and never reconnects
 // it). Each tab's layout only says where its panes go.
+import { SvelteMap } from 'svelte/reactivity';
 import type { Environment } from '../types';
+import type { TerminalSession } from './session.svelte';
 
 export interface TerminalTarget {
   workspace: string;
@@ -27,6 +29,15 @@ export interface Pane extends TerminalTarget {
   kind: PaneKind;
   /** Raised by Reconnect, which opens a new terminal in the pane. */
   generation: number;
+  /** Shown with a Connect button and no terminal until the user connects (T9.2b). */
+  disconnected: boolean;
+}
+
+/** How a pane opens: on a new terminal, attached to a detached one, or not at all. */
+export interface OpenAs {
+  /** A reattach ticket (T9.2a), used once by the pane's first terminal. */
+  ticket?: string;
+  disconnected?: boolean;
 }
 
 /** A pane, or two parts side by side ('row') or one above the other ('column'). */
@@ -107,21 +118,65 @@ export class TerminalTabs {
   active = $state<number | null>(null);
   /** Why a dropped host did not open, shown above the panes until the next drop. */
   notice = $state('');
+  /** Each terminal pane's session, for the statistics bar (T9.1) and moves (T9.2b). */
+  readonly sessions = new SvelteMap<number, TerminalSession>();
+  /** Reattach tickets by pane, taken once; never in state. */
+  #tickets = new Map<number, string>();
   #next = 1;
 
-  #pane(target: TerminalTarget, kind: PaneKind): Pane {
-    this.panes.push({ ...target, kind, id: this.#next++, generation: 0 });
+  #pane(target: TerminalTarget, kind: PaneKind, as: OpenAs = {}): Pane {
+    const id = this.#next++;
+    if (as.ticket) this.#tickets.set(id, as.ticket);
+    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected });
     // The state's own (proxied) object, which later changes go through.
     return this.panes[this.panes.length - 1];
   }
 
   /** A new tab with one pane on the target, in front. */
-  open(target: TerminalTarget, kind: PaneKind = 'terminal'): TerminalTab {
-    const pane = this.#pane(target, kind);
+  open(target: TerminalTarget, kind: PaneKind = 'terminal', as: OpenAs = {}): TerminalTab {
+    const pane = this.#pane(target, kind, as);
     this.tabs.push({ id: this.#next++, layout: { pane: pane.id }, focused: pane.id });
     const tab = this.tabs[this.tabs.length - 1];
     this.active = tab.id;
     return tab;
+  }
+
+  /**
+   * Terminals in tabs of up to maxPanes each, two by two (T9.2b): what
+   * another window sent here. The last tab comes to the front.
+   */
+  openGroup(items: (TerminalTarget & OpenAs)[]) {
+    for (let i = 0; i < items.length; i += maxPanes) {
+      const group = items.slice(i, i + maxPanes);
+      const ids: number[] = [];
+      const { ticket, disconnected, ...first } = group[0];
+      const tab = this.open(first, 'terminal', { ticket, disconnected });
+      ids.push(tab.focused);
+      // 2: side by side; 3 and 4: a grid, the second row under each.
+      const at: [number, Edge][] = [[0, 'right'], [0, 'bottom'], [1, 'bottom']];
+      group.slice(1).forEach(({ ticket, disconnected, ...target }, j) => {
+        const pane = this.#pane(target, 'terminal', { ticket, disconnected });
+        this.#insert(tab, ids[at[j][0]], at[j][1], pane.id);
+        ids.push(pane.id);
+      });
+      tab.focused = ids[0];
+    }
+  }
+
+  /** The pane's reattach ticket, once. */
+  takeTicket(id: number): string | undefined {
+    const t = this.#tickets.get(id);
+    this.#tickets.delete(id);
+    return t;
+  }
+
+  /** Attaches the pane again to its own detached terminal (a move that did not happen). */
+  reattach(id: number, ticket: string) {
+    const pane = this.pane(id);
+    if (!pane) return;
+    this.#tickets.set(id, ticket);
+    pane.disconnected = false;
+    pane.generation++;
   }
 
   tab(id: number | null): TerminalTab | undefined {
@@ -201,6 +256,7 @@ export class TerminalTabs {
       tab.focused = left[Math.min(order.indexOf(id), left.length - 1)];
     }
     this.panes = this.panes.filter((p) => p.id !== id);
+    this.#tickets.delete(id);
   }
 
   /** Closes a tab and every pane in it. */
@@ -210,6 +266,7 @@ export class TerminalTabs {
     const gone = paneIds(this.tabs[i].layout);
     this.tabs.splice(i, 1);
     this.panes = this.panes.filter((p) => !gone.includes(p.id));
+    for (const p of gone) this.#tickets.delete(p);
     if (this.active === id) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.id ?? null;
   }
 
@@ -237,8 +294,12 @@ export class TerminalTabs {
     if (n && !isPane(n)) n.ratio = clampRatio(ratio);
   }
 
+  /** Opens a new terminal in the pane (Reconnect, or Connect on a disconnected pane). */
   reconnect(id: number) {
     const pane = this.pane(id);
-    if (pane) pane.generation++;
+    if (!pane) return;
+    this.#tickets.delete(id);
+    pane.disconnected = false;
+    pane.generation++;
   }
 }

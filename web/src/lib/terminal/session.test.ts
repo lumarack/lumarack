@@ -145,3 +145,71 @@ describe('host statistics (T9.1)', () => {
     expect(s.statsState).toBe('unsupported');
   });
 });
+
+describe('moving a terminal (T9.2b)', () => {
+  const ticket = 'T'.repeat(43);
+
+  it('detaches with one message, then sends nothing and resolves with the ticket', async () => {
+    const { sock, s, out } = open();
+    expect(await s.detach()).toBeNull();
+    expect(sock.sent).toHaveLength(0);
+    sock.receive('{"type":"connected"}');
+    s.setStats(true);
+    const moved = s.detach();
+    expect(s.phase).toBe('moving');
+    s.input('ls\r');
+    s.resize(100, 30);
+    s.active();
+    s.setStats(true);
+    expect(sock.controls()).toEqual([{ type: 'stats', on: true }, { type: 'detach' }]);
+    expect(sock.input()).toBe('');
+    // Output read before the detach still belongs to this screen.
+    sock.receive(new Uint8Array([65]));
+    expect(out).toHaveLength(1);
+    sock.receive(JSON.stringify({ type: 'detached', ticket }));
+    expect(await moved).toBe(ticket);
+    sock.end(4002, 'moved');
+    expect(s.ended).toEqual({ code: 'moved', message: 'The terminal moved to another window.' });
+  });
+
+  it('resolves null for a malformed ticket, or when the socket closes first', async () => {
+    const a = open();
+    a.sock.receive('{"type":"connected"}');
+    const p = a.s.detach();
+    a.sock.receive('{"type":"detached","ticket":"x,lumarack.csrf.y"}');
+    expect(await p).toBeNull();
+
+    const b = open();
+    b.sock.receive('{"type":"connected"}');
+    const q = b.s.detach();
+    b.sock.end(1000, 'detach_expired');
+    expect(await q).toBeNull();
+    expect(b.s.ended?.message).toBe('The terminal was not moved to another window in time and was closed.');
+  });
+
+  it('an attached terminal sends a changed size, then its own, once connected', () => {
+    const sock = new FakeSocket('ws://x/');
+    const s = new TerminalSession(sock as unknown as WebSocket, () => {}, undefined, [120, 40]);
+    expect(sock.sent).toHaveLength(0);
+    sock.receive('{"type":"connected"}');
+    expect(s.phase).toBe('connected');
+    expect(sock.controls()).toEqual([
+      { type: 'resize', cols: 120, rows: 39 },
+      { type: 'resize', cols: 120, rows: 40 },
+    ]);
+  });
+
+  it('opens the attach route with the ticket as a subprotocol and no query', async () => {
+    fakeServer({ 'GET /api/session': { status: 200, body: operator } });
+    const api = new Api(() => {});
+    const path = '/api/workspaces/w1/hosts/h1/endpoints/e1/terminal';
+    expect(api.terminalAttachSocket(path, ticket)).toBeNull();
+    await api.session();
+    api.terminalAttachSocket(path, ticket);
+    const sock = sockets[0];
+    expect(sock.url).toBe('ws://localhost:3000/api/workspaces/w1/hosts/h1/endpoints/e1/terminal/attach');
+    expect(sock.protocols).toEqual(['lumarack.terminal.v1', 'lumarack.csrf.csrf-operator', `lumarack.reattach.${ticket}`]);
+    expect(() => api.terminalAttachSocket(path, 'a, lumarack.x')).toThrow();
+    expect(() => api.terminalAttachSocket('//evil.example/api/x', ticket)).toThrow();
+  });
+});

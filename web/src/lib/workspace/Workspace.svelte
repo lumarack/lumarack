@@ -55,6 +55,8 @@
   import { RedfishStatus } from '../redfish/status.svelte';
   import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
+  import OtherWindows from '../terminal/OtherWindows.svelte';
+  import { canMove, MainWindows } from '../terminal/moves.svelte';
   import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -150,6 +152,20 @@
 
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
+  /**
+   * Pop-out windows (T9.2b), on the web only: the desktop never calls
+   * window.open (T9.2c). Panes that come back show at once.
+   */
+  const windows = desktop ? null : new MainWindows(tabs, () => (fleet = null));
+  onMount(() => windows?.start());
+  const popOut = windows
+    ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }
+    : undefined;
+  /** A pane's terminal now runs in a pop-out: the pane goes, and the page says where it went. */
+  function paneMoved(p: Pane) {
+    tabs.closePane(p.id);
+    tabs.notice = `The terminal on ${p.hostName} moved to another window.`;
+  }
   /** The selected host's SSH endpoints and resolved environment, from its detail panel. */
   let ssh = $state<{ hostId: string; endpoints: Endpoint[]; environment: Environment | null } | null>(null);
   /** An endpoint whose host key the detail panel shows and focuses. */
@@ -908,9 +924,21 @@
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
   <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet}>
     {#if tabs.tabs.length > 0}
-      <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} onSplit={splitPane} {dragHost} onDropHost={dropHost} />
+      {#if windows}<OtherWindows {windows} />{/if}
+      <Terminals
+        {tabs}
+        {isShortcut}
+        onShowHostKey={showHostKey}
+        onSplit={splitPane}
+        {dragHost}
+        onDropHost={dropHost}
+        move={popOut}
+        onMoved={paneMoved}
+      />
     {:else}
+      {#if windows}<OtherWindows {windows} />{/if}
       <div class="empty-state">
+        {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
         <h1 class="heading-2">No host open</h1>
         <p class="body">Select a host in the tree to see its details{canConnect ? ' and open a terminal' : ''}.</p>
       </div>
@@ -1128,6 +1156,7 @@
 
   .tabs {
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     background: var(--bg-000);

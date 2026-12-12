@@ -716,3 +716,106 @@ describe('fleet status view', () => {
     expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
   });
 });
+
+describe('pop-out windows (T9.2b)', () => {
+  const ticket = 'R'.repeat(43);
+  const fakeWindow = () => ({ closed: false, postMessage: vi.fn(), focus: vi.fn() });
+  const message = (data: unknown, origin: string, source: unknown) => {
+    const e = new MessageEvent('message', { data, origin });
+    Object.defineProperty(e, 'source', { value: source });
+    window.dispatchEvent(e);
+  };
+
+  async function popOut() {
+    const win = fakeWindow();
+    const open = vi.fn(() => win);
+    vi.stubGlobal('open', open);
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    expect(open).toHaveBeenCalledTimes(1);
+    const url = String((open.mock.calls[0] as unknown[])[0]);
+    expect(url).toMatch(/^\/popout\?w=[a-z0-9]{16}$/);
+    expect(sock.controls().at(-1)).toEqual({ type: 'detach' });
+    expect(within(pane('db-01')).getByRole('status')).toHaveTextContent('Moving to another window');
+    sock.receive(JSON.stringify({ type: 'detached', ticket }));
+    return { win, sock, w: url.slice('/popout?w='.length) };
+  }
+
+  it('hands the ticket only to the window it opened, and the pane goes once moved', async () => {
+    const { win, sock, w } = await popOut();
+    const hello = { type: 'lumarack.hello', window: w };
+    message(hello, 'https://bmc.example', win);
+    message(hello, location.origin, fakeWindow());
+    message({ type: 'lumarack.hello', window: 'zzzzzzzzzzzzzzzz' }, location.origin, win);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(win.postMessage).not.toHaveBeenCalled();
+
+    message(hello, location.origin, win);
+    await waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1));
+    expect(win.postMessage).toHaveBeenCalledWith(
+      {
+        type: 'lumarack.panes',
+        window: w,
+        panes: [{ workspace: 'w1', hostId: 'h1', hostName: 'db-01', environment: 'prod', endpointId: 'e1', endpoint: '10.0.0.5:22', ticket }],
+      },
+      location.origin,
+    );
+    // A second hello gets nothing: the tickets went once.
+    message(hello, location.origin, win);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(win.postMessage).toHaveBeenCalledTimes(1);
+
+    sock.end(4002, 'moved');
+    expect(await screen.findByText('The terminal on db-01 moved to another window.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /Terminal on db-01/ })).toBeNull();
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('attaches the terminal here again when the window closes before it asks', async () => {
+    const { win, sock } = await popOut();
+    win.closed = true;
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2), { timeout: 3000 });
+    const again = FakeSocket.all[1];
+    expect(again.url).toMatch(/\/hosts\/h1\/endpoints\/e1\/terminal\/attach$/);
+    expect(again.protocols).toContain(`lumarack.reattach.${ticket}`);
+    // The old socket gave its terminal up; only the new one is in use.
+    expect(sock.readyState).toBe(FakeSocket.CLOSED);
+    expect(win.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('takes panes back only from a window it opened, and attaches them', async () => {
+    await start();
+    const handoff = { workspace: 'w1', hostId: 'h3', hostName: 'lab-01', environment: 'lab', endpointId: 'e3', endpoint: '10.0.3.5:22', ticket };
+    const back = { type: 'lumarack.return', window: 'abcdefgh01234567', panes: [handoff] };
+    message(back, location.origin, fakeWindow());
+    message(back, location.origin, { opener: {} });
+    message(back, 'https://bmc.example', { opener: window });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(FakeSocket.all).toHaveLength(0);
+    message(back, location.origin, { opener: window });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    expect(FakeSocket.all[0].url).toMatch(/\/hosts\/h3\/endpoints\/e3\/terminal\/attach$/);
+    expect(within(pane('lab-01')).getByText('lab')).toBeInTheDocument();
+  });
+
+  it('says so when the browser blocks the window, and detaches nothing', async () => {
+    vi.stubGlobal('open', vi.fn(() => null));
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    expect(await screen.findByText(/blocked the new window/)).toBeInTheDocument();
+    expect(sock.controls()).not.toContainEqual({ type: 'detach' });
+  });
+
+  it('offers no pop out on desktop, nor before a terminal connects', async () => {
+    await start('operator', { desktop: true });
+    routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await screen.findByText('Connected');
+    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+  });
+});

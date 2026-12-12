@@ -414,6 +414,25 @@ export class Api {
   }
 
   /**
+   * Takes over a detached terminal (T9.2b) on path + '/attach'. The
+   * reattach ticket goes as a third subprotocol, never in the URL, which
+   * carries no query at all: the server refuses one.
+   */
+  terminalAttachSocket(path: string, ticket: string, desktopTicket?: string): WebSocket | null {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalAttachSocket: not an API path');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new Error('terminalAttachSocket: not a ticket');
+    if (this.#csrfToken === null) return null;
+    const url = new URL(`${path}/attach`, location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.search = '';
+    const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`, `lumarack.reattach.${ticket}`];
+    if (desktopTicket !== undefined) protocols.push(`lumarack.desktop.${desktopTicket}`);
+    const socket = new WebSocket(url, protocols);
+    socket.binaryType = 'arraybuffer';
+    return socket;
+  }
+
+  /**
    * Streams a file as the raw body of a PUT on this server's API, with the
    * CSRF token, reporting the bytes sent. XMLHttpRequest because fetch has
    * no upload progress; the browser reads the file as it sends it, so it

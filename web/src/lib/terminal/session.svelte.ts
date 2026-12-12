@@ -9,8 +9,10 @@ export const chunkBytes = 32 << 10;
 export const activeEveryMs = 15_000;
 
 import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
+import { isTicket } from './windows';
 
-export type Phase = 'connecting' | 'connected' | 'closed';
+/** moving: the terminal was given up to another window (T9.2b); nothing is sent. */
+export type Phase = 'connecting' | 'connected' | 'moving' | 'closed';
 
 /** Why a terminal closed: a constant text and, for host keys, the code. */
 export interface Ended {
@@ -84,11 +86,26 @@ export class TerminalSession {
   #statsWanted = false;
   #statsSent = false;
 
-  /** socket is null when there is no session to open it with. */
-  constructor(socket: WebSocket | null, write: (data: Uint8Array) => void, now: () => number = () => Date.now()) {
+  /** Resolves the detach with the reattach ticket, or null. */
+  #detached: ((ticket: string | null) => void) | null = null;
+  /** An attached terminal's window size, sent once connected. */
+  #resizeTo: [number, number] | null;
+
+  /**
+   * socket is null when there is no session to open it with. resizeTo is
+   * for an attach (T9.2b): the new window's size, sent once the server says
+   * the terminal is attached, so full-screen programs redraw.
+   */
+  constructor(
+    socket: WebSocket | null,
+    write: (data: Uint8Array) => void,
+    now: () => number = () => Date.now(),
+    resizeTo: [number, number] | null = null,
+  ) {
     this.#socket = socket;
     this.#write = write;
     this.#now = now;
+    this.#resizeTo = resizeTo;
     if (!socket) {
       this.#end({ code: 'session_ended', message: endTexts.session_ended });
       return;
@@ -99,8 +116,9 @@ export class TerminalSession {
 
   #message(e: MessageEvent) {
     if (Object.prototype.toString.call(e.data) === '[object ArrayBuffer]') {
-      // Output only after the server said the shell is open.
-      if (this.phase === 'connected') this.#write(new Uint8Array(e.data));
+      // Output only after the server said the shell is open; what precedes
+      // the detached message still belongs to this screen.
+      if (this.phase === 'connected' || this.phase === 'moving') this.#write(new Uint8Array(e.data));
       return;
     }
     if (typeof e.data !== 'string') return;
@@ -108,7 +126,17 @@ export class TerminalSession {
     if (m?.type === 'connected' && this.phase === 'connecting') {
       this.recording = m.recording === true;
       this.phase = 'connected';
+      const size = this.#resizeTo;
+      this.#resizeTo = null;
+      if (size) {
+        // A changed size makes the shell's programs redraw; the same size
+        // would not reach them.
+        if (size[1] > 1) this.resize(size[0], size[1] - 1);
+        this.resize(size[0], size[1]);
+      }
       this.#syncStats();
+    } else if (m?.type === 'detached' && this.phase === 'moving') {
+      this.#resolveDetach(isTicket(m.ticket) ? m.ticket : null);
     } else if (m && this.phase === 'connected' && m.type === 'stats') {
       const st = statsOf(m);
       if (!st || !this.#statsSent) return;
@@ -129,8 +157,15 @@ export class TerminalSession {
     this.#end(this.#error ?? { code: reason, message: endText(reason, this.phase === 'connected') });
   }
 
+  #resolveDetach(ticket: string | null) {
+    const done = this.#detached;
+    this.#detached = null;
+    done?.(ticket);
+  }
+
   #end(ended: Ended) {
     if (this.phase === 'closed') return;
+    this.#resolveDetach(null);
     this.phase = 'closed';
     this.ended = ended;
     if (this.#socket) {
@@ -183,6 +218,25 @@ export class TerminalSession {
     // server answers again.
     if (on && this.statsState && !finalStates.includes(this.statsState)) this.statsState = null;
     this.#send(JSON.stringify({ type: 'stats', on }));
+  }
+
+  /**
+   * Gives the terminal up to another window (T9.2a): the server stops
+   * reading it and answers with a single-use reattach ticket, which this
+   * resolves with (null when the terminal is not connected or closes
+   * first). From here on nothing is sent: the server would close the
+   * socket. The socket stays open until the new window attaches (closed
+   * as moved) or the server's deadline ends the terminal.
+   */
+  detach(): Promise<string | null> {
+    if (this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    this.phase = 'moving';
+    // The server turns statistics off at a detach.
+    this.#statsSent = false;
+    this.stats = null;
+    this.statsState = null;
+    this.#socket.send('{"type":"detach"}');
+    return new Promise((resolve) => (this.#detached = resolve));
   }
 
   /** Closes the socket; the server ends the SSH chain as client_closed. */
