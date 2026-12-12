@@ -769,6 +769,20 @@ func TestTerminalMessageBounds(t *testing.T) {
 	waitUntil(t, "chains closed", func() bool { _, open := th.shell.state(); return open == 0 })
 }
 
+// drain reads and discards c's messages until it closes, as a browser
+// does. The socket then answers the server's pings: one left unread
+// fails its ping after terminalPongTimeout and its terminal ends, which
+// frees a slot when opening many terminals is slow.
+func drain(c *websocket.Conn) {
+	go func() {
+		for {
+			if _, _, err := c.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+}
+
 // A user holds at most maxTerminalsPerUser terminals and opens at most
 // terminalOpensPerUser a minute.
 func TestTerminalLimits(t *testing.T) {
@@ -776,7 +790,9 @@ func TestTerminalLimits(t *testing.T) {
 	th := newTerminalHarness(t)
 	var open []*websocket.Conn
 	for range maxTerminalsPerUser {
-		open = append(open, th.open(t, th.ops))
+		c := th.open(t, th.ops)
+		drain(c)
+		open = append(open, c)
 	}
 	c, _, err := th.dial(t, th.opts(th.ops))
 	if err != nil {
