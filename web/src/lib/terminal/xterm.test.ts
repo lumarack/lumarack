@@ -15,6 +15,13 @@ vi.mock('@xterm/xterm', () => ({
     }
     loadAddon() {}
     open() {}
+    buffer = { active: { getNullCell: () => ({}), type: 'normal' }, onBufferChange: () => ({ dispose() {} }) };
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onResize() {
+      return { dispose() {} };
+    }
     write() {}
     onData() {}
     onBinary() {}
@@ -35,7 +42,7 @@ describe('createXterm', () => {
     await createXterm(document.createElement('div'));
     expect(created.options).toHaveLength(1);
     expect(created.options[0].logLevel).toBe('off');
-    // Links do nothing and no proposed API is enabled.
-    expect(created.options[0].allowProposedApi).toBe(false);
+    // Proposed API is on for highlighting's decorations only (T9.6).
+    expect(created.options[0].allowProposedApi).toBe(true);
   });
 });

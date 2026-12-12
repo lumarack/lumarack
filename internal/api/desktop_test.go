@@ -205,6 +205,11 @@ func TestDesktopRoutes(t *testing.T) {
 		// A single-use ticket for one upgrade on the loopback listener,
 		// in process only, behind the session, Origin and CSRF (T8.D2).
 		"POST /api/desktop/socket-ticket": "authenticated",
+		// The caller's own keyword highlighting rules (T9.6): the user comes
+		// from the session, the key is global, nothing else is read or written.
+		"GET /api/prefs/highlight-rules":    "authenticated",
+		"PUT /api/prefs/highlight-rules":    "authenticated",
+		"DELETE /api/prefs/highlight-rules": "authenticated",
 		// Secondary windows (T9.2c): a listed view and a window ID only, Go
 		// builds the URL; the handoff relays reattach tickets, whose attach
 		// route checks the user, session and terminal (T71, T72). In

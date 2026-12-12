@@ -97,6 +97,11 @@ var reviewedRoutes = map[string]string{
 	"GET /api/vault/status": "authenticated",
 	// The caller's own memberships only (T2.1a).
 	"GET /api/workspaces": "authenticated",
+	// The caller's own keyword highlighting rules (T9.6): the user comes
+	// from the session, the key is global, nothing else is read or written.
+	"GET /api/prefs/highlight-rules":    "authenticated",
+	"PUT /api/prefs/highlight-rules":    "authenticated",
+	"DELETE /api/prefs/highlight-rules": "authenticated",
 }
 
 func TestUncheckedRoutesAreReviewed(t *testing.T) {

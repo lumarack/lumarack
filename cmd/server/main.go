@@ -297,6 +297,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),
 		MacroPrefs:     userPrefs,
+		HighlightRules: userPrefs,
 		Files:          ssh,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,

@@ -17,6 +17,7 @@ interface FakeXterm {
   /** The font size it was created with, then set by the pane's zoom. */
   size: number;
   dispose: () => void;
+  setHighlighting: ReturnType<typeof vi.fn>;
 }
 const xt = vi.hoisted(() => ({ all: [] as FakeXterm[], webgl: true }));
 vi.mock('./xterm', () => ({
@@ -50,6 +51,8 @@ vi.mock('./xterm', () => ({
       onLost() {},
       focus() {},
       dispose: vi.fn(),
+      setHighlightRules: vi.fn(),
+      setHighlighting: vi.fn(),
     };
     xt.all.push(t);
     return t;
@@ -241,6 +244,21 @@ describe('terminal tabs', () => {
     await openFromDetail('10.0.3.5');
     await waitFor(() => expect(xt.all).toHaveLength(2));
     expect(xt.all[1].size).toBe(14);
+  });
+
+  it('turns keyword highlighting off and on in one pane only (T9.6)', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    const toggle = within(pane('db-01')).getByRole('button', { name: 'Highlight keywords in this pane' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(xt.all[0].setHighlighting).toHaveBeenLastCalledWith(true));
+    await fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(xt.all[0].setHighlighting).toHaveBeenLastCalledWith(false);
+    await fireEvent.click(toggle);
+    expect(xt.all[0].setHighlighting).toHaveBeenLastCalledWith(true);
   });
 
   it('says Recording in the pane and its tab when the server records the terminal (T8.D3)', async () => {
