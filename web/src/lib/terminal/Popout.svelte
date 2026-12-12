@@ -1,0 +1,144 @@
+<!--
+  A pop-out window (T9.2b): terminals moved here from the main window, on
+  another screen. It asks its opener for them, attaches each with its
+  ticket, and can move them back. Close window moves every terminal back
+  first; closing it any other way ends them, as closing a page does. A
+  pop-out whose opener is gone shows its panes disconnected, with Connect.
+-->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import { getShell } from '../shell';
+  import type { Environment } from '../types';
+  import { resolvedSettings } from '../workspace/api';
+  import { canMove, PopoutWindow } from './moves.svelte';
+  import { TerminalTabs, type Pane } from './tabs.svelte';
+  import Terminals from './Terminals.svelte';
+
+  const tabs = new TerminalTabs();
+  const api = getApi();
+  const pop = new PopoutWindow(tabs, getShell()?.userId?.() ?? null);
+  onMount(() => {
+    const stop = pop.start();
+    void recheck();
+    return stop;
+  });
+
+  /**
+   * Remembered panes (a reload) show the environment the server resolves
+   * now, not the stored one; panes on hosts that are gone or no longer
+   * permitted are dropped (T72).
+   */
+  async function recheck() {
+    for (const p of tabs.panes.filter((x) => x.disconnected)) {
+      let res;
+      try {
+        res = await resolvedSettings(api, p.workspace, { host: p.hostId });
+      } catch {
+        res = null;
+      }
+      if (!tabs.pane(p.id)) continue;
+      if (res?.ok) p.environment = (res.data.environment.value as Environment | null) ?? null;
+      else if (!res || res.status === 403 || res.status === 404) {
+        tabs.closePane(p.id);
+        tabs.notice = 'A host this window showed is gone or no longer yours to open.';
+      }
+    }
+  }
+
+  // Every change of the panes is told to the other windows (descriptors only).
+  $effect(() => {
+    void tabs.panes.length;
+    if (pop.state !== 'waiting') pop.announce();
+  });
+
+  /** The workspace's tab shortcuts that make sense here (Alt+Shift). */
+  const keys = ['KeyW', 'BracketRight', 'BracketLeft', 'ArrowRight', 'ArrowLeft'];
+  const isShortcut = (e: KeyboardEvent) => e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && keys.includes(e.code);
+
+  function onKey(e: KeyboardEvent) {
+    if (!isShortcut(e)) return;
+    e.preventDefault();
+    const focused = tabs.pane(tabs.tab(tabs.active)?.focused ?? -1);
+    if (e.code === 'KeyW' && focused) tabs.closePane(focused.id);
+    else if (e.code === 'BracketRight') tabs.focusNext(1);
+    else if (e.code === 'BracketLeft') tabs.focusNext(-1);
+    else if (e.code === 'ArrowRight') tabs.move(1);
+    else if (e.code === 'ArrowLeft') tabs.move(-1);
+  }
+
+  /** A closed browser window ends its terminals: the browser asks first. */
+  function beforeUnload(e: BeforeUnloadEvent) {
+    if (!pop.closing && [...tabs.sessions.values()].some((s) => s.phase === 'connected')) e.preventDefault();
+  }
+
+  const moveBack = {
+    kind: 'back' as const,
+    can: (ids: number[]) => canMove(tabs, ids),
+    run: (ids: number[]) => void pop.moveBack(ids),
+  };
+
+  function showHostKey(p: Pane) {
+    tabs.notice = `Open ${p.hostName} in the main window to check its host key.`;
+  }
+</script>
+
+<svelte:window onkeydown={onKey} onbeforeunload={beforeUnload} />
+
+<main class="popout">
+  <div class="head">
+    <h1 class="label">Pop-out window</h1>
+    <Button
+      variant="ghost"
+      disabled={pop.closing}
+      title="Moves every terminal back to the main window, if it is open, then closes this window"
+      onclick={() => void pop.close()}
+    >
+      Close window
+    </Button>
+  </div>
+  {#if pop.state === 'invalid'}
+    <p class="body note" role="alert">This window was not opened from Lumarack. Close it.</p>
+  {:else if pop.state === 'waiting'}
+    <p class="body note" role="status">Waiting for the main window…</p>
+  {:else if tabs.tabs.length === 0}
+    {#if tabs.notice}<p class="body note" role="status">{tabs.notice}</p>{/if}
+    <p class="body note">
+      {pop.state === 'orphan' ? 'Nothing moved to this window: the main window did not answer.' : 'This window holds no terminals.'}
+    </p>
+  {:else}
+    <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} move={moveBack} onMoved={(p) => pop.moved(p.id)} />
+  {/if}
+</main>
+
+<style>
+  .popout {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    background: var(--bg-000);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-1) var(--space-3);
+    background: var(--bg-100);
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  h1 {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .note {
+    margin: 0;
+    padding: var(--space-4);
+    color: var(--ink-100);
+  }
+</style>

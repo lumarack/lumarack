@@ -8,6 +8,8 @@ export interface Shell {
   logout: () => void;
   /** Whether the signed-in user is an instance admin; the server still decides every call. */
   instanceAdmin: () => boolean;
+  /** The signed-in user's ID; a pop-out binds what it remembers to it (T9.2b). */
+  userId?: () => string | null;
   /**
    * Whether this is the desktop app (T8.D1): one local user, no password
    * login; terminals take a socket ticket and BMC panels open in the

@@ -27,6 +27,12 @@
 
   let { children }: { children: Snippet } = $props();
 
+  /**
+   * A pop-out window (T9.2b) never navigates: following a link or opening
+   * the password form would end its terminals. Log out stays.
+   */
+  const popout = typeof location !== 'undefined' && location.pathname === '/popout';
+
   type View = 'loading' | 'failed' | 'setup' | 'desktop-setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
@@ -84,6 +90,7 @@
   setShell({
     logout: () => void (desktop ? lock() : logout()),
     instanceAdmin: () => session?.user.instanceAdmin ?? false,
+    userId: () => session?.user.id ?? null,
     desktop: () => desktop !== null,
   });
   applyStoredTheme();
@@ -265,7 +272,7 @@
     <!-- Both lockups load; CSS shows the one for the theme on screen (chosen or system). -->
     <img class="lockup lockup--light" src={lockupLight} alt="Lumarack" />
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
-    {#if session && view === 'workspace'}
+    {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
         {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices']] : []), ['/recordings', 'Recordings'], ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
@@ -278,7 +285,7 @@
         {#if desktop}
           <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
         {:else}
-          {#if view === 'workspace'}
+          {#if view === 'workspace' && !popout}
             <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
           {/if}
           <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>

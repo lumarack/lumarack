@@ -9,6 +9,8 @@
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
@@ -41,9 +43,31 @@
     onShowHostKey: () => void;
     /** Told this pane's terminal session, for the statistics bar (T9.1); null when it goes. */
     onSession?: (session: TerminalSession | null) => void;
+    /** The pane's reattach ticket, if it takes over a detached terminal (T9.2b); asked once. */
+    takeTicket?: () => string | undefined;
+    /** Moves this pane to another window (Pop out, or Move back in a pop-out); absent when it cannot. */
+    onMove?: () => void;
+    moveKind?: 'out' | 'back';
+    /** The terminal moved to another window: the pane can go. */
+    onMoved?: () => void;
   }
 
-  let { pane: tab, visible, focused = false, isShortcut, onSplit, onClose, onRecording, onReconnect, onShowHostKey, onSession }: Props = $props();
+  let {
+    pane: tab,
+    visible,
+    focused = false,
+    isShortcut,
+    onSplit,
+    onClose,
+    onRecording,
+    onReconnect,
+    onShowHostKey,
+    onSession,
+    takeTicket,
+    onMove,
+    moveKind = 'out',
+    onMoved,
+  }: Props = $props();
 
   const api = getApi();
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
@@ -81,6 +105,9 @@
   });
   const env = $derived(tab.environment ?? 'none');
   $effect(() => {
+    if (session?.ended?.code === 'moved') onMoved?.();
+  });
+  $effect(() => {
     onRecording?.(session?.recording ?? false);
     return () => onRecording?.(false);
   });
@@ -114,6 +141,8 @@
   const onPointer = () => session?.active();
 
   onMount(() => {
+    // A pane that waits for Connect opens nothing (T9.2b).
+    if (tab.disconnected) return;
     let gone = false;
     let observer: ResizeObserver | undefined;
     const el = screen!;
@@ -139,6 +168,8 @@
       term = t;
       t.fit();
       const path = terminalPath(tab.workspace, tab.hostId, tab.endpointId);
+      // Taken before any wait, so a remount never offers it twice.
+      const reattach = takeTicket?.();
       let ticket: string | undefined;
       if (desktop) {
         const res = await api.socketTicket();
@@ -149,7 +180,11 @@
         }
         ticket = res.data;
       }
-      const s = new TerminalSession(api.terminalSocket(path, clamp(t.cols, 500), clamp(t.rows, 200), ticket), (d) => t.write(d));
+      const cols = clamp(t.cols, 500);
+      const rows = clamp(t.rows, 200);
+      const s = reattach
+        ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
+        : new TerminalSession(api.terminalSocket(path, cols, rows, ticket), (d) => t.write(d));
       session = s;
       onSession?.(s);
       t.onData((d) => s.input(d));
@@ -208,6 +243,10 @@
     <span class="state small">
       {#if failure}
         <span role="alert">{failure}</span>
+      {:else if tab.disconnected}
+        <span role="status">Not connected</span>
+      {:else if session?.phase === 'moving'}
+        <span role="status">Moving to another window…</span>
       {:else if !session || session.phase === 'connecting'}
         <span role="status">Connecting…</span>
       {:else if notice}
@@ -236,6 +275,18 @@
     >
       <AArrowUp size={16} aria-hidden="true" />
     </button>
+    {#if onMove}
+      {@const label = moveKind === 'out' ? 'Pop out' : 'Move back'}
+      <button
+        type="button"
+        class="act"
+        aria-label="{label}: terminal on {tab.hostName}"
+        title={moveKind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
+        onclick={onMove}
+      >
+        {#if moveKind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+      </button>
+    {/if}
     {#if onSplit}
       <button type="button" class="act" aria-label="Split right: terminal on {tab.hostName}" title="Split right (Alt+Shift+=)" onclick={() => onSplit('right')}>
         <Columns2 size={16} aria-hidden="true" />
@@ -250,7 +301,12 @@
       </button>
     {/if}
   </header>
-  {#if session?.phase === 'closed' && session.ended}
+  {#if tab.disconnected}
+    <div class="ended">
+      <p class="small">This terminal ended with its window. Connect opens a new one.</p>
+      <Button onclick={onReconnect}>Connect</Button>
+    </div>
+  {:else if session?.phase === 'closed' && session.ended}
     {@const ended = session.ended}
     <div class="ended">
       <p class="small" role="alert">{ended.message}</p>

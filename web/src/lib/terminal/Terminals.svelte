@@ -7,9 +7,10 @@
   there still connected; a host dragged from the tree opens there.
 -->
 <script lang="ts">
+  import ExternalLink from '@lucide/svelte/icons/external-link';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
   import { untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import X from '@lucide/svelte/icons/x';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
@@ -25,15 +26,22 @@
     tabs: TerminalTabs;
     isShortcut: (e: KeyboardEvent) => boolean;
     onShowHostKey: (pane: Pane) => void;
-    /** Opens a terminal on the pane's host at its edge. */
-    onSplit: (pane: Pane, edge: Edge) => void;
+    /** Opens a terminal on the pane's host at its edge; absent where panes do not split. */
+    onSplit?: (pane: Pane, edge: Edge) => void;
     /** A host being dragged from the tree, if any. */
     dragHost?: { id: string; name: string } | null;
     /** Opens the dragged host at the edge of a pane. */
     onDropHost?: (host: { id: string; name: string }, at: number, edge: Edge) => void;
+    /**
+     * Moves panes to another window (T9.2b): out of the main window, or
+     * back from a pop-out. Offered on a tab or pane only when can() says so.
+     */
+    move?: { kind: 'out' | 'back'; can: (ids: number[]) => boolean; run: (ids: number[]) => void };
+    /** A pane's terminal moved to another window. */
+    onMoved?: (pane: Pane) => void;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost }: Props = $props();
+  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved }: Props = $props();
 
   let area = $state<HTMLDivElement>();
   /** The one-pane tab being dragged, and the pane edge under the pointer. */
@@ -47,11 +55,11 @@
     else if (!on && has) recorded = recorded.filter((r) => r !== id);
   }
 
-  /** Each terminal pane's session, for the statistics bar (T9.1). */
-  const sessions = new SvelteMap<number, TerminalSession>();
+  /** Each terminal pane's session, kept by the tabs (T9.1 bar, T9.2b moves). */
+  const sessions = $derived(tabs.sessions);
   function setSession(id: number, s: TerminalSession | null) {
-    if (s) sessions.set(id, s);
-    else sessions.delete(id);
+    if (s) tabs.sessions.set(id, s);
+    else tabs.sessions.delete(id);
   }
 
   /** The bar's switch and place: per device, never workspace data. */
@@ -238,6 +246,17 @@
             <span class="rec small">Recording</span>
           {/if}
         </button>
+        {#if move && move.can(paneIds(t.layout))}
+          <button
+            type="button"
+            class="close"
+            aria-label="{move.kind === 'out' ? 'Pop out' : 'Move back'}: {names}"
+            title={move.kind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
+            onclick={() => move.run(paneIds(t.layout))}
+          >
+            {#if move.kind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+          </button>
+        {/if}
         <button
           type="button"
           class="close"
@@ -279,7 +298,7 @@
               pane={p}
               {visible}
               focused={multi && tab.focused === p.id}
-              onSplit={tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               onShowHostKey={() => onShowHostKey(p)}
             />
@@ -290,8 +309,12 @@
               {visible}
               focused={multi && tab.focused === p.id}
               {isShortcut}
-              onSplit={tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              takeTicket={() => tabs.takeTicket(p.id)}
+              onMove={move && multi && move.can([p.id]) ? () => move.run([p.id]) : undefined}
+              moveKind={move?.kind}
+              onMoved={() => onMoved?.(p)}
               onRecording={(on) => setRecorded(p.id, on)}
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
