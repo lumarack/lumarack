@@ -2,10 +2,14 @@
 // xterm's DOM renderer inserts <style> elements, which the page CSP
 // (style-src 'self') blocks (T21). Colours come from the terminal-* design
 // tokens, read from CSS. Links, the clipboard and the title stay off.
+// Keyword highlighting (T9.6, highlight.ts) marks output with decorations,
+// the one proposed xterm API this module turns on; nothing else here or
+// in the output can reach it.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { attachHighlighter, type HighlightPalette, type HighlightRule } from './highlight';
 
 export interface Xterm {
   write(data: Uint8Array): void;
@@ -26,6 +30,10 @@ export interface Xterm {
   focus(): void;
   /** Changes the font size; the caller fits the terminal again. */
   setFontSize(size: number): void;
+  /** The user's highlighting rules (T9.6); the built-in ones until set. */
+  setHighlightRules(rules: readonly HighlightRule[]): void;
+  /** Turns highlighting on or off in this terminal only. */
+  setHighlighting(on: boolean): void;
   dispose(): void;
 }
 
@@ -70,6 +78,19 @@ export function themeFromCSS(): ITheme {
   return theme as ITheme;
 }
 
+/** The highlight colours, from design tokens chosen for contrast on the terminal background. */
+export function highlightPaletteFromCSS(): HighlightPalette {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string) => css.getPropertyValue(name).trim();
+  return {
+    danger: v('--terminal-red'),
+    warning: v('--terminal-yellow'),
+    success: v('--terminal-green'),
+    info: v('--terminal-blue'),
+    accent: v('--accent-text'),
+  };
+}
+
 /** Creates a terminal with fontSize in CSS pixels (U1: the host's resolved terminal_font_size). */
 export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm> {
   try {
@@ -84,7 +105,8 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     scrollback: 5000,
     // OSC 8 links do nothing; there is no clipboard or web links addon.
     linkHandler: { activate: () => {} },
-    allowProposedApi: false,
+    // For registerDecoration only (T9.6): xterm gates it as proposed.
+    allowProposedApi: true,
     // xterm logs parser state, which holds output, at its default level.
     logLevel: 'off',
   });
@@ -94,9 +116,13 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
   // Loaded before open, so xterm never creates its DOM renderer.
   term.loadAddon(webgl);
   term.open(el);
+  const highlight = attachHighlighter(term, { palette: highlightPaletteFromCSS });
 
   // Follow the light and dark theme.
-  const retheme = () => (term.options.theme = themeFromCSS());
+  const retheme = () => {
+    term.options.theme = themeFromCSS();
+    highlight.refresh();
+  };
   const observer = new MutationObserver(retheme);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   const media = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -124,9 +150,12 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     onLost: (f) => void webgl.onContextLoss(f),
     focus: () => term.focus(),
     setFontSize: (size) => (term.options.fontSize = size),
+    setHighlightRules: (rules) => highlight.setRules(rules),
+    setHighlighting: (on) => highlight.setEnabled(on),
     dispose: () => {
       observer.disconnect();
       media?.removeEventListener('change', retheme);
+      highlight.dispose();
       term.dispose();
     },
   };
@@ -138,6 +167,8 @@ export interface XtermPlayer {
   write(data: string): void;
   reset(): void;
   resize(cols: number, rows: number): void;
+  /** The user's highlighting rules (T9.6), read-only here; the built-in ones until set. */
+  setHighlightRules(rules: readonly HighlightRule[]): void;
   dispose(): void;
 }
 
@@ -161,15 +192,21 @@ export async function createPlayer(el: HTMLElement, cols: number, rows: number):
     disableStdin: true,
     cursorBlink: false,
     linkHandler: { activate: () => {} },
-    allowProposedApi: false,
+    // For registerDecoration only (T9.6).
+    allowProposedApi: true,
     logLevel: 'off',
   });
   term.loadAddon(new WebglAddon());
   term.open(el);
+  const highlight = attachHighlighter(term, { palette: highlightPaletteFromCSS });
   return {
     write: (data) => term.write(data),
     reset: () => term.reset(),
     resize: (c, r) => term.resize(c, r),
-    dispose: () => term.dispose(),
+    setHighlightRules: (rules) => highlight.setRules(rules),
+    dispose: () => {
+      highlight.dispose();
+      term.dispose();
+    },
   };
 }

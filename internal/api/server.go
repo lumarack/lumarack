@@ -104,6 +104,9 @@ type Config struct {
 	// MacroPrefs keeps each user's macro state (T9.5); nil answers 500 on
 	// its routes (tests).
 	MacroPrefs MacroPrefs
+	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
+	// nil answers 500 on its routes (tests).
+	HighlightRules HighlightRules
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -325,6 +328,7 @@ func (s *Server) routes() http.Handler {
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
 	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
 	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)
+	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}

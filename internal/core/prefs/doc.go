@@ -13,5 +13,8 @@
 //
 // The first key is "layouts", the user's saved window layouts in one
 // workspace (T9.2d): window, tab and pane arrangements that name hosts and
-// endpoints by ID and hold no secret, ticket or terminal ID (T72).
+// endpoints by ID and hold no secret, ticket or terminal ID (T72). The
+// "macros" key holds the user's macro state in one workspace (T9.5), and
+// the global "highlight_rules" key their keyword highlighting rules
+// (T9.6, T76): literal terms and colours from a fixed list.
 package prefs

@@ -15,6 +15,7 @@ vi.mock('../terminal/xterm', () => ({
     reset: () => (xt.written.length = 0),
     resize: (c: number, r: number) => xt.resized.push([c, r]),
     dispose: () => {},
+    setHighlightRules: () => {},
   }),
 }));
 

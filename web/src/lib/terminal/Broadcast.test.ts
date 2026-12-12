@@ -40,6 +40,8 @@ vi.mock('./xterm', () => ({
       onLost() {},
       focus() {},
       dispose: vi.fn(),
+      setHighlightRules() {},
+      setHighlighting() {},
     };
     xt.all.push(t);
     return t;

@@ -24,6 +24,8 @@
   import SetupForm from './SetupForm.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
   import VaultBanner from './VaultBanner.svelte';
+  import HighlightDialog from '../terminal/HighlightDialog.svelte';
+  import { HighlightRules, setHighlightRules } from '../terminal/highlight-rules.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -67,6 +69,8 @@
 
   /** message, if any, is shown above the login form. */
   function signedOut(message = '') {
+    highlightRules.forget();
+    highlightOpen = false;
     if (desktop) {
       // No login on desktop: the next call gets a new local session.
       generation++;
@@ -90,6 +94,9 @@
   }
 
   const api = setApi(new Api(() => signedOut()));
+  /** The user's terminal highlighting rules (T9.6), read when a terminal or the dialog first needs them. */
+  const highlightRules = setHighlightRules(new HighlightRules(api));
+  let highlightOpen = $state(false);
   setShell({
     logout: () => void (desktop ? lock() : logout()),
     instanceAdmin: () => session?.user.instanceAdmin ?? false,
@@ -286,6 +293,9 @@
     {#if session}
       <div class="account">
         <span class="small">{session.user.username}</span>
+        {#if view === 'workspace' && !popout}
+          <Button variant="ghost" onclick={() => (highlightOpen = true)}>Highlighting</Button>
+        {/if}
         {#if desktop}
           <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
         {:else}
@@ -339,6 +349,10 @@
     {@render children()}
   {/if}
 </div>
+
+{#if highlightOpen && session}
+  <HighlightDialog store={highlightRules} onClose={() => (highlightOpen = false)} />
+{/if}
 
 <style>
   .shell {

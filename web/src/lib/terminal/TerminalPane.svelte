@@ -10,6 +10,7 @@
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Highlighter from '@lucide/svelte/icons/highlighter';
   import Radio from '@lucide/svelte/icons/radio';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
@@ -23,6 +24,7 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { hostFontSize, terminalPath } from '../workspace/api';
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
+  import { getHighlightRules } from './highlight-rules.svelte';
   import { hostKeyCodes, TerminalSession } from './session.svelte';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
@@ -107,7 +109,18 @@
   /** Why the terminal cannot be drawn here, if it cannot. */
   let failure = $state('');
   let pasteText = $state<string | null>(null);
-  let term: Xterm | null = null;
+  let term = $state.raw<Xterm | null>(null);
+  /** The user's highlighting rules (T9.6); absent outside the app shell, where the built-in ones apply. */
+  const highlightRules = getHighlightRules();
+  /** Highlighting in this pane only, for a program with its own colours (not stored). */
+  let highlighting = $state(true);
+  $effect(() => {
+    const rules = highlightRules?.rules;
+    if (term && rules) term.setHighlightRules(rules);
+  });
+  $effect(() => {
+    term?.setHighlighting(highlighting);
+  });
   /** The font size on screen: the host's terminal_font_size, then this pane's zoom (not stored). */
   let fontSize = $state(defaultFontSize);
 
@@ -183,6 +196,7 @@
     el.addEventListener('pointerdown', onPointer, true);
     el.addEventListener('wheel', onPointer, { capture: true, passive: true });
 
+    void highlightRules?.load();
     (async () => {
       // Read with the module, so the size costs no extra wait.
       const size = hostFontSize(api, tab.workspace, tab.hostId);
@@ -342,6 +356,17 @@
     >
       <AArrowUp size={16} aria-hidden="true" />
     </button>
+    <button
+      type="button"
+      class="act"
+      aria-label="Highlight keywords in this pane"
+      aria-pressed={highlighting}
+      title={highlighting ? 'Keyword highlighting is on in this pane' : 'Keyword highlighting is off in this pane'}
+      disabled={!ready}
+      onclick={() => (highlighting = !highlighting)}
+    >
+      <Highlighter size={16} aria-hidden="true" />
+    </button>
     {#if onBroadcast}
       <button
         type="button"
@@ -492,6 +517,10 @@
   .act:disabled {
     cursor: default;
     opacity: 0.5;
+  }
+
+  .act[aria-pressed='true'] {
+    color: var(--accent);
   }
 
   .act:focus-visible {

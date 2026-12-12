@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Button from '../components/Button.svelte';
+  import { getHighlightRules } from '../terminal/highlight-rules.svelte';
   import type { XtermPlayer } from '../terminal/xterm';
   import { advance, clockText, type Cast } from './cast';
 
@@ -23,7 +24,13 @@
   let playing = $state(false);
   let position = $state(0);
   let speed = $state(1);
-  let term: XtermPlayer | null = null;
+  let term = $state.raw<XtermPlayer | null>(null);
+  /** The user's highlighting rules (T9.6), read-only here. */
+  const highlightRules = getHighlightRules();
+  $effect(() => {
+    const rules = highlightRules?.rules;
+    if (term && rules) term.setHighlightRules(rules);
+  });
   let next = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastTick = 0;
@@ -78,6 +85,7 @@
 
   onMount(() => {
     let gone = false;
+    void highlightRules?.load();
     (async () => {
       const { createPlayer, webglSupported } = await import('../terminal/xterm');
       if (gone) return;

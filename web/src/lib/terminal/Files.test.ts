@@ -21,6 +21,8 @@ vi.mock('./xterm', () => ({
     focus() {},
     paste() {},
     dispose() {},
+    setHighlightRules() {},
+    setHighlighting() {},
     cols: 80,
     rows: 24,
   }),

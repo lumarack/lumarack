@@ -274,6 +274,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),
 		MacroPrefs:     userPrefs,
+		HighlightRules: userPrefs,
 		Files:          ssh,
 		Users:          users,
 		Members:        authz,

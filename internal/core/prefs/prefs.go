@@ -19,6 +19,9 @@ const (
 	// revision of each shared macro they last sent, their shortcuts for
 	// shared macros, and the macros pinned to the button bar.
 	KeyMacros Key = "macros"
+	// KeyHighlightRules is the user's keyword highlighting rules (T9.6),
+	// global to all their workspaces.
+	KeyHighlightRules Key = "highlight_rules"
 )
 
 // keySpec says where a key lives, how large its value may be and how it
@@ -37,6 +40,8 @@ func spec(k Key) (keySpec, bool) {
 		return keySpec{workspace: true, maxBytes: maxLayoutsValue, validate: validLayoutsValue}, true
 	case KeyMacros:
 		return keySpec{workspace: true, maxBytes: maxMacrosValue, validate: validMacrosValue}, true
+	case KeyHighlightRules:
+		return keySpec{maxBytes: maxHighlightValue, validate: validHighlightValue}, true
 	default:
 		return keySpec{}, false
 	}
