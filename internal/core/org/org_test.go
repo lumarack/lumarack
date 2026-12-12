@@ -123,11 +123,13 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	}
 
 	e.exec(t, `INSERT INTO users (id, username) VALUES ('u1', 'u1')`)
+	e.exec(t, `INSERT INTO users (id, username) VALUES ('u2', 'u2')`)
 	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u1', ?, 'viewer')`, w.ID)
+	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role, fleet) VALUES ('u2', ?, 'operator', 1)`, w.ID)
 	if err := e.s.DeleteWorkspace(ctx, "admin", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if ev := e.lastEvent(t); ev.action != ActionWorkspaceDelete || ev.details["memberships_removed"] != float64(1) {
+	if ev := e.lastEvent(t); ev.action != ActionWorkspaceDelete || ev.details["memberships_removed"] != float64(2) {
 		t.Fatalf("delete event %+v", ev)
 	}
 	var removed int
@@ -135,6 +137,11 @@ func TestWorkspaceLifecycle(t *testing.T) {
 		AND target = 'user:u1' AND workspace_id = ? AND details ->> 'role' = 'viewer'
 		AND details ->> 'reason' = 'workspace_deleted'`, w.ID).Scan(&removed); err != nil || removed != 1 {
 		t.Fatalf("membership.remove events: %d %v", removed, err)
+	}
+	// A run_fleet grant that ends with the workspace is recorded (T9.3a).
+	if err := e.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action = 'membership.remove'
+		AND target = 'user:u2' AND details ->> 'fleet_cleared' = 1`).Scan(&removed); err != nil || removed != 1 {
+		t.Fatalf("fleet_cleared on workspace delete: %d %v", removed, err)
 	}
 	if _, err := e.s.Workspace(ctx, w.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("after delete: %v", err)

@@ -323,3 +323,106 @@ func TestUserManagementAcceptance(t *testing.T) {
 		t.Fatalf("acceptance events: %d, %v", steps, err)
 	}
 }
+
+// The membership routes carry the run_fleet grant (T9.3a): a workspace
+// admin grants it to an operator in their own workspace, lists it, cannot
+// set it on another role, and a role change clears it. An operator, even a
+// granted one, cannot grant it.
+func TestMemberFleetGrant(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	ctx := t.Context()
+	b := oh.b.ID
+	authz := rbac.New(oh.db.DB, audit.New(oh.db.DB))
+	if _, err := oh.db.ExecContext(ctx, `INSERT INTO users (id, username) VALUES ('u-op2', 'u-op2'), ('u-v2', 'u-v2')`); err != nil {
+		t.Fatal(err)
+	}
+	member := func(name string) string { return "/api/workspaces/" + b + "/members/" + name }
+	put := func(name, body string) int {
+		t.Helper()
+		return oh.do(t, req{method: "PUT", path: member(name), cookie: oh.otherTeam, body: body}).Code
+	}
+	granted := func(name string) bool {
+		t.Helper()
+		rec := oh.do(t, req{method: "GET", path: "/api/workspaces/" + b + "/members", cookie: oh.otherTeam})
+		list := decodeInto[struct{ Members []memberJSON }](t, rec.Body.Bytes())
+		for _, m := range list.Members {
+			if m.Username == name {
+				return m.Fleet
+			}
+		}
+		t.Fatalf("%s not listed: %s", name, rec.Body)
+		return false
+	}
+	if c := put("u-op2", `{"role":"operator","fleet":true}`); c != http.StatusNoContent || !granted("u-op2") {
+		t.Fatalf("grant: %d", c)
+	}
+	if err := authz.Authorize(ctx, "u-op2", rbac.PermRunFleet, b); err != nil {
+		t.Fatalf("granted operator: %v", err)
+	}
+	if c := put("u-op2", `{"role":"operator"}`); c != http.StatusNoContent || !granted("u-op2") {
+		t.Fatalf("omitted fleet changed the grant: %d", c)
+	}
+	for _, body := range []string{`{"role":"viewer","fleet":true}`, `{"role":"admin","fleet":true}`, `{"role":"operator","fleet":"yes"}`, `{"role":"operator","fleet":1}`} {
+		if c := put("u-v2", body); c != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", body, c)
+		}
+	}
+	// false is accepted on any role and stores nothing.
+	if c := put("u-v2", `{"role":"viewer","fleet":false}`); c != http.StatusNoContent || granted("u-v2") {
+		t.Fatalf("fleet false on a viewer: %d", c)
+	}
+	if c := put("u-op2", `{"role":"viewer"}`); c != http.StatusNoContent || granted("u-op2") {
+		t.Fatalf("demotion kept the grant: %d", c)
+	}
+	if c := put("u-op2", `{"role":"operator"}`); c != http.StatusNoContent || granted("u-op2") {
+		t.Fatalf("promotion brought the grant back: %d", c)
+	}
+	if err := authz.Authorize(ctx, "u-op2", rbac.PermRunFleet, oh.b.ID); err == nil {
+		t.Fatal("operator kept run_fleet after demotion")
+	}
+	// An operator of A cannot grant it in A, to anyone.
+	if rec := oh.do(t, req{method: "PUT", path: "/api/workspaces/" + oh.a.ID + "/members/u-ops", cookie: oh.ops,
+		body: `{"role":"operator","fleet":true}`}); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator granting: %d", rec.Code)
+	}
+	if err := authz.Authorize(ctx, "u-ops", rbac.PermRunFleet, oh.a.ID); err == nil {
+		t.Fatal("operator granted itself run_fleet")
+	}
+	got := oh.auditTail(t, "membership.set")
+	want := []string{
+		`membership.set success u-other user:u-op2 ` + b + ` {"fleet":true,"fleet_granted":true,"role":"operator"}`,
+		`membership.set success u-other user:u-op2 ` + b + ` {"role":"operator"}`,
+		`membership.set failure u-other user ` + b + ` {"error":"only operators can be granted run_fleet","fleet":true,"role":"viewer","username":"u-v2"}`,
+		`membership.set failure u-other user ` + b + ` {"error":"only operators can be granted run_fleet","fleet":true,"role":"admin","username":"u-v2"}`,
+		`membership.set success u-other user:u-v2 ` + b + ` {"fleet":false,"role":"viewer"}`,
+		`membership.set success u-other user:u-op2 ` + b + ` {"fleet_cleared":true,"role":"viewer"}`,
+		`membership.set success u-other user:u-op2 ` + b + ` {"role":"operator"}`,
+	}
+	if len(got) < len(want) || strings.Join(got[len(got)-len(want):], "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant to end with:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Instance admins set the grant through the admin route too (T9.3a).
+func TestAdminMemberFleetGrant(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	authz := rbac.New(oh.db.DB, audit.New(oh.db.DB))
+	rec := oh.do(t, req{method: "PUT", path: "/api/admin/workspaces/" + oh.a.ID + "/members/u-ops", cookie: oh.root,
+		body: `{"role":"operator","fleet":true}`})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("grant: %d %s", rec.Code, rec.Body)
+	}
+	if err := authz.Authorize(t.Context(), "u-ops", rbac.PermRunFleet, oh.a.ID); err != nil {
+		t.Fatalf("granted operator: %v", err)
+	}
+	rec = oh.do(t, req{method: "GET", path: "/api/admin/workspaces/" + oh.a.ID + "/members", cookie: oh.root})
+	if !strings.Contains(rec.Body.String(), `"username":"u-ops","role":"operator","fleet":true`) {
+		t.Fatalf("list: %s", rec.Body)
+	}
+	got := oh.auditTail(t, "membership.set")
+	if last := got[len(got)-1]; last != `membership.set success u-root user:u-ops `+oh.a.ID+` {"fleet":true,"fleet_granted":true,"role":"operator"}` {
+		t.Fatalf("event: %s", last)
+	}
+}

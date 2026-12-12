@@ -57,6 +57,11 @@ const (
 	// PermViewRecordings: list, play and download every terminal recording
 	// in the workspace; without it a member sees only their own (T8.D3).
 	PermViewRecordings Permission = "view_recordings"
+	// PermRunFleet: run one command on many hosts (Run Command, MultiExec;
+	// T9.3, T73). Admins hold it by role; an operator holds it only while
+	// a workspace admin's grant is set on the membership (Membership.Fleet);
+	// viewers never do.
+	PermRunFleet Permission = "run_fleet"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -71,7 +76,7 @@ const (
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
 		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
-		PermTrustHostKeys: true, PermViewRecordings: true},
+		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
 	RoleViewer:   {PermView: true},
 }
@@ -94,7 +99,10 @@ var (
 	// workspace does not exist.
 	ErrNotMember   = errors.New("not a member of the workspace")
 	ErrInvalidRole = errors.New("role must be admin, operator or viewer")
-	ErrNotFound    = errors.New("user, workspace or membership not found")
+	// ErrFleetRole: the run_fleet grant was asked for on a membership whose
+	// role is not operator.
+	ErrFleetRole = errors.New("only operators can be granted run_fleet")
+	ErrNotFound  = errors.New("user, workspace or membership not found")
 	// ErrNotAudited is joined to a refusal whose failure event could not
 	// be written; callers log it.
 	ErrNotAudited = errors.New("failure event not written")
@@ -147,19 +155,23 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 			return ErrForbidden
 		}
 		var role Role
+		var fleet int
 		err := s.db.QueryRowContext(ctx,
-			`SELECT role FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
-		).Scan(&role)
+			`SELECT role, fleet FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
+		).Scan(&role, &fleet)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotMember
 		}
 		if err != nil {
 			return fmt.Errorf("reading membership: %w", err)
 		}
-		if !rolePermissions[role][perm] {
-			return ErrForbidden
+		if rolePermissions[role][perm] {
+			return nil
 		}
-		return nil
+		if perm == PermRunFleet && role == RoleOperator && fleet == 1 {
+			return nil
+		}
+		return ErrForbidden
 	default:
 		return ErrForbidden
 	}
@@ -171,6 +183,9 @@ type Membership struct {
 	Username    string
 	WorkspaceID string
 	Role        Role
+	// Fleet is the run_fleet grant. It is set only on operators; admins
+	// hold run_fleet by role, so it is false for them.
+	Fleet bool
 }
 
 // Audit actions for membership changes.
@@ -183,16 +198,34 @@ const (
 // role. The user and the workspace must exist. actorID is the user making
 // the change; the change and its audit event commit together, and a refused
 // change is audited as a failure, a database error as "internal" without
-// its text.
+// its text. An operator's run_fleet grant is kept; any other role clears it.
 func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceID string, role Role) error {
+	return s.SetMembershipFleet(ctx, actorID, userID, workspaceID, role, nil)
+}
+
+// SetMembershipFleet is SetMembership that also sets the run_fleet grant
+// when fleet is not nil (T9.3a). A grant (true) is refused with
+// ErrFleetRole unless role is operator; false is accepted for any role.
+// With fleet nil an operator's grant stays as it is. Whatever fleet says,
+// a role other than operator always leaves the grant cleared, so that a
+// demotion and a later promotion back to operator never bring it back.
+// The event carries "fleet" when it was given, "fleet_granted" when the
+// change added the grant, and "fleet_cleared" when it removed one.
+func (s *Service) SetMembershipFleet(ctx context.Context, actorID, userID, workspaceID string, role Role, fleet *bool) error {
 	ev := membershipEvent(ActionMembershipSet, actorID, userID, workspaceID)
 	ev.Details["role"] = auditValue(string(role), 32)
+	if fleet != nil {
+		ev.Details["fleet"] = *fleet
+	}
 	if actorID != "" && actorID == userID {
 		// T1.3: instance admins may add themselves to a workspace.
 		ev.Details["self"] = true
 	}
 	if !role.Valid() {
 		return s.auditFailure(ctx, ev, ErrInvalidRole)
+	}
+	if fleet != nil && *fleet && role != RoleOperator {
+		return s.auditFailure(ctx, ev, ErrFleetRole)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -215,10 +248,34 @@ func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceI
 	if n != 2 {
 		return fail(ErrNotFound)
 	}
+	var had int
+	err = tx.QueryRowContext(ctx,
+		`SELECT fleet FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&had)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fail(fmt.Errorf("reading membership: %w", err))
+	}
+	// want is the grant after the change: cleared unless operator, and
+	// otherwise the given value or the one stored.
+	want := 0
+	if role == RoleOperator {
+		want = had
+		if fleet != nil {
+			want = 0
+			if *fleet {
+				want = 1
+			}
+		}
+	}
+	switch {
+	case had == 1 && want == 0:
+		ev.Details["fleet_cleared"] = true
+	case had == 0 && want == 1:
+		ev.Details["fleet_granted"] = true
+	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO memberships (user_id, workspace_id, role) VALUES (?, ?, ?)
-		ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = excluded.role`,
-		userID, workspaceID, string(role)); err != nil {
+		INSERT INTO memberships (user_id, workspace_id, role, fleet) VALUES (?, ?, ?, ?)
+		ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = excluded.role, fleet = excluded.fleet`,
+		userID, workspaceID, string(role), want); err != nil {
 		return fail(fmt.Errorf("storing membership: %w", err))
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
@@ -243,17 +300,19 @@ func (s *Service) RemoveMembership(ctx context.Context, actorID, userID, workspa
 		_ = tx.Rollback()
 		return s.auditFailure(ctx, ev, err)
 	}
-	res, err := tx.ExecContext(ctx,
-		`DELETE FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID)
-	if err != nil {
-		return fail(fmt.Errorf("removing membership: %w", err))
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fail(fmt.Errorf("removing membership: %w", err))
-	}
-	if n == 0 {
+	// RETURNING fleet, so that the event records a run_fleet grant that
+	// ends with the membership (T9.3a).
+	var had int
+	err = tx.QueryRowContext(ctx,
+		`DELETE FROM memberships WHERE user_id = ? AND workspace_id = ? RETURNING fleet`, userID, workspaceID).Scan(&had)
+	if errors.Is(err, sql.ErrNoRows) {
 		return fail(ErrNotFound)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("removing membership: %w", err))
+	}
+	if had == 1 {
+		ev.Details["fleet_cleared"] = true
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return err
@@ -302,7 +361,7 @@ func auditValue(v string, n int) string {
 func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error) error {
 	ev.Result = "failure"
 	ev.Details["error"] = "internal"
-	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) {
+	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) || errors.Is(cause, ErrFleetRole) {
 		ev.Details["error"] = cause.Error()
 	}
 	// Written even if the request is cancelled, so that a client cannot
@@ -325,7 +384,7 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 
 // Memberships returns the user's memberships, ordered by workspace ID.
 func (s *Service) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.workspace_id`, userID)
 }
 
@@ -339,7 +398,7 @@ func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.username`, workspaceID)
 }
 
@@ -347,25 +406,35 @@ func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership
 // outside it is audited as "invalid", never as typed.
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-// SetMember is SetMembership for the user with this exact username
+// SetMember is SetMembershipFleet for the user with this exact username
 // (case-insensitive, as usernames are unique), so that a workspace admin
 // can add someone without listing every user. An unknown username is
 // audited as a failure and returns ErrNotFound.
-func (s *Service) SetMember(ctx context.Context, actorID, workspaceID, username string, role Role) error {
-	if !role.Valid() {
+func (s *Service) SetMember(ctx context.Context, actorID, workspaceID, username string, role Role, fleet *bool) error {
+	invalid := ErrInvalidRole
+	if role.Valid() {
+		invalid = nil
+		if fleet != nil && *fleet && role != RoleOperator {
+			invalid = ErrFleetRole
+		}
+	}
+	if invalid != nil {
 		// Refused before the lookup, so that the answer does not tell
 		// whether the username exists.
 		ev := membershipEvent(ActionMembershipSet, actorID, "", workspaceID)
 		ev.Target = "user"
 		ev.Details["role"] = auditValue(string(role), 32)
+		if fleet != nil {
+			ev.Details["fleet"] = *fleet
+		}
 		ev.Details["username"] = auditUsername(username)
-		return s.auditFailure(ctx, ev, ErrInvalidRole)
+		return s.auditFailure(ctx, ev, invalid)
 	}
 	userID, err := s.userID(ctx, actorID, workspaceID, username, ActionMembershipSet)
 	if err != nil {
 		return err
 	}
-	return s.SetMembership(ctx, actorID, userID, workspaceID, role)
+	return s.SetMembershipFleet(ctx, actorID, userID, workspaceID, role, fleet)
 }
 
 // RemoveMember is RemoveMembership for the user with this username.
@@ -413,9 +482,11 @@ func (s *Service) list(ctx context.Context, query, arg string) ([]Membership, er
 	var out []Membership
 	for rows.Next() {
 		var m Membership
-		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role); err != nil {
+		var fleet int
+		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role, &fleet); err != nil {
 			return nil, fmt.Errorf("listing memberships: %w", err)
 		}
+		m.Fleet = fleet == 1
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
