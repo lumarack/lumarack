@@ -92,6 +92,9 @@ type Config struct {
 	Recordings Recordings
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
+	// Runs previews and runs commands on many hosts (T9.3b); nil answers
+	// 500 on its routes (tests).
+	Runs Runs
 	// Layouts keeps each user's saved window layouts (T9.2d); nil answers
 	// 500 on its routes (tests).
 	Layouts Layouts
@@ -309,6 +312,7 @@ func (s *Server) routes() http.Handler {
 	th.rec = s.cfg.Recordings
 	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
+	(&runHandlers{runs: s.cfg.Runs, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}

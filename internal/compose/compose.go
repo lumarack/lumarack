@@ -29,11 +29,13 @@ import (
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/discovery"
+	"github.com/lumarack/lumarack/internal/core/fleet"
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 )
@@ -256,5 +258,59 @@ func StartRecordings(ctx context.Context, dataDir string, db *sql.DB, log *audit
 		cancel()
 		<-done
 		rec.Wait()
+	}, nil
+}
+
+// RunsDirName is the directory of Run Command output inside the data
+// directory (T9.3b).
+const RunsDirName = "runs"
+
+// StartRuns builds the Run Command service (T9.3b) on <dataDir>/runs,
+// marks the runs a previous process left running as interrupted, and
+// purges expired runs every fleet.PurgeInterval. The returned stop function
+// ends running runs as interrupted, waits for them up to
+// fleet.CloseTimeout and stops the purge; call it before the database
+// closes.
+func StartRuns(ctx context.Context, dataDir string, db *sql.DB, log *audit.Log, authz *rbac.Service,
+	inv *inventory.Service, vlt *vault.Service, ssh *sshx.Service, logger *slog.Logger) (*fleet.Service, func(), error) {
+	runs, err := fleet.New(fleet.Config{DB: db, Audit: log, Authz: authz, Inventory: inv, Vault: vlt, SSH: ssh,
+		Dir: filepath.Join(dataDir, RunsDirName), Logger: logger, FreeSpace: recording.DiskFree})
+	if err != nil {
+		return nil, nil, err
+	}
+	n, err := runs.Recover(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("closing interrupted runs: %w", err)
+	}
+	if n > 0 {
+		logger.Info("command runs interrupted by the last shutdown", "runs", n)
+	}
+	pctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(fleet.PurgeInterval)
+		defer ticker.Stop()
+		for {
+			if n, err := runs.Purge(pctx); err != nil && pctx.Err() == nil {
+				logger.Warn("purging expired runs", "err", err)
+			} else if n > 0 {
+				logger.Info("purged expired runs", "runs", n)
+			}
+			select {
+			case <-pctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return runs, func() {
+		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), fleet.CloseTimeout)
+		defer ccancel()
+		if err := runs.Close(cctx); err != nil {
+			logger.Error("stopping command runs", "err", err)
+		}
+		cancel()
+		<-done
 	}, nil
 }

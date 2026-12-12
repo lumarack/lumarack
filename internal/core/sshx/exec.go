@@ -3,6 +3,7 @@ package sshx
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"time"
 
@@ -31,6 +32,10 @@ type execLimits struct {
 	// Timeout bounds the whole command, from opening the channel to its
 	// exit status.
 	Timeout time.Duration
+	// Sink, when set, receives stdout and stderr interleaved as they
+	// arrive, one write at a time, instead of the capped buffers; Output
+	// is then unused and the sink bounds what it keeps (RunCommand).
+	Sink io.Writer
 }
 
 // execResult is what one command returned. Stdout is at most the output
@@ -85,9 +90,13 @@ func runSession(ctx context.Context, c *Client, cmd string, lim execLimits) (exe
 	stop := context.AfterFunc(ctx, closeSess)
 	defer stop()
 	stdout := &cappedBuffer{max: lim.Output, over: closeSess}
-	sess.Stdout = stdout
 	stderr := &cappedBuffer{max: lim.Output, over: closeSess, discard: true}
-	sess.Stderr = stderr
+	if lim.Sink != nil {
+		w := &lockedWriter{w: lim.Sink}
+		sess.Stdout, sess.Stderr = w, w
+	} else {
+		sess.Stdout, sess.Stderr = stdout, stderr
+	}
 	// Stdin stays nil: x/crypto/ssh then sends EOF at once.
 	if err := sess.Start(cmd); err != nil {
 		return execResult{}, ErrExecRefused
@@ -155,4 +164,17 @@ func (b *cappedBuffer) bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf
+}
+
+// lockedWriter passes writes from the session's stdout and stderr copies to
+// w one at a time.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

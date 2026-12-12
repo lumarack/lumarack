@@ -192,7 +192,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	if cfg.FreeSpace == nil {
-		cfg.FreeSpace = diskFree
+		cfg.FreeSpace = DiskFree
 	}
 	if cfg.MaxBytes == 0 {
 		cfg.MaxBytes = MaxBytes

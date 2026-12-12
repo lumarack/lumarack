@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/fleet"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -57,6 +58,9 @@ const statsOutput = "@@LRS:uname@@\nLinux\n@@LRS:uptime@@\n3600.00 7000.00\n@@LR
 	"SwapTotal: 0 kB\nSwapFree: 0 kB\n@@LRS:netdev@@\nInter-|Receive|Transmit\n face |bytes|bytes\n" +
 	"  eth0: 10 1 0 0 0 0 0 0 20 1 0 0 0 0 0 0\n@@LRS:df@@\nFilesystem 1024-blocks Used Available Capacity Mounted on\n" +
 	"/dev/sda1 1000 400 600 40% /\n@@LRS:end@@\n"
+
+// failCommand is a command the shell server fails with status 2.
+const failCommand = "lr-test fail"
 
 func (s *shellServer) ran() []string {
 	s.mu.Lock()
@@ -150,6 +154,13 @@ func (s *shellServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 					s.execs = append(s.execs, p.Command)
 					s.mu.Unlock()
 					_ = r.Reply(true, nil)
+					if p.Command == failCommand {
+						// A run's failing command (T9.3b): stderr and status 2.
+						_, _ = io.WriteString(ch.Stderr(), "oops\n")
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{2}))
+						_ = ch.Close()
+						continue
+					}
 					_, _ = io.WriteString(ch, statsOutput)
 					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
 					_ = ch.Close()
@@ -288,6 +299,8 @@ type terminalHarness struct {
 	rec    *recording.Service
 	recDir string
 	free   *atomic.Uint64
+	// runs runs commands on many hosts (T9.3b).
+	runs *fleet.Service
 }
 
 func newTerminalHarness(t *testing.T) terminalHarness {
@@ -312,6 +325,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 	var svc *sshx.Service
 	var saved *Config
 	var rec *recording.Service
+	var runs *fleet.Service
 	recDir := filepath.Join(t.TempDir(), "recordings")
 	free := &atomic.Uint64{}
 	free.Store(100 << 30)
@@ -332,6 +346,16 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 			t.Fatal(err)
 		}
 		cfg.Recordings = rec
+		if runs, err = fleet.New(fleet.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv, Vault: v, SSH: svc,
+			Dir: filepath.Join(t.TempDir(), "runs")}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = runs.Close(ctx)
+		})
+		cfg.Runs = runs
 		cfg.terminalCheckInterval, cfg.terminalPingInterval = 20*time.Millisecond, 50*time.Millisecond
 		cfg.filesCheckInterval = 20 * time.Millisecond
 		if more != nil {
@@ -339,7 +363,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 		}
 	})
 	th := terminalHarness{credentialHarness: ch, inv: inv, rbac: authz, shell: shell, ssh: svc, now: now, cfg: saved,
-		rec: rec, recDir: recDir, free: free}
+		rec: rec, recDir: recDir, free: free, runs: runs}
 	var err error
 	if th.host, err = inv.CreateHost(t.Context(), "u-root", ch.a.ID, inventory.NewHost{Name: "db-01"}); err != nil {
 		t.Fatal(err)

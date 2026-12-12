@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// diskFree returns the bytes available to this process on dir's file
+// DiskFree returns the bytes available to this process on dir's file
 // system.
-func diskFree(dir string) (uint64, error) {
+func DiskFree(dir string) (uint64, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0, fmt.Errorf("reading free disk space: %w", err)

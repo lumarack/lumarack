@@ -8,8 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// diskFree returns the bytes available to this process on dir's volume.
-func diskFree(dir string) (uint64, error) {
+// DiskFree returns the bytes available to this process on dir's volume.
+func DiskFree(dir string) (uint64, error) {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, fmt.Errorf("reading free disk space: %w", err)

@@ -14,6 +14,7 @@ import (
 
 const (
 	sshxDir    = "internal/core/sshx"
+	fleetDir   = "internal/core/fleet"
 	sshPackage = "golang.org/x/crypto/ssh"
 )
 
@@ -39,6 +40,8 @@ var sshTypes = map[string]bool{"Client": true, "Session": true, "Conn": true, "C
 //   - No non-test file uses go:linkname.
 //   - sshx exports nothing whose type names an ssh client or session, so
 //     no other package can get one to call those methods on.
+//   - Outside sshx, only internal/core/fleet names RunCommand, which runs a
+//     user's command (T9.3 Decision 4, T73); and fleet itself calls it.
 func TestSessionCallers(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../..")
@@ -48,7 +51,7 @@ func TestSessionCallers(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root: %v", err)
 	}
-	files := 0
+	files, fleetCalls := 0, 0
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -98,8 +101,18 @@ func TestSessionCallers(t *testing.T) {
 			checkExecCalls(t, fset, f, rel)
 			return nil
 		}
+		dir := filepath.ToSlash(filepath.Dir(rel))
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.Ident:
+				if n.Name == "RunCommand" && dir != fleetDir {
+					t.Errorf("%s: %s names RunCommand; only %s may run a user's command", fset.Position(n.Pos()),
+						rel, fleetDir)
+				}
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RunCommand" && dir == fleetDir {
+					fleetCalls++
+				}
 			case *ast.SelectorExpr:
 				name := n.Sel.Name
 				if name == "NewSession" {
@@ -117,8 +130,9 @@ func TestSessionCallers(t *testing.T) {
 						fset.Position(n.Pos()), rel, name, sshxDir)
 				}
 			case *ast.BasicLit:
-				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil && v == "NewSession" {
-					t.Errorf("%s: %s names NewSession in a string (reflect)", fset.Position(n.Pos()), rel)
+				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil &&
+					(v == "NewSession" || v == "RunCommand") {
+					t.Errorf("%s: %s names %s in a string (reflect)", fset.Position(n.Pos()), rel, v)
 				}
 			}
 			return true
@@ -131,35 +145,48 @@ func TestSessionCallers(t *testing.T) {
 	if files < 50 {
 		t.Fatalf("scanned only %d files", files)
 	}
+	if fleetCalls == 0 {
+		t.Fatalf("%s no longer calls RunCommand; the allowlist test is checking nothing", fleetDir)
+	}
 }
 
 // execCommands are the only arguments sshx's own code may pass to exec as
-// the command: constants, never a value from a request, the host or the
-// database (G11). T9.3 adds its audited wrapper here.
-var execCommands = map[string]bool{"statsCommand": true}
+// the command, each in one function of one file only: the statistics
+// constant (G11), and the user's command in RunCommand, which checks
+// run_fleet and only fleet may call (T9.3).
+var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand"}
 
 // checkExecCalls fails for a call of exec in sshx whose command is not one
-// of execCommands.
+// of execCommands in its function, or that is outside any function.
 func checkExecCalls(t *testing.T, fset *token.FileSet, f *ast.File, rel string) {
 	t.Helper()
-	ast.Inspect(f, func(n ast.Node) bool {
-		c, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "exec" {
-			arg := ""
-			if len(c.Args) >= 3 {
-				if a, ok := c.Args[2].(*ast.Ident); ok {
-					arg = a.Name
+	check := func(fn string, root ast.Node) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "exec" {
+				arg := ""
+				if len(c.Args) >= 3 {
+					if a, ok := c.Args[2].(*ast.Ident); ok {
+						arg = a.Name
+					}
+				}
+				if where, ok := execCommands[arg]; !ok || where != filepath.Base(rel)+":"+fn {
+					t.Errorf("%s: %s calls exec with a command that is not a listed constant", fset.Position(c.Pos()), rel)
 				}
 			}
-			if !execCommands[arg] {
-				t.Errorf("%s: %s calls exec with a command that is not a listed constant", fset.Position(c.Pos()), rel)
-			}
+			return true
+		})
+	}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			check(fd.Name.Name, fd)
+		} else {
+			check("", d)
 		}
-		return true
-	})
+	}
 }
 
 // checkExports fails for an exported function, method, field, type,
