@@ -61,6 +61,14 @@
   import LayoutBar from '../terminal/LayoutBar.svelte';
   import { SavedLayouts } from '../terminal/saved-layouts.svelte';
   import type { Environment } from '../types';
+  import ButtonBar from '../macros/ButtonBar.svelte';
+  import { handOff } from '../macros/handoff';
+  import { isSnippet, linesOf, shortcutOf, type Macro } from '../macros/macro';
+  import Macros from '../macros/Macros.svelte';
+  import SendDialog from '../macros/SendDialog.svelte';
+  import { MacroStore } from '../macros/store.svelte';
+  import type { SendTargets } from '../macros/targets';
+  import { sendLine } from '../terminal/multiexec';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
   type Edit =
@@ -130,9 +138,11 @@
    * selected host, a folder's subtree or a smart folder. IDs only; the
    * server resolves the hosts.
    */
-  function runCommand(r: Row | null = selected) {
+  function runCommand(r: Row | null = selected, macro?: { command: string; ref: { id: string; revision: number }; name: string }) {
     const ws = current;
     if (!ws) return;
+    // A macro's final text goes in this page's memory, never the URL (T9.5).
+    if (macro) handOff({ workspace: ws.id, command: macro.command, macro: macro.ref, name: macro.name });
     const q = new URLSearchParams({ w: ws.id });
     if (r?.kind === 'host' && r.host) q.append('host', r.host.id);
     else if (r?.kind === 'folder' && r.folder) q.set('folder', r.folder.id);
@@ -333,8 +343,14 @@
    * Alt+Shift+] and [ move the focus to the next and previous pane.
    */
   const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft'];
-  const isShortcut = (e: KeyboardEvent) =>
+  const isTabShortcut = (e: KeyboardEvent) =>
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
+  /** A macro shortcut the user bound (T9.5); any other Ctrl+Alt key goes to the terminal. */
+  const macroOfKey = (e: KeyboardEvent): Macro | undefined => {
+    const key = shortcutOf(e);
+    return key && macros?.phase === 'ready' ? macros.byShortcut(key) : undefined;
+  };
+  const isShortcut = (e: KeyboardEvent) => isTabShortcut(e) || !!macroOfKey(e);
 
   const focusedPane = $derived(tabs.pane(tabs.tab(tabs.active)?.focused ?? -1));
 
@@ -456,6 +472,10 @@
     if (destroyed) return;
     redfish = new RedfishStatus(api, ws.id);
     redfish.start();
+    macroPanel = false;
+    sendingMacro = null;
+    macros = new MacroStore(api, ws.id);
+    void macros.load();
     const m = new TreeModel(api, ws.id);
     opening = m;
     const err = await m.load();
@@ -702,17 +722,76 @@
   }
 
   let paletteOpen = $state(false);
+
+  /** The open workspace's macros (T9.5), the Macros panel, and the macro being sent. */
+  let macros = $state<MacroStore | null>(null);
+  let macroPanel = $state(false);
+  let sendingMacro = $state<Macro | null>(null);
+
+  /**
+   * Where a macro's text can go: the focused terminal pane of this
+   * workspace, this window's broadcast group in it, or Run Command. The
+   * send dialog shows the final text before any of them.
+   */
+  const sendTargets = $derived.by((): SendTargets => {
+    const ws = current;
+    const p = focusedPane;
+    let pane: SendTargets['pane'] = null;
+    if (ws && p && p.kind === 'terminal' && p.workspace === ws.id && !fleet && tabs.sessions.get(p.id)?.phase === 'connected') {
+      const ins = tabs.inserters.get(p.id);
+      if (ins)
+        pane = {
+          hostName: p.hostName,
+          environment: p.environment,
+          live: tabs.broadcast.modeOf(p.id) === 'live',
+          bracketedPaste: () => ins.bracketedPaste(),
+          insert: (text, run, linesConfirmed) => ins.insert(text, run, linesConfirmed),
+        };
+    }
+    const b = tabs.broadcast;
+    const joined = b.joined;
+    const groupId = b.id;
+    const groupWs = b.workspace;
+    const group: SendTargets['group'] =
+      ws && groupId !== null && groupWs === ws.id && joined.length > 0
+        ? {
+            joined: joined.length,
+            hasProd: joined.some((id) => tabs.pane(id)?.environment === 'prod'),
+            send: (line, macro, confirmDestructive) => sendLine(api, groupWs, { group: groupId, line, secret: false, confirmDestructive, macro }),
+          }
+        : null;
+    const name = sendingMacro?.name ?? '';
+    const run: SendTargets['run'] = ws && canRunFleet ? (command, ref) => runCommand(selected, { command, ref, name }) : null;
+    return { pane, group, run, openTerminals: tabs.panes.length };
+  });
+
+  /**
+   * A shortcut or a pinned button (Decision 7): it never runs a macro. A
+   * one-line snippet the user need not review again is typed into the
+   * focused pane without Enter; anything else opens the send dialog.
+   */
+  function useMacro(m: Macro) {
+    const pane = sendTargets.pane;
+    if (macros && isSnippet(m) && linesOf(m.body).length === 1 && !macros.needsReview(m) && pane && !pane.live && pane.insert(m.body, false) === 'sent') return;
+    sendingMacro = m;
+  }
   /** The open export or import dialog (T6.1e); import is offered only to members who may edit. */
   let transfer = $state<'export' | 'import' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   function globalKey(event: KeyboardEvent) {
-    if (isShortcut(event)) {
+    const m = macroOfKey(event);
+    if (m) {
+      event.preventDefault();
+      if (!edit && !moving && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
+      return;
+    }
+    if (isTabShortcut(event)) {
       if (!edit && !moving && !paletteOpen && !transfer) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || transfer) return;
+    if (!model || edit || moving || transfer || macroPanel || sendingMacro) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -773,6 +852,10 @@
         const at = focusedPane;
         out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at ? [at.id] : []) });
       }
+    }
+    if (ws && macros?.phase === 'ready') {
+      out.push({ id: 'macros', label: 'Macros…', run: () => (macroPanel = true) });
+      for (const m of macros.macros) out.push({ id: `macro:${m.id}`, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
@@ -967,6 +1050,10 @@
     {#if windows}<OtherWindows {windows} />{/if}
     {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}
+      {#if macros?.phase === 'ready' && canConnect}
+        {@const store = macros}
+        <ButtonBar {store} onUse={useMacro} onPanel={() => (macroPanel = true)} />
+      {/if}
       <Terminals
         {tabs}
         {isShortcut}
@@ -1051,6 +1138,25 @@
     onSmart={(s) => fromPalette(() => goToSmart(s))}
     onClose={() => (paletteOpen = false)}
   />
+{/if}
+
+{#if macroPanel && macros}
+  <Macros
+    store={macros}
+    canPersonal={canConnect}
+    canShared={current?.role === 'admin'}
+    onSend={(m) => {
+      macroPanel = false;
+      sendingMacro = m;
+    }}
+    onClose={() => (macroPanel = false)}
+  />
+{/if}
+
+{#if sendingMacro && macros}
+  {#key sendingMacro.id}
+    <SendDialog store={macros} macro={sendingMacro} targets={sendTargets} onClose={() => (sendingMacro = null)} />
+  {/key}
 {/if}
 
 {#if panel}

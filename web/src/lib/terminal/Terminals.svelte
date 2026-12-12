@@ -351,6 +351,7 @@
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
               onSession={(s) => setSession(p.id, s)}
+              onInserter={(f) => (f ? tabs.inserters.set(p.id, f) : tabs.inserters.delete(p.id))}
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast ? () => broadcast.pick([p.id]) : undefined}
               onTyped={(d) => broadcast.mirror(p.id, d)}

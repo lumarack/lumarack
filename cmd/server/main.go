@@ -30,6 +30,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/discovery"
 	"github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/macro"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -269,6 +270,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		return err
 	}
 	defer stopMetrics()
+	userPrefs := prefs.New(db.DB)
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
@@ -292,7 +294,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Terminals:      ssh,
 		Recordings:     recordings,
 		Runs:           runs,
-		Layouts:        prefs.New(db.DB),
+		Layouts:        userPrefs,
+		Macros:         macro.New(db.DB, auditLog),
+		MacroPrefs:     userPrefs,
 		Files:          ssh,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,

@@ -170,6 +170,7 @@ type multiExec struct {
 	authz  Authorizer       // nil refuses every join
 	hosts  hostEnvironments // nil refuses every join
 	audit  AuditLog
+	macros Macros // nil refuses a line that names a macro
 	logger *slog.Logger
 	now    func() time.Time
 
@@ -611,6 +612,9 @@ type lineRequest struct {
 	Line               string `json:"line"`
 	Secret             bool   `json:"secret"`
 	ConfirmDestructive bool   `json:"confirmDestructive"`
+	// Macro is the macro the line was expanded from (T9.5), audited next
+	// to the line. A secret line names none.
+	Macro *macroRefJSON `json:"macro"`
 }
 
 // validLine reports whether s is one line of 1 to 4 KiB of UTF-8 with no
@@ -681,6 +685,14 @@ func (mx *multiExec) lines(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "invalid_line", "The line must be 1 to 4096 bytes of text on one line, without control characters.")
 		return
 	}
+	if in.Macro != nil && in.Secret {
+		refuse(http.StatusBadRequest, "invalid_macro", "A secret line is never sent from a macro.")
+		return
+	}
+	if code := checkMacroRef(w, r, mx.macros, mx.logger, in.Macro); code != "" {
+		mx.refused(r.Context(), user, ws, in.Group, "line", code)
+		return
+	}
 	key := groupKey{user: user, session: live.key, id: in.Group}
 	reg := mx.reg
 	reg.mu.Lock()
@@ -712,6 +724,9 @@ func (mx *multiExec) lines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := lineDetails(results, in.Line, in.Secret, destructive && in.ConfirmDestructive)
+	if in.Macro != nil {
+		d["macro"], d["macro_revision"] = in.Macro.ID, in.Macro.Revision
+	}
 	mx.event(r.Context(), user, ws, in.Group, "success", d)
 	writeJSON(w, http.StatusOK, map[string]any{"members": results})
 }

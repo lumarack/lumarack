@@ -45,6 +45,23 @@ type Options struct {
 	Timeout     time.Duration
 	// RerunOf is the run this one re-runs (T9.3 Decision 8), or "".
 	RerunOf string
+	// Macro is the macro the command was expanded from (T9.5 Decision
+	// 4), or nil. The HTTP layer checks that the user can see it at that
+	// revision; the run's start event records it next to the command.
+	Macro *MacroRef
+}
+
+// MacroRef names a macro at a revision.
+type MacroRef struct {
+	ID       string
+	Revision int
+}
+
+// maxMacroRevision bounds a macro revision.
+const maxMacroRevision = 1<<31 - 1
+
+func (m *MacroRef) valid() bool {
+	return m == nil || (validID(m.ID) && m.Revision >= 1 && m.Revision <= maxMacroRevision)
 }
 
 // Caller is who asks: the user and their app session. SessionKey names the
@@ -117,7 +134,7 @@ func (s *Service) options(o Options) (Options, error) {
 		o.Timeout = DefaultTimeout
 	}
 	if o.Concurrency < 1 || o.Concurrency > MaxConcurrency || o.Timeout < s.cfg.MinTimeout ||
-		o.Timeout > sshx.MaxRunTimeout {
+		o.Timeout > sshx.MaxRunTimeout || !o.Macro.valid() {
 		return Options{}, ErrInvalidOptions
 	}
 	return o, nil
@@ -171,10 +188,18 @@ func (s *Service) Preview(ctx context.Context, c Caller, workspaceID, command st
 	now := s.cfg.Now()
 	res.ExpiresAt = now.Add(PreviewTTL)
 	p := &preview{userID: c.UserID, sessionKey: c.SessionKey, workspaceID: workspaceID, command: command,
-		targets: cloneTargets(t), hosts: res.Hosts, opts: o, prod: res.Prod, destructive: res.Destructive,
+		targets: cloneTargets(t), hosts: res.Hosts, opts: cloneOptions(o), prod: res.Prod, destructive: res.Destructive,
 		created: now, expires: res.ExpiresAt}
 	s.storePreview(sha256.Sum256([]byte(res.ID)), p, now)
 	return res, nil
+}
+
+func cloneOptions(o Options) Options {
+	if o.Macro != nil {
+		m := *o.Macro
+		o.Macro = &m
+	}
+	return o
 }
 
 func cloneTargets(t Targets) Targets {

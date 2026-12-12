@@ -27,6 +27,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/fleet"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/macro"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
@@ -316,6 +317,8 @@ type terminalHarness struct {
 	free   *atomic.Uint64
 	// runs runs commands on many hosts (T9.3b).
 	runs *fleet.Service
+	// macros stores macros (T9.5a).
+	macros *macro.Service
 }
 
 func newTerminalHarness(t *testing.T) terminalHarness {
@@ -341,6 +344,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 	var saved *Config
 	var rec *recording.Service
 	var runs *fleet.Service
+	var macros *macro.Service
 	recDir := filepath.Join(t.TempDir(), "recordings")
 	free := &atomic.Uint64{}
 	free.Store(100 << 30)
@@ -371,6 +375,8 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 			_ = runs.Close(ctx)
 		})
 		cfg.Runs = runs
+		macros = macro.New(db.DB, log)
+		cfg.Macros = macros
 		cfg.terminalCheckInterval, cfg.terminalPingInterval = 20*time.Millisecond, 50*time.Millisecond
 		cfg.filesCheckInterval = 20 * time.Millisecond
 		if more != nil {
@@ -378,7 +384,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 		}
 	})
 	th := terminalHarness{credentialHarness: ch, inv: inv, rbac: authz, shell: shell, ssh: svc, now: now, cfg: saved,
-		rec: rec, recDir: recDir, free: free, runs: runs}
+		rec: rec, recDir: recDir, free: free, runs: runs, macros: macros}
 	var err error
 	if th.host, err = inv.CreateHost(t.Context(), "u-root", ch.a.ID, inventory.NewHost{Name: "db-01"}); err != nil {
 		t.Fatal(err)

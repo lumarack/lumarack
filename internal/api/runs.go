@@ -35,6 +35,7 @@ const maxPreviewBody = 96 << 10
 // runHandlers serves Run Command.
 type runHandlers struct {
 	runs   Runs
+	macros Macros // nil refuses a preview that names a macro
 	logger *slog.Logger
 }
 
@@ -93,6 +94,9 @@ type previewRequest struct {
 		Concurrency    int    `json:"concurrency"`
 		TimeoutSeconds int    `json:"timeoutSeconds"`
 		RerunOf        string `json:"rerunOf"`
+		// Macro is the macro the command was expanded from (T9.5),
+		// recorded in the run's start event.
+		Macro *macroRefJSON `json:"macro"`
 	} `json:"options"`
 }
 
@@ -135,6 +139,12 @@ func (h *runHandlers) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	o := fleet.Options{Concurrency: in.Options.Concurrency, Timeout: time.Duration(in.Options.TimeoutSeconds) * time.Second,
 		RerunOf: in.Options.RerunOf}
+	if m := in.Options.Macro; m != nil {
+		if checkMacroRef(w, r, h.macros, h.logger, m) != "" {
+			return
+		}
+		o.Macro = &fleet.MacroRef{ID: m.ID, Revision: m.Revision}
+	}
 	res, err := h.runs.Preview(r.Context(), caller(r), ws, in.Command, t, o)
 	if err != nil {
 		h.fail(w, err)

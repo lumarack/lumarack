@@ -15,6 +15,10 @@ type Key string
 const (
 	// KeyLayouts is the user's saved window layouts in one workspace.
 	KeyLayouts Key = "layouts"
+	// KeyMacros is the user's macro state in one workspace (T9.5): the
+	// revision of each shared macro they last sent, their shortcuts for
+	// shared macros, and the macros pinned to the button bar.
+	KeyMacros Key = "macros"
 )
 
 // keySpec says where a key lives, how large its value may be and how it
@@ -31,6 +35,8 @@ func spec(k Key) (keySpec, bool) {
 	switch k {
 	case KeyLayouts:
 		return keySpec{workspace: true, maxBytes: maxLayoutsValue, validate: validLayoutsValue}, true
+	case KeyMacros:
+		return keySpec{workspace: true, maxBytes: maxMacrosValue, validate: validMacrosValue}, true
 	default:
 		return keySpec{}, false
 	}

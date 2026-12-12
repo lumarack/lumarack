@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { admin, fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { handOff } from '../macros/handoff';
 import { host, runInfo } from './fixtures.test-util';
 import Runs from './Runs.svelte';
 
@@ -232,5 +233,37 @@ describe('admin', () => {
     expect(await screen.findByText(hostile)).toBeInTheDocument();
     expect(screen.getByText('Interrupted by a server restart')).toBeInTheDocument();
     expect(container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('run command from a macro (T9.5)', () => {
+  it('fills in the handed-off text and names the macro only while the text is unchanged', async () => {
+    const mid = '0190c0de-0000-7000-8000-000000000001';
+    const server = routes({ [`POST ${base}/preview`]: { status: 200, body: previewBody() } });
+    handOff({ workspace: 'w1', command: 'systemctl restart nginx', macro: { id: mid, revision: 3 }, name: 'Restart' });
+    await start();
+    expect(await screen.findByRole('button', { name: 'Remove web-01' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Command')).toHaveValue('systemctl restart nginx');
+    expect(screen.getByText(/From macro Restart, revision 3/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview hosts' }));
+    await waitFor(() =>
+      expect(server.bodyOf('POST', `${base}/preview`)).toMatchObject({
+        command: 'systemctl restart nginx',
+        options: { macro: { id: mid, revision: 3 } },
+      }),
+    );
+    await type(screen.getByLabelText('Command'), 'systemctl restart sshd');
+    expect(screen.getByText(/runs as your own command/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview hosts' }));
+    await waitFor(() => expect(server.bodyOf('POST', `${base}/preview`)).toMatchObject({ command: 'systemctl restart sshd' }));
+    expect((server.bodyOf('POST', `${base}/preview`) as { options: Record<string, unknown> }).options.macro).toBeUndefined();
+  });
+
+  it('takes a hand-off once, and only for its workspace', async () => {
+    routes();
+    handOff({ workspace: 'w2', command: 'id', macro: { id: '0190c0de-0000-7000-8000-000000000001', revision: 1 }, name: 'x' });
+    await start();
+    expect(await screen.findByRole('button', { name: 'Remove web-01' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Command')).toHaveValue('');
   });
 });

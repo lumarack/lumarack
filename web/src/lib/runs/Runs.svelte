@@ -15,6 +15,7 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { relativeTime } from '../time';
   import { listWorkspaces, type Workspace } from '../workspace/api';
+  import { takeHandoff, type Handoff } from '../macros/handoff';
   import {
     cancelRun,
     concurrencyRange,
@@ -54,6 +55,13 @@
   let concurrency = $state(defaultConcurrency);
   let timeoutSeconds = $state(defaultTimeout);
   let rerunOf = $state('');
+  /**
+   * The macro this command came from (T9.5), handed over by the workspace
+   * page. It is named in the run's audit event only while the command is
+   * the text the macro gave; any edit makes it the user's own command.
+   */
+  let fromMacro = $state<Handoff | null>(null);
+  const macroRef = $derived(fromMacro && fromMacro.command === command ? fromMacro.macro : undefined);
 
   let preview = $state<Preview | null>(null);
   /** What the preview was made for; any change to it drops the preview. */
@@ -106,6 +114,11 @@
     const folder = params.get('folder');
     const smart = params.get('smart');
     initial = smart ? { mode: 'smart', smart } : folder ? { mode: 'folder', folder } : { mode: 'hosts', hostIds };
+    const h = takeHandoff(ws.id);
+    if (h) {
+      fromMacro = h;
+      command = h.command;
+    }
     await open(ws, params.get('run'));
   }
 
@@ -119,6 +132,7 @@
     if (at > 1) {
       initial = { mode: 'hosts' };
       pickerGen++;
+      fromMacro = null;
     }
     writeURL(ws.id, followId);
     const list = await listRuns(api, ws.id);
@@ -182,7 +196,7 @@
     previewing = true;
     previewError = '';
     preview = null;
-    const res = await previewRun(api, current.id, { command, targets, concurrency, timeoutSeconds, rerunOf: rerunOf || undefined });
+    const res = await previewRun(api, current.id, { command, targets, concurrency, timeoutSeconds, rerunOf: rerunOf || undefined, macro: macroRef });
     previewing = false;
     if (at !== gen) return;
     if (!res.ok) {
@@ -288,6 +302,13 @@
           <TargetPicker workspace={current.id} {initial} bind:value={targets} />
         {/key}
         <CommandEditor bind:value={command} disabled={previewing} />
+        {#if fromMacro}
+          <p class="small" role="status">
+            {macroRef
+              ? `From macro ${fromMacro.name}, revision ${fromMacro.macro.revision}: the run's audit event names it.`
+              : `Edited after it came from macro ${fromMacro.name}: it runs as your own command.`}
+          </p>
+        {/if}
         <div class="options">
           <div class="lr-field">
             <label class="lr-field__label" for="runs-concurrency">Hosts at a time</label>

@@ -24,7 +24,7 @@
   import { hostFontSize, terminalPath } from '../workspace/api';
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import { hostKeyCodes, TerminalSession } from './session.svelte';
-  import type { Edge, Pane } from './tabs.svelte';
+  import type { Edge, Inserter, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
 
   interface Props {
@@ -44,6 +44,8 @@
     onShowHostKey: () => void;
     /** Told this pane's terminal session, for the statistics bar (T9.1); null when it goes. */
     onSession?: (session: TerminalSession | null) => void;
+    /** How a macro's text reaches this terminal (T9.5); null when it goes. */
+    onInserter?: (inserter: Inserter | null) => void;
     /** The pane's reattach ticket, if it takes over a detached terminal (T9.2b); asked once. */
     takeTicket?: () => string | undefined;
     /** Moves this pane to another window (Pop out, or Move back in a pop-out); absent when it cannot. */
@@ -70,6 +72,7 @@
     onReconnect,
     onShowHostKey,
     onSession,
+    onInserter,
     takeTicket,
     onMove,
     moveKind = 'out',
@@ -217,6 +220,21 @@
         : new TerminalSession(api.terminalSocket(path, cols, rows, ticket), (d) => t.write(d));
       session = s;
       onSession?.(s);
+      // A macro's final text, which the user saw in the send dialog: a
+      // paste (never mirrored to a live group), then Enter when run.
+      onInserter?.({
+        bracketedPaste: () => t.bracketedPaste,
+        insert: (text, run, linesConfirmed = false) => {
+          if (s.phase !== 'connected') return 'closed';
+          // Read again now: the remote may have turned bracketed paste off
+          // since the dialog opened, and then every LF runs its line.
+          if (text.includes('\n') && !t.bracketedPaste && !linesConfirmed) return 'not_bracketed';
+          s.active();
+          t.paste(text);
+          if (run) s.input('\r');
+          return 'sent';
+        },
+      });
       t.onData((d) => {
         s.input(d);
         if (userInput) onTyped?.(d);
@@ -249,6 +267,7 @@
       el.removeEventListener('wheel', onPointer, { capture: true });
       session?.close();
       onSession?.(null);
+      onInserter?.(null);
       term?.dispose();
       term = null;
     };
