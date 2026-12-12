@@ -31,6 +31,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/discovery"
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/macro"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -250,6 +251,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		bmc = compose.BMCProxy(compose.BMCProxyConfig{Domain: BMCDomain, Port: port, Scheme: "http", Pins: pins,
 			Inventory: inv, Credentials: creds, Audit: auditLog, Logger: logger})
 	}
+	userPrefs := prefs.New(db.DB)
 	srv := api.NewServer(api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
@@ -269,7 +271,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Terminals:      ssh,
 		Recordings:     recordings,
 		Runs:           runs,
-		Layouts:        prefs.New(db.DB),
+		Layouts:        userPrefs,
+		Macros:         macro.New(db.DB, auditLog),
+		MacroPrefs:     userPrefs,
 		Files:          ssh,
 		Users:          users,
 		Members:        authz,

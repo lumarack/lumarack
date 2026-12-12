@@ -560,6 +560,8 @@ func TestMultiExecEventSizes(t *testing.T) {
 	} {
 		d := lineDetails(results, line, false, true)
 		d["group"] = gid(7)
+		// A line sent from a macro also names it (T9.5).
+		d["macro"], d["macro_revision"] = "01a26be1-5cd9-75fa-975b-880fd7d5fc6b", 1<<31-1
 		if err := log.Append(t.Context(), audit.Event{UserID: strings.Repeat("u", 64), WorkspaceID: th.a.ID,
 			Target: "multiexec:" + gid(7), Action: ActionMultiExec, Result: "success", Details: d}); err != nil {
 			t.Fatalf("line %.8q: %v", line, err)

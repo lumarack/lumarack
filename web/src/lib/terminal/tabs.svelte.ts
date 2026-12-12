@@ -11,6 +11,20 @@ import type { Environment } from '../types';
 import { Broadcast } from './multiexec.svelte';
 import type { TerminalSession } from './session.svelte';
 
+export type InsertResult = 'sent' | 'closed' | 'not_bracketed';
+
+/** How a terminal pane takes a macro's final text (T9.5): typed as a paste, then Enter if run. */
+export interface Inserter {
+  /** The remote turned bracketed paste on, so a multi-line paste waits for Enter. */
+  bracketedPaste(): boolean;
+  /**
+   * 'closed' when the terminal is not connected; 'not_bracketed' for
+   * several lines while bracketed paste is off, unless the user confirmed
+   * that each line runs (checked at insert time, not when the dialog opened).
+   */
+  insert(text: string, run: boolean, linesConfirmed?: boolean): InsertResult;
+}
+
 export interface TerminalTarget {
   workspace: string;
   hostId: string;
@@ -125,6 +139,8 @@ export class TerminalTabs {
   notice = $state('');
   /** Each terminal pane's session, for the statistics bar (T9.1) and moves (T9.2b). */
   readonly sessions = new SvelteMap<number, TerminalSession>();
+  /** Each connected terminal pane's way to take a macro's text (T9.5). */
+  readonly inserters = new SvelteMap<number, Inserter>();
   /** The window's MultiExec group (T9.4). */
   readonly broadcast = new Broadcast(this.sessions, (id) => this.pane(id));
   /** Reattach tickets by pane, taken once; never in state. */

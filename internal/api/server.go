@@ -98,6 +98,12 @@ type Config struct {
 	// Layouts keeps each user's saved window layouts (T9.2d); nil answers
 	// 500 on its routes (tests).
 	Layouts Layouts
+	// Macros stores macros and snippets (T9.5a); nil answers 500 on its
+	// routes, and refuses a line or run that names a macro (tests).
+	Macros Macros
+	// MacroPrefs keeps each user's macro state (T9.5); nil answers 500 on
+	// its routes (tests).
+	MacroPrefs MacroPrefs
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -311,13 +317,14 @@ func (s *Server) routes() http.Handler {
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.rec = s.cfg.Recordings
-	th.mx.authz, th.mx.audit = s.cfg.RBAC, s.cfg.Audit
+	th.mx.authz, th.mx.audit, th.mx.macros = s.cfg.RBAC, s.cfg.Audit, s.cfg.Macros
 	if s.cfg.Inventory != nil {
 		th.mx.hosts = s.cfg.Inventory
 	}
 	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
-	(&runHandlers{runs: s.cfg.Runs, logger: s.logger}).register(rt)
+	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
+	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}

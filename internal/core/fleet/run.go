@@ -273,6 +273,9 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 	if r.opts.RerunOf != "" {
 		ev.Details["rerun_of"] = r.opts.RerunOf
 	}
+	if m := r.opts.Macro; m != nil {
+		ev.Details["macro"], ev.Details["macro_revision"] = m.ID, m.Revision
+	}
 	if err := os.Mkdir(s.runDir(r.id), 0o700); err != nil {
 		s.cfg.Logger.Error("creating run directory", "err", err)
 		return s.failure(ctx, *ev, "storage_error", ErrStorage)

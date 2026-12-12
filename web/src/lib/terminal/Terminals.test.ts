@@ -1030,3 +1030,54 @@ describe('saved layouts (T9.2d)', () => {
     expect(sock.closedWith).toBeUndefined();
   });
 });
+
+describe('macros (T9.5)', () => {
+  const ids = ['0190c0de-0000-7000-8000-000000000001', '0190c0de-0000-7000-8000-000000000002'];
+  const macro = (over: Record<string, unknown>) => ({
+    scope: 'personal',
+    params: [],
+    shortcut: '',
+    revision: 1,
+    updatedBy: 'u1',
+    updatedByName: 'ann',
+    updatedAt: '2026-12-01T10:00:00Z',
+    ...over,
+  });
+  const more = {
+    [`GET ${ws}/macros`]: {
+      status: 200,
+      body: {
+        macros: [
+          macro({ id: ids[0], name: 'Uptime', body: 'uptime', shortcut: 'Ctrl+Alt+U' }),
+          macro({ id: ids[1], name: 'Restart', body: 'systemctl restart {{svc}}', params: [{ name: 'svc', default: 'nginx', choices: [], description: '' }] }),
+        ],
+      },
+    },
+    [`GET ${ws}/macros-prefs`]: { status: 200, body: { sent: {}, shortcuts: {}, pinned: [ids[1]] } },
+  };
+
+  it('types a one-line snippet from its shortcut without Enter, and opens the send dialog from a pinned macro', async () => {
+    await start('operator', { more });
+    const prod = await openFromDetail('10.0.0.5');
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+
+    // The shortcut is the app's: xterm does not take it.
+    const key = { code: 'KeyU', key: 'u', ctrlKey: true, altKey: true };
+    expect(xt.all[0].key!(new KeyboardEvent('keydown', key))).toBe(false);
+    await fireEvent.keyDown(window, key);
+    expect(prod.input()).toBe('uptime');
+    // An unbound Ctrl+Alt key and AltGr text stay the terminal's.
+    expect(xt.all[0].key!(new KeyboardEvent('keydown', { code: 'KeyQ', key: '@', ctrlKey: true, altKey: true }))).toBe(true);
+    expect(xt.all[0].key!(new KeyboardEvent('keydown', { code: 'KeyK', key: 'k', ctrlKey: true, altKey: true }))).toBe(true);
+
+    const toolbar = screen.getByRole('toolbar', { name: 'Macros' });
+    await fireEvent.click(within(toolbar).getByRole('button', { name: 'Restart' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Send macro Restart' });
+    expect(prod.input()).toBe('uptime');
+    expect(within(dialog).getByLabelText('Final text')).toHaveTextContent('systemctl restart nginx');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Run' }));
+    expect(prod.input()).toBe('uptimesystemctl restart nginx\r');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});

@@ -211,11 +211,14 @@ export interface PreviewInput {
   concurrency: number;
   timeoutSeconds: number;
   rerunOf?: string;
+  /** The macro the command was expanded from (T9.5); the run's start event names it. */
+  macro?: { id: string; revision: number };
 }
 
 export function preview(api: Api, ws: string, p: PreviewInput): Promise<ApiResult<Preview>> {
   const options: Obj = { concurrency: p.concurrency, timeoutSeconds: p.timeoutSeconds };
   if (p.rerunOf) options.rerunOf = p.rerunOf;
+  if (p.macro) options.macro = { id: p.macro.id, revision: p.macro.revision };
   return call(api, 'POST', `${base(ws)}/preview`, { command: p.command, targets: p.targets, options }, previewOf);
 }
 

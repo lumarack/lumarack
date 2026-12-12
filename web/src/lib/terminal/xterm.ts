@@ -15,6 +15,8 @@ export interface Xterm {
   onKey(f: (e: KeyboardEvent) => boolean): void;
   /** Sends text as a paste (bracketed when the remote asked for it). */
   paste(text: string): void;
+  /** The remote turned bracketed paste on (ESC[?2004h), so a paste waits for Enter (T9.5). */
+  readonly bracketedPaste: boolean;
   fit(): void;
   readonly cols: number;
   readonly rows: number;
@@ -106,6 +108,9 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     onBinary: (f) => void term.onBinary(f),
     onKey: (f) => term.attachCustomKeyEventHandler(f),
     paste: (text) => term.paste(text),
+    get bracketedPaste() {
+      return term.modes.bracketedPasteMode;
+    },
     fit: () => {
       if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit();
     },

@@ -312,3 +312,50 @@ func TestUnknownKey(t *testing.T) {
 		t.Fatalf("layouts without workspace: %v", err)
 	}
 }
+
+func TestMacroPrefs(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestService(t)
+	ctx := t.Context()
+	const id = "0190c0de-0000-7000-8000-000000000001"
+	p, err := s.MacroPrefs(ctx, "u-1", "ws-a")
+	if err != nil || len(p.Sent) != 0 || p.Pinned == nil {
+		t.Fatalf("empty %+v %v", p, err)
+	}
+	want := MacroPrefs{Sent: map[string]int{id: 4}, Shortcuts: map[string]string{id: "Ctrl+Alt+9"}, Pinned: []string{id}}
+	if err := s.SetMacroPrefs(ctx, "u-1", "ws-a", want); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = s.MacroPrefs(ctx, "u-1", "ws-a"); err != nil || p.Sent[id] != 4 || p.Shortcuts[id] != "Ctrl+Alt+9" || p.Pinned[0] != id {
+		t.Fatalf("read %+v %v", p, err)
+	}
+	// Another user and another workspace have their own.
+	for _, k := range [][2]string{{"u-2", "ws-a"}, {"u-1", "ws-b"}} {
+		if p, err := s.MacroPrefs(ctx, k[0], k[1]); err != nil || len(p.Sent) != 0 {
+			t.Fatalf("%v: %+v %v", k, p, err)
+		}
+	}
+	tooMany := map[string]int{}
+	for i := range MaxSentMacros + 1 {
+		tooMany[fmt.Sprintf("0190c0de-0000-7000-8000-%012d", i)] = 1
+	}
+	for name, bad := range map[string]MacroPrefs{
+		"bad id":             {Sent: map[string]int{"x": 1}},
+		"zero revision":      {Sent: map[string]int{id: 0}},
+		"too many":           {Sent: tooMany},
+		"bad shortcut":       {Shortcuts: map[string]string{id: "Alt+K"}},
+		"duplicate shortcut": {Shortcuts: map[string]string{id: "Ctrl+Alt+K", "0190c0de-0000-7000-8000-000000000002": "Ctrl+Alt+K"}},
+		"duplicate pin":      {Pinned: []string{id, id}},
+	} {
+		if err := s.SetMacroPrefs(ctx, "u-1", "ws-a", bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Empty preferences delete the row.
+	if err := s.SetMacroPrefs(ctx, "u-1", "ws-a", MacroPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.MacroPrefs(ctx, "u-1", "ws-a"); err != nil || len(p.Sent) != 0 {
+		t.Fatalf("after clearing %+v %v", p, err)
+	}
+}

@@ -107,7 +107,14 @@ function isLineAnswer(v: unknown): v is LineAnswer {
 export function sendLine(
   api: Api,
   workspace: string,
-  body: { group: string; line: string; secret: boolean; confirmDestructive: boolean },
+  body: {
+    group: string;
+    line: string;
+    secret: boolean;
+    confirmDestructive: boolean;
+    /** The macro the line was expanded from (T9.5), audited with it. */
+    macro?: { id: string; revision: number };
+  },
 ): Promise<ApiResult<LineAnswer>> {
   return api.send('POST', `/api/workspaces/${enc(workspace)}/multiexec/lines`, body, isLineAnswer);
 }
