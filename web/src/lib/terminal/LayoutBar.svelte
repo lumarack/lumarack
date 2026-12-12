@@ -37,7 +37,9 @@
     open = true;
     error = '';
     editing = null;
-    error = await layouts.refresh(workspace);
+    // Late: an error from an action taken meanwhile stays.
+    const err = await layouts.refresh(workspace);
+    if (err) error = err;
   }
 
   async function run(act: () => Promise<string>, after?: () => void) {

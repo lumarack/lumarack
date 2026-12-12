@@ -1003,7 +1003,7 @@ describe('saved layouts (T9.2d)', () => {
     await within(dialog).findByText('No saved layouts in this workspace.');
     await fireEvent.input(within(dialog).getByLabelText('Save the current windows as'), { target: { value: ' ' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Give the layout a name');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Give the layout a name');
     await fireEvent.input(within(dialog).getByLabelText('Save the current windows as'), { target: { value: 'Desk' } });
     routes[`GET ${ws}/layouts`] = { status: 200, body: { layouts: [{ ...summary, openAtStart: false }] } };
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
