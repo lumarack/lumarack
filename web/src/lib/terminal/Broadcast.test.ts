@@ -307,7 +307,7 @@ describe('Broadcast UI', () => {
     await fireEvent.input(secret, { target: { value: 'hunter2' } });
     await fireEvent.click(within(bar).getByRole('button', { name: 'Send secret' }));
     await waitFor(() => expect(server.bodyOf('POST', `${ws}/multiexec/lines`)).toMatchObject({ line: 'hunter2', secret: true }));
-    expect((secret as HTMLInputElement).value).toBe('');
+    await waitFor(() => expect((within(bar).getByLabelText('Secret for every terminal') as HTMLInputElement).value).toBe(''));
 
     // Live mode only after the warning; typed keys reach the other member as mirror frames.
     await fireEvent.click(within(bar).getByRole('button', { name: 'Live mode…' }));
