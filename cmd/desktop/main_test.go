@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/lumarack/lumarack/internal/desktop"
 )
 
 // Every window has exactly the main window's options but its name, URL and
@@ -37,5 +39,28 @@ func TestWindowOptions(t *testing.T) {
 	}
 	if main.HTML != "" || main.JS != "" || main.CSS != "" {
 		t.Fatal("a window injects content")
+	}
+}
+
+// A placed window differs from its options only in its screen, position
+// and size, clamped to the screens (T9.2d, T72).
+func TestPlacedOptions(t *testing.T) {
+	t.Parallel()
+	screens := []*application.Screen{
+		{ID: "1", WorkArea: application.Rect{X: 0, Y: 0, Width: 1920, Height: 1040}},
+		{ID: "2", WorkArea: application.Rect{X: 1920, Y: 0, Width: 1280, Height: 984}},
+	}
+	o := windowOptions("abcdefghij012345", "/popout?w=abcdefghij012345", nil)
+	got := placed(o, screens, desktop.Placement{Screen: 1, X: 900, Y: 10, Width: 1000, Height: 700})
+	if got.Screen != screens[1] || got.InitialPosition != application.WindowXY ||
+		got.X != 280 || got.Y != 10 || got.Width != 1000 || got.Height != 700 {
+		t.Fatalf("placed: screen %v at %d,%d %dx%d", got.Screen, got.X, got.Y, got.Width, got.Height)
+	}
+	got.Screen, got.InitialPosition, got.X, got.Y, got.Width, got.Height = o.Screen, o.InitialPosition, o.X, o.Y, o.Width, o.Height
+	if !reflect.DeepEqual(o, got) {
+		t.Fatalf("placing changed another option:\n%+v\n%+v", o, got)
+	}
+	if got := placed(o, nil, desktop.Placement{Screen: 0, Width: 10, Height: 10}); !reflect.DeepEqual(o, got) {
+		t.Fatal("placed without screens changed the options")
 	}
 }

@@ -195,10 +195,14 @@ func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*appl
 			},
 		},
 	})
-	windows := desktop.NewWindows(func(id, url string, closed func()) (desktop.Window, error) {
-		win := newWindow(app, windowOptions(id, url, nextScreen(app, main)))
+	windows := desktop.NewWindows(func(id, url string, place *desktop.Placement, closed func()) (desktop.Window, error) {
+		o := windowOptions(id, url, nextScreen(app, main))
+		if place != nil {
+			o = placed(o, app.Screen.GetAll(), *place)
+		}
+		win := newWindow(app, o)
 		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { closed() })
-		return win, nil
+		return placedWindow{win: win, app: app}, nil
 	})
 	main = newWindow(app, windowOptions("", "/", nil))
 	// Closing the main window closes the others, and the app ends with
@@ -245,6 +249,43 @@ func windowOptions(name, url string, screen *application.Screen) application.Web
 			PasswordAutosaveEnabled: false,
 		},
 	}
+}
+
+// placed is o at a saved layout's placement (T9.2d), clamped to the
+// screens there are now (desktop.Place): only the screen, the position
+// and the size change (TestPlacedOptions). Without screens, o is kept.
+func placed(o application.WebviewWindowOptions, screens []*application.Screen, p desktop.Placement) application.WebviewWindowOptions {
+	i, r, ok := desktop.Place(p, workAreas(screens), o.MinWidth, o.MinHeight)
+	if !ok {
+		return o
+	}
+	o.Screen = screens[i]
+	// With WindowXY and a screen, X and Y are relative to its work area.
+	o.InitialPosition = application.WindowXY
+	o.X, o.Y, o.Width, o.Height = r.X, r.Y, r.Width, r.Height
+	return o
+}
+
+func workAreas(screens []*application.Screen) []desktop.Rect {
+	out := make([]desktop.Rect, len(screens))
+	for i, s := range screens {
+		out[i] = desktop.Rect{X: s.WorkArea.X, Y: s.WorkArea.Y, Width: s.WorkArea.Width, Height: s.WorkArea.Height}
+	}
+	return out
+}
+
+// placedWindow is a secondary window that reports where it is, for a
+// saved layout.
+type placedWindow struct {
+	win *application.WebviewWindow
+	app *application.App
+}
+
+func (w placedWindow) Close() { w.win.Close() }
+
+func (w placedWindow) Placement() (desktop.Placement, bool) {
+	b := w.win.Bounds()
+	return desktop.PlacementOf(desktop.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}, workAreas(w.app.Screen.GetAll()))
 }
 
 // nextScreen is the screen beside the main window's (desktop.NextScreen),

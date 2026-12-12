@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +26,8 @@ import (
 // DesktopWindows opens and closes the desktop's secondary windows
 // (desktop.Windows).
 type DesktopWindows interface {
-	Open(view, id string) error
+	Open(view, id string, place *desktop.Placement) error
+	Placements() map[string]desktop.Placement
 	Close(id string) bool
 	Has(id string) bool
 	CloseAll()
@@ -168,6 +171,7 @@ type desktopWindowHandlers struct {
 }
 
 func (h *desktopWindowHandlers) register(rt *router) {
+	rt.handle("GET /api/desktop/windows", authenticated(), h.list)
 	rt.handle("POST /api/desktop/windows", authenticated(), h.open)
 	rt.handle("DELETE /api/desktop/windows/{window}", authenticated(), h.close)
 	rt.handle("POST /api/desktop/windows/{window}/handoff", authenticated(), h.give)
@@ -178,6 +182,28 @@ func (h *desktopWindowHandlers) register(rt *router) {
 type desktopWindowBody struct {
 	View   string `json:"view"`
 	Window string `json:"window"`
+	// Place is a saved layout's placement (T9.2d); the shell clamps it to
+	// the screens. Absent, the window opens beside the main window.
+	Place *desktop.Placement `json:"place"`
+}
+
+type windowPlacementJSON struct {
+	Window string            `json:"window"`
+	Place  desktop.Placement `json:"place"`
+}
+
+// list answers where each secondary window is, for saving a layout
+// (T9.2d): window IDs and geometry only.
+func (h *desktopWindowHandlers) list(w http.ResponseWriter, _ *http.Request) {
+	out := []windowPlacementJSON{}
+	if h.windows != nil {
+		for id, p := range h.windows.Placements() {
+			out = append(out, windowPlacementJSON{Window: id, Place: p})
+		}
+	}
+	slices.SortFunc(out, func(a, b windowPlacementJSON) int { return strings.Compare(a.Window, b.Window) })
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"windows": out})
 }
 
 // open asks the shell for a window of a listed view under the page's
@@ -187,11 +213,15 @@ func (h *desktopWindowHandlers) open(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONMax(w, r, &body, 1<<10) {
 		return
 	}
+	if body.Place != nil && !body.Place.Valid() {
+		writeError(w, http.StatusBadRequest, "That is not a window placement.")
+		return
+	}
 	if h.windows == nil {
 		writeError(w, http.StatusServiceUnavailable, "New windows are not available.")
 		return
 	}
-	switch err := h.windows.Open(body.View, body.Window); {
+	switch err := h.windows.Open(body.View, body.Window, body.Place); {
 	case err == nil:
 		w.WriteHeader(http.StatusCreated)
 	case errors.Is(err, desktop.ErrBadView), errors.Is(err, desktop.ErrBadWindowID):

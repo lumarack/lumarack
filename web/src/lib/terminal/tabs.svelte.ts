@@ -31,6 +31,8 @@ export interface Pane extends TerminalTarget {
   generation: number;
   /** Shown with a Connect button and no terminal until the user connects (T9.2b). */
   disconnected: boolean;
+  /** Opened from a saved layout (T9.2d), so its placeholder says so. */
+  restored?: boolean;
 }
 
 /** How a pane opens: on a new terminal, attached to a detached one, or not at all. */
@@ -40,8 +42,10 @@ export interface OpenAs {
   disconnected?: boolean;
 }
 
-/** A pane, or two parts side by side ('row') or one above the other ('column'). */
-export type Layout = { pane: number } | { dir: 'row' | 'column'; ratio: number; a: Layout; b: Layout };
+/** A leaf, or two parts side by side ('row') or one above the other ('column'). */
+export type Tree<T> = { pane: T } | { dir: 'row' | 'column'; ratio: number; a: Tree<T>; b: Tree<T> };
+/** A tab's panes by ID. */
+export type Layout = Tree<number>;
 
 export interface TerminalTab {
   id: number;
@@ -238,6 +242,27 @@ export class TerminalTabs {
     this.#insert(dst, at, edge, pane);
     this.active = dst.id;
     return true;
+  }
+
+  /**
+   * A new tab from a saved layout (T9.2d): the tree's panes, every one
+   * disconnected until the user connects it. It comes to the front.
+   */
+  restore(root: Tree<TerminalTarget & { kind: PaneKind }>): TerminalTab {
+    const build = (n: Tree<TerminalTarget & { kind: PaneKind }>): Layout => {
+      if ('pane' in n) {
+        const { kind, ...target } = n.pane;
+        const pane = this.#pane(target, kind, { disconnected: true });
+        pane.restored = true;
+        return { pane: pane.id };
+      }
+      return { dir: n.dir, ratio: clampRatio(n.ratio), a: build(n.a), b: build(n.b) };
+    };
+    const layout = build(root);
+    this.tabs.push({ id: this.#next++, layout, focused: paneIds(layout)[0] });
+    const tab = this.tabs[this.tabs.length - 1];
+    this.active = tab.id;
+    return tab;
   }
 
   /** Closes one pane and its terminal; its tab closes with its last pane. */

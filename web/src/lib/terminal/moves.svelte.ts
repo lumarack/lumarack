@@ -7,6 +7,7 @@
 // its in-process handoff instead; see DesktopWindows and desktopLink.
 import { SvelteMap } from 'svelte/reactivity';
 import type { Api } from '../api';
+import { snapshot, windowPlacements, type Placement, type SavedTab } from './layouts';
 import type { TerminalTabs } from './tabs.svelte';
 import {
   channelMessageOf,
@@ -20,6 +21,7 @@ import {
   popoutPath,
   post,
   toDescriptor,
+  type ChannelMessage,
   type PaneDescriptor,
   type PaneHandoff,
 } from './windows';
@@ -39,6 +41,79 @@ const pollMs = 500;
 const takePollMs = 250;
 
 type Moves = { id: number; handoff: PaneHandoff | null; at: number }[];
+
+/** How long a restored pop-out has to ask for its tabs (T9.2d). */
+export const restoreWaitMs = 30_000;
+/** How long saving a layout waits for the pop-outs to say what they hold. */
+export const layoutWaitMs = 400;
+
+/**
+ * The main window's side of saved layouts (T9.2d), on the window channel.
+ * Everything on it is IDs: hosts, endpoints, kinds and ratios.
+ * - A pop-out opened to restore a layout asks for its tabs once; only the
+ *   window that opened it has them, and gives them once.
+ * - Saving asks every pop-out for its tabs in the workspace.
+ */
+export class LayoutLink {
+  channel: BroadcastChannel | null = null;
+  readonly #viaChannel: boolean;
+
+  /**
+   * viaChannel: the desktop, whose windows are not opener and child, gives
+   * the tabs on the channel, to the window ID it offered. The web gives
+   * them only by postMessage to the window it opened (take).
+   */
+  constructor(viaChannel: boolean) {
+    this.#viaChannel = viaChannel;
+  }
+  #restores = new Map<string, { workspace: string; tabs: SavedTab[]; until: number }>();
+  #collect: ((w: string, tabs: SavedTab[]) => void) | null = null;
+
+  /** Handles a layout message; false for any other. */
+  handle(m: ChannelMessage): boolean {
+    if (m.type === 'restore-ask') {
+      if (!this.#viaChannel) return true;
+      const r = this.take(m.window);
+      if (r) this.channel?.postMessage({ type: 'restore', window: m.window, workspace: r.workspace, tabs: r.tabs });
+      return true;
+    }
+    if (m.type === 'layout') {
+      this.#collect?.(m.window, m.tabs);
+      return true;
+    }
+    return false;
+  }
+
+  /** Window w, about to open, gets these tabs when it asks. */
+  offer(w: string, workspace: string, tabs: SavedTab[]) {
+    // A plain copy: a state proxy cannot cross the channel.
+    this.#restores.set(w, { workspace, tabs: $state.snapshot(tabs), until: Date.now() + restoreWaitMs });
+  }
+
+  withdraw(w: string) {
+    this.#restores.delete(w);
+  }
+
+  /** The tabs offered to window w, once, while the offer lasts. */
+  take(w: string): { workspace: string; tabs: SavedTab[] } | null {
+    const r = this.#restores.get(w);
+    this.#restores.delete(w);
+    return r && Date.now() < r.until ? r : null;
+  }
+
+  /** Each pop-out's tabs in the workspace, by window ID, from those that answer in time. */
+  async collect(workspace: string, ms = layoutWaitMs): Promise<Map<string, SavedTab[]>> {
+    const out = new Map<string, SavedTab[]>();
+    if (!this.channel) return out;
+    this.#collect = (w, tabs) => {
+      if (tabs.length) out.set(w, tabs);
+    };
+    this.channel.postMessage({ type: 'layout-query', workspace });
+    await new Promise((r) => setTimeout(r, ms));
+    this.#collect = null;
+    return out;
+  }
+}
 
 /** Detaches the panes' terminals; each resolves to its handoff, or null when it could not detach. */
 function detachAll(tabs: TerminalTabs, ids: number[]): Promise<Moves> {
@@ -93,6 +168,7 @@ interface Pending {
 export class MainWindows {
   /** Pop-outs that say what they hold: descriptors only, by window ID. */
   readonly others = new SvelteMap<string, PaneDescriptor[]>();
+  readonly layouts = new LayoutLink(false);
   #tabs: TerminalTabs;
   #onReturn: () => void;
   #opened = new Map<string, Window>();
@@ -111,13 +187,15 @@ export class MainWindows {
     window.addEventListener('message', onMessage);
     const ch = openChannel();
     this.#channel = ch;
+    this.layouts.channel = ch;
     if (ch) {
       ch.onmessage = (e) => {
         const m = channelMessageOf(e.data);
-        if (m?.type === 'state') {
+        if (!m || this.layouts.handle(m)) return;
+        if (m.type === 'state') {
           if (m.panes.length) this.others.set(m.window, m.panes);
           else this.others.delete(m.window);
-        } else if (m?.type === 'gone') {
+        } else if (m.type === 'gone') {
           this.others.delete(m.window);
           this.#opened.delete(m.window);
         }
@@ -159,6 +237,28 @@ export class MainWindows {
     return true;
   }
 
+  /**
+   * Opens a pop-out for a saved layout's window, from the user's click (a
+   * browser opens one window per click). It shows the tabs disconnected.
+   */
+  openRestored(workspace: string, tabs: SavedTab[]): boolean {
+    const w = newWindowId();
+    this.layouts.offer(w, workspace, tabs);
+    const win = window.open(`${popoutPath}?w=${w}`, `lumarack-${w}`, 'popup,width=960,height=640');
+    if (!win) {
+      this.layouts.withdraw(w);
+      this.#tabs.notice = 'The browser blocked the new window. Allow pop-ups for this site, then try again.';
+      return false;
+    }
+    this.#opened.set(w, win);
+    return true;
+  }
+
+  /** Window positions are the browser's, not saved on the web. */
+  async placements(): Promise<Map<string, Placement>> {
+    return new Map();
+  }
+
   /** Brings a pop-out this page opened to the front; false when it cannot. */
   focus(w: string): boolean {
     const win = this.#opened.get(w);
@@ -185,8 +285,15 @@ export class MainWindows {
     if (!m) return;
     if (m.type === 'lumarack.hello') {
       const p = this.#pending.get(m.window);
+      if (!p) {
+        // A window opened to restore a layout (T9.2d): its tabs go to that window only, once.
+        const win = this.#opened.get(m.window);
+        const r = win && e.source === win ? this.layouts.take(m.window) : null;
+        if (r) post(win!, { type: 'lumarack.restore', window: m.window, workspace: r.workspace, tabs: r.tabs });
+        return;
+      }
       // Only the window opened for this move gets its tickets.
-      if (!p || e.source !== p.win) return;
+      if (e.source !== p.win) return;
       this.#pending.delete(m.window);
       clearInterval(p.timer);
       const moves = await p.moves;
@@ -203,6 +310,9 @@ export class MainWindows {
 
 export type PopoutState = 'waiting' | 'ready' | 'orphan' | 'invalid';
 
+/** Opens a saved layout's tabs in a pop-out, disconnected (T9.2d). */
+export type Restorer = (workspace: string, tabs: SavedTab[]) => Promise<void>;
+
 const rememberKey = (w: string) => `lumarack.popout.${w}`;
 
 /**
@@ -218,6 +328,11 @@ export interface PopoutLink {
   sendBack(w: string, panes: PaneHandoff[]): Promise<boolean>;
   /** Closes this window. */
   closeSelf(w: string): void;
+  /**
+   * Waits for a saved layout's tabs for this window (T9.2d), from the one
+   * window that may give them; returns the cleanup.
+   */
+  awaitRestore(w: string, channel: BroadcastChannel | null, got: (workspace: string, tabs: SavedTab[]) => void): () => void;
 }
 
 /** The opener, while it is open. */
@@ -229,6 +344,15 @@ function openerOf(): Window | null {
 /** The web: the window that opened this one, by postMessage only (T9.2b). */
 export const webLink: PopoutLink = {
   hasMain: () => openerOf() !== null,
+  // Only the opener's postMessage counts: it answers the hello that receive sends.
+  awaitRestore(w, _channel, got) {
+    const onMessage = (e: MessageEvent) => {
+      const m = fromWindow(e, (src) => src === window.opener);
+      if (m?.type === 'lumarack.restore' && m.window === w) got(m.workspace, m.tabs);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  },
   receive(w, signal) {
     const opener = openerOf();
     if (!opener) return Promise.resolve(null);
@@ -284,6 +408,18 @@ async function takeUntil(api: Api, w: string, ms: number, signal: AbortSignal): 
 export function desktopLink(api: Api, channel: () => BroadcastChannel | null): PopoutLink {
   return {
     hasMain: () => true,
+    // No opener on the desktop: the channel, to this window's ID, which the
+    // main window offered and answers once.
+    awaitRestore(w, ch, got) {
+      if (!ch) return () => {};
+      const onMessage = (e: MessageEvent) => {
+        const m = channelMessageOf(e.data);
+        if (m?.type === 'restore' && m.window === w) got(m.workspace, m.tabs);
+      };
+      ch.addEventListener('message', onMessage);
+      ch.postMessage({ type: 'restore-ask', window: w });
+      return () => ch.removeEventListener('message', onMessage);
+    },
     receive: (w, signal) => takeUntil(api, w, helloWaitMs, signal),
     async sendBack(_w, panes) {
       const res = await api.giveHandoff(mainWindowId, panes);
@@ -304,15 +440,26 @@ export class PopoutWindow {
   #user: string | null;
   #link: PopoutLink;
   #channel: BroadcastChannel | null = null;
+  #restorer: Restorer | null;
+  #restoring = false;
+  #receiving: AbortController | null = null;
 
   /**
    * user: the signed-in user's ID, to which what this window remembers is
-   * bound. link: webLink, or desktopLink on the desktop.
+   * bound. link: webLink, or desktopLink on the desktop. restorer opens a
+   * saved layout's tabs when the main window opened this one for that.
    */
-  constructor(tabs: TerminalTabs, user: string | null, search: string = location.search, link: PopoutLink = webLink) {
+  constructor(
+    tabs: TerminalTabs,
+    user: string | null,
+    search: string = location.search,
+    link: PopoutLink = webLink,
+    restorer: Restorer | null = null,
+  ) {
     this.#tabs = tabs;
     this.#user = user;
     this.#link = link;
+    this.#restorer = restorer;
     const w = new URLSearchParams(search).get('w');
     this.id = isWindowId(w) ? w : null;
   }
@@ -337,7 +484,12 @@ export class PopoutWindow {
     this.#channel = ch;
     if (ch)
       ch.onmessage = (e) => {
-        if (channelMessageOf(e.data)?.type === 'query') this.announce();
+        const m = channelMessageOf(e.data);
+        if (m?.type === 'query') this.announce();
+        else if (m?.type === 'layout-query') {
+          const tabs = snapshot(this.#tabs, m.workspace);
+          if (tabs.length) ch.postMessage({ type: 'layout', window: w, tabs });
+        }
       };
     const gone = () => ch?.postMessage({ type: 'gone', window: w });
     window.addEventListener('pagehide', gone);
@@ -358,8 +510,16 @@ export class PopoutWindow {
       this.#orphan(remembered);
       return cleanup;
     }
-    void this.#link.receive(w, stop.signal).then((panes) => {
-      if (stop.signal.aborted || this.state !== 'waiting') return;
+    const receiving = new AbortController();
+    this.#receiving = receiving;
+    stop.signal.addEventListener('abort', () => receiving.abort());
+    // Opened to restore a layout? Only the window that opened it answers.
+    if (this.#restorer) {
+      const off = this.#link.awaitRestore(w, ch, (ws, tabs) => void this.#restore(ws, tabs));
+      stop.signal.addEventListener('abort', off);
+    }
+    void this.#link.receive(w, receiving.signal).then((panes) => {
+      if (stop.signal.aborted || this.#restoring || this.state !== 'waiting') return;
       if (!panes) {
         this.#orphan([]);
         return;
@@ -369,6 +529,16 @@ export class PopoutWindow {
       this.announce();
     });
     return cleanup;
+  }
+
+  /** A saved layout's tabs for this window: they open disconnected, and nothing moves here. */
+  async #restore(workspace: string, tabs: SavedTab[]) {
+    if (!this.#restorer || this.#restoring || this.state !== 'waiting') return;
+    this.#restoring = true;
+    this.#receiving?.abort();
+    await this.#restorer(workspace, tabs);
+    this.state = 'ready';
+    this.announce();
   }
 
   #orphan(panes: PaneDescriptor[]) {
@@ -436,10 +606,13 @@ export class PopoutWindow {
     return true;
   }
 
-  /** Close window: moves every terminal back, then the window closes itself. */
+  /**
+   * Close window: moves every terminal back, then the window closes itself.
+   * Panes that are not connected (a restored layout's) just close.
+   */
   async close() {
     const tabs = this.#tabs;
-    const ids = tabs.panes.map((p) => p.id);
+    const ids = tabs.panes.filter((p) => !p.disconnected).map((p) => p.id);
     if (ids.length === 0 || !this.hasMain()) {
       if (this.id) this.#link.closeSelf(this.id);
       return;
@@ -469,6 +642,7 @@ export class PopoutWindow {
 export class DesktopWindows {
   /** Pop-outs that say what they hold: descriptors only, by window ID. */
   readonly others = new SvelteMap<string, PaneDescriptor[]>();
+  readonly layouts = new LayoutLink(true);
   #tabs: TerminalTabs;
   #api: Api;
   #onReturn: () => void;
@@ -485,14 +659,16 @@ export class DesktopWindows {
   start(): () => void {
     const ch = openChannel();
     this.#channel = ch;
+    this.layouts.channel = ch;
     if (ch) {
       ch.onmessage = (e) => {
         const m = channelMessageOf(e.data);
-        if (m?.type === 'state') {
+        if (!m || this.layouts.handle(m)) return;
+        if (m.type === 'state') {
           if (m.panes.length) this.others.set(m.window, m.panes);
           else this.others.delete(m.window);
-        } else if (m?.type === 'gone') this.others.delete(m.window);
-        else if (m?.type === 'handoff' && m.window === mainWindowId) void this.#take();
+        } else if (m.type === 'gone') this.others.delete(m.window);
+        else if (m.type === 'handoff' && m.window === mainWindowId) void this.#take();
       };
       ch.postMessage({ type: 'query' });
     }
@@ -540,6 +716,23 @@ export class DesktopWindows {
     this.#channel?.postMessage({ type: 'handoff', window: w });
     reclaimLater(tabs, moves);
     return true;
+  }
+
+  /** Asks Go for a pop-out for a saved layout's window, at its place; it shows the tabs disconnected. */
+  async openRestored(workspace: string, tabs: SavedTab[], place?: Placement): Promise<boolean> {
+    const w = newWindowId();
+    this.layouts.offer(w, workspace, tabs);
+    const opened = await this.#api.openWindow('popout', w, place);
+    if (!opened.ok) {
+      this.layouts.withdraw(w);
+      this.#tabs.notice = opened.message;
+    }
+    return opened.ok;
+  }
+
+  /** Where each pop-out window is, from Go. */
+  placements(): Promise<Map<string, Placement>> {
+    return windowPlacements(this.#api);
   }
 
   /** Go places and focuses the windows; the page cannot. */

@@ -9,6 +9,7 @@
 //   panes, that a window closed, and on the desktop that a handoff waits.
 // - Every message is checked by shape; anything else is dropped whole.
 import type { Environment } from '../types';
+import { savedTabsOf, type SavedTab } from './layouts';
 import type { TerminalTarget } from './tabs.svelte';
 
 /** A pane as another window sees it: where it connects, never a secret. */
@@ -98,12 +99,25 @@ export interface Return {
   window: string;
   panes: PaneHandoff[];
 }
-export type WindowMessage = Hello | Panes | Return;
+/** Opener → pop-out w (web, T9.2d): a saved layout's tabs, to open disconnected. IDs only. */
+export interface Restore {
+  type: 'lumarack.restore';
+  window: string;
+  workspace: string;
+  tabs: SavedTab[];
+}
+export type WindowMessage = Hello | Panes | Return | Restore;
 
 /** v as a window message if its shape is exact; a malformed pane drops the whole message. */
 export function windowMessageOf(v: unknown): WindowMessage | null {
   if (!isObj(v) || !isWindowId(v.window)) return null;
   if (v.type === 'lumarack.hello') return { type: v.type, window: v.window };
+  if (v.type === 'lumarack.restore') {
+    const tabs = savedTabsOf(v.tabs);
+    return tabs && Object.keys(v).length === 4 && typeof v.workspace === 'string' && idPattern.test(v.workspace)
+      ? { type: v.type, window: v.window, workspace: v.workspace, tabs }
+      : null;
+  }
   if (v.type !== 'lumarack.panes' && v.type !== 'lumarack.return') return null;
   if (!Array.isArray(v.panes) || v.panes.length === 0 || v.panes.length > maxWindowPanes) return null;
   const panes = v.panes.map(handoffOf);
@@ -147,12 +161,51 @@ export interface HandoffWaiting {
   type: 'handoff';
   window: string;
 }
-export type ChannelMessage = WindowState | WindowGone | WindowQuery | HandoffWaiting;
+/** A main window asks every pop-out for its arrangement in a workspace (saving a layout, T9.2d). */
+export interface LayoutQuery {
+  type: 'layout-query';
+  workspace: string;
+}
+/** A pop-out's tabs in the asked workspace: IDs only. */
+export interface LayoutReply {
+  type: 'layout';
+  window: string;
+  tabs: SavedTab[];
+}
+/** A new pop-out asks whether it was opened to restore a layout (T9.2d). */
+export interface RestoreAsk {
+  type: 'restore-ask';
+  window: string;
+}
+/** The main window's answer: the pop-out's saved tabs, to open disconnected. IDs only. */
+export interface RestoreGive {
+  type: 'restore';
+  window: string;
+  workspace: string;
+  tabs: SavedTab[];
+}
+export type ChannelMessage = WindowState | WindowGone | WindowQuery | HandoffWaiting | LayoutQuery | LayoutReply | RestoreAsk | RestoreGive;
+
+/** The layout messages (T9.2d), by exact shape; null for anything else. */
+function layoutMessageOf(v: Record<string, unknown>): ChannelMessage | null {
+  const n = Object.keys(v).length;
+  if (v.type === 'layout-query')
+    return n === 2 && typeof v.workspace === 'string' && idPattern.test(v.workspace) ? { type: v.type, workspace: v.workspace } : null;
+  if (!isWindowId(v.window)) return null;
+  if (v.type === 'restore-ask') return n === 2 ? { type: v.type, window: v.window } : null;
+  const tabs = savedTabsOf(v.tabs);
+  if (!tabs) return null;
+  if (v.type === 'layout') return n === 3 ? { type: v.type, window: v.window, tabs } : null;
+  if (v.type === 'restore' && n === 4 && typeof v.workspace === 'string' && idPattern.test(v.workspace))
+    return { type: v.type, window: v.window, workspace: v.workspace, tabs };
+  return null;
+}
 
 /** v as a channel message if its shape is exact; anything with a ticket is dropped. */
 export function channelMessageOf(v: unknown): ChannelMessage | null {
   if (!isObj(v)) return null;
   if (v.type === 'query') return Object.keys(v).length === 1 ? { type: 'query' } : null;
+  if (v.type === 'layout-query' || v.type === 'layout' || v.type === 'restore-ask' || v.type === 'restore') return layoutMessageOf(v);
   if (v.type === 'handoff')
     return Object.keys(v).length === 2 && (v.window === mainWindowId || isWindowId(v.window)) ? { type: 'handoff', window: v.window as string } : null;
   if (!isWindowId(v.window)) return null;

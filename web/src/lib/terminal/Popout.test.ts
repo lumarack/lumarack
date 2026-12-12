@@ -318,3 +318,80 @@ describe('desktop pop-out window (T9.2c)', () => {
     expect(close).not.toHaveBeenCalled();
   });
 });
+
+describe('pop-out restored from a layout (T9.2d)', () => {
+  const detail: Reply = {
+    status: 200,
+    body: {
+      host: { id: 'h1', folderId: null, name: 'db-01', notes: '', tags: { own: [], inherited: { value: [], source: 'default' } } },
+      endpoints: [{ id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '' }],
+    },
+  };
+  const tabs = [
+    {
+      root: {
+        dir: 'column',
+        ratio: 0.5,
+        a: { pane: { host: 'h1', endpoint: 'e1', kind: 'terminal' } },
+        b: { pane: { host: 'h1', endpoint: 'e1', kind: 'sftp' } },
+      },
+    },
+  ];
+
+  it('opens the tabs its opener gives it disconnected, takes nothing else, and answers with IDs only', async () => {
+    const opener = fakeWindow();
+    const ch = new BroadcastChannel('lumarack-windows');
+    const got: Record<string, unknown>[] = [];
+    ch.onmessage = (e) => got.push(e.data);
+    await start(opener, `?w=${w}`, { routes: { 'GET /api/workspaces/w1/hosts/h1': detail } });
+    const restore = { type: 'lumarack.restore', window: w, workspace: 'w1', tabs };
+
+    // On the web, the channel, another window, another origin, another window ID and a ticket are all ignored.
+    ch.postMessage({ type: 'restore', window: w, workspace: 'w1', tabs });
+    message(restore, location.origin, fakeWindow());
+    message(restore, 'https://bmc.example', opener);
+    message({ ...restore, window: 'zzzzzzzzzzzzzzzz' }, location.origin, opener);
+    message({ ...restore, tabs: [{ root: { pane: { ...tabs[0].root.a.pane, ticket } } }] }, location.origin, opener);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for the main window');
+    expect(got).not.toContainEqual(expect.objectContaining({ type: 'restore-ask' }));
+
+    message(restore, location.origin, opener);
+    expect(await screen.findAllByText('Restored from a saved layout. Nothing is connected until you connect.')).toHaveLength(2);
+    expect(within(screen.getByRole('region', { name: 'Terminal on db-01' })).getByText('prod')).toBeInTheDocument();
+    // The opener's answer no longer counts: nothing attaches.
+    message({ type: 'lumarack.panes', window: w, panes: [{ ...desc, ticket }] }, location.origin, opener);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(server.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+
+    got.length = 0;
+    ch.postMessage({ type: 'layout-query', workspace: 'w1' });
+    await waitFor(() => expect(got.find((m) => m.type === 'layout')).toEqual({ type: 'layout', window: w, tabs }));
+    ch.postMessage({ type: 'layout-query', workspace: 'w2' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(got.filter((m) => m.type === 'layout')).toHaveLength(1);
+    ch.close();
+  });
+
+  it('on the desktop, asks on the channel and takes its own window ID only', async () => {
+    const ch = new BroadcastChannel('lumarack-windows');
+    const got: Record<string, unknown>[] = [];
+    ch.onmessage = (e) => got.push(e.data);
+    await start(null, `?w=${w}`, {
+      desktop: true,
+      routes: {
+        'GET /api/workspaces/w1/hosts/h1': detail,
+        [`DELETE /api/desktop/windows/${w}/handoff`]: { status: 404, body: { error: 'none' } },
+      },
+    });
+    await waitFor(() => expect(got).toContainEqual({ type: 'restore-ask', window: w }));
+    ch.postMessage({ type: 'restore', window: 'zzzzzzzzzzzzzzzz', workspace: 'w1', tabs });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for the main window');
+    ch.postMessage({ type: 'restore', window: w, workspace: 'w1', tabs });
+    expect(await screen.findAllByText('Restored from a saved layout. Nothing is connected until you connect.')).toHaveLength(2);
+    expect(FakeSocket.all).toHaveLength(0);
+    ch.close();
+  });
+});

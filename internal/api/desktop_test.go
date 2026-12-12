@@ -209,7 +209,9 @@ func TestDesktopRoutes(t *testing.T) {
 		// builds the URL; the handoff relays reattach tickets, whose attach
 		// route checks the user, session and terminal (T71, T72). In
 		// process only, behind the session, Origin and CSRF.
-		"POST /api/desktop/windows":                    "authenticated",
+		"POST /api/desktop/windows": "authenticated",
+		// Where each secondary window is (T9.2d): IDs and geometry only.
+		"GET /api/desktop/windows":                     "authenticated",
 		"DELETE /api/desktop/windows/{window}":         "authenticated",
 		"POST /api/desktop/windows/{window}/handoff":   "authenticated",
 		"DELETE /api/desktop/windows/{window}/handoff": "authenticated",

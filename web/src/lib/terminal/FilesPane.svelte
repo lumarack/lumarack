@@ -38,9 +38,11 @@
     /** Closes this pane; absent when it is the tab's only pane. */
     onClose?: () => void;
     onShowHostKey: () => void;
+    /** Connect on a pane from a saved layout (T9.2d), which lists nothing until then. */
+    onReconnect?: () => void;
   }
 
-  let { pane, visible, focused = false, onSplit, onClose, onShowHostKey }: Props = $props();
+  let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect }: Props = $props();
 
   const api = getApi();
   const env = $derived(pane.environment ?? 'none');
@@ -73,7 +75,9 @@
   }
 
   onMount(() => {
-    void load('');
+    // A pane that waits for Connect opens no SFTP connection (T9.2d).
+    if (pane.disconnected) loading = false;
+    else void load('');
   });
 
   // A tab that comes to the front gives its focused pane (or its only one) the keyboard.
@@ -251,6 +255,14 @@
     {/if}
   </header>
 
+  {#if pane.disconnected}
+    <div class="body">
+      <div class="failed">
+        <p class="small">Restored from a saved layout. Nothing is connected until you connect.</p>
+        {#if onReconnect}<Button onclick={onReconnect}>Connect</Button>{/if}
+      </div>
+    </div>
+  {:else}
   <div class="bar">
     <Button variant="ghost" aria-label="Up one directory" title="Up" disabled={!listing || listing.path === '/'} onclick={() => listing && load(parentOf(listing.path))}>
       {#snippet icon()}<ArrowUp />{/snippet}
@@ -353,6 +365,7 @@
       </table>
     {/if}
   </div>
+  {/if}
 </section>
 
 {#if ask}

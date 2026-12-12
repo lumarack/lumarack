@@ -23,6 +23,14 @@ type shellWindow struct {
 	s      *shellWindows
 	id     string
 	closed func()
+	place  *desktop.Placement
+}
+
+func (w shellWindow) Placement() (desktop.Placement, bool) {
+	if w.place == nil {
+		return desktop.Placement{}, false
+	}
+	return *w.place, true
 }
 
 func (w shellWindow) Close() {
@@ -41,11 +49,11 @@ func (s *shellWindows) snapshot() (urls, closed []string) {
 func newWindowsHarness(t *testing.T) (desktopHarness, *shellWindows) {
 	t.Helper()
 	sw := &shellWindows{}
-	wins := desktop.NewWindows(func(id, url string, closed func()) (desktop.Window, error) {
+	wins := desktop.NewWindows(func(id, url string, place *desktop.Placement, closed func()) (desktop.Window, error) {
 		sw.mu.Lock()
 		sw.urls = append(sw.urls, url)
 		sw.mu.Unlock()
-		return shellWindow{s: sw, id: id, closed: closed}, nil
+		return shellWindow{s: sw, id: id, closed: closed, place: place}, nil
 	})
 	h := newDesktopHarness(t, func(c *Config) { c.DesktopWindows = wins })
 	h.d.setUp = true
@@ -116,6 +124,37 @@ func TestDesktopWindowOpen(t *testing.T) {
 	}
 }
 
+// TestDesktopWindowPlacement: a saved layout's placement reaches the
+// shell only within its bounds, and the list says where each window is,
+// by ID and geometry only (T9.2d).
+func TestDesktopWindowPlacement(t *testing.T) {
+	t.Parallel()
+	h, _ := newWindowsHarness(t)
+	csrf := h.csrf(t)
+	placed := `{"view":"popout","window":"abcdefghij012345","place":{"screen":1,"x":10,"y":20,"width":1000,"height":700}}`
+	for _, tc := range []struct{ name, body string }{
+		{"screen", `{"view":"popout","window":"zzzzzzzzzzzzzzzz","place":{"screen":16,"x":0,"y":0,"width":10,"height":10}}`},
+		{"size", `{"view":"popout","window":"zzzzzzzzzzzzzzzz","place":{"screen":0,"x":0,"y":0,"width":0,"height":10}}`},
+		{"far", `{"view":"popout","window":"zzzzzzzzzzzzzzzz","place":{"screen":0,"x":100001,"y":0,"width":10,"height":10}}`},
+		{"extra", `{"view":"popout","window":"zzzzzzzzzzzzzzzz","place":{"screen":0,"x":0,"y":0,"width":10,"height":10,"url":"x"}}`},
+	} {
+		if rec := h.do(t, http.MethodPost, "/api/desktop/windows", tc.body, csrf); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", tc.name, rec.Code)
+		}
+	}
+	if rec := h.do(t, http.MethodPost, "/api/desktop/windows", placed, csrf); rec.Code != http.StatusCreated {
+		t.Fatalf("placed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := h.do(t, http.MethodPost, "/api/desktop/windows", windowBody("popout", "bbbbbbbbbbbbbbbb"), csrf); rec.Code != http.StatusCreated {
+		t.Fatalf("unplaced: %d %s", rec.Code, rec.Body)
+	}
+	rec := h.do(t, http.MethodGet, "/api/desktop/windows", "", nil)
+	want := `{"windows":[{"window":"abcdefghij012345","place":{"screen":1,"x":10,"y":20,"width":1000,"height":700}}]}`
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestDesktopWindowRouteNeedsShell(t *testing.T) {
 	t.Parallel()
 	h := newDesktopHarness(t)
@@ -130,6 +169,7 @@ func TestDesktopWindowRoutesNotOnServer(t *testing.T) {
 	h := newHarness(&fakeAuth{})
 	for _, r := range []struct{ method, path string }{
 		{http.MethodPost, "/api/desktop/windows"},
+		{http.MethodGet, "/api/desktop/windows"},
 		{http.MethodDelete, "/api/desktop/windows/abcdefghij012345"},
 		{http.MethodPost, "/api/desktop/windows/main/handoff"},
 		{http.MethodDelete, "/api/desktop/windows/main/handoff"},

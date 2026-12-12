@@ -112,7 +112,10 @@ const hostKey = (id: string, name: string, ep: string): Reply => ({
 let routes: Record<string, Reply | Reply[]> = {};
 let server: ReturnType<typeof fakeServer>;
 
-async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {}, desktop = false } = {}) {
+async function start(
+  role = 'operator',
+  { treeEnv = 'prod', h1Env = 'prod', onUnauthorized = () => {}, desktop = false, more = {} as Record<string, Reply | Reply[]> } = {},
+) {
   history.replaceState(null, '', '/?w=w1&host=h1');
   server = fakeServer((routes = {
     'GET /api/session': [{ status: 200, body: operator }, { status: 401, body: { error: 'no session' } }],
@@ -138,6 +141,8 @@ async function start(role = 'operator', { treeEnv = 'prod', h1Env = 'prod', onUn
       },
     },
     [`GET ${ws}/hosts/h4/settings`]: settings('lab'),
+    [`GET ${ws}/layouts`]: { status: 200, body: { layouts: [] } },
+    ...more,
   }));
   const api = new Api(onUnauthorized);
   await api.session();
@@ -888,5 +893,140 @@ describe('desktop pop-out windows (T9.2c)', () => {
     expect(FakeSocket.all[0].url).toMatch(/\/hosts\/h3\/endpoints\/e3\/terminal\/attach$/);
     expect(FakeSocket.all[0].protocols).toContain(`lumarack.reattach.${ticket}`);
     expect(within(pane('lab-01')).getByText('lab')).toBeInTheDocument();
+  });
+});
+
+describe('saved layouts (T9.2d)', () => {
+  const id = '0123456789abcdef';
+  const summary = { id, name: 'Desk', openAtStart: true, updatedAt: '2026-12-12T10:00:00Z' };
+  const pane = (host: string, endpoint: string, kind = 'terminal') => ({ pane: { host, endpoint, kind } });
+  const layout = {
+    windows: [
+      {
+        tabs: [
+          { root: { dir: 'row', ratio: 0.6, a: pane('h1', 'e1'), b: pane('h3', 'e3', 'sftp') } },
+          // h2 is gone, and h1 has no endpoint e9: both are left out.
+          { root: pane('h2', 'e2') },
+          { root: pane('h1', 'e9') },
+        ],
+      },
+      { tabs: [{ root: pane('h3', 'e3') }] },
+    ],
+  };
+  const restoreRoutes = {
+    [`GET ${ws}/layouts`]: { status: 200, body: { layouts: [summary] } },
+    [`GET ${ws}/layouts/${id}`]: { status: 200, body: { ...summary, layout } },
+    [`GET ${ws}/hosts/h2`]: { status: 404, body: { error: 'No such host.' } },
+    [`GET ${ws}/hosts/h2/settings`]: { status: 404, body: { error: 'No such host.' } },
+  };
+  /** A request that would open a terminal or a files connection. */
+  const connections = () => FakeSocket.all.length + server.calls.filter((c) => c.path.includes('/sftp/')).length;
+
+  it('restores the layout marked open at start disconnected, drops what is gone, and connects nothing until asked', async () => {
+    await start('operator', { more: restoreRoutes });
+    expect(await screen.findByText(/2 panes were left out/)).toBeInTheDocument();
+    // One tab of two panes, each waiting for Connect; nothing connected.
+    const tabs = within(bar()).getAllByRole('listitem');
+    expect(tabs).toHaveLength(1);
+    expect(screen.getAllByText('Restored from a saved layout. Nothing is connected until you connect.')).toHaveLength(2);
+    expect(within(screen.getByRole('region', { name: 'Terminal on db-01' })).getByText('prod')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Files on lab-01' })).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(connections()).toBe(0);
+    expect(server.writes()).toEqual([]);
+
+    // The pop-out waits for its own click on the web.
+    const opened = { closed: false, focus: vi.fn(), postMessage: vi.fn() };
+    const open = vi.fn(() => opened);
+    vi.stubGlobal('open', open);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open window 2 of 2' }));
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^\/popout\?w=[a-z0-9]{16}$/), expect.any(String), expect.any(String));
+    expect(screen.queryByRole('button', { name: /Open window/ })).toBeNull();
+    expect(connections()).toBe(0);
+
+    // Connect all lists the hosts, prod first, and only its confirm connects.
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect all (2)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Connect 2 panes?' });
+    const items = within(dialog).getAllByRole('listitem');
+    expect(items[0]).toHaveTextContent('db-01');
+    expect(within(items[0]).getByText('prod')).toBeInTheDocument();
+    expect(items[1]).toHaveTextContent('lab-01');
+    expect(connections()).toBe(0);
+    routes[`POST ${ws}/hosts/h3/endpoints/e3/sftp/list`] = { status: 200, body: { path: '/root', entries: [], truncated: false } };
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect 2 panes' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    expect(FakeSocket.all[0].url).toContain('/hosts/h1/endpoints/e1/terminal');
+    await waitFor(() => expect(server.calls.some((c) => c.path === `${ws}/hosts/h3/endpoints/e3/sftp/list`)).toBe(true));
+  });
+
+  it('gives a restored pop-out its tabs by postMessage to that window only, IDs only and once', async () => {
+    await start('operator', { more: restoreRoutes });
+    await screen.findByRole('button', { name: 'Open window 2 of 2' });
+    const win = { closed: false, focus: vi.fn(), postMessage: vi.fn() };
+    vi.stubGlobal('open', vi.fn(() => win));
+    await fireEvent.click(screen.getByRole('button', { name: 'Open window 2 of 2' }));
+    const w = (window.open as unknown as { mock: { calls: string[][] } }).mock.calls[0][0].slice('/popout?w='.length);
+    const hello = (source: unknown, window = w) => {
+      const e = new MessageEvent('message', { data: { type: 'lumarack.hello', window }, origin: location.origin });
+      Object.defineProperty(e, 'source', { value: source });
+      globalThis.window.dispatchEvent(e);
+    };
+    // The channel gets no answer on the web, whoever asks.
+    const ch = new BroadcastChannel('lumarack-windows');
+    const got: unknown[] = [];
+    ch.onmessage = (e) => got.push(e.data);
+    ch.postMessage({ type: 'restore-ask', window: w });
+    // Another window, or another window ID, gets nothing.
+    hello({ closed: false, postMessage: vi.fn() });
+    hello(win, 'zzzzzzzzzzzzzzzz');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(win.postMessage).not.toHaveBeenCalled();
+    hello(win);
+    hello(win);
+    await new Promise((r) => setTimeout(r, 30));
+    ch.close();
+    expect(got).toEqual([]);
+    expect(win.postMessage).toHaveBeenCalledTimes(1);
+    expect(win.postMessage).toHaveBeenCalledWith(
+      { type: 'lumarack.restore', window: w, workspace: 'w1', tabs: layout.windows[1].tabs },
+      location.origin,
+    );
+  });
+
+  it('saves the current tabs as IDs and geometry only, and lists, renames and deletes layouts', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    routes[`POST ${ws}/layouts`] = { status: 201, body: { ...summary, openAtStart: false } };
+    await fireEvent.click(screen.getByRole('button', { name: 'Layouts' }));
+    const dialog = screen.getByRole('dialog', { name: 'Layouts' });
+    await within(dialog).findByText('No saved layouts in this workspace.');
+    await fireEvent.input(within(dialog).getByLabelText('Save the current windows as'), { target: { value: ' ' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Give the layout a name');
+    await fireEvent.input(within(dialog).getByLabelText('Save the current windows as'), { target: { value: 'Desk' } });
+    routes[`GET ${ws}/layouts`] = { status: 200, body: { layouts: [{ ...summary, openAtStart: false }] } };
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await within(dialog).findByText('Desk');
+    const body = server.bodyOf('POST', `${ws}/layouts`);
+    expect(body).toEqual({ name: 'Desk', layout: { windows: [{ tabs: [{ root: { pane: { host: 'h1', endpoint: 'e1', kind: 'terminal' } } }] }] } });
+    expect(JSON.stringify(body)).not.toMatch(/db-01|10\.0\.0\.5|ticket/);
+
+    routes[`PATCH ${ws}/layouts/${id}`] = { status: 200, body: { ...summary, name: 'Night' } };
+    routes[`GET ${ws}/layouts`] = { status: 200, body: { layouts: [{ ...summary, name: 'Night' }] } };
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    await fireEvent.input(within(dialog).getByLabelText('New name for Desk'), { target: { value: 'Night' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    await within(dialog).findByText('Night');
+    expect(server.bodyOf('PATCH', `${ws}/layouts/${id}`)).toEqual({ name: 'Night' });
+
+    routes[`DELETE ${ws}/layouts/${id}`] = { status: 204 };
+    routes[`GET ${ws}/layouts`] = { status: 200, body: { layouts: [] } };
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Night' }));
+    await within(dialog).findByText('No saved layouts in this workspace.');
+    // Saving and listing layouts never touched the open terminal.
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(sock.closedWith).toBeUndefined();
   });
 });

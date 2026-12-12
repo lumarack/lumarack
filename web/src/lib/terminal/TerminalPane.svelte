@@ -303,7 +303,11 @@
   </header>
   {#if tab.disconnected}
     <div class="ended">
-      <p class="small">This terminal ended with its window. Connect opens a new one.</p>
+      <p class="small">
+        {tab.restored
+          ? 'Restored from a saved layout. Nothing is connected until you connect.'
+          : 'This terminal ended with its window. Connect opens a new one.'}
+      </p>
       <Button onclick={onReconnect}>Connect</Button>
     </div>
   {:else if session?.phase === 'closed' && session.ended}

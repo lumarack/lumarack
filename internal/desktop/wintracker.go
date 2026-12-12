@@ -66,12 +66,17 @@ func WindowURL(view, id string) (string, error) {
 type Window interface {
 	// Close closes the window. The shell then calls its closed function.
 	Close()
+	// Placement is where the window is now (saved layouts, T9.2d); false
+	// when the shell cannot tell.
+	Placement() (Placement, bool)
 }
 
-// OpenWindowFunc opens a secondary window named id at the in-process url.
-// The shell calls closed once the window has closed, however that
-// happened; it is bound to this window's slot, never to the ID alone.
-type OpenWindowFunc func(id, url string, closed func()) (Window, error)
+// OpenWindowFunc opens a secondary window named id at the in-process url,
+// at place when it is set (clamped to the screens, see Place) and beside
+// the main window otherwise. The shell calls closed once the window has
+// closed, however that happened; it is bound to this window's slot, never
+// to the ID alone.
+type OpenWindowFunc func(id, url string, place *Placement, closed func()) (Window, error)
 
 // Windows tracks the secondary windows: at most MaxWindows-1 beside the
 // main window, each under its own ID. Its methods are safe for concurrent
@@ -98,8 +103,9 @@ func NewWindows(open OpenWindowFunc) *Windows {
 	return &Windows{open: open, wins: map[string]*slot{}}
 }
 
-// Open opens a window of view under id.
-func (w *Windows) Open(view, id string) error {
+// Open opens a window of view under id, at place when it is set (a
+// restored layout, T9.2d).
+func (w *Windows) Open(view, id string, place *Placement) error {
 	u, err := WindowURL(view, id)
 	if err != nil {
 		return err
@@ -120,7 +126,7 @@ func (w *Windows) Open(view, id string) error {
 	w.wins[id] = sl
 	w.mu.Unlock()
 
-	win, err := w.open(id, u, func() { w.closed(id, sl) })
+	win, err := w.open(id, u, place, func() { w.closed(id, sl) })
 	w.mu.Lock()
 	if err != nil || win == nil {
 		if w.wins[id] == sl {
@@ -153,6 +159,26 @@ func (w *Windows) Has(id string) bool {
 	defer w.mu.Unlock()
 	sl, ok := w.wins[id]
 	return ok && sl.win != nil
+}
+
+// Placements reports where each open secondary window is, by ID. The
+// shell is asked without the lock held.
+func (w *Windows) Placements() map[string]Placement {
+	w.mu.Lock()
+	wins := make(map[string]Window, len(w.wins))
+	for id, sl := range w.wins {
+		if sl.win != nil {
+			wins[id] = sl.win
+		}
+	}
+	w.mu.Unlock()
+	out := make(map[string]Placement, len(wins))
+	for id, win := range wins {
+		if p, ok := win.Placement(); ok {
+			out[id] = p
+		}
+	}
+	return out
 }
 
 // Count is the number of secondary windows, open or opening.
@@ -261,3 +287,66 @@ func NextScreen(main Rect, screens []Rect) int {
 	}
 	return own
 }
+
+// Placement is a window's screen, by index in the shell's list, and its
+// bounds relative to that screen's work area (T9.2d). A saved layout
+// stores it; it is clamped to the screens there are when it is restored.
+type Placement struct {
+	Screen int `json:"screen"`
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// Bounds on a placement the page sends; Place clamps it anyway.
+const (
+	maxPlacementScreen = 15
+	maxPlacementCoord  = 100_000
+)
+
+// Valid reports whether p is within the bounds a saved layout allows.
+func (p Placement) Valid() bool {
+	in := func(v, lo, hi int) bool { return v >= lo && v <= hi }
+	return in(p.Screen, 0, maxPlacementScreen) && in(p.X, -maxPlacementCoord, maxPlacementCoord) &&
+		in(p.Y, -maxPlacementCoord, maxPlacementCoord) && in(p.Width, 1, maxPlacementCoord) &&
+		in(p.Height, 1, maxPlacementCoord)
+}
+
+// PlacementOf is the placement of a window with bounds b among screens
+// with work areas areas: the screen that holds its centre (the first
+// when none does), and b relative to that work area. False without
+// screens.
+func PlacementOf(b Rect, areas []Rect) (Placement, bool) {
+	if len(areas) == 0 {
+		return Placement{}, false
+	}
+	i := 0
+	for j, a := range areas {
+		if a.contains(b.X+b.Width/2, b.Y+b.Height/2) {
+			i = j
+			break
+		}
+	}
+	a := areas[i]
+	return Placement{Screen: i, X: b.X - a.X, Y: b.Y - a.Y, Width: b.Width, Height: b.Height}, true
+}
+
+// Place is where a window saved at p opens among screens with work areas
+// areas: the saved screen, or the first if it is gone, and bounds
+// relative to its work area that fit inside it, no smaller than minW by
+// minH unless the screen is. False without screens.
+func Place(p Placement, areas []Rect, minW, minH int) (int, Rect, bool) {
+	if len(areas) == 0 {
+		return 0, Rect{}, false
+	}
+	i, a := 0, areas[0]
+	if p.Screen > 0 && p.Screen < len(areas) {
+		i, a = p.Screen, areas[p.Screen]
+	}
+	w := clamp(p.Width, min(minW, a.Width), a.Width)
+	h := clamp(p.Height, min(minH, a.Height), a.Height)
+	return i, Rect{X: clamp(p.X, 0, a.Width-w), Y: clamp(p.Y, 0, a.Height-h), Width: w, Height: h}, true
+}
+
+func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }

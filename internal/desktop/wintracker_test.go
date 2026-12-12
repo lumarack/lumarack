@@ -11,6 +11,7 @@ type fakeWindow struct {
 	mu      sync.Mutex
 	closed  int
 	onClose func()
+	place   *Placement
 }
 
 func (f *fakeWindow) Close() {
@@ -22,6 +23,15 @@ func (f *fakeWindow) Close() {
 	}
 }
 
+func (f *fakeWindow) Placement() (Placement, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.place == nil {
+		return Placement{}, false
+	}
+	return *f.place, true
+}
+
 func (f *fakeWindow) closes() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -29,10 +39,11 @@ func (f *fakeWindow) closes() int {
 }
 
 type fakeShell struct {
-	mu   sync.Mutex
-	urls []string
-	wins map[string]*fakeWindow
-	err  error
+	mu     sync.Mutex
+	urls   []string
+	places []*Placement
+	wins   map[string]*fakeWindow
+	err    error
 	// during, when set, runs while a window opens.
 	during func()
 	// closeEarly reports each window closed before it is returned.
@@ -40,7 +51,7 @@ type fakeShell struct {
 }
 
 func (s *fakeShell) open() OpenWindowFunc {
-	return func(id, url string, closed func()) (Window, error) {
+	return func(id, url string, place *Placement, closed func()) (Window, error) {
 		if s.during != nil {
 			s.during()
 		}
@@ -50,7 +61,8 @@ func (s *fakeShell) open() OpenWindowFunc {
 			return nil, s.err
 		}
 		s.urls = append(s.urls, url)
-		f := &fakeWindow{}
+		f := &fakeWindow{place: place}
+		s.places = append(s.places, place)
 		// A shell window reports its own close, as cmd/desktop's does.
 		f.onClose = closed
 		if s.wins == nil {
@@ -101,17 +113,17 @@ func TestWindowsCap(t *testing.T) {
 	t.Parallel()
 	w, s := newFakeWindows()
 	for i := range MaxWindows - 1 {
-		if err := w.Open(ViewPopout, winID(i)); err != nil {
+		if err := w.Open(ViewPopout, winID(i), nil); err != nil {
 			t.Fatalf("window %d: %v", i, err)
 		}
 	}
-	if err := w.Open(ViewPopout, winID(99)); !errors.Is(err, ErrTooManyWindows) {
+	if err := w.Open(ViewPopout, winID(99), nil); !errors.Is(err, ErrTooManyWindows) {
 		t.Fatalf("past the cap: %v", err)
 	}
-	if err := w.Open(ViewPopout, winID(0)); !errors.Is(err, ErrWindowExists) {
+	if err := w.Open(ViewPopout, winID(0), nil); !errors.Is(err, ErrWindowExists) {
 		t.Fatalf("same ID: %v", err)
 	}
-	if err := w.Open("admin", winID(98)); !errors.Is(err, ErrBadView) {
+	if err := w.Open("admin", winID(98), nil); !errors.Is(err, ErrBadView) {
 		t.Fatalf("bad view: %v", err)
 	}
 	if s.urls[0] != "/popout?w="+winID(0) {
@@ -122,7 +134,7 @@ func TestWindowsCap(t *testing.T) {
 	if w.Has(winID(3)) || w.Count() != MaxWindows-2 {
 		t.Fatalf("closed window still counted: %d", w.Count())
 	}
-	if err := w.Open(ViewPopout, winID(99)); err != nil {
+	if err := w.Open(ViewPopout, winID(99), nil); err != nil {
 		t.Fatalf("after a close: %v", err)
 	}
 }
@@ -131,7 +143,7 @@ func TestWindowsOpenError(t *testing.T) {
 	t.Parallel()
 	w, s := newFakeWindows()
 	s.err = errors.New("no webview")
-	if err := w.Open(ViewPopout, winID(1)); err == nil || w.Count() != 0 {
+	if err := w.Open(ViewPopout, winID(1), nil); err == nil || w.Count() != 0 {
 		t.Fatalf("failed open: %v, %d held", err, w.Count())
 	}
 }
@@ -140,7 +152,7 @@ func TestWindowsClose(t *testing.T) {
 	t.Parallel()
 	w, s := newFakeWindows()
 	for i := range 3 {
-		if err := w.Open(ViewPopout, winID(i)); err != nil {
+		if err := w.Open(ViewPopout, winID(i), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,14 +167,14 @@ func TestWindowsClose(t *testing.T) {
 		t.Fatal("CloseAll left windows")
 	}
 	// Lock closes windows but the app goes on: new ones open.
-	if err := w.Open(ViewPopout, winID(4)); err != nil {
+	if err := w.Open(ViewPopout, winID(4), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.Shutdown()
 	if w.Count() != 0 || s.wins[winID(4)].closes() != 1 {
 		t.Fatal("Shutdown left windows")
 	}
-	if err := w.Open(ViewPopout, winID(5)); !errors.Is(err, ErrWindowsClosed) {
+	if err := w.Open(ViewPopout, winID(5), nil); !errors.Is(err, ErrWindowsClosed) {
 		t.Fatalf("after Shutdown: %v", err)
 	}
 }
@@ -172,7 +184,7 @@ func TestWindowsCloseAllWhileOpening(t *testing.T) {
 	t.Parallel()
 	w, s := newFakeWindows()
 	s.during = func() { w.CloseAll() }
-	if err := w.Open(ViewPopout, winID(1)); !errors.Is(err, ErrWindowsClosed) {
+	if err := w.Open(ViewPopout, winID(1), nil); !errors.Is(err, ErrWindowsClosed) {
 		t.Fatalf("open during CloseAll: %v", err)
 	}
 	if w.Count() != 0 || s.wins[winID(1)].closes() != 1 {
@@ -192,11 +204,11 @@ func TestWindowsReusedIDWhileOpening(t *testing.T) {
 		}
 		first = false
 		w.CloseAll()
-		if err := w.Open(ViewPopout, winID(1)); err != nil {
+		if err := w.Open(ViewPopout, winID(1), nil); err != nil {
 			t.Errorf("second open: %v", err)
 		}
 	}
-	if err := w.Open(ViewPopout, winID(1)); !errors.Is(err, ErrWindowsClosed) {
+	if err := w.Open(ViewPopout, winID(1), nil); !errors.Is(err, ErrWindowsClosed) {
 		t.Fatalf("first open: %v", err)
 	}
 	if w.Count() != 1 || !w.Has(winID(1)) {
@@ -213,7 +225,7 @@ func TestWindowsClosedWhileOpening(t *testing.T) {
 	t.Parallel()
 	w, s := newFakeWindows()
 	s.closeEarly = true
-	if err := w.Open(ViewPopout, winID(1)); !errors.Is(err, ErrWindowsClosed) {
+	if err := w.Open(ViewPopout, winID(1), nil); !errors.Is(err, ErrWindowsClosed) {
 		t.Fatalf("open: %v", err)
 	}
 	if w.Count() != 0 || w.Has(winID(1)) {
@@ -229,7 +241,7 @@ func TestWindowsConcurrent(t *testing.T) {
 	opened := 0
 	for i := range 40 {
 		wg.Go(func() {
-			if w.Open(ViewPopout, winID(i)) == nil {
+			if w.Open(ViewPopout, winID(i), nil) == nil {
 				mu.Lock()
 				opened++
 				mu.Unlock()
@@ -269,5 +281,71 @@ func TestNextScreen(t *testing.T) {
 		if got := NextScreen(tc.main, tc.screens); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestWindowsPlacement: a placement reaches the shell as given, and the
+// tracker reports where each open window is (T9.2d).
+func TestWindowsPlacement(t *testing.T) {
+	t.Parallel()
+	w, s := newFakeWindows()
+	p := &Placement{Screen: 1, X: 10, Y: 20, Width: 1000, Height: 700}
+	if err := w.Open(ViewPopout, winID(1), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Open(ViewPopout, winID(2), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.places) != 2 || s.places[0] != p || s.places[1] != nil {
+		t.Fatalf("shell got %v", s.places)
+	}
+	got := w.Placements()
+	if len(got) != 1 || got[winID(1)] != *p {
+		t.Fatalf("placements %v", got)
+	}
+	w.Close(winID(1))
+	if got := w.Placements(); len(got) != 0 {
+		t.Fatalf("after close %v", got)
+	}
+}
+
+func TestPlace(t *testing.T) {
+	t.Parallel()
+	areas := []Rect{{X: 0, Y: 0, Width: 1920, Height: 1040}, {X: 1920, Y: -200, Width: 1280, Height: 984}}
+	for _, tc := range []struct {
+		name   string
+		in     Placement
+		screen int
+		want   Rect
+	}{
+		{"fits", Placement{Screen: 1, X: 10, Y: 20, Width: 1000, Height: 700}, 1, Rect{10, 20, 1000, 700}},
+		{"screen gone", Placement{Screen: 3, X: 10, Y: 20, Width: 1000, Height: 700}, 0, Rect{10, 20, 1000, 700}},
+		{"too large", Placement{Screen: 1, X: 0, Y: 0, Width: 5000, Height: 5000}, 1, Rect{0, 0, 1280, 984}},
+		{"too small", Placement{Screen: 0, X: 0, Y: 0, Width: 1, Height: 1}, 0, Rect{0, 0, 960, 600}},
+		{"off the edge", Placement{Screen: 0, X: 1800, Y: -50, Width: 1000, Height: 700}, 0, Rect{920, 0, 1000, 700}},
+		{"negative screen", Placement{Screen: -1, X: -9999, Y: 9999, Width: 1000, Height: 700}, 0, Rect{0, 340, 1000, 700}},
+	} {
+		i, r, ok := Place(tc.in, areas, 960, 600)
+		if !ok || i != tc.screen || r != tc.want {
+			t.Errorf("%s: %d %+v %v; want %d %+v", tc.name, i, r, ok, tc.screen, tc.want)
+		}
+	}
+	// A screen smaller than the minimum gets the whole work area.
+	if _, r, _ := Place(Placement{Width: 2000, Height: 2000}, []Rect{{Width: 800, Height: 500}}, 960, 600); r != (Rect{0, 0, 800, 500}) {
+		t.Errorf("small screen: %+v", r)
+	}
+	if _, _, ok := Place(Placement{}, nil, 960, 600); ok {
+		t.Error("no screens")
+	}
+	p, ok := PlacementOf(Rect{X: 2000, Y: 0, Width: 1000, Height: 700}, areas)
+	if !ok || p != (Placement{Screen: 1, X: 80, Y: 200, Width: 1000, Height: 700}) {
+		t.Errorf("PlacementOf: %+v", p)
+	}
+	if p, _ := PlacementOf(Rect{X: -5000, Y: 0, Width: 10, Height: 10}, areas); p.Screen != 0 || p.X != -5000 {
+		t.Errorf("PlacementOf off-screen: %+v", p)
+	}
+	if !(Placement{Screen: 15, Width: 1, Height: 1}).Valid() || (Placement{Screen: 16, Width: 1, Height: 1}).Valid() ||
+		(Placement{Width: 0, Height: 1}).Valid() {
+		t.Error("Valid")
 	}
 }
