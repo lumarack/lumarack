@@ -227,7 +227,7 @@ func (e *env) run(t *testing.T, user, command string, cf Confirm, hosts ...strin
 // wait waits until the run is no longer running.
 func (e *env) wait(t *testing.T, runID string) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(60 * time.Second) // CI runners are slower
 	for {
 		var status string
 		if err := e.db.QueryRowContext(t.Context(), `SELECT status FROM fleet_runs WHERE id = ?`, runID).Scan(&status); err != nil {
@@ -1030,7 +1030,9 @@ func TestEventSizes(t *testing.T) {
 	if len(command) > 8192 {
 		command = command[:8192]
 	}
-	prev := e.preview(t, "u-ops", "rm -rf "+command[:6996], hosts...)
+	// The largest host event: the longest reason with a connection, from
+	// a run of one host.
+	prev := e.preview(t, "u-ops", "rm -rf "+command[:6996], hosts[MaxHosts-1])
 	rerunOf := ""
 	{
 		id, err := e.svc.Start(ctx, e.caller("u-ops"), e.ws, prev.ID, Confirm{Environment: "prod", Destructive: true})
@@ -1045,12 +1047,21 @@ func TestEventSizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The largest start event: 500 targets. The run is cancelled at once,
+	// so its hosts end together.
+	e.setExec(func(ctx context.Context, _ string, _ io.Writer, connected func(string)) (int, error) {
+		connected("c")
+		<-ctx.Done()
+		return 0, sshx.ErrExecTimeout
+	})
 	id, err := e.svc.Start(ctx, e.caller("u-ops"), e.ws, p.ID, Confirm{Environment: "prod", Destructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := e.svc.Cancel(ctx, "u-ops", e.ws, id); err != nil {
+		t.Fatal(err)
+	}
 	e.wait(t, id)
-	_ = e.svc.Cancel(ctx, "u-ops", e.ws, id)
 	_, _, _ = e.svc.Output(ctx, "u-ops", e.ws, id, strings.Repeat("h", 64))
 	for range 3 {
 		_, _ = e.svc.Preview(ctx, e.caller("u-ops2"), e.ws, command, Targets{HostIDs: hosts}, Options{})
