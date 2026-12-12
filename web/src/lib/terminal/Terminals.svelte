@@ -294,6 +294,7 @@
           ondrop={(e) => drop(e, p.id)}
         >
           {#if p.kind === 'sftp'}
+          {#key p.generation}
             <FilesPane
               pane={p}
               {visible}
@@ -301,7 +302,9 @@
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               onShowHostKey={() => onShowHostKey(p)}
+              onReconnect={() => tabs.reconnect(p.id)}
             />
+          {/key}
           {:else}
           {#key p.generation}
             <TerminalPane

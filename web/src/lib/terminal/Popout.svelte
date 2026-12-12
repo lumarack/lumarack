@@ -12,6 +12,8 @@
   import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
+  import ConnectAll from './ConnectAll.svelte';
+  import { droppedNote, restoreTabs, type SavedTab } from './layouts';
   import { canMove, desktopLink, PopoutWindow, webLink } from './moves.svelte';
   import { TerminalTabs, type Pane } from './tabs.svelte';
   import Terminals from './Terminals.svelte';
@@ -19,12 +21,18 @@
   const tabs = new TerminalTabs();
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
+  /** A saved layout's window (T9.2d): its tabs open disconnected, as the server resolves their hosts now. */
+  async function restore(workspace: string, saved: SavedTab[]) {
+    const { dropped } = await restoreTabs(api, tabs, workspace, saved);
+    tabs.notice = droppedNote(dropped);
+  }
   // On the desktop, Go opened this window and the tickets come through its handoff (T9.2c).
   const pop: PopoutWindow = new PopoutWindow(
     tabs,
     getShell()?.userId?.() ?? null,
     location.search,
     desktop ? desktopLink(api, () => pop.channel) : webLink,
+    restore,
   );
   onMount(() => {
     const stop = pop.start();
@@ -96,6 +104,8 @@
 <main class="popout">
   <div class="head">
     <h1 class="label">Pop-out window</h1>
+    <span class="spacer"></span>
+    <ConnectAll {tabs} />
     <Button
       variant="ghost"
       disabled={pop.closing}
@@ -136,6 +146,10 @@
     padding: var(--space-1) var(--space-3);
     background: var(--bg-100);
     border-bottom: 1px solid var(--border-100);
+  }
+
+  .spacer {
+    flex: 1;
   }
 
   h1 {

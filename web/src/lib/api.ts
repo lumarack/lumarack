@@ -557,8 +557,9 @@ export class Api {
    * Asks the desktop for a new window of a listed view under the page's
    * window ID (T9.2c); Go builds its URL. The desktop never calls window.open.
    */
-  openWindow(view: 'popout', window: string): Promise<ApiResult<undefined>> {
-    return this.#request('POST', '/api/desktop/windows', { view, window }, true);
+  openWindow(view: 'popout', window: string, place?: unknown): Promise<ApiResult<undefined>> {
+    // A saved layout's placement (T9.2d); Go clamps it to the screens.
+    return this.#request('POST', '/api/desktop/windows', place ? { view, window, place } : { view, window }, true);
   }
 
   /** Closes a secondary desktop window (its own Close window). */

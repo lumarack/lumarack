@@ -32,6 +32,7 @@ import (
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -260,6 +261,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:      ssh,
 		Recordings:     recordings,
+		Layouts:        prefs.New(db.DB),
 		Files:          ssh,
 		Users:          users,
 		Members:        authz,

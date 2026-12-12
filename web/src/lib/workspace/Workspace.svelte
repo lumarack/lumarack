@@ -57,6 +57,8 @@
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
   import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
+  import LayoutBar from '../terminal/LayoutBar.svelte';
+  import { SavedLayouts } from '../terminal/saved-layouts.svelte';
   import type { Environment } from '../types';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -159,6 +161,8 @@
    */
   const windows = desktop ? new DesktopWindows(tabs, api, () => (fleet = null)) : new MainWindows(tabs, () => (fleet = null));
   onMount(() => windows?.start());
+  /** Saved layouts (T9.2d): restored panes wait disconnected for Connect. */
+  const saved = new SavedLayouts(api, tabs, windows, desktop);
   const popOut = windows
     ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }
     : undefined;
@@ -424,6 +428,8 @@
     moveError = '';
     paletteOpen = false;
     fleet = null;
+    saved.skipPending();
+    saved.notice = '';
     if (!keep) writeURL(ws.id, null);
     model = null;
     redfish?.stop();
@@ -440,6 +446,8 @@
     model = m;
     if (keep) await restore(m);
     if (model === m) writeURL(ws.id, selected);
+    // The layout marked "open at start", disconnected, once per workspace (T9.2d).
+    if (model === m) void saved.openAtStart(ws.id);
   }
 
   function pick(event: Event) {
@@ -924,8 +932,9 @@
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
   <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet}>
+    {#if windows}<OtherWindows {windows} />{/if}
+    {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}
-      {#if windows}<OtherWindows {windows} />{/if}
       <Terminals
         {tabs}
         {isShortcut}
@@ -937,7 +946,6 @@
         onMoved={paneMoved}
       />
     {:else}
-      {#if windows}<OtherWindows {windows} />{/if}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
         <h1 class="heading-2">No host open</h1>
@@ -1159,7 +1167,6 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
     background: var(--bg-000);
   }
 
@@ -1189,6 +1196,8 @@
   }
 
   .empty-state {
+    /* Centred in the space under the bars. */
+    margin: auto;
     text-align: center;
     padding: var(--space-12);
   }
