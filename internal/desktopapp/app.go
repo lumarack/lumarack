@@ -252,6 +252,10 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			Inventory: inv, Credentials: creds, Audit: auditLog, Logger: logger})
 	}
 	userPrefs := prefs.New(db.DB)
+	// The desktop listens on loopback only, which Telnet refuses anyway;
+	// its interface addresses are refused as the server's are.
+	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+		Vault: vlt})
 	srv := api.NewServer(api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
@@ -269,6 +273,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:      ssh,
+		Telnet:         telnet,
 		Recordings:     recordings,
 		Runs:           runs,
 		Layouts:        userPrefs,

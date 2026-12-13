@@ -134,7 +134,11 @@ export function snapshot(tabs: TerminalTabs, workspace: string): SavedTab[] {
   const walk = (l: Layout): SavedNode | null => {
     if ('pane' in l) {
       const p = tabs.pane(l.pane);
-      return p && p.workspace === workspace ? { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind } } : null;
+      // Telnet panes are left out (T9.7): a restore resolves SSH endpoints
+      // only, and a saved Telnet pane would need its own prod confirmation.
+      return p && p.workspace === workspace && p.kind !== 'telnet'
+        ? { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind } }
+        : null;
     }
     const a = walk(l.a);
     const b = walk(l.b);

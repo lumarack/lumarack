@@ -130,3 +130,32 @@ describe('recordings', () => {
     expect((put.init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-admin');
   });
 });
+
+describe('Telnet policy (T9.7)', () => {
+  it('lets a workspace admin turn Telnet on, and shows a refusal as text', async () => {
+    const server = routes('admin', {
+      [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'off' } },
+      [`PUT ${ws}/telnet-policy`]: [
+        { status: 403, body: { error: 'You do not have permission to do this.', code: 'forbidden' } },
+        { status: 200, body: { mode: 'on' } },
+      ],
+    });
+    await start();
+    const card = (await screen.findByRole('heading', { name: 'Telnet' })).closest('section')!;
+    expect(card).toHaveTextContent('Lumarack never sends a stored credential over Telnet.');
+    await fireEvent.click(await within(card).findByLabelText('On'));
+    await fireEvent.click(within(card).getByRole('button', { name: 'Save Telnet setting' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent('You do not have permission to do this.');
+    await fireEvent.click(within(card).getByRole('button', { name: 'Save Telnet setting' }));
+    expect(await within(card).findByRole('status')).toHaveTextContent('Telnet is on');
+    expect(server.bodyOf('PUT', `${ws}/telnet-policy`)).toEqual({ mode: 'on' });
+  });
+
+  it('shows the policy read-only to members', async () => {
+    routes('operator', { [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'on' } } });
+    await start();
+    const card = (await screen.findByRole('heading', { name: 'Telnet' })).closest('section')!;
+    expect(await within(card).findByText(/Telnet is on in this workspace/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button')).toBeNull();
+  });
+});

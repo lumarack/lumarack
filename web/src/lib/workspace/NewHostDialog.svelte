@@ -6,7 +6,9 @@
   is copied. Credential profiles are picked by name only. Non-admins see
   them read-only with the reason (T45). Nothing here connects to the host
   or fetches its key: confirming a host key or certificate stays an admin's
-  separate step (T44).
+  separate step (T44). Workspace admins add Telnet targets while the
+  workspace's Telnet policy is on (T9.7); they are created right after the
+  host, and any that fail are listed.
 -->
 <script lang="ts">
   import Plus from '@lucide/svelte/icons/plus';
@@ -18,7 +20,11 @@
   import {
     bmcDrivers,
     createHostSetup,
+    createTelnetTarget,
+    defaultTelnetPort,
     endpointKinds,
+    maxTelnetTargets,
+    telnetAddr,
     listProfileNames,
     resolvedSettings,
     type CreatedHost,
@@ -26,11 +32,13 @@
     type ProfileName,
     type ResolvedSettings,
     type SettingKey,
+    type TelnetMode,
   } from './api';
   import { hostStatsHelp, profileReason } from './detail';
   import {
     addressHelp,
     buildSetup,
+    buildTelnet,
     defaultPorts,
     errorPlace,
     filledRows,
@@ -39,6 +47,7 @@
     type EndpointRow,
     type FormErrors,
     type HostForm,
+    type TelnetRow,
   } from './newhost';
 
   interface Props {
@@ -50,12 +59,14 @@
     /** Hosts that can be a jump host: those the tree has loaded. */
     hosts: { id: string; name: string }[];
     hostName: (id: string) => string | undefined;
+    /** The workspace's Telnet policy (T9.7); null while unknown. */
+    telnetPolicy?: TelnetMode | null;
     /** Called after each create; with another, the dialog stays open. */
     onCreated: (host: CreatedHost, another: boolean) => void | Promise<void>;
     onClose: () => void;
   }
 
-  let { workspace, folders, folderId, hosts, hostName, onCreated, onClose }: Props = $props();
+  let { workspace, folders, folderId, hosts, hostName, telnetPolicy = null, onCreated, onClose }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
@@ -79,6 +90,16 @@
     hostStats: '',
     tags: '',
   });
+  /** Telnet targets for the new host (T9.7): workspace admins, policy on. */
+  const telnetAllowed = $derived(isAdmin && telnetPolicy === 'on');
+  let telnetRows = $state<TelnetRow[]>([]);
+  function addTelnet() {
+    if (telnetRows.length < maxTelnetTargets) telnetRows.push({ key: nextKey++, address: '', port: '' });
+  }
+  function removeTelnet(key: number) {
+    telnetRows = telnetRows.filter((r) => r.key !== key);
+    errors = Object.fromEntries(Object.entries(errors).filter(([k]) => !k.startsWith(`telnet.${key}.`)));
+  }
   let errors = $state<FormErrors>({});
   let busy = $state(false);
   let another = $state(false);
@@ -160,8 +181,9 @@
     if (busy) return;
     created = '';
     const out = buildSetup(form, isAdmin);
-    if ('errors' in out) {
-      errors = out.errors;
+    const tel = buildTelnet(telnetAllowed ? telnetRows : []);
+    if ('errors' in out || 'errors' in tel) {
+      errors = { ...('errors' in out ? out.errors : {}), ...('errors' in tel ? tel.errors : {}) };
       return;
     }
     errors = {};
@@ -173,12 +195,26 @@
       errors = { [place.field]: place.message };
       return;
     }
-    await onCreated(res.data, another);
-    if (!another) return;
+    // The host exists now; each Telnet target is its own request, and a
+    // refusal (the policy turned off meanwhile, a denied address) is listed.
+    const failed: string[] = [];
+    busy = true;
+    for (const t of tel.targets) {
+      const r = await createTelnetTarget(api, workspace.id, res.data.id, t);
+      if (!r.ok) failed.push(`${telnetAddr({ address: t.address, port: t.port ?? defaultTelnetPort })}: ${errorText(r)}`);
+    }
+    busy = false;
+    // With a failure the dialog stays open to say so.
+    const stay = another || failed.length > 0;
+    await onCreated(res.data, stay);
+    if (!stay) return;
     // Keep the folder, settings and the kinds of endpoint; clear what names one host.
     created = `Created ${res.data.name}.`;
+    if (failed.length > 0)
+      errors = { telnet: `Created ${res.data.name}, but these Telnet targets were not added: ${failed.join(' ')} Add them in the detail panel.` };
     form.name = '';
     form.endpoints = form.endpoints.map((e) => ({ ...e, key: nextKey++, address: '' }));
+    telnetRows = telnetRows.map((r) => ({ ...r, key: nextKey++, address: '' }));
     nameInput?.focus();
   }
 </script>
@@ -274,6 +310,61 @@
         {/each}
       </div>
     </fieldset>
+
+    {#if telnetAllowed}
+      <fieldset class="section">
+        <legend class="label section-title">Telnet</legend>
+        <p class="small muted">
+          Telnet is unencrypted and has no device identity. Members with connect can open these targets; they type the
+          device's login themselves. At most {maxTelnetTargets}.
+        </p>
+        {#each telnetRows as r, i (r.key)}
+          {@const field = `telnet.${r.key}`}
+          <div class="endpoint" role="group" aria-label="Telnet target {i + 1}">
+            <span class="kind label">TELNET</span>
+            <div class="lr-field address">
+              <label class="lr-visually-hidden" for="{uid}-{field}-address">Telnet address {i + 1}</label>
+              <input
+                id="{uid}-{field}-address"
+                class="lr-input lr-input--mono"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Address"
+                bind:value={r.address}
+                aria-invalid={err(`${field}.address`) ? 'true' : undefined}
+              />
+            </div>
+            <div class="lr-field port">
+              <label class="lr-visually-hidden" for="{uid}-{field}-port">Telnet port {i + 1}</label>
+              <input
+                id="{uid}-{field}-port"
+                class="lr-input lr-input--mono"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder={String(defaultTelnetPort)}
+                bind:value={r.port}
+                aria-invalid={err(`${field}.port`) ? 'true' : undefined}
+              />
+            </div>
+            <button type="button" class="remove" aria-label="Remove Telnet target {i + 1}" title="Remove" onclick={() => removeTelnet(r.key)}>
+              <X size={16} aria-hidden="true" />
+            </button>
+            {#if err(`${field}.address`) || err(`${field}.port`)}
+              <p class="lr-field__error row-msg" role="alert">{err(`${field}.address`) || err(`${field}.port`)}</p>
+            {/if}
+          </div>
+        {/each}
+        <div class="adders">
+          <Button variant="ghost" onclick={addTelnet} disabled={telnetRows.length >= maxTelnetTargets}>
+            {#snippet icon()}<Plus size={16} aria-hidden="true" />{/snippet}
+            Add Telnet target
+          </Button>
+        </div>
+        {#if err('telnet')}<p class="lr-field__error" role="alert">{err('telnet')}</p>{/if}
+      </fieldset>
+    {:else if isAdmin && telnetPolicy === 'off'}
+      <p class="small muted">Telnet is off in this workspace. Turn it on in Recordings to add Telnet targets.</p>
+    {/if}
 
     <fieldset class="section">
       <legend class="label section-title">Settings</legend>

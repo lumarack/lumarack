@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { Api } from '../api';
 import { fakeServer, operator } from '../fake-server.test-util';
 import { FakeSocket, stubSockets } from './fake-socket.test-util';
+import { newGroupId } from './multiexec';
 import { activeEveryMs, chunkBytes, chunks, endText, frameMirror, frameTyped, TerminalSession } from './session.svelte';
 
 let sockets: FakeSocket[];
@@ -214,5 +215,43 @@ describe('moving a terminal (T9.2b)', () => {
     expect(sock.protocols).toEqual(['lumarack.terminal.v1', 'lumarack.csrf.csrf-operator', `lumarack.reattach.${ticket}`]);
     expect(() => api.terminalAttachSocket(path, 'a, lumarack.x')).toThrow();
     expect(() => api.terminalAttachSocket('//evil.example/api/x', ticket)).toThrow();
+  });
+});
+
+describe('Telnet session (T9.7)', () => {
+  function openTelnet() {
+    const sock = new FakeSocket('ws://x/');
+    const s = new TerminalSession(sock as unknown as WebSocket, () => {}, () => 0, null, { telnet: true });
+    return { sock, s };
+  }
+
+  it('keeps a valid path from the connected message, and sends no stats, detach, group or live', async () => {
+    const { sock, s } = openTelnet();
+    sock.receive('{"type":"connected","recording":true,"path":"jump"}');
+    expect(s.path).toBe('jump');
+    expect(s.recording).toBe(true);
+    s.setStats(true);
+    s.joinGroup(newGroupId(), false);
+    s.setLive(true);
+    expect(await s.detach()).toBeNull();
+    expect(s.phase).toBe('connected');
+    s.resize(100, 30);
+    expect(sock.controls()).toEqual([{ type: 'resize', cols: 100, rows: 30 }]);
+  });
+
+  it('ignores an unknown path, and an SSH session never takes one', () => {
+    const t = openTelnet();
+    t.sock.receive('{"type":"connected","path":"<b>x</b>"}');
+    expect(t.s.path).toBeNull();
+    const { sock, s } = open();
+    sock.receive('{"type":"connected","path":"direct"}');
+    expect(s.path).toBeNull();
+  });
+
+  it('has constant texts for the Telnet end reasons', () => {
+    expect(endText('telnet_disabled', true)).toBe('Telnet was turned off for this workspace.');
+    expect(endText('target_changed', true)).toBe('The Telnet target was changed or removed.');
+    expect(endText('idle', true)).toBe('The Telnet connection was closed after 15 minutes without traffic.');
+    expect(endText('remote_closed', true)).toBe('The device closed the connection.');
   });
 });

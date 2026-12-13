@@ -771,3 +771,67 @@ export async function getConsoleLock(api: Api, ws: string, host: string, ep: str
 export function releaseConsole(api: Api, ws: string, host: string, ep: string) {
   return api.send<undefined>('DELETE', consolePath(ws, host, ep));
 }
+
+/** The workspace's Telnet policy (T9.7 Decision 2): off until a workspace admin turns it on. */
+export type TelnetMode = 'off' | 'on';
+
+const isTelnetPolicy = (d: unknown): d is { mode: TelnetMode } => isObj(d) && (d.mode === 'off' || d.mode === 'on');
+
+export async function getTelnetPolicy(api: Api, ws: string): Promise<ApiResult<TelnetMode>> {
+  return mapped(await api.send('GET', `${base(ws)}/telnet-policy`, undefined, isTelnetPolicy), (d) => d.mode);
+}
+
+/** Sets the Telnet policy (workspace admins; audited by the server). */
+export async function setTelnetPolicy(api: Api, ws: string, mode: TelnetMode): Promise<ApiResult<TelnetMode>> {
+  return mapped(await api.send('PUT', `${base(ws)}/telnet-policy`, { mode }, isTelnetPolicy), (d) => d.mode);
+}
+
+/** A host's Telnet target (T9.7 Decision 1): an address and port, never a credential. */
+export interface TelnetTarget {
+  id: string;
+  hostId: string;
+  address: string;
+  port: number;
+}
+
+/** Telnet targets a host holds at most. */
+export const maxTelnetTargets = 4;
+export const defaultTelnetPort = 23;
+
+function telnetTargetOf(v: unknown): TelnetTarget | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.hostId) || !isStr(v.address)) return null;
+  if (typeof v.port !== 'number' || !Number.isInteger(v.port) || v.port < 1 || v.port > 65535) return null;
+  return { id: v.id, hostId: v.hostId, address: v.address, port: v.port };
+}
+
+const telnetPath = (ws: string, host: string) => `${base(ws)}/hosts/${enc(host)}/telnet`;
+
+/** A host's Telnet targets; view only. */
+export async function listTelnetTargets(api: Api, ws: string, host: string): Promise<ApiResult<TelnetTarget[]>> {
+  const ok = (d: unknown): d is unknown[] => Array.isArray(d) && d.length <= 64 && d.every((v) => telnetTargetOf(v) !== null);
+  return mapped(await api.send('GET', telnetPath(ws, host), undefined, ok), (d) => d.map((v) => telnetTargetOf(v)!));
+}
+
+/** Adds a Telnet target (workspace admins, policy on); port null is 23. */
+export async function createTelnetTarget(api: Api, ws: string, host: string, input: { address: string; port: number | null }) {
+  const body = input.port === null ? { address: input.address } : { address: input.address, port: input.port };
+  return mapped(await api.send('POST', telnetPath(ws, host), body, single(telnetTargetOf)), (d) => telnetTargetOf(d)!);
+}
+
+/** Changes a Telnet target's address and port (workspace admins, policy on). */
+export async function updateTelnetTarget(api: Api, ws: string, host: string, id: string, input: { address: string; port: number }) {
+  const res = await api.send('PATCH', `${telnetPath(ws, host)}/${enc(id)}`, input, single(telnetTargetOf));
+  return mapped(res, (d) => telnetTargetOf(d)!);
+}
+
+/** Deletes a Telnet target (workspace admins; also while the policy is off). */
+export function deleteTelnetTarget(api: Api, ws: string, host: string, id: string) {
+  return api.send<undefined>('DELETE', `${telnetPath(ws, host)}/${enc(id)}`);
+}
+
+/** The WebSocket path of a Telnet target's terminal (T9.7 Decision 6); connect only. */
+export const telnetTerminalPath = (ws: string, host: string, target: string) =>
+  `${telnetPath(ws, host)}/${enc(target)}/terminal`;
+
+/** address:port, with an IPv6 address in brackets. */
+export const telnetAddr = (t: { address: string; port: number }) => (t.address.includes(':') ? `[${t.address}]:${t.port}` : `${t.address}:${t.port}`);

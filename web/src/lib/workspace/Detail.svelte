@@ -36,6 +36,8 @@
     type OwnSettings,
     type ProfileName,
     type Settings,
+    type TelnetMode,
+    type TelnetTarget,
     type Workspace,
   } from './api';
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
@@ -47,6 +49,7 @@
   import RedfishStatus from './RedfishStatus.svelte';
   import TLSPin from './TLSPin.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
+  import TelnetTargets from './TelnetTargets.svelte';
   import { folderKey, type Row, type TreeModel } from './tree-model.svelte';
 
   interface Props {
@@ -72,9 +75,31 @@
     onFleet?: () => void;
     /** Reads the workspace's Redfish status list again, after a power action (T5.2c). */
     onRedfishChanged?: () => void;
+    /** The workspace's Telnet policy (T9.7); null while unknown. */
+    telnetPolicy?: TelnetMode | null;
+    /** Opens a Telnet pane on a target; only for roles with connect (T9.7). */
+    onOpenTelnet?: (target: TelnetTarget, environment: Environment | null) => void;
+    /** The host's Telnet targets, each time they load or change. */
+    onTelnetTargets?: (hostId: string, targets: TelnetTarget[]) => void;
   }
 
-  let { model, workspace, row, onRename, onChanged, onOpenTerminal, onOpenFiles, onOpenPanel, onEndpoints, focusEndpoint = null, onFleet, onRedfishChanged }: Props = $props();
+  let {
+    model,
+    workspace,
+    row,
+    onRename,
+    onChanged,
+    onOpenTerminal,
+    onOpenFiles,
+    onOpenPanel,
+    onEndpoints,
+    focusEndpoint = null,
+    onFleet,
+    onRedfishChanged,
+    telnetPolicy = null,
+    onOpenTelnet,
+    onTelnetTargets,
+  }: Props = $props();
 
   /** Port forwarding is desktop-only (T8.D2). */
   const desktop = getShell()?.desktop?.() ?? false;
@@ -363,6 +388,14 @@
         </ul>
       {/if}
     </section>
+    <TelnetTargets
+      {workspace}
+      hostId={host.host.id}
+      hostName={row.label}
+      policy={telnetPolicy}
+      onOpen={onOpenTelnet ? (t) => onOpenTelnet(t, environment) : undefined}
+      onTargets={onTelnetTargets}
+    />
   {/if}
 
   <section class="section" aria-labelledby="detail-settings">

@@ -185,7 +185,13 @@ type Config struct {
 	Resolver  Resolver
 	Dialer    Dialer
 	Own       func() ([]netip.Prefix, error)
-	Now       func() time.Time
+	// Reserved returns more addresses of Lumarack itself that are not
+	// interface addresses: the configured listen and advertised addresses,
+	// trusted proxies and, in a container, the default gateway. Every
+	// address inside one is refused, directly and after resolution. Nil
+	// means none; an error refuses the check.
+	Reserved func(ctx context.Context) ([]netip.Prefix, error)
+	Now      func() time.Time
 	// IdleTimeout overrides IdleTimeout (tests).
 	IdleTimeout time.Duration
 }

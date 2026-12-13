@@ -354,3 +354,53 @@ describe('Broadcast UI', () => {
     expect(screen.queryByRole('region', { name: /receives broadcast/ })).toBeNull();
   });
 });
+
+describe('Broadcast and Telnet (T9.7)', () => {
+  it('never mirrors keys typed in a Telnet pane, and a Telnet pane never joins', async () => {
+    fakeServer({
+      'GET /api/session': { status: 200, body: operator },
+      [`GET ${ws}/hosts/h1/settings`]: settings,
+      [`GET ${ws}/hosts/h2/settings`]: settings,
+      [`GET ${ws}/hosts/h3/settings`]: settings,
+    });
+    const api = new Api(() => {});
+    await api.session();
+    const tabs = new TerminalTabs();
+    tabs.open({ workspace: 'w1', hostId: 'h1', hostName: 'db-01', environment: 'lab', endpointId: 'e1', endpoint: '10.0.0.5:22' });
+    tabs.open({ workspace: 'w1', hostId: 'h2', hostName: 'web-01', environment: 'lab', endpointId: 'e2', endpoint: '10.0.0.6:22' });
+    tabs.open({ workspace: 'w1', hostId: 'h3', hostName: 'pdu-01', environment: 'lab', endpointId: 't3', endpoint: '10.0.0.9:23' }, 'telnet');
+    render(Terminals, {
+      props: { tabs, isShortcut: () => false, onShowHostKey: () => {}, canBroadcast: true },
+      context: new Map<symbol, unknown>([...apiContext(api)]),
+    });
+    await waitFor(() => expect(sockets).toHaveLength(3));
+    for (const s of sockets) s.receive('{"type":"connected"}');
+    await waitFor(() => expect(tabs.sessions.size).toBe(3));
+    const by = (part: string) => sockets.find((s) => s.url.includes(part))!;
+    const [a, b, t] = [by('/endpoints/e1/'), by('/endpoints/e2/'), by('/telnet/t3/')];
+    // Each xterm is made just before its pane's socket, in the same order.
+    const tx = xt.all[sockets.indexOf(t)];
+    const [pa, pb, pt] = tabs.panes.map((p) => p.id);
+
+    tabs.broadcast.start([pa, pb, pt], 'w1', false);
+    expect(tabs.broadcast.members).toEqual([pa, pb]);
+    expect(t.controls()).toEqual([]);
+    const id = tabs.broadcast.id!;
+    for (const s of [a, b]) s.receive(`{"type":"group","state":"joined","group":"${id}","live":true}`);
+    await waitFor(() => expect(tabs.broadcast.live).toBe(true));
+    const before = [a.sent.length, b.sent.length];
+
+    // Typed in the Telnet pane: only T's own socket takes it.
+    expect(tx.key!(new KeyboardEvent('keydown', { key: 'x' }))).toBe(true);
+    tx.data!('x');
+    await Promise.resolve();
+    expect(t.input()).toBe('x');
+    expect([a.sent.length, b.sent.length]).toEqual(before);
+    expect(a.mirrored()).toBe('');
+    expect(b.mirrored()).toBe('');
+    // Nor does the broadcast mirror anything into T.
+    tabs.broadcast.mirror(pa, 'y');
+    expect(b.mirrored()).toBe('y');
+    expect(t.mirrored()).toBe('');
+  });
+});

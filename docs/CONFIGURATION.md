@@ -197,6 +197,22 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 - **Who reads them:** workspace admins can read every recording in the workspace, and every user can read their own. Each playback and download is audited as `ssh.recording.read`. The SHA-256 of each file is in its `ssh.recording` end event, and a file that no longer matches is refused as changed.
 - **Backups:** database backups hold the recordings' rows and keys but not the files. To keep recordings across a restore, copy `recordings/` along with the database.
 
+## Telnet
+
+Telnet (T9.7) is off in every workspace until a workspace admin turns it on in **Recordings**; only workspace admins add Telnet targets. Telnet is unencrypted, and Lumarack never sends a stored credential over it. The setting has no config key; every change is audited as `telnet.policy`.
+
+A Telnet target is refused when its address, or any address its name resolves to, belongs to Lumarack itself, so that a target cannot reach Lumarack's own listeners from the server's position:
+
+- the server's interface addresses;
+- the `listen` and `metrics.listen` addresses (an unspecified address such as `0.0.0.0` adds nothing);
+- every `allowed_hosts` entry, the `bmc.domain` and a name under it (panel hosts are usually a wildcard record), resolved on each check, each within 2 s; a name keeps every address it resolved to before, and one that never resolved adds nothing and is logged once as a warning;
+- every `trusted_proxies` range, whole;
+- in a Docker or Podman container or a Kubernetes pod, the default gateways (the container host). In a host-network container that is the LAN router, which then cannot be a Telnet target.
+
+A wide `trusted_proxies` range (such as `10.0.0.0/8`) refuses every Telnet target in it.
+
+Lumarack cannot learn other addresses that reach it: the container host's LAN address, its other bridge gateways (such as `172.17.0.1` when Lumarack runs on another compose network) and VPN addresses, which all answer on published ports, or a NAT'd public address. List the names clients use in `allowed_hosts`, or keep Lumarack's published ports off the networks Telnet targets live on.
+
 ## Windows crash dumps
 
 On Linux and other Unix systems the server disables core dumps, so a crash cannot write the vault key to disk. On Windows, crash dumps are controlled by Windows Error Reporting, and a `LocalDumps` configuration can write full process memory, including the unsealed vault key. Do not configure `LocalDumps` (under `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting`) globally or for `lumarack.exe` on a Lumarack host, and keep the dump folder (`%LOCALAPPDATA%\CrashDumps` by default) empty and restricted. The server logs a warning about this at every start on Windows.

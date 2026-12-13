@@ -2,7 +2,8 @@
   The middle pane's terminal tabs and the panes they are split into. Every
   tab shows its hosts, the environment words and the top edge of its most
   critical environment; every pane repeats its own host, word and edge.
-  Each tab, close control and divider is a real button. Hidden tabs keep
+  A tab with a Telnet pane says "Telnet, unencrypted" beside its
+  environments (T9.7). Each tab, close control and divider is a real button. Hidden tabs keep
   their terminals running. A one-pane tab dragged onto a pane edge moves
   there still connected; a host dragged from the tree opens there.
 -->
@@ -13,6 +14,7 @@
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
+  import Badge from '../components/Badge.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
@@ -44,10 +46,21 @@
     onMoved?: (pane: Pane) => void;
     /** rbac grants run_fleet in the workspace (T9.4): "Broadcast to…" is offered. */
     canBroadcast?: boolean;
+    /**
+     * Reconnects (or connects) a Telnet pane through the prod confirmation
+     * (T9.7); without it a Telnet pane offers no reconnect at all.
+     */
+    onReconnectTelnet?: (pane: Pane) => void;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false }: Props =
+  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet }: Props =
     $props();
+
+  /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
+  function reconnect(p: Pane) {
+    if (p.kind !== 'telnet') tabs.reconnect(p.id);
+    else onReconnectTelnet?.(p);
+  }
 
   const broadcast = $derived(tabs.broadcast);
   /** The connected terminal panes of this window: what a group can hold. */
@@ -257,6 +270,9 @@
           {#each envs as env (env)}
             <EnvironmentTag environment={env} />
           {/each}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'telnet')}
+            <Badge status="warn" label="Telnet, unencrypted" />
+          {/if}
           {#if tabs.panesOf(t).some((p) => recorded.includes(p.id))}
             <span class="rec small">Recording</span>
           {/if}
@@ -272,7 +288,7 @@
             <Radio size={16} aria-hidden="true" />
           </button>
         {/if}
-        {#if move && move.can(paneIds(t.layout))}
+        {#if move && tabs.panesOf(t).every((p) => p.kind === 'terminal') && move.can(paneIds(t.layout))}
           <button
             type="button"
             class="close"
@@ -344,17 +360,17 @@
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               takeTicket={() => tabs.takeTicket(p.id)}
-              onMove={move && multi && move.can([p.id]) ? () => move.run([p.id]) : undefined}
+              onMove={move && multi && p.kind === 'terminal' && move.can([p.id]) ? () => move.run([p.id]) : undefined}
               moveKind={move?.kind}
               onMoved={() => onMoved?.(p)}
               onRecording={(on) => setRecorded(p.id, on)}
-              onReconnect={() => tabs.reconnect(p.id)}
+              onReconnect={() => reconnect(p)}
               onShowHostKey={() => onShowHostKey(p)}
               onSession={(s) => setSession(p.id, s)}
               onInserter={(f) => (f ? tabs.inserters.set(p.id, f) : tabs.inserters.delete(p.id))}
               broadcastMode={broadcast.modeOf(p.id)}
-              onBroadcast={canBroadcast ? () => broadcast.pick([p.id]) : undefined}
-              onTyped={(d) => broadcast.mirror(p.id, d)}
+              onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}
+              onTyped={p.kind === 'terminal' ? (d) => broadcast.mirror(p.id, d) : undefined}
             />
           {/key}
           {/if}

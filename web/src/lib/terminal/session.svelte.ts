@@ -48,7 +48,15 @@ const endTexts: Record<string, string> = {
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',
   detach_expired: 'The terminal was not moved to another window in time and was closed.',
   moved: 'The terminal moved to another window.',
+  // Telnet (T9.7).
+  telnet_disabled: 'Telnet was turned off for this workspace.',
+  target_changed: 'The Telnet target was changed or removed.',
+  idle: 'The Telnet connection was closed after 15 minutes without traffic.',
+  remote_closed: 'The device closed the connection.',
 };
+
+/** How a Telnet terminal reached its device (T9.7 Decision 4), as the server said. */
+export type TelnetPath = 'direct' | 'jump';
 
 const lostText = 'The connection to the server was lost.';
 const failedText = 'The terminal could not connect to the server.';
@@ -113,6 +121,13 @@ export class TerminalSession {
   group = $state<GroupState | null>(null);
   /** The last output line looks like a password prompt (a boolean, never the output). */
   passwordPrompt = $state(false);
+  /** A Telnet terminal's path once connected (T9.7); null for SSH or before. */
+  path = $state<TelnetPath | null>(null);
+  /**
+   * A Telnet terminal (T9.7): its socket has no window moves, MultiExec or
+   * statistics, and the server closes it on those messages, so none is sent.
+   */
+  readonly telnet: boolean;
   /** The output's last characters, for prompt detection only; never state or a log. */
   #tail = '';
   #decoder = new TextDecoder();
@@ -141,7 +156,10 @@ export class TerminalSession {
     write: (data: Uint8Array) => void,
     now: () => number = () => Date.now(),
     resizeTo: [number, number] | null = null,
+    { telnet = false }: { telnet?: boolean } = {},
   ) {
+    // telnet marks a Telnet terminal (T9.7).
+    this.telnet = telnet;
     this.#socket = socket;
     this.#write = write;
     this.#now = now;
@@ -169,6 +187,7 @@ export class TerminalSession {
     const m = parse(e.data);
     if (m?.type === 'connected' && this.phase === 'connecting') {
       this.recording = m.recording === true;
+      if (this.telnet && (m.path === 'direct' || m.path === 'jump')) this.path = m.path;
       this.phase = 'connected';
       const size = this.#resizeTo;
       this.#resizeTo = null;
@@ -270,7 +289,7 @@ export class TerminalSession {
    * joined or refused.
    */
   joinGroup(id: string, confirmProd: boolean) {
-    if (!isGroupId(id) || this.phase !== 'connected') return;
+    if (this.telnet || !isGroupId(id) || this.phase !== 'connected') return;
     this.group = { id, state: 'pending', live: false, code: '', reason: '', liveReason: '' };
     this.#send(JSON.stringify(confirmProd ? { type: 'group', group: id, confirm: 'prod' } : { type: 'group', group: id }));
   }
@@ -286,7 +305,7 @@ export class TerminalSession {
 
   /** Turns the group's live mode on or off; the server tells every member. */
   setLive(on: boolean) {
-    if (this.group?.state === 'joined') this.#send(JSON.stringify({ type: 'live', on }));
+    if (!this.telnet && this.group?.state === 'joined') this.#send(JSON.stringify({ type: 'live', on }));
   }
 
   resize(cols: number, rows: number) {
@@ -318,7 +337,7 @@ export class TerminalSession {
 
   #syncStats() {
     const on = this.#statsWanted;
-    if (on === this.#statsSent || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return;
+    if (this.telnet || on === this.#statsSent || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return;
     this.#statsSent = on;
     // A state that only lasts until the bar is on again is cleared; the
     // server answers again.
@@ -335,7 +354,7 @@ export class TerminalSession {
    * as moved) or the server's deadline ends the terminal.
    */
   detach(): Promise<string | null> {
-    if (this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    if (this.telnet || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
     this.phase = 'moving';
     // A group lives in one window: the server takes the terminal out of it.
     if (this.group) this.group = { ...this.group, state: 'left', live: false, reason: 'moved' };

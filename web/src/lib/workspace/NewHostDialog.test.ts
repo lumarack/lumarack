@@ -44,7 +44,7 @@ const created = (over: Record<string, unknown> = {}) => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function show(role: 'admin' | 'operator', routes: Record<string, Reply | Reply[]> = {}) {
+async function show(role: 'admin' | 'operator', routes: Record<string, Reply | Reply[]> = {}, telnetPolicy: 'on' | 'off' | null = null) {
   const server = fakeServer({
     'GET /api/session': { status: 200, body: operator },
     [`GET ${ws}/credential-profiles`]: profiles,
@@ -63,6 +63,7 @@ async function show(role: 'admin' | 'operator', routes: Record<string, Reply | R
       folderId: 'f1',
       hosts: [{ id: 'h2', name: 'bastion' }],
       hostName: (id: string) => (id === 'h2' ? 'bastion' : undefined),
+      telnetPolicy,
       onCreated,
       onClose,
     },
@@ -194,5 +195,47 @@ describe('NewHostDialog', () => {
     await fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
     expect(server.writes()).toHaveLength(0);
+  });
+});
+
+describe('NewHostDialog Telnet targets (T9.7)', () => {
+  const telnetPath = `${ws}/hosts/h9/telnet`;
+
+  it('creates the admin\'s Telnet targets after the host, and lists the ones refused', async () => {
+    const { server, dialog, onCreated } = await show(
+      'admin',
+      {
+        [`POST ${ws}/hosts`]: created(),
+        [`POST ${telnetPath}`]: [
+          { status: 201, body: { id: 't1', hostId: 'h9', address: '10.0.0.9', port: 23, createdAt: '' } },
+          { status: 422, body: { error: 'The address is not allowed.', code: 'denied_address' } },
+        ],
+      },
+      'on',
+    );
+    await type(field(dialog, 'Name'), 'web-01');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove endpoint 1 (ssh)' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add Telnet target' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add Telnet target' }));
+    await type(field(dialog, 'Telnet address 1'), '10.0.0.9');
+    await type(field(dialog, 'Telnet address 2'), '127.0.0.1');
+    await type(field(dialog, 'Telnet port 2'), '2323');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Created web-01, but these Telnet targets were not added: 127.0.0.1:2323: The address is not allowed.',
+    );
+    // The dialog stays open to say so.
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'h9' }), true);
+    const posts = server.calls.filter((c) => c.method === 'POST' && c.path === telnetPath).map((c) => JSON.parse(String(c.init.body)));
+    expect(posts).toEqual([{ address: '10.0.0.9' }, { address: '127.0.0.1', port: 2323 }]);
+  });
+
+  it('offers no Telnet section to operators, or while the policy is off', async () => {
+    let { dialog } = await show('operator', {}, 'on');
+    expect(within(dialog).queryByRole('button', { name: 'Add Telnet target' })).toBeNull();
+    document.body.innerHTML = '';
+    ({ dialog } = await show('admin', {}, 'off'));
+    expect(within(dialog).queryByRole('button', { name: 'Add Telnet target' })).toBeNull();
+    expect(within(dialog).getByText(/Telnet is off in this workspace/)).toBeInTheDocument();
   });
 });

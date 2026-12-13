@@ -271,6 +271,21 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}
 	defer stopMetrics()
 	userPrefs := prefs.New(db.DB)
+	// Lumarack's own configured addresses are refused as Telnet targets,
+	// besides its interface addresses (T9.7 deferred L4).
+	self := &compose.SelfAddrs{Listen: []string{cfg.listen}, Proxies: cfg.trustedProxies,
+		Gateway: compose.InContainer(), Logger: logger}
+	if cfg.metricsListen != "" {
+		self.Listen = append(self.Listen, cfg.metricsListen)
+	}
+	if cfg.bmcDomain != "" {
+		// Panel hosts are <endpoint-id>.<domain>, usually a wildcard
+		// record: any label under it resolves to Lumarack.
+		self.Hosts = append(self.Hosts, cfg.bmcDomain, "telnet-check."+cfg.bmcDomain)
+	}
+	self.Hosts = append(self.Hosts, cfg.allowedHosts...)
+	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+		Vault: vlt, Self: self})
 	return api.NewServer(api.Config{
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
@@ -292,6 +307,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Backups: importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
+		Telnet:         telnet,
 		Recordings:     recordings,
 		Runs:           runs,
 		Layouts:        userPrefs,
