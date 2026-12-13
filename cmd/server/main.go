@@ -221,7 +221,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping Redfish power actions", "err", err)
 		}
 	}()
-	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
+	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, nil, logger)
 	if err != nil {
 		return err
 	}

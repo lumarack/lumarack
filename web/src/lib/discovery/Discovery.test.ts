@@ -58,6 +58,7 @@ function routes(role: string, extra: Record<string, Reply | Reply[]> = {}) {
     'GET /api/workspaces': workspaces(role),
     [`GET ${base}/ranges`]: ranges,
     [`GET ${base}/runs`]: noRuns,
+    [`GET ${base}/schedules`]: { status: 200, body: [] },
     ...extra,
   });
 }
@@ -142,6 +143,8 @@ describe('workspace switch', () => {
       [`GET ${base}/runs`]: async () => json([]),
       'GET /api/workspaces/w2/discovery/ranges': async () => json([{ cidr: '172.16.0.0/16', created_at: null }]),
       'GET /api/workspaces/w2/discovery/runs': async () => json([]),
+      [`GET ${base}/schedules`]: async () => json([]),
+      'GET /api/workspaces/w2/discovery/schedules': async () => json([]),
     };
     vi.stubGlobal('fetch', (path: string, init: RequestInit = {}) => answers[`${init.method ?? 'GET'} ${path}`]());
     await start();
@@ -310,5 +313,55 @@ describe('results', () => {
     await fireEvent.input(await within(dialog).findByLabelText('Name for 10.0.1.9'), { target: { value: '  ' } });
     expect(within(dialog).getByText('Every host needs a name.')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Add 1 host' })).toBeDisabled();
+  });
+});
+
+describe('scheduled runs (T9.8b)', () => {
+  const scheduled = (seen: boolean) => ({
+    ...run('done', [{ ...ssh, new: true }, { ...dell, changed: true }, known]),
+    trigger: 'schedule',
+    schedule_id: 's1',
+    baseline: true,
+    new: 1,
+    changed: 1,
+    seen,
+  });
+
+  it('marks new and changed rows, clears the badge on opening, and adds nothing by itself', async () => {
+    const r = scheduled(false);
+    const server = routes('operator', {
+      [`GET ${base}/runs`]: { status: 200, body: [summary(r)] },
+      [`GET ${base}/runs/r1`]: { status: 200, body: r },
+      [`POST ${base}/runs/r1/seen`]: { status: 204 },
+    });
+    const seen = vi.fn();
+    window.addEventListener('lumarack:discovery-seen', seen);
+    await start();
+    const row = (await screen.findByRole('button', { name: '10.0.1.0/24: show results' })).closest('tr')!;
+    expect(within(row).getByText('2 new or changed')).toBeInTheDocument();
+    expect(within(row).getByText('Schedule')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '10.0.1.0/24: show results' }));
+    expect(await screen.findByText(/1 new and 1 changed since the schedule's last/)).toBeInTheDocument();
+    await screen.findByText('New since last run');
+    const results = screen.getAllByRole('table').find((t) => within(t).queryByText('10.0.1.9'))!;
+    expect(within(within(results).getByText('10.0.1.9').closest('tr')!).getByText('New since last run')).toBeInTheDocument();
+    expect(within(within(results).getByText('10.0.1.5').closest('tr')!).getByText('Changed since last run')).toBeInTheDocument();
+    expect(within(within(results).getByText('10.0.1.7').closest('tr')!).queryByText(/since last run/)).not.toBeInTheDocument();
+    await waitFor(() => expect(seen).toHaveBeenCalled());
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`POST ${base}/runs/r1/seen`]);
+    await waitFor(() => expect(within(row).queryByText('2 new or changed')).not.toBeInTheDocument());
+    window.removeEventListener('lumarack:discovery-seen', seen);
+  });
+
+  it('sends no seen for a run already opened, and says when there is nothing to compare', async () => {
+    const r = { ...scheduled(true), baseline: false, new: 0, changed: 0, rows: [ssh] };
+    const server = routes('operator', {
+      [`GET ${base}/runs`]: { status: 200, body: [summary(r)] },
+      [`GET ${base}/runs/r1`]: { status: 200, body: r },
+    });
+    await start();
+    await fireEvent.click(await screen.findByRole('button', { name: '10.0.1.0/24: show results' }));
+    expect(await screen.findByText(/nothing to compare/)).toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
   });
 });

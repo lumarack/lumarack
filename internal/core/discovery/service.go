@@ -89,7 +89,13 @@ type Config struct {
 	// Shared is the instance-wide rate; nil means 200 attempts a second.
 	Shared Gate
 	// Now is the clock; nil means time.Now.
-	Now    func() time.Time
+	Now func() time.Time
+	// Ready gates the scheduler's ticks; nil means always. The desktop
+	// passes "the vault is unsealed" (T9.8 Decision 7).
+	Ready func(context.Context) bool
+	// Jitter returns each scheduled run's offset; nil means a random one
+	// within five minutes either way (T9.8 Decision 3).
+	Jitter func() time.Duration
 	Logger *slog.Logger
 }
 
@@ -108,6 +114,13 @@ type Service struct {
 	live   map[string]*liveRun // by run ID
 	starts map[string][]time.Time
 	refuse map[string]time.Time
+	// The scheduler's state (T9.8): scheduled starts by workspace,
+	// schedules waiting on a busy slot, and the last audited skip by
+	// schedule and reason.
+	scheduled  map[string][]time.Time
+	waits      map[string]string // schedule ID → the next_run_at it waits for
+	skips      map[string]time.Time
+	scheduling bool
 	// adding serializes one-click adds, so two adds of one address cannot
 	// both see it free.
 	adding sync.Mutex
@@ -124,12 +137,16 @@ func New(cfg Config) *Service {
 	if cfg.Shared == nil {
 		cfg.Shared = NewBucket(instanceRate, nil, nil)
 	}
+	if cfg.Jitter == nil {
+		cfg.Jitter = jitter
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	base, stop := context.WithCancel(context.Background())
 	s := &Service{cfg: cfg, base: base, stop: stop, live: map[string]*liveRun{}, starts: map[string][]time.Time{},
-		refuse: map[string]time.Time{}}
+		refuse: map[string]time.Time{}, scheduled: map[string][]time.Time{}, waits: map[string]string{},
+		skips: map[string]time.Time{}}
 	s.tasks.Go(func() {
 		t := time.NewTicker(24 * time.Hour)
 		defer t.Stop()

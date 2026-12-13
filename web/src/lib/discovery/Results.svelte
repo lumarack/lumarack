@@ -129,6 +129,8 @@
         </td>
         <td class="mono-small">
           {r.address}
+          {#if r.isNew}<Badge status="warn" label="New since last run" />{/if}
+          {#if r.changed}<Badge status="unknown" label="Changed since last run" />{/if}
           {#if r.inInventory}<Badge status="unknown" label="In inventory" />{/if}
         </td>
         <td>{typeText[r.type]}</td>

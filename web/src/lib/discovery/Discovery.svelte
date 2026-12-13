@@ -1,22 +1,36 @@
 <!--
   The discovery page (T5.3 items 15 and 16): the workspace's allowed
-  ranges, the scan form, the live progress of a run, its results and past
-  runs. Only workspaces where the caller may edit are offered; adding and
+  ranges, the scan form, the scheduled scans (T9.8b), the live progress of
+  a run, its results with the marks of a scheduled run, and past runs. Only workspaces where the caller may edit are offered; adding and
   removing ranges is shown to admins only. The server decides every one.
 -->
 <script lang="ts">
   import { replaceState } from '$app/navigation';
   import { onDestroy } from 'svelte';
   import { errorText, getApi } from '../api';
+  import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import { relativeTime } from '../time';
   import { canEdit, listWorkspaces, type Workspace } from '../workspace/api';
   import AddDialog from './AddDialog.svelte';
-  import { addRange, cancelRun, listRanges, listRuns, removeRange, startRun, type Range, type Run, type RunStatus } from './api';
+  import {
+    addRange,
+    cancelRun,
+    getRun,
+    listRanges,
+    listRuns,
+    markSeen,
+    removeRange,
+    startRun,
+    type Range,
+    type Run,
+    type RunStatus,
+  } from './api';
   import { checkRange, checkScan } from './cidr';
   import { RunPoll } from './poll.svelte';
   import Results, { selectable } from './Results.svelte';
+  import Schedules from './Schedules.svelte';
 
   const api = getApi();
 
@@ -104,7 +118,7 @@
     if (ws) void open(ws);
   }
 
-  /** Shows one run, polling it while it runs; null shows none. */
+  /** Shows one run, polling it while it runs; null shows none. Opening a scheduled run with marks clears its badge. */
   function follow(r: Run | null) {
     poll?.stop();
     selected = [];
@@ -112,6 +126,30 @@
     cancelling = false;
     poll = r && current ? new RunPoll(api, current.id, r.id, r) : null;
     poll?.start();
+    if (r && current && !r.seen) void seen(current.id, r.id);
+  }
+
+  async function seen(ws: string, id: string) {
+    const res = await markSeen(api, ws, id);
+    if (!res.ok || ws !== current?.id) return;
+    runs = runs.map((x) => (x.id === id ? { ...x, seen: true } : x));
+    // The app shell's Discovery badge counts again.
+    window.dispatchEvent(new CustomEvent('lumarack:discovery-seen'));
+  }
+
+  /** Shows a run named by a schedule: from the list, else read. */
+  async function showRun(id: string) {
+    if (!current) return;
+    const listed = runs.find((x) => x.id === id);
+    if (listed) {
+      follow(listed);
+      return;
+    }
+    const at = gen;
+    const res = await getRun(api, current.id, id);
+    if (at !== gen) return;
+    if (res.ok) follow(res.data);
+    else runsError = errorText(res);
   }
 
   async function reloadRuns() {
@@ -285,6 +323,10 @@
       {#if scanError}<p class="lr-field__error" role="alert">{scanError}</p>{/if}
     </section>
 
+    {#if current}
+      <Schedules workspace={current.id} {admin} ranges={(ranges ?? []).map((r) => r.cidr)} onShowRun={showRun} />
+    {/if}
+
     {#if run && poll}
       <section aria-labelledby="disc-run">
         <h2 id="disc-run" class="heading-2">Run of <span class="mono-small">{run.cidr}</span></h2>
@@ -292,6 +334,14 @@
         <p class="small" role="status">
           {statusText[run.status]}: {run.scanned} of {run.total} scanned, {run.found} found, {run.skipped} skipped.
         </p>
+        {#if run.trigger === 'schedule'}
+          <p class="small">
+            {#if run.status === 'running'}A scheduled run.
+            {:else if run.baseline}A scheduled run: {run.newCount} new and {run.changedCount} changed since the schedule's last
+              complete run. A changed fingerprint is a hint, not proof: pins identify devices.
+            {:else}A scheduled run with nothing to compare: its schedule's next run marks what is new.{/if}
+          </p>
+        {/if}
         {#if poll.error}<p class="lr-field__error" role="alert">{poll.error}</p>{/if}
         {#if run.status === 'running'}
           <Button variant="danger" disabled={cancelling} onclick={cancel}>Cancel scan</Button>
@@ -323,6 +373,7 @@
               <th scope="col">Started</th>
               <th scope="col">Status</th>
               <th scope="col">Found</th>
+              <th scope="col">Started by</th>
             </tr>
           </thead>
           <tbody>
@@ -336,6 +387,11 @@
                 <td>{@render when(r.startedAt)}</td>
                 <td>{statusText[r.status]}</td>
                 <td>{r.found}</td>
+                <td>
+                  {#if r.trigger === 'schedule'}Schedule{#if !r.seen && r.newCount + r.changedCount > 0}
+                      <Badge status="warn" label="{r.newCount + r.changedCount} new or changed" />{/if}
+                  {:else}A user{/if}
+                </td>
               </tr>
             {/each}
           </tbody>

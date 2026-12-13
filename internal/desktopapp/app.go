@@ -187,7 +187,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
-	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, logger)
+	// Schedules run only while the app is open and unlocked; a time missed
+	// while locked is skipped, never caught up (T9.8 Decision 7).
+	unlocked := func(ctx context.Context) bool {
+		st, err := vlt.Status(ctx)
+		return err == nil && st.State == vault.StateUnsealed
+	}
+	disc, err := compose.StartDiscovery(ctx, db.DB, auditLog, authz, inv, unlocked, logger)
 	if err != nil {
 		stopCollector()
 		stopBG()

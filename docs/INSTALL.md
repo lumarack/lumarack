@@ -386,7 +386,7 @@ For path 3, run the same from `deploy/reverse-proxy`, which has its own `docker-
 
 `docker-compose.yml` runs Lumarack as uid and gid 65532 on a distroless image (no shell, no package manager), with a read-only root filesystem, every Linux capability dropped, `no-new-privileges`, core dumps off, and a small private `tmpfs` at `/tmp`. Everything it writes goes to the `/data` volume, which the image creates owned by 65532 with mode `0700`. Keep these settings; Lumarack needs none of the dropped privileges. The image holds no secret and no configuration beyond `LUMARACK_DATA_DIR=/data`.
 
-Lumarack makes no outbound connection you did not configure: only to the BMCs and SSH hosts in its inventory and the networks you allow discovery to scan. It sends no telemetry.
+Lumarack makes no outbound connection you did not configure: only to the BMCs and SSH hosts in its inventory and the networks you allow discovery to scan (on demand, or daily or weekly on a schedule a workspace admin sets). It sends no telemetry.
 
 ## Windows hosts
 

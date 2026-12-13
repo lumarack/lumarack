@@ -23,7 +23,7 @@ func TestInitialSchemaTables(t *testing.T) {
 	for _, table := range []string{
 		"workspaces", "folders", "hosts", "endpoints", "tags", "host_tags",
 		"smart_folders", "credential_profiles", "secrets", "vault_keys", "users",
-		"memberships", "sessions", "redfish_cache", "discovery_runs", "discovery_ranges", "audit_events",
+		"memberships", "sessions", "redfish_cache", "discovery_runs", "discovery_ranges", "discovery_schedules", "audit_events",
 	} {
 		if !tableExists(t, db.DB, table) {
 			t.Errorf("table %s is missing", table)
@@ -118,6 +118,14 @@ func TestInitialSchemaConstraints(t *testing.T) {
 			VALUES ('ws-none', '10.0.0.0/24', 't', 'u-1')`, fk},
 		{"discovery run counts above 1,024", `INSERT INTO discovery_runs (id, workspace_id, cidr, status, total)
 			VALUES ('r-x', 'ws-a', '10.0.0.0/21', 'done', 2048)`, check},
+		{"discovery schedule in unknown workspace", `INSERT INTO discovery_schedules (id, workspace_id, cidr, frequency,
+			minute, created_by, created_at, updated_at) VALUES ('s-x', 'ws-none', '10.0.0.0/24', 'daily', 0, 'u-1', 't', 't')`, fk},
+		{"discovery schedule of unknown frequency", `INSERT INTO discovery_schedules (id, workspace_id, cidr, frequency,
+			minute, created_by, created_at, updated_at) VALUES ('s-x', 'ws-a', '10.0.0.0/24', 'hourly', 0, 'u-1', 't', 't')`, check},
+		{"discovery schedule minute past the day", `INSERT INTO discovery_schedules (id, workspace_id, cidr, frequency,
+			minute, created_by, created_at, updated_at) VALUES ('s-x', 'ws-a', '10.0.0.0/24', 'daily', 1440, 'u-1', 't', 't')`, check},
+		{"discovery run of unknown trigger", `INSERT INTO discovery_runs (id, workspace_id, cidr, status, trigger)
+			VALUES ('r-x', 'ws-a', '10.0.0.0/24', 'done', 'cron')`, check},
 		{"passphrase key without KDF params", `INSERT INTO vault_keys (id, mode, wrapped_dek) VALUES ('vk-x', 'passphrase', x'00')`, check},
 	}
 	for _, tc := range rejected {

@@ -85,11 +85,14 @@ func StartCollector(ctx context.Context, interval time.Duration, pins *tlslegacy
 }
 
 // StartDiscovery builds the discovery service (T5.3b) over the real
-// prober, and marks runs a previous process left running as interrupted.
+// prober, marks runs a previous process left running as interrupted, and
+// starts the scheduler (T9.8), which Close stops. ready gates scheduled
+// runs; nil means always (the server), the desktop passes "unlocked".
 func StartDiscovery(ctx context.Context, db *sql.DB, log *audit.Log, authz *rbac.Service, inv *inventory.Service,
-	logger *slog.Logger) (*discovery.Service, error) {
+	ready func(context.Context) bool, logger *slog.Logger) (*discovery.Service, error) {
 	d := discovery.New(discovery.Config{DB: db, Audit: log, Authz: authz, Inventory: inv,
-		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: OwnPrefixes, Logger: logger})
+		Prober: bmcdiscovery.New(bmcdiscovery.Config{Dialer: &net.Dialer{}}), Own: OwnPrefixes, Ready: ready,
+		Logger: logger})
 	n, err := d.MarkInterrupted(ctx)
 	if err != nil {
 		_ = d.Close(ctx)
@@ -98,6 +101,7 @@ func StartDiscovery(ctx context.Context, db *sql.DB, log *audit.Log, authz *rbac
 	if n > 0 {
 		logger.Info("discovery runs interrupted by the last shutdown", "runs", n)
 	}
+	d.StartSchedules()
 	return d, nil
 }
 

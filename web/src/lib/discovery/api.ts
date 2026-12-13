@@ -51,6 +51,9 @@ export interface Row {
   tls: { fingerprint: string; keyType: string; version: string; legacy: boolean } | null;
   suggest: { kind: (typeof kinds)[number]; port: number; driver: (typeof drivers)[number] } | null;
   inInventory: boolean;
+  /** Scheduled runs only: new, or its fingerprint changed, since the schedule's last complete run (T9.8). */
+  isNew: boolean;
+  changed: boolean;
 }
 
 export interface Run {
@@ -63,8 +66,50 @@ export interface Run {
   scanned: number;
   skipped: number;
   found: number;
+  trigger: 'user' | 'schedule';
+  scheduleId: string;
+  /** False when a scheduled run had no earlier complete run to compare with. */
+  baseline: boolean;
+  newCount: number;
+  changedCount: number;
+  /** False while a scheduled run with marks is unopened. */
+  seen: boolean;
   /** Only a single run's read carries rows. */
   rows: Row[];
+}
+
+export const frequencies = ['daily', 'weekly'] as const;
+export type Frequency = (typeof frequencies)[number];
+export const pauseReasons = ['', 'admin', 'creator_revoked'] as const;
+export type PauseReason = (typeof pauseReasons)[number];
+export const skipReasons = ['', 'outside_ranges', 'busy', 'missed', 'limit', 'too_large', 'no_addresses', 'error'] as const;
+export type SkipReason = (typeof skipReasons)[number];
+/** Schedules a workspace holds at most (T9.8 Decision 3). */
+export const maxSchedules = 4;
+
+/** A scheduled scan (T9.8): daily or weekly (weekday 0 is Sunday) at a UTC time "HH:MM". */
+export interface Schedule {
+  id: string;
+  cidr: string;
+  frequency: Frequency;
+  weekday: number;
+  time: string;
+  paused: boolean;
+  pauseReason: PauseReason;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunId: string;
+  lastSkip: SkipReason;
+  lastSkipAt: string | null;
+  /** The CIDR is no longer inside an allowed range. */
+  blocked: boolean;
+}
+
+export interface ScheduleInput {
+  cidr: string;
+  frequency: Frequency;
+  weekday: number;
+  time: string;
 }
 
 export const outcomes = ['added', 'exists', 'name_taken', 'invalid', 'not_in_run', 'limit'] as const;
@@ -116,6 +161,8 @@ function rowOf(v: unknown): Row | null {
         ? { kind: s.kind, port: s.port, driver: s.driver }
         : null,
     inInventory: v.in_inventory === true,
+    isNew: v.new === true,
+    changed: v.changed === true,
   };
 }
 
@@ -139,7 +186,36 @@ function runOf(v: unknown): Run | null {
     scanned: v.scanned as number,
     skipped: v.skipped as number,
     found: v.found as number,
+    trigger: v.trigger === 'schedule' ? 'schedule' : 'user',
+    scheduleId: isID(v.schedule_id) ? v.schedule_id : '',
+    baseline: v.baseline === true,
+    newCount: isCount(v.new) ? Math.min(v.new, maxRows) : 0,
+    changedCount: isCount(v.changed) ? Math.min(v.changed, maxRows) : 0,
+    seen: v.seen !== false,
     rows,
+  };
+}
+
+const isID = (v: unknown): v is string => isStr(v) && /^[A-Za-z0-9._-]{1,64}$/.test(v);
+const isTime = (v: unknown): v is string => isStr(v) && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+
+function scheduleOf(v: unknown): Schedule | null {
+  if (!isObj(v) || !isID(v.id) || !isAddr(v.cidr) || !oneOf(frequencies, v.frequency) || !isTime(v.time)) return null;
+  if (!isCount(v.weekday) || v.weekday > 6) return null;
+  return {
+    id: v.id,
+    cidr: v.cidr,
+    frequency: v.frequency,
+    weekday: v.weekday,
+    time: v.time,
+    paused: v.paused === true,
+    pauseReason: oneOf(pauseReasons, v.pause_reason) ? v.pause_reason : '',
+    nextRunAt: time(v.next_run_at),
+    lastRunAt: time(v.last_run_at),
+    lastRunId: isID(v.last_run_id) ? v.last_run_id : '',
+    lastSkip: oneOf(skipReasons, v.last_skip) ? v.last_skip : '',
+    lastSkipAt: time(v.last_skip_at),
+    blocked: v.blocked === true,
   };
 }
 
@@ -160,7 +236,7 @@ const listOf =
     return out.every((x) => x !== null) ? (out as T[]) : null;
   };
 
-async function call<T>(api: Api, method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, of: (v: unknown) => T | null) {
+async function call<T>(api: Api, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body: unknown, of: (v: unknown) => T | null) {
   const res = await api.send(method, path, body, by(of));
   return res.ok ? { ...res, data: of(res.data)! } : res;
 }
@@ -216,4 +292,44 @@ export function addHosts(
     return out.every((x) => x !== null) ? (out as AddResult[]) : null;
   };
   return call(api, 'POST', `${base(ws)}/runs/${enc(run)}/add`, body, of);
+}
+
+/** Clears a scheduled run's badge once it is opened (T9.8 Decision 5). */
+export function markSeen(api: Api, ws: string, id: string) {
+  return api.send<undefined>('POST', `${base(ws)}/runs/${enc(id)}/seen`, {});
+}
+
+/** The workspace's new and changed devices in scheduled runs nobody has opened yet. */
+export function unseenCount(api: Api, ws: string): Promise<ApiResult<number>> {
+  return call(api, 'GET', `${base(ws)}/unseen`, undefined, (d) => (isObj(d) && isCount(d.count) ? d.count : null));
+}
+
+export function listSchedules(api: Api, ws: string): Promise<ApiResult<Schedule[]>> {
+  const of = (d: unknown) => {
+    const list = listOf(scheduleOf)(d);
+    return list && list.length <= 64 && new Set(list.map((x) => x.id)).size === list.length ? list : null;
+  };
+  return call(api, 'GET', `${base(ws)}/schedules`, undefined, of);
+}
+
+const scheduleBody = (s: ScheduleInput) => ({ cidr: s.cidr, frequency: s.frequency, weekday: s.weekday, time: s.time });
+
+export function createSchedule(api: Api, ws: string, s: ScheduleInput): Promise<ApiResult<Schedule>> {
+  return call(api, 'POST', `${base(ws)}/schedules`, scheduleBody(s), scheduleOf);
+}
+
+export function updateSchedule(api: Api, ws: string, id: string, s: ScheduleInput): Promise<ApiResult<Schedule>> {
+  return call(api, 'PUT', `${base(ws)}/schedules/${enc(id)}`, scheduleBody(s), scheduleOf);
+}
+
+export function pauseSchedule(api: Api, ws: string, id: string) {
+  return api.send<undefined>('POST', `${base(ws)}/schedules/${enc(id)}/pause`, {});
+}
+
+export function resumeSchedule(api: Api, ws: string, id: string): Promise<ApiResult<Schedule>> {
+  return call(api, 'POST', `${base(ws)}/schedules/${enc(id)}/resume`, {}, scheduleOf);
+}
+
+export function deleteSchedule(api: Api, ws: string, id: string) {
+  return api.send<undefined>('DELETE', `${base(ws)}/schedules/${enc(id)}`);
 }
