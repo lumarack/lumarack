@@ -461,6 +461,11 @@ export function canEdit(role: Role): boolean {
   return role === 'admin' || role === 'operator';
 }
 
+/** Whether a role has power: power actions and virtual media. The server decides; this only hides controls. */
+export function canPower(role: Role): boolean {
+  return role === 'admin' || role === 'operator';
+}
+
 /** Hosts the fleet table lists at most: one page (T5.2 Decision 3). */
 export const fleetLimit = 1000;
 

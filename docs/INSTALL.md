@@ -252,6 +252,17 @@ Add `--cacert ca.pem` for a private CA. See `docs/CONFIGURATION.md` ("Health and
 
 Prometheus metrics are off by default; turn them on with `LUMARACK_METRICS_LISTEN` on a port that is not published to the world, and a token file mounted as a compose secret (`LUMARACK_METRICS_TOKEN_FILE`, owner 65532, mode `0600`). Audit events can stream to a SIEM: `LUMARACK_AUDIT_EXPORT_FILE: "-"` sends them as JSON lines to the container's stdout, a path in a mounted directory writes a file for an agent such as Wazuh's, and `LUMARACK_AUDIT_EXPORT_SYSLOG_ADDRESS` sends RFC 5424 syslog over TLS. Mount a CA file read-only for a private SIEM CA. Details, the line format and how to verify an export: `docs/CONFIGURATION.md` ("Metrics" and "Audit export").
 
+### Virtual media images
+
+Operators can always mount an image on a BMC by URL. To serve images from Lumarack itself, turn on the separate image listener (off by default):
+
+- Mount the image directory read-only, owned by root or user 65532 and not writable by group or others, for example `/srv/lumarack/images:/images:ro`, and set `LUMARACK_VIRTUAL_MEDIA_DIRS: /images`.
+- Set `LUMARACK_VIRTUAL_MEDIA_LISTEN` (for example `0.0.0.0:8444`) and publish that port **only on the management network's address** (`10.20.0.5:8444:8444`), never to user networks, and with the same port number on both sides: the image URL carries the container's listen port. Firewall it so that only BMC addresses reach it, in the `DOCKER-USER` chain: `ufw` rules do not apply to published ports.
+- Set `LUMARACK_VIRTUAL_MEDIA_PUBLIC_HOST` to the name or address BMCs reach that port at.
+- HTTPS is the default: mount a certificate for that name and its key (owner 65532, mode `0600`) and set `LUMARACK_VIRTUAL_MEDIA_TLS_CERT_FILE` and `LUMARACK_VIRTUAL_MEDIA_TLS_KEY_FILE`. Upload the certificate's CA to each BMC that checks it. Only if your BMCs cannot fetch over HTTPS, set `LUMARACK_VIRTUAL_MEDIA_ALLOW_HTTP: "true"` instead: then anyone on the management network can replace the image a server boots, and Lumarack warns about it at every start and in every insert dialog.
+
+Details: `docs/CONFIGURATION.md` ("Virtual media"). The desktop app has no image listener; it mounts by URL only.
+
 ### Disk space
 
 Watch the free space of the data volume with your host monitoring. Version 1.0 never prunes the audit log. Each backup is a full copy of the database: manual and encrypted backups are kept until you delete them, up to three pre-migration copies are kept automatically, and an upgrade needs room for one more. Unauthenticated and refused requests are rate-limited before they reach the audit log; other events are bounded by per-user limits. So the log grows slowly, but it keeps growing.

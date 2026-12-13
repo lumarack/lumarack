@@ -9,6 +9,7 @@
   Members with power see, per System, the actions the BMC offers (T5.2c,
   T50); viewers never receive the list, so they see none. A sent action
   changes nothing here until the cache reports it: no optimistic state.
+  They also see each System's virtual media (T9.9c).
 -->
 <script lang="ts">
   import { errorText, getApi } from '../api';
@@ -19,8 +20,9 @@
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
   import { relativeTime } from '../time';
   import type { Environment, Health } from '../types';
-  import type { Workspace } from './api';
+  import { canPower, type Workspace } from './api';
   import PowerDialog from './PowerDialog.svelte';
+  import VirtualMedia from './VirtualMedia.svelte';
 
   interface Props {
     workspace: Workspace;
@@ -235,6 +237,11 @@
               {resetSent[sent.type]} at {clock(sent.at)}.
               {sent.late ? 'The BMC has not reported a new state yet. It will show at the next poll.' : 'Waiting for the BMC to report…'}
             </p>
+          {/if}
+          {#if canPower(workspace.role)}
+            {#key s.id}
+              <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} />
+            {/key}
           {/if}
           {@render conditions(`s${i}`, s.conditions)}
         </div>

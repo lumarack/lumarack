@@ -27,6 +27,12 @@ To install with Docker Compose, start with [INSTALL.md](INSTALL.md); its compose
 | `audit_export.syslog.transport` | `--audit-export-syslog-transport` | `LUMARACK_AUDIT_EXPORT_SYSLOG_TRANSPORT` | `tls` (or `udp`) |
 | `audit_export.syslog.ca_file` | `--audit-export-syslog-ca-file` | `LUMARACK_AUDIT_EXPORT_SYSLOG_CA_FILE` | system roots |
 | `audit_export.syslog.server_name` | `--audit-export-syslog-server-name` | `LUMARACK_AUDIT_EXPORT_SYSLOG_SERVER_NAME` | the address's host |
+| `virtual_media.listen` | `--virtual-media-listen` | `LUMARACK_VIRTUAL_MEDIA_LISTEN` | none (built-in image serving off) |
+| `virtual_media.dirs` (list) | `--virtual-media-dirs` (comma-separated) | `LUMARACK_VIRTUAL_MEDIA_DIRS` (comma-separated) | none |
+| `virtual_media.public_host` | `--virtual-media-public-host` | `LUMARACK_VIRTUAL_MEDIA_PUBLIC_HOST` | none |
+| `virtual_media.tls_cert_file` | `--virtual-media-tls-cert-file` | `LUMARACK_VIRTUAL_MEDIA_TLS_CERT_FILE` | none |
+| `virtual_media.tls_key_file` | `--virtual-media-tls-key-file` | `LUMARACK_VIRTUAL_MEDIA_TLS_KEY_FILE` | none |
+| `virtual_media.allow_http` | `--virtual-media-allow-http` | `LUMARACK_VIRTUAL_MEDIA_ALLOW_HTTP` | `false` |
 
 The config file is `lumarack.yaml` in the data directory if it exists, or the file named by `--config` / `LUMARACK_CONFIG`, which must exist. Unknown keys are an error. `data_dir` can only be set in a file passed with `--config`.
 
@@ -212,6 +218,46 @@ A Telnet target is refused when its address, or any address its name resolves to
 A wide `trusted_proxies` range (such as `10.0.0.0/8`) refuses every Telnet target in it.
 
 Lumarack cannot learn other addresses that reach it: the container host's LAN address, its other bridge gateways (such as `172.17.0.1` when Lumarack runs on another compose network) and VPN addresses, which all answer on published ports, or a NAT'd public address. List the names clients use in `allowed_hosts`, or keep Lumarack's published ports off the networks Telnet targets live on.
+
+## Virtual media
+
+Members with the `power` permission (operators and admins) can mount an installer or rescue image on a server's BMC from the host detail panel, set a one-time boot from it, and eject it (T9.9). Each System of a BMC endpoint shows a **Virtual media** section under its Redfish status. The slots are read from the BMC with the user's own credential only when the user asks, and every read and action is audited (`vmedia.read`, `vmedia.insert`, `vmedia.eject`, `vmedia.boot`). The BMC fetches the image itself; it is mounted read-only. Virtual media has been tested against a simulated Redfish service only, not on real cards yet (see [SUPPORT.md](SUPPORT.md)).
+
+An image can come from two places:
+
+- **A URL the operator gives** (`http` or `https`, at most 2 KiB, no user name or password). This always works, needs no configuration, and is the only way on the desktop app. Lumarack never fetches the URL. The audit log records the URL's host and the SHA-256 of the whole URL, not its path, which may carry a signed query.
+- **Lumarack's own image library**, served by a separate listener. It is off by default, server only, and set up by the operator as below. No setting is available in the web UI.
+
+### The image library and its listener
+
+```yaml
+virtual_media:
+  listen: 10.20.0.5:8444          # an address on the management network, not the app's
+  dirs: [/srv/lumarack/images]    # 1 to 16 absolute directories
+  public_host: lumarack-media.mgmt.example.com   # the name or address BMCs reach the listener at
+  tls_cert_file: /etc/lumarack/media-cert.pem
+  tls_key_file: /etc/lumarack/media-key.pem
+  # allow_http: true              # instead of the certificate: see below
+```
+
+- **`listen`** is its own listener: it must differ from `listen` and `metrics.listen`. It serves nothing but images, and only to the BMC each image was mounted on. Any setting below without `listen` is refused at startup.
+- **`dirs`**: Lumarack lists only regular files directly inside each directory whose names match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(iso|img)$`, from 1 byte to 64 GiB. Links, subdirectories and other names are skipped; a name in two directories is listed from the first. Each directory must be owned by the server's user or root and must not be writable by group or others (Unix); image files writable by group or others are skipped. In the container, mount them as a read-only volume. There is no upload: copy images in with your own tools. The SHA-256 of each image is computed in the background and shown in the insert dialog, to compare with the image's published checksum. `.iso` images go into CD or DVD slots, `.img` disk images into USB slots.
+- **`public_host`** is put in the image URL the BMC is given: `<scheme>://<public_host>:<port>/vm/<token>/<image>`. It must be a DNS name or a routable IP address that every BMC can reach.
+- **Links**: each insert makes a link that only that BMC's address can read, for the lifetime chosen in the insert dialog (1, 4, 8 or 24 hours; the API allows 1 minute to 24 hours). Choose one that covers the whole install, since an installer reads the image throughout. The link stops working at eject, at expiry, when the endpoint is deleted or its address changes. Requests from any other address, and every other mistake, get the same empty `404`. Serving continues while the vault is sealed, and links survive a restart. At most 4 reads at a time per link and 16 per server.
+- The settings, and the certificate's SHA-256, are recorded in the `server.ops_config` audit event at every start. Restart the server to change them.
+
+### HTTPS, and the plain HTTP opt-in
+
+By default the listener serves **HTTPS**, with `tls_cert_file` and `tls_key_file` (the key file `chmod 600`). Without them the server refuses to start, unless you set `allow_http: true` instead; both together are refused.
+
+- **HTTPS:** many BMCs check the certificate of the server they fetch from, and need its CA uploaded first (on iDRAC9 and iLO 5/6, in the BMC's own certificate settings). Use a certificate for `public_host` from your private CA, and upload that CA to each BMC. Some BMCs do not check the certificate at all.
+- **Plain HTTP** (`allow_http: true`) exists because many BMCs cannot fetch virtual media over HTTPS. **Over HTTP, anyone on the management network can replace the image this server boots.** The server logs a warning at every start, and the host detail panel's Virtual media section (once the slots are shown) and every insert dialog show this warning. Compare the SHA-256 the dialog shows with the installed system where you can.
+
+### Firewalling
+
+Let only the BMC network reach `virtual_media.listen`, and only from BMC addresses. The listener checks the source address itself, but the firewall keeps everyone else from even reaching it. Do not publish the port to user networks or the internet. In Docker, publish it only on the management interface's address and with the same port number the container listens on (for example `10.20.0.5:8444:8444`), since the image URL carries the `listen` port. Docker's published ports bypass `ufw`: filter them in the `DOCKER-USER` chain.
+
+The listener and `public_host` are added to the addresses a Telnet target may not point at (see Telnet above).
 
 ## Windows crash dumps
 
