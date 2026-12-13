@@ -23,6 +23,15 @@ type Service struct {
 	authz Authorizer
 	lim   *limits
 
+	// Virtual media (T9.9b), set by EnableMedia: the reader, the token
+	// store (nil when built-in serving is off), the host reader for the
+	// prod confirmation, and the slot-read limits. Media actions share
+	// lim with power.
+	media  MediaReader
+	tokens MediaTokens
+	hosts  Hosts
+	llim   *limits
+
 	mu      sync.Mutex
 	closing bool
 	wg      sync.WaitGroup

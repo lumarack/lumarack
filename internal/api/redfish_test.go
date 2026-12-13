@@ -33,6 +33,10 @@ type fakeBMCs struct {
 	block    chan struct{} // when set, Reset signals inReset and waits on it
 	inReset  chan struct{}
 	collects int
+
+	// Virtual media (vmedia_test.go): the slot's Image and the actions.
+	slotImage string
+	media     []string
 }
 
 func (f *fakeBMCs) BMCEndpoints(context.Context) ([]inventory.BMCEndpoint, error) {
@@ -121,6 +125,13 @@ type redfishHarness struct {
 
 func newRedfishHarness(t *testing.T) redfishHarness {
 	t.Helper()
+	return newRedfishHarnessWith(t, nil)
+}
+
+// newRedfishHarnessWith is newRedfishHarness with more set up on the
+// service before the server serves.
+func newRedfishHarnessWith(t *testing.T, more func(svc *rf.Service, f *fakeBMCs, db *store.DB, log *audit.Log)) redfishHarness {
+	t.Helper()
 	f := &fakeBMCs{allowed: []string{"On", "GracefulShutdown"}}
 	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
 		// Workspace A exists by now; the collector reads it from its first
@@ -137,7 +148,11 @@ func newRedfishHarness(t *testing.T) redfishHarness {
 		done := make(chan struct{})
 		go func() { c.Run(ctx); close(done) }()
 		t.Cleanup(func() { cancel(); <-done })
-		cfg.Redfish = rf.NewService(c, authz)
+		svc := rf.NewService(c, authz)
+		if more != nil {
+			more(svc, f, db, log)
+		}
+		cfg.Redfish = svc
 	})
 	h := redfishHarness{orgHarness: oh, bmcs: f}
 	deadline := time.Now().Add(10 * time.Second)

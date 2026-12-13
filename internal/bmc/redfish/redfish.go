@@ -1,5 +1,6 @@
 // Package redfish reads BMCs through Redfish over the pinned tlslegacy
-// clients (T5.1): the collector's bounded polls and ComputerSystem.Reset.
+// clients (T5.1): the collector's bounded polls, ComputerSystem.Reset, and
+// the virtual media actions (T9.9b).
 // It implements internal/core/redfish's Reader, which keeps net/http out of
 // the core package. Every answer is treated as hostile (X4, T30): bodies,
 // depth, tokens, members, requests and time are bounded, and links are
@@ -28,6 +29,8 @@ const (
 	requestTimeout = 10 * time.Second
 	pollTimeout    = 45 * time.Second
 	resetTimeout   = 30 * time.Second
+	// mediaTimeout bounds one virtual media read or action (T9.9b).
+	mediaTimeout = 30 * time.Second
 )
 
 // Pins are the pinned clients and the pin check.
@@ -55,9 +58,9 @@ type Reader struct {
 	pins  Pins
 	inv   Inventory
 	creds Credentials
-	// request, poll and reset bound each request, a Collect and a Reset;
-	// tests shorten them.
-	request, poll, reset time.Duration
+	// request, poll, reset and media bound each request, a Collect, a
+	// Reset and a virtual media call; tests shorten them.
+	request, poll, reset, media time.Duration
 }
 
 var (
@@ -85,7 +88,8 @@ func (r *Reader) PinState(ctx context.Context, workspaceID, hostID, endpointID s
 
 // New returns a Reader.
 func New(pins Pins, inv Inventory, creds Credentials) *Reader {
-	return &Reader{pins: pins, inv: inv, creds: creds, request: requestTimeout, poll: pollTimeout, reset: resetTimeout}
+	return &Reader{pins: pins, inv: inv, creds: creds, request: requestTimeout, poll: pollTimeout, reset: resetTimeout,
+		media: mediaTimeout}
 }
 
 // config bounds each response to 1 MiB and each request in time.

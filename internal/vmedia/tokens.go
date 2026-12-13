@@ -34,7 +34,20 @@ const (
 	RevokeExpired         = "expired"
 	RevokeEndpointDeleted = "endpoint_deleted"
 	RevokeEndpointMoved   = "endpoint_moved"
+	// RevokeInsertFailed: the InsertMedia call that was to mount the
+	// token's URL failed (T9.9b), so the token goes.
+	RevokeInsertFailed = "insert_failed"
+	// RevokeSlotReused: a new token was issued for the token's slot,
+	// which the BMC showed empty (T9.9b).
+	RevokeSlotReused = "slot_reused"
 )
+
+// maxEndpointTokens bounds one endpoint's live tokens, so one endpoint
+// cannot fill MaxTokens (T9.9b review L2).
+const maxEndpointTokens = 8
+
+// maxSlot bounds a token's slot key.
+const maxSlot = 129
 
 // Sentinel errors callers branch on.
 var (
@@ -80,6 +93,9 @@ func (SecretURL) MarshalText() ([]byte, error) { return []byte("[redacted]"), ni
 type IssueRequest struct {
 	UserID, WorkspaceID, EndpointID string
 	Image                           string
+	// Slot is the slot the image is for, as "<system>/<slot>": an eject
+	// of that slot revokes it (T9.9b).
+	Slot string
 	// TTL is the token's lifetime; 0 means DefaultTTL.
 	TTL time.Duration
 }
@@ -96,16 +112,16 @@ type Issued struct {
 
 // token is a live token in memory.
 type token struct {
-	id, workspaceID, endpointID, endpointAddr string
-	sources                                   []netip.Addr
-	f                                         file
-	expires                                   time.Time
-	hash                                      [32]byte
-	streams                                   int
-	fetched, firstPending                     bool
-	bytes                                     atomic.Int64
-	ctx                                       context.Context
-	cancel                                    context.CancelFunc
+	id, workspaceID, endpointID, endpointAddr, slot string
+	sources                                         []netip.Addr
+	f                                               file
+	expires                                         time.Time
+	hash                                            [32]byte
+	streams                                         int
+	fetched, firstPending                           bool
+	bytes                                           atomic.Int64
+	ctx                                             context.Context
+	cancel                                          context.CancelFunc
 }
 
 // Issue creates a token for req and returns its URL. The image must be in
@@ -119,7 +135,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	if ttl < MinTTL || ttl > MaxTTL {
 		return Issued{}, ErrTTL
 	}
-	if req.WorkspaceID == "" || req.EndpointID == "" || req.UserID == "" {
+	if req.WorkspaceID == "" || req.EndpointID == "" || req.UserID == "" || len(req.Slot) > maxSlot {
 		return Issued{}, errors.New("vmedia: user, workspace and endpoint are required")
 	}
 	im, ok := s.image(req.Image)
@@ -139,6 +155,13 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	}
 	s.mu.Lock()
 	full := len(s.byID) >= MaxTokens
+	n := 0
+	for _, t := range s.byID {
+		if t.workspaceID == req.WorkspaceID && t.endpointID == req.EndpointID {
+			n++
+		}
+	}
+	full = full || n >= maxEndpointTokens
 	s.mu.Unlock()
 	if full {
 		return Issued{}, ErrTooMany
@@ -150,7 +173,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	_, _ = rand.Read(raw[:])
 	text := base64.RawURLEncoding.EncodeToString(raw[:])
 	now := s.now().UTC()
-	tok := &token{id: id.New(), workspaceID: req.WorkspaceID, endpointID: req.EndpointID,
+	tok := &token{id: id.New(), workspaceID: req.WorkspaceID, endpointID: req.EndpointID, slot: req.Slot,
 		endpointAddr: address, sources: sources, f: im.file(), expires: now.Add(ttl),
 		hash: sha256.Sum256(raw[:])}
 	clear(raw[:])
@@ -161,11 +184,11 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO vmedia_tokens (id, token_hash, workspace_id, endpoint_id,
-		endpoint_address, sources, dir, image, size, mtime_ns, created_by, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		endpoint_address, sources, dir, image, size, mtime_ns, created_by, created_at, expires_at, slot)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tok.id, tok.hash[:], tok.workspaceID, tok.endpointID, tok.endpointAddr, joinAddrs(sources), tok.f.dir,
 		tok.f.name, tok.f.size, tok.f.mtime, req.UserID, now.Format(time.RFC3339Nano),
-		tok.expires.Format(time.RFC3339Nano)); err != nil {
+		tok.expires.Format(time.RFC3339Nano), tok.slot); err != nil {
 		return Issued{}, fmt.Errorf("issuing virtual media token: %w", err)
 	}
 	details := s.tokenDetails(tok, "issue")
@@ -188,7 +211,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 // tokenDetails is a vmedia.token event's details: never the token.
 func (s *Service) tokenDetails(tok *token, phase string) map[string]any {
 	return map[string]any{"phase": phase, "token_id": tok.id, "endpoint_id": tok.endpointID,
-		"image": tok.f.name, "scheme": s.cfg.Scheme, "expires_at": tok.expires.Format(time.RFC3339)}
+		"image": tok.f.name, "scheme": s.cfg.Scheme, "expires_at": tok.expires.Format(time.RFC3339), "slot": tok.slot}
 }
 
 func (s *Service) appendTx(ctx context.Context, tx *sql.Tx, e audit.Event) error {
@@ -277,6 +300,24 @@ func (s *Service) RevokeEndpoint(ctx context.Context, userID, workspaceID, endpo
 		n++
 	}
 	return n, nil
+}
+
+// RevokeSlot revokes every live token issued for slot ("<system>/<slot>")
+// of an endpoint of the workspace, with reason, and returns their IDs.
+func (s *Service) RevokeSlot(ctx context.Context, userID, workspaceID, endpointID, slot, reason string) ([]string, error) {
+	var ids []string
+	if slot == "" {
+		return nil, nil
+	}
+	for _, tok := range s.match(func(t *token) bool {
+		return t.workspaceID == workspaceID && t.endpointID == endpointID && t.slot == slot
+	}) {
+		if err := s.revoke(ctx, tok, userID, reason); err != nil {
+			return ids, err
+		}
+		ids = append(ids, tok.id)
+	}
+	return ids, nil
 }
 
 // match returns the live tokens f selects.
@@ -402,7 +443,7 @@ func (s *Service) load(ctx context.Context) error {
 	// A system read across workspaces: every token is loaded with its own
 	// workspace, and each later statement on it is scoped to that.
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT id, token_hash, workspace_id, endpoint_id, endpoint_address,
-		sources, dir, image, size, mtime_ns, expires_at, first_fetch_at IS NOT NULL, bytes_served
+		sources, dir, image, size, mtime_ns, expires_at, first_fetch_at IS NOT NULL, bytes_served, slot
 		FROM vmedia_tokens ORDER BY id LIMIT ?`, MaxTokens)
 	if err != nil {
 		return fmt.Errorf("loading virtual media tokens: %w", err)
@@ -416,7 +457,7 @@ func (s *Service) load(ctx context.Context) error {
 			served           int64
 		)
 		if err := rows.Scan(&t.id, &hash, &t.workspaceID, &t.endpointID, &t.endpointAddr, &sources, &t.f.dir,
-			&t.f.name, &t.f.size, &t.f.mtime, &expires, &t.fetched, &served); err != nil {
+			&t.f.name, &t.f.size, &t.f.mtime, &expires, &t.fetched, &served, &t.slot); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("loading virtual media tokens: %w", err)
 		}
