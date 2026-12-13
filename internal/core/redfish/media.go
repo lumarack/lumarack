@@ -484,8 +484,10 @@ func (s *Service) EjectMedia(ctx context.Context, actorID, workspaceID, hostID, 
 	if reached && s.tokens != nil {
 		rctx := context.WithoutCancel(ctx)
 		ids, rerr := s.tokens.RevokeSlot(rctx, actorID, workspaceID, endpointID, slotKey(system, slot), RevokeEject)
-		if rerr == nil && before.TokenID != "" && !slices.Contains(ids, before.TokenID) {
-			rerr = s.tokens.Revoke(rctx, actorID, workspaceID, before.TokenID, RevokeEject)
+		// Tried even when RevokeSlot failed: its failures stop their tokens
+		// all the same, and this token is another one.
+		if before.TokenID != "" && !slices.Contains(ids, before.TokenID) {
+			rerr = errors.Join(rerr, s.tokens.Revoke(rctx, actorID, workspaceID, before.TokenID, RevokeEject))
 			ids = append(ids, before.TokenID)
 		}
 		if rerr != nil {

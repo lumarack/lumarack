@@ -165,9 +165,13 @@ func conditions(raw []json.RawMessage, dropped *int) []rf.Condition {
 func absent(s status) bool { return s.State == "Absent" }
 
 // members returns the confined member paths of a collection read from
-// parent, at most limit of them; dropped and skipped count the rest.
+// parent, at most limit of them, each once; dropped and skipped count the
+// rest. A member a hostile BMC lists twice is skipped the second time, so
+// no two results, such as two virtual media slots, share an ID (T9.9c
+// review L1).
 func members(parent string, c collection, limit int, dropped, skipped *int) []string {
 	var out []string
+	seen := map[string]bool{}
 	for i, r := range c.Members {
 		if i >= maxMembers || len(out) >= limit {
 			*dropped += len(c.Members) - i
@@ -179,10 +183,11 @@ func members(parent string, c collection, limit int, dropped, skipped *int) []st
 			continue
 		}
 		p, ok := confine(parent, l.ID, 1)
-		if !ok {
+		if !ok || seen[p] {
 			*skipped++
 			continue
 		}
+		seen[p] = true
 		out = append(out, p)
 	}
 	return out

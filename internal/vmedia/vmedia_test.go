@@ -592,6 +592,149 @@ func TestRestart(t *testing.T) {
 	}
 }
 
+// A revocation whose delete fails stays revoked: the token is not served,
+// not even after a restart, and Sweep finishes it once the store works,
+// recording it once, with its reason and user (T9.9b review L3).
+func TestFailedRevocationSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.image(t, "a.iso", []byte("image a"))
+	path, iss := e.issue(t, "a.iso")
+	e.exec(t, `CREATE TRIGGER no_delete BEFORE DELETE ON vmedia_tokens BEGIN SELECT RAISE(ABORT, 'no delete'); END`)
+	if err := e.svc.Revoke(t.Context(), testUser, testWS, iss.ID); err == nil {
+		t.Fatal("revoke with a failing delete reported success")
+	}
+	if w := e.do(http.MethodGet, path, bmcPeer, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("after failed revoke: %d", w.Code)
+	}
+	e.svc.Close()
+	e.svc = e.open(t)
+	if w := e.do(http.MethodGet, path, bmcPeer, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked token served after restart: %d", w.Code)
+	}
+	if n := len(e.svc.match(func(*token) bool { return true })); n != 0 {
+		t.Fatalf("revoked token live after restart: %d", n)
+	}
+	e.svc.Sweep(t.Context())
+	if e.rows(t, iss.ID) != 1 {
+		t.Fatal("row deleted through the trigger")
+	}
+
+	e.exec(t, `DROP TRIGGER no_delete`)
+	e.svc.Sweep(t.Context())
+	if e.rows(t, iss.ID) != 0 {
+		t.Fatal("sweep did not finish the revocation")
+	}
+	e.svc.Sweep(t.Context())
+	var users []string
+	rows, err := e.db.QueryContext(t.Context(), `SELECT coalesce(user_id, '') FROM audit_events
+		WHERE action = ? AND details LIKE '%"phase":"revoke"%' AND details LIKE ?`, ActionToken, `%"reason":"eject"%`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			t.Fatal(err)
+		}
+		users = append(users, u)
+	}
+	if len(users) != 1 || users[0] != testUser {
+		t.Fatalf("revocation events: %v", users)
+	}
+	if strings.Contains(e.allAudit(t), `"reason":"expired"`) {
+		t.Fatal("eject recorded as expiry")
+	}
+}
+
+// A failed revocation does not stop the slot's other tokens, and startup
+// leaves the revocations after a failed one to Sweep.
+func TestFailedSlotRevocation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.image(t, "a.iso", []byte("image a"))
+	var ids []string
+	for range 3 {
+		iss, err := e.svc.Issue(t.Context(), IssueRequest{UserID: testUser, WorkspaceID: testWS, EndpointID: testEP,
+			Image: "a.iso", Slot: "S/CD"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, iss.ID)
+	}
+	e.exec(t, `CREATE TRIGGER no_delete BEFORE DELETE ON vmedia_tokens BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	got, err := e.svc.RevokeSlot(t.Context(), testUser, testWS, testEP, "S/CD", RevokeEject)
+	if err == nil || len(got) != 3 {
+		t.Fatalf("revoke slot: %v, %v", got, err)
+	}
+	if n := len(e.svc.match(func(*token) bool { return true })); n != 0 {
+		t.Fatalf("%d tokens live after a failed slot revocation", n)
+	}
+	e.svc.Close()
+	e.svc = e.open(t)
+	e.svc.mu.Lock()
+	busy, n := 0, len(e.svc.pending)
+	for _, p := range e.svc.pending {
+		if p.busy {
+			busy++
+		}
+	}
+	e.svc.mu.Unlock()
+	if n != 3 || busy != 0 {
+		t.Fatalf("pending after restart: %d, %d busy", n, busy)
+	}
+	e.exec(t, `DROP TRIGGER no_delete`)
+	e.svc.Sweep(t.Context())
+	for _, id := range ids {
+		if e.rows(t, id) != 0 {
+			t.Fatalf("row %s left after sweep", id)
+		}
+	}
+	if c := strings.Count(strings.Join(e.events(t, ActionToken), "\n"), `"reason":"eject"`); c != 3 {
+		t.Fatalf("%d eject events, want 3", c)
+	}
+}
+
+// A revocation whose mark and delete both fail is retried by Sweep without
+// a restart, and a retry after a recorded revocation writes nothing.
+func TestFailedRevocationRetried(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.image(t, "a.iso", []byte("image a"))
+	path, iss := e.issue(t, "a.iso")
+	e.exec(t, `CREATE TRIGGER no_mark BEFORE UPDATE OF revoked_at ON vmedia_tokens BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	e.exec(t, `CREATE TRIGGER no_delete BEFORE DELETE ON vmedia_tokens BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	if err := e.svc.Revoke(t.Context(), testUser, testWS, iss.ID); err == nil {
+		t.Fatal("revoke with a failing store reported success")
+	}
+	if w := e.do(http.MethodGet, path, bmcPeer, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("after failed revoke: %d", w.Code)
+	}
+	e.svc.Sweep(t.Context())
+	e.exec(t, `DROP TRIGGER no_mark`)
+	e.exec(t, `DROP TRIGGER no_delete`)
+	e.svc.Sweep(t.Context())
+	if e.rows(t, iss.ID) != 0 {
+		t.Fatal("sweep did not finish the revocation")
+	}
+	e.svc.mu.Lock()
+	n := len(e.svc.pending)
+	e.svc.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("pending after sweep: %d", n)
+	}
+	before := len(e.events(t, ActionToken))
+	tok := &token{id: iss.ID, workspaceID: testWS, endpointID: testEP}
+	if err := e.svc.finish(t.Context(), &pendingRevoke{tok: tok, userID: testUser, reason: RevokeEject,
+		busy: true}); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(e.events(t, ActionToken)); after != before {
+		t.Fatalf("a repeated revocation wrote %d events", after-before)
+	}
+}
+
 // At most 4 reads per token and 16 per server; more get 503, only for the
 // right source with a live token.
 func TestStreamCaps(t *testing.T) {

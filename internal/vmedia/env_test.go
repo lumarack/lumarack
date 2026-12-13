@@ -182,6 +182,24 @@ func (e *env) do(method, path, peer string, header http.Header) *httptest.Respon
 	return w
 }
 
+// exec runs a statement on the environment's database.
+func (e *env) exec(t *testing.T, q string) {
+	t.Helper()
+	if _, err := e.db.ExecContext(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rows counts the token rows with id.
+func (e *env) rows(t *testing.T, id string) int {
+	t.Helper()
+	var n int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM vmedia_tokens WHERE id = ?`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // events returns the audit events of action, as details JSON strings.
 func (e *env) events(t *testing.T, action string) []string {
 	t.Helper()

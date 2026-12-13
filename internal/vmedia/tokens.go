@@ -154,7 +154,7 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 		return Issued{}, err
 	}
 	s.mu.Lock()
-	full := len(s.byID) >= MaxTokens
+	full := len(s.byID)+len(s.pending) >= MaxTokens
 	n := 0
 	for _, t := range s.byID {
 		if t.workspaceID == req.WorkspaceID && t.endpointID == req.EndpointID {
@@ -290,34 +290,37 @@ func (s *Service) Revoke(ctx context.Context, userID, workspaceID, tokenID strin
 }
 
 // RevokeEndpoint revokes every token of an endpoint of the workspace and
-// returns how many it revoked.
+// returns how many it revoked. A revocation that could not be recorded
+// still stops its token and is retried by Sweep; its error does not stop
+// the others.
 func (s *Service) RevokeEndpoint(ctx context.Context, userID, workspaceID, endpointID string) (int, error) {
+	var errs []error
 	n := 0
 	for _, tok := range s.match(func(t *token) bool { return t.workspaceID == workspaceID && t.endpointID == endpointID }) {
-		if err := s.revoke(ctx, tok, userID, RevokeEndpoint); err != nil {
-			return n, err
-		}
+		errs = append(errs, s.revoke(ctx, tok, userID, RevokeEndpoint))
 		n++
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }
 
 // RevokeSlot revokes every live token issued for slot ("<system>/<slot>")
-// of an endpoint of the workspace, with reason, and returns their IDs.
+// of an endpoint of the workspace, with reason, and returns their IDs. As
+// with RevokeEndpoint, an error does not stop the others.
 func (s *Service) RevokeSlot(ctx context.Context, userID, workspaceID, endpointID, slot, reason string) ([]string, error) {
-	var ids []string
+	var (
+		ids  []string
+		errs []error
+	)
 	if slot == "" {
 		return nil, nil
 	}
 	for _, tok := range s.match(func(t *token) bool {
 		return t.workspaceID == workspaceID && t.endpointID == endpointID && t.slot == slot
 	}) {
-		if err := s.revoke(ctx, tok, userID, reason); err != nil {
-			return ids, err
-		}
+		errs = append(errs, s.revoke(ctx, tok, userID, reason))
 		ids = append(ids, tok.id)
 	}
-	return ids, nil
+	return ids, errors.Join(errs...)
 }
 
 // match returns the live tokens f selects.
@@ -333,10 +336,22 @@ func (s *Service) match(f func(*token) bool) []*token {
 	return out
 }
 
+// pendingRevoke is a revoked token whose row is not yet deleted and
+// audited. busy is guarded by s.mu: only the goroutine that set it runs
+// finish on the revocation, and only that goroutine reads or writes
+// marked.
+type pendingRevoke struct {
+	tok            *token
+	userID, reason string
+	fetched        bool
+	bytes          int64
+	marked, busy   bool
+}
+
 // revoke removes tok from memory, so no new fetch matches it and reads in
-// flight stop, then deletes its row and records the revocation, with the
-// total bytes served when it was fetched. A token already revoked is left
-// alone.
+// flight stop, then finishes the revocation: see finish. A token already
+// revoked is left alone. On an error the revocation stays pending, and
+// Sweep retries it.
 func (s *Service) revoke(ctx context.Context, tok *token, userID, reason string) error {
 	s.mu.Lock()
 	if s.byID[tok.id] != tok {
@@ -345,10 +360,63 @@ func (s *Service) revoke(ctx context.Context, tok *token, userID, reason string)
 	}
 	s.forget(tok)
 	bytes := tok.bytes.Load()
-	fetched := tok.fetched || tok.firstPending || bytes > 0
+	p := &pendingRevoke{tok: tok, userID: userID, reason: reason, bytes: bytes, busy: true,
+		fetched: tok.fetched || tok.firstPending || bytes > 0}
+	s.pending[tok.id] = p
 	s.mu.Unlock()
 	tok.cancel()
-	return s.recordRevoke(ctx, tok, userID, reason, fetched, bytes)
+	return s.finish(ctx, p)
+}
+
+// finish makes a revocation held busy durable: it marks the token's row
+// revoked, so a restart never serves it again, then deletes the row and
+// records the revocation in one transaction, with the total bytes served
+// when it was fetched. It releases p, and drops it from pending once the
+// row is gone. It runs to completion even when ctx is cancelled.
+func (s *Service) finish(ctx context.Context, p *pendingRevoke) error {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	tok := p.tok
+	if !p.marked {
+		_, err := s.cfg.DB.ExecContext(wctx, `UPDATE vmedia_tokens SET revoked_at = ?, revoke_reason = ?,
+			revoked_by = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL`,
+			s.now().UTC().Format(time.RFC3339Nano), p.reason, p.userID, tok.id, tok.workspaceID)
+		// A failed mark is not final: the delete below may still succeed,
+		// and a failed one is retried with the mark.
+		p.marked = err == nil
+	}
+	err := s.recordRevoke(wctx, tok, p.userID, p.reason, p.fetched, p.bytes)
+	s.mu.Lock()
+	p.busy = false
+	if err == nil {
+		delete(s.pending, tok.id)
+	}
+	s.mu.Unlock()
+	return err
+}
+
+// retryPending retries the revocations that finish could not complete.
+func (s *Service) retryPending(ctx context.Context) {
+	s.mu.Lock()
+	var ps []*pendingRevoke
+	for _, p := range s.pending {
+		if !p.busy {
+			p.busy = true
+			ps = append(ps, p)
+		}
+	}
+	s.mu.Unlock()
+	for i, p := range ps {
+		if ctx.Err() != nil {
+			s.mu.Lock()
+			for _, q := range ps[i:] {
+				q.busy = false
+			}
+			s.mu.Unlock()
+			return
+		}
+		s.logRevokeErr(s.finish(ctx, p))
+	}
 }
 
 // forget removes tok from the maps. Called with mu held.
@@ -362,20 +430,24 @@ func (s *Service) forget(tok *token) {
 	}
 }
 
-// recordRevoke deletes the token's row and writes its events. It runs to
-// completion even when ctx is cancelled, so a revocation is always
-// recorded.
-func (s *Service) recordRevoke(ctx context.Context, tok *token, userID, reason string, fetched bool, bytes int64) error {
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
-	defer cancel()
+// recordRevoke deletes the token's row and writes its events in one
+// transaction. A row already gone was recorded by an earlier attempt
+// whose commit result was lost, so nothing is written twice.
+func (s *Service) recordRevoke(wctx context.Context, tok *token, userID, reason string, fetched bool, bytes int64) error {
 	tx, err := s.cfg.DB.BeginTx(wctx, nil)
 	if err != nil {
 		return fmt.Errorf("revoking virtual media token: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(wctx, `DELETE FROM vmedia_tokens WHERE id = ? AND workspace_id = ?`, tok.id,
-		tok.workspaceID); err != nil {
+	res, err := tx.ExecContext(wctx, `DELETE FROM vmedia_tokens WHERE id = ? AND workspace_id = ?`, tok.id,
+		tok.workspaceID)
+	if err != nil {
 		return fmt.Errorf("revoking virtual media token: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("revoking virtual media token: %w", err)
+	} else if n == 0 {
+		return nil
 	}
 	details := s.tokenDetails(tok, "revoke")
 	details["reason"] = reason
@@ -398,8 +470,10 @@ func (s *Service) recordRevoke(ctx context.Context, tok *token, userID, reason s
 }
 
 // Sweep revokes tokens that expired, and tokens whose endpoint is gone or
-// now has another address. Run calls it every minute.
+// now has another address, and retries revocations not yet recorded. Run
+// calls it every minute.
 func (s *Service) Sweep(ctx context.Context) {
+	s.retryPending(ctx)
 	now := s.now()
 	for _, tok := range s.match(func(*token) bool { return true }) {
 		if ctx.Err() != nil {
@@ -437,27 +511,38 @@ func (s *Service) logRevokeErr(err error) {
 	}
 }
 
-// load reads the live tokens from the store at startup, revoking those
-// that expired while the server was down.
+// loaded is a token row read at startup.
+type loaded struct {
+	t                *token
+	revoked          bool
+	reason, revokeBy string
+}
+
+// load reads the live tokens from the store at startup. Rows marked
+// revoked, and tokens that expired while the server was down, are never
+// served: their revocation is finished now, or by Sweep if that fails.
 func (s *Service) load(ctx context.Context) error {
 	// A system read across workspaces: every token is loaded with its own
 	// workspace, and each later statement on it is scoped to that.
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT id, token_hash, workspace_id, endpoint_id, endpoint_address,
-		sources, dir, image, size, mtime_ns, expires_at, first_fetch_at IS NOT NULL, bytes_served, slot
+		sources, dir, image, size, mtime_ns, expires_at, first_fetch_at IS NOT NULL, bytes_served, slot,
+		revoked_at IS NOT NULL, revoke_reason, revoked_by
 		FROM vmedia_tokens ORDER BY id LIMIT ?`, MaxTokens)
 	if err != nil {
 		return fmt.Errorf("loading virtual media tokens: %w", err)
 	}
-	var toks []*token
+	var toks []loaded
 	for rows.Next() {
 		var (
 			t                token
+			l                = loaded{t: &t}
 			hash             []byte
 			sources, expires string
 			served           int64
 		)
 		if err := rows.Scan(&t.id, &hash, &t.workspaceID, &t.endpointID, &t.endpointAddr, &sources, &t.f.dir,
-			&t.f.name, &t.f.size, &t.f.mtime, &expires, &t.fetched, &served, &t.slot); err != nil {
+			&t.f.name, &t.f.size, &t.f.mtime, &expires, &t.fetched, &served, &t.slot,
+			&l.revoked, &l.reason, &l.revokeBy); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("loading virtual media tokens: %w", err)
 		}
@@ -467,7 +552,7 @@ func (s *Service) load(ctx context.Context) error {
 			t.expires = time.Time{}
 		}
 		t.bytes.Store(served)
-		toks = append(toks, &t)
+		toks = append(toks, l)
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("loading virtual media tokens: %w", err)
@@ -476,16 +561,28 @@ func (s *Service) load(ctx context.Context) error {
 		return fmt.Errorf("loading virtual media tokens: %w", err)
 	}
 	now := s.now()
-	for _, t := range toks {
-		if !now.Before(t.expires) {
-			t.ctx, t.cancel = context.WithCancel(s.ctx)
-			if err := s.recordRevoke(ctx, t, "", RevokeExpired, t.fetched, t.bytes.Load()); err != nil {
-				return err
-			}
-			t.cancel()
+	// After the first failure the rest is left to Sweep, so a slow or
+	// locked store cannot hold up startup row by row.
+	failed := false
+	for _, l := range toks {
+		t := l.t
+		if !l.revoked && now.Before(t.expires) {
+			s.add(t)
 			continue
 		}
-		s.add(t)
+		p := &pendingRevoke{tok: t, userID: l.revokeBy, reason: l.reason, marked: l.revoked, busy: !failed,
+			fetched: t.fetched || t.bytes.Load() > 0, bytes: t.bytes.Load()}
+		if !l.revoked {
+			p.userID, p.reason = "", RevokeExpired
+		}
+		s.mu.Lock()
+		s.pending[t.id] = p
+		s.mu.Unlock()
+		if !failed {
+			err := s.finish(ctx, p)
+			s.logRevokeErr(err)
+			failed = err != nil
+		}
 	}
 	return nil
 }
