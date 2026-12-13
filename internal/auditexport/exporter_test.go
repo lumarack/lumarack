@@ -455,7 +455,14 @@ func TestSyslogTLS(t *testing.T) {
 		}
 	}
 	_ = (<-conns).Close() // the receiver restarts
-	time.Sleep(20 * time.Millisecond)
+	// Wait until the sink sees the close, as a real receiver's restart
+	// would long before the next event. Until then a batch may go into
+	// the dead connection, the window peerClosed documents.
+	waitFor(t, "the sink to see the close", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.conn == nil || peerClosed(s.conn)
+	})
 	appendN(t, l, 3, 2)
 	for i := 4; i <= 5; i++ {
 		select {
