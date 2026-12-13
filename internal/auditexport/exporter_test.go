@@ -204,6 +204,8 @@ func TestFinalPassAtShutdown(t *testing.T) {
 type flakySink struct {
 	failures atomic.Int32
 	block    chan struct{}
+	entered  chan struct{} // if set, closed when Write first blocks
+	once     sync.Once
 	mu       sync.Mutex
 	got      []int64
 }
@@ -213,6 +215,9 @@ func (*flakySink) Destination() string { return "flaky" }
 func (*flakySink) Close() error        { return nil }
 func (f *flakySink) Write(ctx context.Context, recs []audit.Record) error {
 	if f.block != nil {
+		if f.entered != nil {
+			f.once.Do(func() { close(f.entered) })
+		}
 		select {
 		case <-f.block:
 		case <-ctx.Done():
@@ -258,19 +263,46 @@ func TestRetryAfterErrors(t *testing.T) {
 }
 
 // TestDeadReceiverNeverBlocksAudit (G4, T56): with a receiver that never
-// answers, audit writes go on at full speed.
+// answers, audit writes still complete. The appends run while the sink is
+// provably stuck in Write, and nothing is delivered until it is released,
+// so an append that waited on the exporter would never return. The
+// deadline only turns such a hang into a failure; it is no speed budget.
 func TestDeadReceiverNeverBlocksAudit(t *testing.T) {
 	t.Parallel()
 	l := newLog(t)
-	s := &flakySink{block: make(chan struct{})}
+	s := &flakySink{block: make(chan struct{}), entered: make(chan struct{})}
 	run(t, fast(New(l, discard(), s)))
 	appendN(t, l, 0, 1)
-	time.Sleep(20 * time.Millisecond) // the sink is now stuck in Write
-	start := time.Now()
-	appendN(t, l, 1, 200)
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("200 appends took %v with a stuck receiver", d)
+	select {
+	case <-s.entered: // the sink is now stuck in Write
+	case <-time.After(30 * time.Second):
+		t.Fatal("the exporter never called Write")
 	}
+
+	done := make(chan error, 1)
+	go func() {
+		for i := 1; i <= 200; i++ {
+			if err := l.Append(context.Background(), audit.Event{UserID: "u1", Target: "host:h1",
+				Action: "ssh.connect", Result: "success", Details: map[string]any{"i": i}}); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		close(s.block) // let the test end
+		t.Fatal("audit appends blocked on a stuck receiver")
+	}
+	if got := s.seqs(); len(got) != 0 {
+		t.Fatalf("the stuck sink delivered %v before it was released", got)
+	}
+
 	close(s.block)
 	waitFor(t, "catch-up", func() bool { return len(s.seqs()) == 201 })
 }
