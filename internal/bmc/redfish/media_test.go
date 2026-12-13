@@ -309,6 +309,35 @@ func TestMediaHostile(t *testing.T) {
 			t.Fatalf("%d slots read, want at most 8", got)
 		}
 	})
+
+	// A member listed twice, also with a trailing slash, is one slot, read
+	// once (T9.9c review L1).
+	t.Run("duplicate members", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		cd, usb := `{"@odata.id":"`+redfishtest.CDPath+`"}`, `{"@odata.id":"`+redfishtest.USBPath+`"}`
+		e.fake.Set(redfishtest.VMPath, `{"Members":[`+cd+`,`+usb+`,`+cd+`,{"@odata.id":"`+redfishtest.CDPath+`/"},`+usb+`]}`)
+		_, slots, err := e.r.MediaSlots(ctx, e.Oper, e.target(), redfishtest.System, matchLib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]int{}
+		for _, s := range slots {
+			ids[s.ID]++
+		}
+		if len(slots) != 2 || len(ids) != 2 {
+			t.Fatalf("slots %+v", slots)
+		}
+		reads := 0
+		for _, p := range e.paths() {
+			if strings.TrimSuffix(p, "/") == redfishtest.CDPath {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("CD slot read %d times", reads)
+		}
+	})
 }
 
 // TestMediaNoSecrets: the image URL appears in no error, slot or log, and

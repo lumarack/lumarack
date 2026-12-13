@@ -129,6 +129,9 @@ type Service struct {
 	byHash  map[[32]byte]*token
 	byID    map[string]*token
 	sources map[netip.Addr]int // live tokens per source address
+	// pending holds revoked tokens whose row is not yet deleted and audited,
+	// by ID; Sweep retries them (T9.9b review L3).
+	pending map[string]*pendingRevoke
 
 	streams atomic.Int64
 	refused map[string]*atomic.Uint64
@@ -182,7 +185,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		cfg: cfg, dirs: dirs, logger: logger, now: cfg.Now, ctx: sctx, cancel: cancel,
 		hashes: map[file]hashState{}, hashing: map[file]bool{}, hashSem: make(chan struct{}, hashWorkers),
 		byHash: map[[32]byte]*token{}, byID: map[string]*token{}, sources: map[netip.Addr]int{},
-		refused: map[string]*atomic.Uint64{}, stall: stallLimit,
+		pending: map[string]*pendingRevoke{}, refused: map[string]*atomic.Uint64{}, stall: stallLimit,
 	}
 	for _, r := range Reasons {
 		s.refused[r] = &atomic.Uint64{}
