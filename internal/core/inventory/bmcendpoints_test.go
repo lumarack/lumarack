@@ -1,6 +1,9 @@
 package inventory
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // TestBMCEndpointsCaps: each workspace keeps at most its share of the
 // polled set, so a large one cannot push the others out, and the whole set
@@ -51,5 +54,35 @@ func TestBMCEndpointsCaps(t *testing.T) {
 	}
 	if len(total) != 4 {
 		t.Fatalf("total cap: %d", len(total))
+	}
+}
+
+// BMCEndpointAddress reads only BMC endpoints of the given workspace, so
+// the virtual media listener cannot match another workspace's endpoint
+// (T9.9a, T12).
+func TestBMCEndpointAddress(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	a, b := e.workspace(t, "a"), e.workspace(t, "b")
+	h := e.host(t, a, "", "server-a")
+	bmc, err := e.s.CreateEndpoint(t.Context(), "u", a, h.ID, NewEndpoint{Kind: "bmc", Address: "10.0.0.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh, err := e.s.CreateEndpoint(t.Context(), "u", a, h.ID, NewEndpoint{Kind: "ssh", Address: "10.0.0.8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.s.BMCEndpointAddress(t.Context(), a, bmc.ID); err != nil || got != "10.0.0.7" {
+		t.Fatalf("BMC endpoint: %q, %v", got, err)
+	}
+	for name, c := range map[string][2]string{
+		"other workspace": {b, bmc.ID},
+		"ssh endpoint":    {a, ssh.ID},
+		"unknown":         {a, "nope"},
+	} {
+		if _, err := e.s.BMCEndpointAddress(t.Context(), c[0], c[1]); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v, want ErrNotFound", name, err)
+		}
 	}
 }

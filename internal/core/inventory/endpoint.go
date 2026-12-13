@@ -459,6 +459,24 @@ func (s *Service) bmcEndpoints(ctx context.Context, perWorkspace, total int) ([]
 	return out, nil
 }
 
+// BMCEndpointAddress returns the address of a BMC endpoint of the
+// workspace, or ErrNotFound when it is gone. It acts for no user: the
+// virtual media listener uses it to revoke tokens whose endpoint was
+// deleted or moved (T9.9a, T78). It is read-only and scoped to the
+// workspace (T12).
+func (s *Service) BMCEndpointAddress(ctx context.Context, workspaceID, endpointID string) (string, error) {
+	var addr string
+	err := s.db.QueryRowContext(ctx, `SELECT e.address FROM endpoints e JOIN hosts h ON h.id = e.host_id
+		WHERE h.workspace_id = ? AND e.id = ? AND e.kind = 'bmc'`, workspaceID, endpointID).Scan(&addr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading endpoint address: %w", err)
+	}
+	return addr, nil
+}
+
 // CleanAddress is cleanAddress for other packages: it checks an endpoint
 // address as CreateEndpoint does and returns its canonical form.
 func CleanAddress(addr string) (string, error) { return cleanAddress(addr) }
