@@ -263,9 +263,17 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
 	orgs := org.New(db.DB, auditLog, authz)
+	// Deferred after the database and the audit head, so it runs first:
+	// reads in flight end and their events are written before the final
+	// head and the database close (T9.9a).
+	vm, stopVMedia, err := startVMedia(ctx, cfg, db.DB, auditLog, inv, logger)
+	if err != nil {
+		return err
+	}
+	defer stopVMedia()
 	requests := &api.RequestCounts{}
 	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,
-		requests: requests, started: time.Now()}, logger)
+		requests: requests, started: time.Now(), vmedia: vm}, logger)
 	if err != nil {
 		return err
 	}
@@ -277,6 +285,10 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Gateway: compose.InContainer(), Logger: logger}
 	if cfg.metricsListen != "" {
 		self.Listen = append(self.Listen, cfg.metricsListen)
+	}
+	if cfg.vmListen != "" {
+		self.Listen = append(self.Listen, cfg.vmListen)
+		self.Hosts = append(self.Hosts, cfg.vmPublicHost)
 	}
 	if cfg.bmcDomain != "" {
 		// Panel hosts are <endpoint-id>.<domain>, usually a wildcard

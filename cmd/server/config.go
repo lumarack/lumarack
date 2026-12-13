@@ -50,6 +50,12 @@ type config struct {
 	// syslog* configure RFC 5424 audit export; syslogAddress is empty
 	// when off, syslogTransport is "tls" or "udp".
 	syslogAddress, syslogTransport, syslogCAFile, syslogServerName string
+	// vm* configure the virtual media listener (T9.9a); vmListen is empty
+	// when it is off. vmCertFile and vmKeyFile give it HTTPS; without them
+	// vmAllowHTTP must be set.
+	vmListen, vmPublicHost, vmCertFile, vmKeyFile string
+	vmDirs                                        []string
+	vmAllowHTTP                                   bool
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -117,6 +123,14 @@ type fileConfig struct {
 			ServerName string `yaml:"server_name"`
 		} `yaml:"syslog"`
 	} `yaml:"audit_export"`
+	VirtualMedia struct {
+		Listen      string   `yaml:"listen"`
+		Dirs        []string `yaml:"dirs"`
+		PublicHost  string   `yaml:"public_host"`
+		TLSCertFile string   `yaml:"tls_cert_file"`
+		TLSKeyFile  string   `yaml:"tls_key_file"`
+		AllowHTTP   *bool    `yaml:"allow_http"`
+	} `yaml:"virtual_media"`
 }
 
 // setting is one config value, settable by flag, environment and file.
@@ -147,6 +161,8 @@ type rawConfig struct {
 	trustedProxies string
 	bmcDomain      string
 	redfish        string
+	vmDirs         string
+	vmAllowHTTP    string
 }
 
 var settings = []setting{
@@ -199,6 +215,34 @@ var settings = []setting{
 	{key: "audit_export.syslog.server_name", usage: "name the syslog receiver's certificate must hold (default: the address's host)",
 		file: func(f *fileConfig) string { return f.AuditExport.Syslog.ServerName },
 		dst:  func(c *rawConfig) *string { return &c.syslogServerName }},
+	{key: "virtual_media.listen", usage: "separate address on the management network serving virtual media images " +
+		"to BMCs; off when empty",
+		file: func(f *fileConfig) string { return f.VirtualMedia.Listen }, dst: func(c *rawConfig) *string { return &c.vmListen }},
+	{key: "virtual_media.dirs", usage: "comma-separated absolute directories holding .iso and .img images " +
+		"(not writable by other users)",
+		file: func(f *fileConfig) string { return strings.Join(f.VirtualMedia.Dirs, ",") },
+		dst:  func(c *rawConfig) *string { return &c.vmDirs }},
+	{key: "virtual_media.public_host", usage: "DNS name or IP address BMCs use to reach --virtual-media-listen",
+		file: func(f *fileConfig) string { return f.VirtualMedia.PublicHost },
+		dst:  func(c *rawConfig) *string { return &c.vmPublicHost }},
+	{key: "virtual_media.tls_cert_file", usage: "PEM certificate for the virtual media listener; serves HTTPS",
+		file: func(f *fileConfig) string { return f.VirtualMedia.TLSCertFile },
+		dst:  func(c *rawConfig) *string { return &c.vmCertFile }},
+	{key: "virtual_media.tls_key_file", usage: "PEM private key for --virtual-media-tls-cert-file (mode 0600)",
+		file: func(f *fileConfig) string { return f.VirtualMedia.TLSKeyFile },
+		dst:  func(c *rawConfig) *string { return &c.vmKeyFile }},
+	{key: "virtual_media.allow_http", usage: "serve virtual media over plain HTTP, without a certificate; anyone on the " +
+		"management network can then replace the image a BMC boots", def: "false",
+		file: func(f *fileConfig) string { return boolString(f.VirtualMedia.AllowHTTP) },
+		dst:  func(c *rawConfig) *string { return &c.vmAllowHTTP }},
+}
+
+// boolString is a YAML boolean as a setting value: "" when unset.
+func boolString(b *bool) string {
+	if b == nil {
+		return ""
+	}
+	return strconv.FormatBool(*b)
 }
 
 // parseConfig merges, for each setting, the flag, the LUMARACK_ environment
@@ -345,6 +389,9 @@ func (raw rawConfig) validate() (config, error) {
 	}
 	cfg.redfishInterval = d
 	if err := cfg.checkOps(); err != nil {
+		return config{}, err
+	}
+	if err := cfg.setVMedia(raw.vmDirs, raw.vmAllowHTTP); err != nil {
 		return config{}, err
 	}
 	return cfg, nil

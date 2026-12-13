@@ -21,6 +21,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/metrics"
+	"github.com/lumarack/lumarack/internal/vmedia"
 )
 
 // minMetricsToken is the shortest bearer token metrics.token_file may
@@ -187,12 +188,15 @@ type opsMetrics struct {
 	export   *auditexport.Exporter
 	requests *api.RequestCounts
 	started  time.Time
+	// vmedia is the virtual media service; nil when it is off.
+	vmedia *vmedia.Service
 }
 
 func gauge(v float64) []metrics.Sample { return []metrics.Sample{{Value: v}} }
 
 // families are the exposed metrics (T7.1 Decision 6). Labels take only
-// the fixed values "file", "stdout", "syslog", "app" and "bmc".
+// the fixed values "file", "stdout", "syslog", "app" and "bmc", and the
+// fixed virtual media refusal reasons (T9.9a).
 func (m opsMetrics) families() []metrics.Family {
 	perSink := func(f func(s auditexport.Stats, head int64) (float64, bool)) func(context.Context) []metrics.Sample {
 		return func(ctx context.Context) []metrics.Sample {
@@ -212,7 +216,7 @@ func (m opsMetrics) families() []metrics.Family {
 			return out
 		}
 	}
-	return []metrics.Family{
+	fams := []metrics.Family{
 		{Name: "lumarack_up", Help: "1 while the server runs.", Type: metrics.Gauge,
 			Samples: func(context.Context) []metrics.Sample { return gauge(1) }},
 		{Name: "lumarack_vault_sealed", Help: "1 while the vault is sealed or uninitialized, 0 while unsealed.",
@@ -272,6 +276,20 @@ func (m opsMetrics) families() []metrics.Family {
 				return gauge(float64(ms.HeapAlloc))
 			}},
 	}
+	if m.vmedia != nil {
+		fams = append(fams, metrics.Family{Name: "lumarack_vmedia_refused_total",
+			Help: "Virtual media requests refused, by reason.", Type: metrics.Counter,
+			Samples: func(context.Context) []metrics.Sample {
+				counts := m.vmedia.Refused()
+				out := make([]metrics.Sample, 0, len(vmedia.Reasons))
+				for _, r := range vmedia.Reasons {
+					out = append(out, metrics.Sample{Labels: []metrics.Label{{Name: "reason", Value: r}},
+						Value: float64(counts[r])})
+				}
+				return out
+			}})
+	}
+	return fams
 }
 
 // startMetrics starts the metrics listener and returns the function that
@@ -327,6 +345,9 @@ func recordOpsConfig(ctx context.Context, cfg config, log *audit.Log, logger *sl
 		}
 		sum := sha256.Sum256(pem)
 		details["syslog_ca_sha256"] = hex.EncodeToString(sum[:])
+	}
+	if err := cfg.vmDetails(details); err != nil {
+		return err
 	}
 	changed, err := log.RecordSettings(ctx, "ops_config", "server.ops_config", details)
 	if err != nil {
