@@ -48,6 +48,17 @@ describe('saved layout shapes (T9.2d)', () => {
     expect(snapshot(tabs, 'w1')).toEqual([{ root: split(p('h1'), p('h2'), 0.7) }, { root: p('h4') }]);
   });
 
+  it('leaves Telnet panes out of a snapshot (T9.7)', () => {
+    const tabs = new TerminalTabs();
+    const t = (host: string) => ({ workspace: 'w1', hostId: host, hostName: host, environment: null, endpointId: 'e1', endpoint: '10.0.0.1:22' });
+    const first = tabs.open(t('h1'));
+    // A split of a Telnet pane stays Telnet.
+    const tel = tabs.open({ ...t('h2'), endpointId: 't1', endpoint: '10.0.0.9:23' }, 'telnet');
+    expect(tabs.split(tel.focused, 'right', { ...t('h2'), endpointId: 't1', endpoint: '10.0.0.9:23' }, 'telnet')?.kind).toBe('telnet');
+    tabs.split(first.focused, 'right', { ...t('h3'), endpointId: 't3', endpoint: '10.0.0.8:23' }, 'telnet');
+    expect(snapshot(tabs, 'w1')).toEqual([{ root: p('h1') }]);
+  });
+
   it('checks the channel’s layout messages by exact shape', () => {
     const tabs = [{ root: p() }];
     expect(channelMessageOf({ type: 'layout-query', workspace: 'w1' })).toEqual({ type: 'layout-query', workspace: 'w1' });

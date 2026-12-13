@@ -1099,3 +1099,133 @@ describe('macros (T9.5)', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
+
+describe('Telnet panes (T9.7)', () => {
+  const target = (id: string, hostId: string, address: string) => ({ id, hostId, address, port: 23, createdAt: '2026-12-01T00:00:00Z' });
+  const telnetOn = (role = 'operator'): Record<string, Reply | Reply[]> => ({
+    'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', color: '', role, runFleet: true }] } },
+    [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'on' } },
+    [`GET ${ws}/hosts/h1/telnet`]: { status: 200, body: [target('t1', 'h1', '10.0.0.9')] },
+    [`GET ${ws}/hosts/h3/telnet`]: { status: 200, body: [target('t3', 'h3', '10.0.3.9')] },
+  });
+  const banner = 'Telnet is unencrypted. Anything you type, including passwords, can be read on the network.';
+  const telnetPane = (name: string) => screen.getByRole('region', { name: (n: string) => n.startsWith(`Terminal on ${name}, Telnet, unencrypted`) });
+
+  async function openTelnet(address: string) {
+    const n = FakeSocket.all.length;
+    await fireEvent.click(await within(aside()).findByRole('button', { name: `Open Telnet (unencrypted) on ${address}:23` }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(n + 1));
+    return FakeSocket.all[n];
+  }
+
+  it('opens the Telnet socket with the banner, badges and path, and offers no Pop out or Broadcast', async () => {
+    await start('operator', { more: telnetOn() });
+    await selectLab();
+    const sock = await openTelnet('10.0.3.9');
+    expect(sock.url).toContain('/api/workspaces/w1/hosts/h3/telnet/t3/terminal?cols=80&rows=24');
+    expect(sock.protocols[0]).toBe('lumarack.terminal.v1');
+    const p = telnetPane('lab-01');
+    expect(within(p).getByRole('note')).toHaveTextContent(banner);
+    expect(within(p).getByText('Telnet, unencrypted')).toBeInTheDocument();
+    expect(within(bar()).getByText('Telnet, unencrypted')).toBeInTheDocument();
+    expect(within(bar()).getByText('lab')).toBeInTheDocument();
+
+    sock.receive('{"type":"connected","recording":false,"path":"jump"}');
+    expect(await within(p).findByText('Through the SSH jump host: the unencrypted leg starts at the jump host.')).toBeInTheDocument();
+    // The banner stays: it has no dismiss control.
+    expect(within(within(p).getByRole('note')).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
+
+    xt.all[0].data!('ls\r');
+    expect(sock.input()).toBe('ls\r');
+    // A split opens another Telnet pane on the same target (lab: no confirmation).
+    await fireEvent.click(within(p).getByRole('button', { name: 'Split right: terminal on lab-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].url).toContain('/hosts/h3/telnet/t3/terminal');
+    FakeSocket.all[1].receive('{"type":"connected","path":"direct"}');
+    expect(await screen.findByText('Direct from the Lumarack server.')).toBeInTheDocument();
+    // Two panes, still no Pop out and no Broadcast on either.
+    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
+    // Only resize and active ever go out: no stats, detach, group or live.
+    for (const s of FakeSocket.all) for (const c of s.controls()) expect(['resize', 'active']).toContain(c.type);
+  });
+
+  it('asks for the host name before a Telnet pane on prod, also for a split', async () => {
+    await start('operator', { more: telnetOn() });
+    await fireEvent.click(await within(aside()).findByRole('button', { name: 'Open Telnet (unencrypted) on 10.0.0.9:23' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+    expect(dialog).toHaveTextContent(banner);
+    const open = within(dialog).getByRole('button', { name: 'Open Telnet' });
+    expect(open).toBeDisabled();
+    await fireEvent.input(within(dialog).getByLabelText('Type the host name to confirm'), { target: { value: 'DB-01' } });
+    expect(open).toBeDisabled();
+    expect(FakeSocket.all).toHaveLength(0);
+    await fireEvent.input(within(dialog).getByLabelText('Type the host name to confirm'), { target: { value: 'db-01' } });
+    await fireEvent.click(open);
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    expect(FakeSocket.all[0].url).toContain('/hosts/h1/telnet/t1/terminal');
+
+    await fireEvent.click(within(telnetPane('db-01')).getByRole('button', { name: 'Split down: terminal on db-01' }));
+    dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('lists Telnet targets in the palette with the unencrypted label', async () => {
+    await start('operator', { more: telnetOn() });
+    await within(aside()).findByRole('button', { name: /Open Telnet/ });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: 'Open Telnet (unencrypted) to 10.0.0.9:23 on db-01' }));
+    expect(await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' })).toBeInTheDocument();
+  });
+
+  it('asks again on Reconnect of a prod Telnet pane, and Cancel opens nothing', async () => {
+    await start('operator', { more: telnetOn() });
+    await fireEvent.click(await within(aside()).findByRole('button', { name: 'Open Telnet (unencrypted) on 10.0.0.9:23' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+    await fireEvent.input(within(dialog).getByLabelText('Type the host name to confirm'), { target: { value: 'db-01' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open Telnet' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    FakeSocket.all[0].receive('{"type":"connected","path":"direct"}');
+    FakeSocket.all[0].end(1000, 'remote_closed');
+    await fireEvent.click(await within(telnetPane('db-01')).findByRole('button', { name: 'Reconnect' }));
+    dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(FakeSocket.all).toHaveLength(1);
+    await fireEvent.click(within(telnetPane('db-01')).getByRole('button', { name: 'Reconnect' }));
+    dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+    await fireEvent.input(within(dialog).getByLabelText('Type the host name to confirm'), { target: { value: 'db-01' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open Telnet' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].url).toContain('/hosts/h1/telnet/t1/terminal');
+  });
+
+  it('asks on Reconnect when the host became prod after the pane opened', async () => {
+    await start('operator', { more: telnetOn() });
+    await selectLab();
+    const sock = await openTelnet('10.0.3.9');
+    expect(within(telnetPane('lab-01')).getByText('lab')).toBeInTheDocument();
+    routes[`GET ${ws}/hosts/h3/settings`] = settings('prod');
+    sock.receive('{"type":"connected","path":"direct"}');
+    sock.end(1000, 'idle');
+    await fireEvent.click(await within(telnetPane('lab-01')).findByRole('button', { name: 'Reconnect' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host lab-01?' });
+    // The pane shows the environment read now.
+    expect(within(telnetPane('lab-01')).getByText('prod')).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it('shows the new end reasons as text', async () => {
+    await start('operator', { more: telnetOn() });
+    await selectLab();
+    const sock = await openTelnet('10.0.3.9');
+    sock.receive('{"type":"connected","path":"direct"}');
+    sock.end(1000, 'idle');
+    expect(await within(telnetPane('lab-01')).findByRole('alert')).toHaveTextContent(
+      'The Telnet connection was closed after 15 minutes without traffic.',
+    );
+  });
+});

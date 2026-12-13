@@ -41,12 +41,16 @@ const (
 	EndPinRevoked    EndReason = "pin_revoked"
 	EndShutdown      EndReason = "shutdown"
 	EndError         EndReason = "error"
+	// EndExpired and EndRecordingFailed are the terminal route's: the
+	// login expired, or the recording had to stop.
+	EndExpired         EndReason = "expired"
+	EndRecordingFailed EndReason = "recording_failed"
 )
 
 func (r EndReason) valid() bool {
 	switch r {
 	case EndClientClosed, EndRemoteClosed, EndIdle, EndSessionEnded, EndAccessRevoked, EndDisabled, EndSealed,
-		EndTargetChanged, EndPinRevoked, EndShutdown, EndError:
+		EndTargetChanged, EndPinRevoked, EndShutdown, EndError, EndExpired, EndRecordingFailed:
 		return true
 	}
 	return false
@@ -175,12 +179,12 @@ func (s *Service) dialDirect(ctx context.Context, address string, port int) (net
 	if err != nil {
 		return nil, "", err
 	}
-	own, err := s.ownAddrs()
+	self, err := s.selfAddrs(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	for _, a := range addrs {
-		if own[a] {
+		if self(a) {
 			return nil, "", ErrDeniedAddress
 		}
 	}

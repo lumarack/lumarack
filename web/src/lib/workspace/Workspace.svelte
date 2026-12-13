@@ -27,6 +27,7 @@
     createFolder,
     deleteFolder,
     getHost,
+    getTelnetPolicy,
     deleteHost,
     listWorkspaces,
     moveFolder,
@@ -34,10 +35,13 @@
     renameFolder,
     resolvedSettings,
     renameHost,
+    telnetAddr,
     type Endpoint,
     type Folder,
     type Host,
     type SmartFolder,
+    type TelnetMode,
+    type TelnetTarget,
     type Workspace,
   } from './api';
   import Detail from './Detail.svelte';
@@ -48,13 +52,14 @@
   import Palette from './Palette.svelte';
   import { openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
+  import TelnetConfirm from './TelnetConfirm.svelte';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import Activity from '@lucide/svelte/icons/activity';
   import type { FleetSource } from '../redfish/fleet';
   import Fleet from '../redfish/Fleet.svelte';
   import { RedfishStatus } from '../redfish/status.svelte';
-  import { TerminalTabs, type Edge, type Pane, type PaneKind } from '../terminal/tabs.svelte';
+  import { TerminalTabs, type Edge, type Pane, type PaneKind, type TerminalTarget } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
   import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
@@ -245,6 +250,36 @@
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
   }
 
+  /** The open workspace's Telnet policy (T9.7); null while unknown. */
+  let telnetPolicy = $state<TelnetMode | null>(null);
+  /** The selected host's Telnet targets, from its detail panel. */
+  let telnet = $state<{ hostId: string; targets: TelnetTarget[] } | null>(null);
+  const selectedTelnet = $derived(
+    selected?.kind === 'host' && telnet && telnet.hostId === selected.host?.id && telnetPolicy === 'on' ? telnet.targets : [],
+  );
+  /** A Telnet pane waiting for the prod confirmation (T9.7 Decision 7). */
+  let telnetConfirm = $state<{ target: TerminalTarget; run: () => void } | null>(null);
+
+  /**
+   * Opens or reconnects a Telnet pane through run; on a prod host the host
+   * name is typed first, every time: a new pane, a split, Reconnect and
+   * Connect alike.
+   */
+  function requestTelnet(target: TerminalTarget, run: () => void) {
+    if (target.environment === 'prod') telnetConfirm = { target, run };
+    else run();
+  }
+
+  function openTelnet(h: { id: string; name: string }, environment: Environment | null, t: TelnetTarget) {
+    if (!current || !canConnect) return;
+    const ws = current.id;
+    const target = { workspace: ws, hostId: h.id, hostName: h.name, environment, endpointId: t.id, endpoint: telnetAddr(t) };
+    requestTelnet(target, () => {
+      fleet = null;
+      tabs.open(target, 'telnet');
+    });
+  }
+
   /** The selected host's only SSH endpoint opens at once; with several, the palette lists them. */
   function terminalFromSelection() {
     const h = selected?.kind === 'host' ? selected.host : null;
@@ -312,7 +347,39 @@
     }
     const environment = (res.data.environment.value as Environment | null) ?? null;
     for (const q of tabs.panes) if (q.workspace === p.workspace && q.hostId === p.hostId) q.environment = environment;
-    if (tabs.pane(p.id)) tabs.split(p.id, edge, { ...p, environment });
+    if (!tabs.pane(p.id)) return;
+    // A split of a Telnet pane opens another Telnet pane on the same target (T9.7).
+    if (p.kind === 'telnet') {
+      const target = { ...p, environment };
+      requestTelnet(target, () => {
+        if (tabs.pane(p.id) && !tabs.split(p.id, edge, target, 'telnet')) tabs.notice = 'A tab holds at most 4 panes.';
+      });
+    } else tabs.split(p.id, edge, { ...p, environment });
+  }
+
+  /**
+   * Reconnect or Connect on a Telnet pane (T9.7): the environment is read
+   * again (the host may have become prod since the pane opened), every
+   * pane on that host shows it, and prod asks first.
+   */
+  async function reconnectTelnet(p: Pane) {
+    tabs.notice = '';
+    let res;
+    try {
+      res = await resolvedSettings(api, p.workspace, { host: p.hostId });
+    } catch {
+      return;
+    }
+    if (!res.ok) {
+      tabs.notice = errorText(res);
+      return;
+    }
+    const environment = (res.data.environment.value as Environment | null) ?? null;
+    for (const q of tabs.panes) if (q.workspace === p.workspace && q.hostId === p.hostId) q.environment = environment;
+    if (!tabs.pane(p.id)) return;
+    requestTelnet({ ...p, environment }, () => {
+      if (tabs.pane(p.id)) tabs.reconnect(p.id);
+    });
   }
 
   /** A terminal refused for its host key: select the host and focus that key. */
@@ -463,6 +530,11 @@
     moveError = '';
     paletteOpen = false;
     fleet = null;
+    telnetPolicy = null;
+    telnet = null;
+    void getTelnetPolicy(api, ws.id).then((res) => {
+      if (current?.id === ws.id) telnetPolicy = res.ok ? res.data : null;
+    });
     saved.skipPending();
     saved.notice = '';
     if (!keep) writeURL(ws.id, null);
@@ -737,7 +809,8 @@
     const ws = current;
     const p = focusedPane;
     let pane: SendTargets['pane'] = null;
-    if (ws && p && p.kind === 'terminal' && p.workspace === ws.id && !fleet && tabs.sessions.get(p.id)?.phase === 'connected') {
+    // A Telnet pane takes a macro's text as typed input too (T9.7).
+    if (ws && p && p.kind !== 'sftp' && p.workspace === ws.id && !fleet && tabs.sessions.get(p.id)?.phase === 'connected') {
       const ins = tabs.inserters.get(p.id);
       if (ins)
         pane = {
@@ -787,11 +860,11 @@
       return;
     }
     if (isTabShortcut(event)) {
-      if (!edit && !moving && !paletteOpen && !transfer) tabKey(event);
+      if (!edit && !moving && !paletteOpen && !transfer && !telnetConfirm) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || transfer || macroPanel || sendingMacro) return;
+    if (!model || edit || moving || transfer || macroPanel || sendingMacro || telnetConfirm) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -800,13 +873,21 @@
   const actions = $derived.by((): Action[] => {
     const out: Action[] = [];
     const h = selected?.kind === 'host' ? selected.host : null;
-    const env = ssh?.environment ?? null;
+    // The environment the detail panel resolved for this very host; until
+    // it has, nothing that depends on it is offered (the SSH and BMC lists
+    // are empty then too).
+    const envKnown = !!h && !!ssh && ssh.hostId === h.id;
+    const env = envKnown ? ssh!.environment : null;
     if (h && canConnect) {
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
         out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
         out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
+      }
+      // Telnet (T9.7): every label says it is unencrypted; prod asks first.
+      for (const t of envKnown ? selectedTelnet : []) {
+        out.push({ id: `telnet:${t.id}`, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
       }
       for (const e of selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
@@ -850,7 +931,7 @@
       // MultiExec (T9.4): the picker starts with the focused pane chosen.
       if (tabs.panes.some((p) => p.kind === 'terminal')) {
         const at = focusedPane;
-        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at ? [at.id] : []) });
+        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at?.kind === 'terminal' ? [at.id] : []) });
       }
     }
     if (ws && macros?.phase === 'ready') {
@@ -1064,6 +1145,7 @@
         move={popOut}
         onMoved={paneMoved}
         canBroadcast={canRunFleet}
+        onReconnectTelnet={(p) => void reconnectTelnet(p)}
       />
     {:else}
       <div class="empty-state">
@@ -1110,6 +1192,9 @@
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}
           onRedfishChanged={() => void redfish?.refresh()}
+          {telnetPolicy}
+          onOpenTelnet={canConnect && selected.host ? (t, env) => openTelnet(selected!.host!, env, t) : undefined}
+          onTelnetTargets={(hostId, targets) => (telnet = { hostId, targets })}
         />
       {/key}
     {:else if selected}
@@ -1173,6 +1258,22 @@
   />
 {/if}
 
+{#if telnetConfirm}
+  {@const c = telnetConfirm}
+  <TelnetConfirm
+    hostName={c.target.hostName}
+    environment={c.target.environment}
+    address={c.target.endpoint}
+    onConfirm={() => {
+      // Read before clearing: c follows telnetConfirm.
+      const run = c.run;
+      telnetConfirm = null;
+      run();
+    }}
+    onClose={() => (telnetConfirm = null)}
+  />
+{/if}
+
 {#if transfer === 'export' && current}
   <ExportDialog workspace={current} onClose={() => (transfer = null)} />
 {:else if transfer === 'import' && current && model && editable}
@@ -1203,6 +1304,7 @@
       folderId={edit.parent}
       hosts={loadedHosts}
       hostName={(id) => model?.hostName(id)}
+      {telnetPolicy}
       onCreated={hostCreated}
       onClose={() => (edit = null)}
     />

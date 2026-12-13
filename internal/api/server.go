@@ -87,6 +87,9 @@ type Config struct {
 	Backups Backups
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
+	// Telnet serves the Telnet policy, targets and terminals (T9.7); nil
+	// answers 500 on its routes (tests).
+	Telnet Telnet
 	// Recordings records terminals and plays recordings back (T8.D3);
 	// nil records no terminal and answers 500 on its routes (tests).
 	Recordings Recordings
@@ -339,6 +342,7 @@ func (s *Server) routes() http.Handler {
 		th.attachIn = s.cfg.terminalAttachTimeout
 	}
 	th.register(rt)
+	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
 	if s.cfg.filesCheckInterval > 0 {
 		fh.checkIn = s.cfg.filesCheckInterval

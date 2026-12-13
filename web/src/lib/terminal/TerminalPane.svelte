@@ -3,7 +3,9 @@
   pane shows them), the connection state, split and close buttons, and
   xterm. Output is written to
   xterm as bytes and never rendered as HTML (T21); error texts are shown as
-  text. A paste with a line break into a prod host asks first.
+  text. A paste with a line break into a prod host asks first. A Telnet
+  pane (T9.7) says it is unencrypted in its header and in a banner that
+  stays, and never moves, broadcasts or asks for statistics.
 -->
 <script lang="ts">
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
@@ -22,7 +24,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { hostFontSize, terminalPath } from '../workspace/api';
+  import { hostFontSize, telnetTerminalPath, terminalPath } from '../workspace/api';
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import { getHighlightRules } from './highlight-rules.svelte';
   import { hostKeyCodes, TerminalSession } from './session.svelte';
@@ -138,6 +140,12 @@
   let notice = $state('');
 
   const prod = $derived(tab.environment === 'prod');
+  /** A Telnet pane (T9.7): fixed when the pane opens. */
+  const telnet = $derived(tab.kind === 'telnet');
+  /** Telnet panes have no window moves or MultiExec: the server would close the socket. */
+  const move = $derived(telnet ? undefined : onMove);
+  const pickBroadcast = $derived(telnet ? undefined : onBroadcast);
+  const pathText = { direct: 'Direct from the Lumarack server.', jump: 'Through the SSH jump host: the unencrypted leg starts at the jump host.' };
 
   // A login that ended (idle or expired) returns the page to sign-in, which
   // closes every pane: the scrollback does not stay on an unattended screen.
@@ -214,9 +222,10 @@
       }
       term = t;
       t.fit();
-      const path = terminalPath(tab.workspace, tab.hostId, tab.endpointId);
-      // Taken before any wait, so a remount never offers it twice.
-      const reattach = takeTicket?.();
+      const path = telnet ? telnetTerminalPath(tab.workspace, tab.hostId, tab.endpointId) : terminalPath(tab.workspace, tab.hostId, tab.endpointId);
+      // Taken before any wait, so a remount never offers it twice. A Telnet
+      // terminal is never detached, so it never has one.
+      const reattach = telnet ? undefined : takeTicket?.();
       let ticket: string | undefined;
       if (desktop) {
         const res = await api.socketTicket();
@@ -231,7 +240,7 @@
       const rows = clamp(t.rows, 200);
       const s = reattach
         ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
-        : new TerminalSession(api.terminalSocket(path, cols, rows, ticket), (d) => t.write(d));
+        : new TerminalSession(api.terminalSocket(path, cols, rows, ticket), (d) => t.write(d), undefined, null, { telnet });
       session = s;
       onSession?.(s);
       // A macro's final text, which the user saw in the send dialog: a
@@ -251,7 +260,7 @@
       });
       t.onData((d) => {
         s.input(d);
-        if (userInput) onTyped?.(d);
+        if (userInput && !telnet) onTyped?.(d);
       });
       // Mouse reports in some modes: one byte per character. Never mirrored.
       t.onBinary((d) => s.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
@@ -303,11 +312,17 @@
   class="pane"
   class:hidden={!visible}
   class:broadcast={!!broadcastMode}
-  aria-label="Terminal on {tab.hostName}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
+  aria-label="Terminal on {tab.hostName}{telnet ? ', Telnet, unencrypted' : ''}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
 >
   <header class="head edge-{env}" class:focused>
     <span class="label name">{tab.hostName}</span>
     <EnvironmentTag environment={tab.environment} />
+    {#if telnet}
+      <!-- T9.7 Decision 7: beside the environment, on every Telnet pane. -->
+      <span class="telnet" title="Telnet is unencrypted and has no device identity.">
+        <Badge status="warn" label="Telnet, unencrypted" />
+      </span>
+    {/if}
     {#if broadcastMode}
       <!-- T9.4: a member pane says so in words, beside the environment. -->
       <span class="bcast small" title="Input you broadcast reaches this terminal.">
@@ -367,26 +382,26 @@
     >
       <Highlighter size={16} aria-hidden="true" />
     </button>
-    {#if onBroadcast}
+    {#if pickBroadcast}
       <button
         type="button"
         class="act"
         aria-label="Broadcast to…: terminal on {tab.hostName}"
         title="Broadcast to several terminals"
         disabled={session?.phase !== 'connected'}
-        onclick={onBroadcast}
+        onclick={pickBroadcast}
       >
         <Radio size={16} aria-hidden="true" />
       </button>
     {/if}
-    {#if onMove}
+    {#if move}
       {@const label = moveKind === 'out' ? 'Pop out' : 'Move back'}
       <button
         type="button"
         class="act"
         aria-label="{label}: terminal on {tab.hostName}"
         title={moveKind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
-        onclick={onMove}
+        onclick={move}
       >
         {#if moveKind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
       </button>
@@ -405,6 +420,15 @@
       </button>
     {/if}
   </header>
+  {#if telnet}
+    <!-- T9.7 Decision 3: always shown, never dismissed. -->
+    <div class="banner small" role="note">
+      <p>Telnet is unencrypted. Anything you type, including passwords, can be read on the network.</p>
+      {#if session?.phase === 'connected' && session.path}
+        <p>{pathText[session.path]}</p>
+      {/if}
+    </div>
+  {/if}
   {#if tab.disconnected}
     <div class="ended">
       <p class="small">
@@ -418,7 +442,7 @@
     {@const ended = session.ended}
     <div class="ended">
       <p class="small" role="alert">{ended.message}</p>
-      {#if hostKeyCodes.includes(ended.code)}
+      {#if !telnet && hostKeyCodes.includes(ended.code)}
         <Button onclick={onShowHostKey}>Show host key</Button>
       {/if}
       <Button onclick={onReconnect}>Reconnect</Button>
@@ -469,6 +493,22 @@
     border: 1px solid var(--broadcast);
     border-radius: var(--radius-md);
     color: var(--broadcast);
+  }
+
+  .telnet {
+    display: inline-flex;
+  }
+
+  /* The cleartext warning: the warn status colour on the raised surface. */
+  .banner {
+    padding: var(--space-2) var(--space-3);
+    background: var(--bg-200);
+    color: var(--ink-100);
+    border-left: 4px solid var(--status-warn);
+  }
+
+  .banner p {
+    margin: 0;
   }
 
   .head {

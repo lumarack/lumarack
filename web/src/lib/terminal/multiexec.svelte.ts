@@ -75,7 +75,11 @@ export class Broadcast {
     if (!isGroupId(id)) return;
     this.id = id;
     this.workspace = workspace;
-    this.members = ids.filter((p) => this.#pane(p)?.workspace === workspace && this.#sessions.has(p));
+    // SSH terminals only: a Telnet terminal has no MultiExec (T9.7).
+    this.members = ids.filter((p) => {
+      const pane = this.#pane(p);
+      return !!pane && pane.kind !== 'telnet' && pane.workspace === workspace && this.#sessions.has(p);
+    });
     for (const p of this.members) {
       const prod = this.#pane(p)?.environment === 'prod';
       this.#sessions.get(p)?.joinGroup(id, prod && prodTyped);

@@ -852,3 +852,70 @@ describe('console lock', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('You do not have permission to do this.');
   });
 });
+
+describe('Telnet targets (T9.7)', () => {
+  const telnetPath = `${ws}/hosts/h1/telnet`;
+  const t1 = { id: 't1', hostId: 'h1', address: '10.0.0.9', port: 23, createdAt: '2026-12-01T00:00:00Z' };
+  const policy = (mode: string): Reply => ({ status: 200, body: { mode } });
+
+  it('keeps existing targets listed while the policy is off, with no Open, and hides admin controls from operators', async () => {
+    await openHost('operator', { [`GET ${ws}/telnet-policy`]: policy('off'), [`GET ${telnetPath}`]: { status: 200, body: [t1] } });
+    const d = detail();
+    expect(await within(d).findByText('10.0.0.9:23')).toBeInTheDocument();
+    expect(within(d).getByText('Telnet is off')).toBeInTheDocument();
+    expect(within(d).queryByRole('button', { name: /Open Telnet/ })).toBeNull();
+    expect(within(d).queryByRole('button', { name: /Telnet target/ })).toBeNull();
+  });
+
+  it('shows nothing while the policy is off and the host has no targets', async () => {
+    await openHost('admin', { [`GET ${ws}/telnet-policy`]: policy('off'), [`GET ${telnetPath}`]: { status: 200, body: [] } });
+    await within(detail()).findByText('10.0.1.5:443');
+    await waitFor(() => expect(within(detail()).queryByText('Telnet targets')).toBeNull());
+  });
+
+  it('gives operators Open with the policy on, but no add, edit or delete', async () => {
+    await openHost('operator', { [`GET ${ws}/telnet-policy`]: policy('on'), [`GET ${telnetPath}`]: { status: 200, body: [t1] } });
+    const d = detail();
+    expect(await within(d).findByRole('button', { name: 'Open Telnet (unencrypted) on 10.0.0.9:23' })).toBeInTheDocument();
+    expect(within(d).queryByRole('button', { name: /Add Telnet target|Edit Telnet|Delete Telnet/ })).toBeNull();
+  });
+
+  it('lets admins add, edit and delete targets, showing server refusals as text', async () => {
+    const server = await openHost('admin', {
+      [`GET ${ws}/telnet-policy`]: policy('on'),
+      [`GET ${telnetPath}`]: { status: 200, body: [t1] },
+      [`POST ${telnetPath}`]: [
+        { status: 422, body: { error: 'The Telnet target\'s address is not allowed.', code: 'denied_address' } },
+        { status: 201, body: { ...t1, id: 't2', address: 'pdu-1.lab', port: 2323 } },
+      ],
+      [`DELETE ${telnetPath}/t1`]: { status: 204 },
+    });
+    const d = detail();
+    await fireEvent.click(await within(d).findByRole('button', { name: 'Add Telnet target' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Add a Telnet target to db-01' });
+    await fireEvent.input(within(dialog).getByLabelText('Address'), { target: { value: '127.0.0.1' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add Telnet target' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent("The Telnet target's address is not allowed.");
+    expect(server.bodyOf('POST', telnetPath)).toEqual({ address: '127.0.0.1' });
+    await fireEvent.input(within(dialog).getByLabelText('Address'), { target: { value: 'pdu-1.lab' } });
+    await fireEvent.input(within(dialog).getByLabelText('Port'), { target: { value: '2323' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add Telnet target' }));
+    expect(await within(d).findByText('pdu-1.lab:2323')).toBeInTheDocument();
+    expect(server.bodyOf('POST', telnetPath)).toEqual({ address: 'pdu-1.lab', port: 2323 });
+
+    await fireEvent.click(within(d).getByRole('button', { name: 'Delete Telnet target 10.0.0.9:23' }));
+    dialog = await screen.findByRole('dialog', { name: 'Delete the Telnet target 10.0.0.9:23?' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Telnet target' }));
+    await waitFor(() => expect(within(d).queryByText('10.0.0.9:23')).toBeNull());
+  });
+
+  it('disables Add for admins while the policy is off, with the reason', async () => {
+    await openHost('admin', { [`GET ${ws}/telnet-policy`]: policy('off'), [`GET ${telnetPath}`]: { status: 200, body: [t1] } });
+    const add = await within(detail()).findByRole('button', { name: 'Add Telnet target' });
+    expect(add).toHaveAttribute('aria-disabled', 'true');
+    expect(add).toHaveAttribute('title', expect.stringMatching(/Telnet is off/));
+    // Delete still works while off; edit does not.
+    expect(within(detail()).getByRole('button', { name: 'Delete Telnet target 10.0.0.9:23' })).toBeInTheDocument();
+    expect(within(detail()).queryByRole('button', { name: /Edit Telnet/ })).toBeNull();
+  });
+});

@@ -207,3 +207,31 @@ export function inheritedText(
   if (key === 'host_stats') return 'off, the default';
   return 'Not set by any folder';
 }
+
+/** One Telnet target row of the form (T9.7), for workspace admins while the policy is on. Port '' is 23. */
+export interface TelnetRow {
+  key: number;
+  address: string;
+  port: string;
+}
+
+/**
+ * The Telnet targets to create after the host, or the messages that stop
+ * the form ('telnet.<key>.address' and '.port'). Empty rows are left out.
+ */
+export function buildTelnet(rows: TelnetRow[]): { targets: { address: string; port: number | null }[] } | { errors: FormErrors } {
+  const errors: FormErrors = {};
+  const targets = rows
+    .filter((r) => r.address.trim() !== '' || r.port.trim() !== '')
+    .map((r) => {
+      const addrErr = addressError(r.address);
+      if (addrErr) errors[`telnet.${r.key}.address`] = addrErr;
+      let port: number | null = null;
+      if (r.port.trim() !== '') {
+        port = portOf(r.port.trim());
+        if (port === null) errors[`telnet.${r.key}.port`] = 'The port must be a whole number from 1 to 65535.';
+      }
+      return { address: r.address.trim(), port };
+    });
+  return Object.keys(errors).length > 0 ? { errors } : { targets };
+}

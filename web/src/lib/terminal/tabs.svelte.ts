@@ -31,13 +31,18 @@ export interface TerminalTarget {
   hostName: string;
   /** The host's resolved environment when the pane opened. */
   environment: Environment | null;
+  /** The SSH endpoint's ID, or for a Telnet pane the Telnet target's ID (T9.7). */
   endpointId: string;
-  /** address:port, to tell two SSH endpoints of one host apart. */
+  /** address:port, to tell two SSH endpoints (or Telnet targets) of one host apart. */
   endpoint: string;
 }
 
-/** What a pane shows: a terminal, or the host's files over SFTP. */
-export type PaneKind = 'terminal' | 'sftp';
+/**
+ * What a pane shows: an SSH terminal, the host's files over SFTP, or a
+ * Telnet terminal (T9.7). A Telnet pane is a terminal on screen, but its
+ * socket has no window moves, MultiExec or host statistics.
+ */
+export type PaneKind = 'terminal' | 'sftp' | 'telnet';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -237,13 +242,14 @@ export class TerminalTabs {
 
   /**
    * Opens a terminal on target at the edge of pane `at`, which takes the
-   * focus. Refused (null) past maxPanes.
+   * focus. Refused (null) past maxPanes. kind is 'telnet' only for a split
+   * of a Telnet pane, whose target is a Telnet target (T9.7).
    */
-  split(at: number, edge: Edge, target: TerminalTarget): Pane | null {
+  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' = 'terminal'): Pane | null {
     const tab = this.tabOf(at);
     if (!tab || !this.canSplit(tab)) return null;
     // A split always opens a terminal, also beside a files pane.
-    const pane = this.#pane(target, 'terminal');
+    const pane = this.#pane(target, kind);
     this.#insert(tab, at, edge, pane.id);
     return pane;
   }

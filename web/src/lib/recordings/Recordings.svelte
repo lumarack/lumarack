@@ -2,7 +2,8 @@
   Terminal recordings of a workspace (T8.D3): the policy (set by admins,
   shown to everyone), the recordings the caller may read (their own, or
   all of them for admins), and a player with a download link. The server
-  decides every permission and audits every playback and download.
+  decides every permission and audits every playback and download. The
+  workspace's Telnet policy (T9.7) is set here too, by workspace admins.
 -->
 <script lang="ts">
   import { replaceState } from '$app/navigation';
@@ -10,7 +11,7 @@
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
-  import { listWorkspaces, type Workspace } from '../workspace/api';
+  import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
   import { clockText, parseCast, type Cast } from './cast';
   import { downloadHref, fetchCast, getPolicy, listRecordings, setPolicy, type Mode, type Policy, type Recording } from './api';
   import Player from './Player.svelte';
@@ -28,6 +29,13 @@
   let retention = $state('90');
   let saving = $state(false);
   let saved = $state('');
+
+  /** The Telnet policy (T9.7): as the server last said, and the admin's choice. */
+  let telnet = $state<TelnetMode | null>(null);
+  let telnetMode = $state<TelnetMode>('off');
+  let telnetError = $state('');
+  let telnetSaving = $state(false);
+  let telnetSaved = $state('');
 
   let recordings = $state<Recording[] | null>(null);
   let listError = $state('');
@@ -75,7 +83,8 @@
     policy = null;
     recordings = null;
     playing = null;
-    [policyError, listError, playError, saved] = ['', '', '', ''];
+    telnet = null;
+    [policyError, listError, playError, saved, telnetError, telnetSaved] = ['', '', '', '', '', ''];
     const url = new URL(location.href);
     url.searchParams.set('w', ws.id);
     try {
@@ -83,8 +92,12 @@
     } catch {
       // Before the router starts.
     }
-    const [p, list] = await Promise.all([getPolicy(api, ws.id), listRecordings(api, ws.id)]);
+    const [p, list, tp] = await Promise.all([getPolicy(api, ws.id), listRecordings(api, ws.id), getTelnetPolicy(api, ws.id)]);
     if (at !== gen) return;
+    if (tp.ok) {
+      telnet = tp.data;
+      telnetMode = tp.data;
+    } else telnetError = errorText(tp);
     if (p.ok) {
       policy = p.data;
       mode = p.data.mode;
@@ -115,6 +128,22 @@
       policyError = '';
       saved = 'Saved. It applies to terminals opened from now on.';
     } else policyError = errorText(res);
+  }
+
+  async function saveTelnet(event: SubmitEvent) {
+    event.preventDefault();
+    if (!current || telnetSaving) return;
+    const at = gen;
+    telnetSaving = true;
+    telnetSaved = '';
+    const res = await setTelnetPolicy(api, current.id, telnetMode);
+    telnetSaving = false;
+    if (at !== gen) return;
+    if (res.ok) {
+      telnet = res.data;
+      telnetError = '';
+      telnetSaved = res.data === 'on' ? 'Saved. Telnet is on in this workspace.' : 'Saved. Telnet is off: Telnet terminals are refused.';
+    } else telnetError = errorText(res);
   }
 
   async function play(r: Recording) {
@@ -209,6 +238,30 @@
       {:else if policy}
         <p class="small">{modeText[policy.mode]} Recordings are kept for {policy.retentionDays} days.</p>
         <p class="small muted">Only workspace admins change this. You can play back your own recordings.</p>
+      {/if}
+    </section>
+
+    <section class="card" aria-labelledby="telnet-title">
+      <h2 class="heading-2" id="telnet-title">Telnet</h2>
+      <p class="small muted">
+        Telnet is unencrypted and has no device identity. When on, workspace admins can add Telnet targets and members
+        with connect can open them. Lumarack never sends a stored credential over Telnet.
+      </p>
+      {#if telnetError}
+        <p class="lr-field__error" role="alert">{telnetError}</p>
+      {/if}
+      {#if telnet && admin}
+        <form class="policy" onsubmit={saveTelnet}>
+          <fieldset>
+            <legend class="small">Telnet in this workspace</legend>
+            <label class="choice small"><input type="radio" name="telnet" value="off" bind:group={telnetMode} /> Off</label>
+            <label class="choice small"><input type="radio" name="telnet" value="on" bind:group={telnetMode} /> On</label>
+          </fieldset>
+          <div><Button type="submit" variant="primary" disabled={telnetSaving}>Save Telnet setting</Button></div>
+          {#if telnetSaved}<p class="small" role="status">{telnetSaved}</p>{/if}
+        </form>
+      {:else if telnet}
+        <p class="small">Telnet is {telnet} in this workspace. Only workspace admins change this.</p>
       {/if}
     </section>
 

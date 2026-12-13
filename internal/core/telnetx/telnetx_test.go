@@ -845,3 +845,49 @@ func TestIdleAndRecheck(t *testing.T) {
 		t.Fatalf("revoked %q", r)
 	}
 }
+
+// Addresses of Lumarack that are not interface addresses (Reserved: the
+// configured listen and advertised addresses, trusted proxies, the
+// container's gateway) are refused as targets and after resolution, mapped
+// or not, and an error listing them refuses the check (T9.7 deferred L4).
+func TestReservedAddresses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.on(t)
+	e.net.serve = (&device{}).serve
+	var fail atomic.Bool
+	e.s.cfg.Reserved = func(context.Context) ([]netip.Prefix, error) {
+		if fail.Load() {
+			return nil, errors.New("boom")
+		}
+		return []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28"), netip.MustParsePrefix("::ffff:198.18.0.5/128")}, nil
+	}
+	for _, addr := range []string{"203.0.113.1", "203.0.113.15", "198.18.0.5", "::ffff:203.0.113.2"} {
+		if _, err := e.s.CreateTarget(t.Context(), e.admin, e.ws, e.host, addr, 0); !errors.Is(err, ErrDeniedAddress) &&
+			!errors.Is(err, ErrInvalidAddress) {
+			t.Errorf("create %s: %v", addr, err)
+		}
+	}
+	ok := e.target(t, "203.0.113.16")
+	if _, err := e.s.UpdateTarget(t.Context(), e.admin, e.ws, e.host, ok.ID, TargetUpdate{Address: new("203.0.113.3")}); !errors.Is(err, ErrDeniedAddress) {
+		t.Errorf("update: %v", err)
+	}
+	tg := e.target(t, "lumarack.example.net")
+	e.net.answers["lumarack.example.net"] = [][]netip.Addr{{netip.MustParseAddr("198.18.0.5")}}
+	if _, err := e.s.Open(t.Context(), e.oper, e.ws, e.host, tg.ID, Size{}); !errors.Is(err, ErrDeniedAddress) {
+		t.Errorf("open resolving to a reserved address: %v", err)
+	}
+	if _, dials := e.net.state(); len(dials) != 0 {
+		t.Fatalf("dialed a reserved address: %v", dials)
+	}
+	fail.Store(true)
+	if _, err := e.s.CreateTarget(t.Context(), e.admin, e.ws, e.host, deviceIP, 0); err == nil || Code(err) != "internal" {
+		t.Errorf("create while Reserved fails: %v", err)
+	}
+	fail.Store(false)
+	sess, err := e.s.Open(t.Context(), e.oper, e.ws, e.host, ok.ID, Size{})
+	if err != nil {
+		t.Fatalf("open an address outside every reserved prefix: %v", err)
+	}
+	_ = sess.Close(EndClientClosed)
+}

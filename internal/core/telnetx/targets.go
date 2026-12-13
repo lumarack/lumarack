@@ -31,26 +31,29 @@ type TargetUpdate struct {
 // that DeniedAddr allows or a DNS name, never a URL, port or user name)
 // and refuses an IP address of the server itself. A name is checked again
 // on every dial, after resolution.
-func (s *Service) checkAddress(addr string) (string, error) {
+func (s *Service) checkAddress(ctx context.Context, addr string) (string, error) {
 	clean, err := inventory.CleanAddress(addr)
 	if err != nil {
 		return "", ErrInvalidAddress
 	}
 	if ip, err := netip.ParseAddr(clean); err == nil {
-		own, err := s.ownAddrs()
+		self, err := s.selfAddrs(ctx)
 		if err != nil {
 			return "", err
 		}
-		if own[ip] {
+		if self(ip) {
 			return "", ErrDeniedAddress
 		}
 	}
 	return clean, nil
 }
 
-// ownAddrs returns the server's interface addresses, unmapped and without
-// zones.
-func (s *Service) ownAddrs() (map[netip.Addr]bool, error) {
+// selfAddrs returns a test for the server's own addresses: its interface
+// addresses (Own) exactly, and every address inside a Reserved prefix (the
+// configured listen and advertised addresses, trusted proxies and, in a
+// container, the default gateway). Addresses are compared unmapped and
+// without zones.
+func (s *Service) selfAddrs(ctx context.Context) (func(netip.Addr) bool, error) {
 	if s.cfg.Own == nil {
 		return nil, errors.New("listing interface addresses: not configured")
 	}
@@ -58,11 +61,41 @@ func (s *Service) ownAddrs() (map[netip.Addr]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing interface addresses: %w", err)
 	}
-	out := make(map[netip.Addr]bool, len(prefixes))
+	own := make(map[netip.Addr]bool, len(prefixes))
 	for _, p := range prefixes {
-		out[p.Addr().WithZone("").Unmap()] = true
+		own[p.Addr().WithZone("").Unmap()] = true
 	}
-	return out, nil
+	var reserved []netip.Prefix
+	if s.cfg.Reserved != nil {
+		got, err := s.cfg.Reserved(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing reserved addresses: %w", err)
+		}
+		for _, p := range got {
+			reserved = append(reserved, unmapPrefix(p))
+		}
+	}
+	return func(a netip.Addr) bool {
+		a = a.WithZone("").Unmap()
+		if own[a] {
+			return true
+		}
+		for _, p := range reserved {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
+// unmapPrefix returns p masked, with an IPv4-mapped address as IPv4.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	a := p.Addr().WithZone("")
+	if a.Is4In6() {
+		return netip.PrefixFrom(a.Unmap(), max(p.Bits()-96, 0)).Masked()
+	}
+	return netip.PrefixFrom(a, p.Bits()).Masked()
 }
 
 func validPort(p int) bool { return p >= 1 && p <= 65535 }
@@ -89,7 +122,7 @@ func (s *Service) CreateTarget(ctx context.Context, actorID, workspaceID, hostID
 		return Target{}, s.failure(ctx, ev, ErrInvalidPort)
 	}
 	var err error
-	if t.Address, err = s.checkAddress(address); err != nil {
+	if t.Address, err = s.checkAddress(ctx, address); err != nil {
 		return Target{}, s.failure(ctx, ev, err)
 	}
 	if err := s.hostExists(ctx, workspaceID, hostID); err != nil {
@@ -147,7 +180,7 @@ func (s *Service) UpdateTarget(ctx context.Context, actorID, workspaceID, hostID
 	var addr string
 	if u.Address != nil {
 		var err error
-		if addr, err = s.checkAddress(*u.Address); err != nil {
+		if addr, err = s.checkAddress(ctx, *u.Address); err != nil {
 			return Target{}, s.failure(ctx, ev, err)
 		}
 	}
