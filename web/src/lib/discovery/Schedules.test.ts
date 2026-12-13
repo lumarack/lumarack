@@ -113,7 +113,10 @@ describe('schedules (T9.8b)', () => {
     });
     await fireEvent.click(await screen.findByRole('button', { name: 'Pause: the schedule of 10.0.1.0/24' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Resume: the schedule of 10.0.1.0/24' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Delete: the schedule of 10.0.1.0/24' }));
+    await screen.findByRole('button', { name: 'Pause: the schedule of 10.0.1.0/24' });
+    const del = screen.getByRole('button', { name: 'Delete: the schedule of 10.0.1.0/24' });
+    await waitFor(() => expect(del).toBeEnabled());
+    await fireEvent.click(del);
     expect(await screen.findByText('No scan is scheduled in this workspace.')).toBeInTheDocument();
     await waitFor(() =>
       expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([

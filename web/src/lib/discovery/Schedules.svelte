@@ -139,10 +139,11 @@
         : what === 'resume'
           ? await resumeSchedule(api, ws, s.id)
           : await deleteSchedule(api, ws, s.id);
+    if (ws === workspace) {
+      if (!res.ok) error = errorText(res);
+      await load();
+    }
     busy = false;
-    if (ws !== workspace) return;
-    if (!res.ok) error = errorText(res);
-    await load();
   }
 </script>
 
