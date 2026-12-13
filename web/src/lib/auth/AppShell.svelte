@@ -15,7 +15,9 @@
   import { Api, errorText, setApi, type DesktopStatus, type Session, type VaultState } from '../api';
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
+  import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
+  import { unseenCount } from '../discovery/api';
   import { applyStoredTheme, setShell } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
@@ -48,6 +50,8 @@
   let desktop = $state<DesktopStatus | null>(null);
   /** Whether the user may run discovery in some workspace; viewers get no link (T5.3c). */
   let canDiscover = $state(false);
+  /** New and changed devices in scheduled runs nobody opened yet, in the user's edit workspaces (T9.8b). */
+  let unseen = $state(0);
   /** Whether the user is admin of some workspace: the Members link (T9.3c), not on desktop. */
   let canManageMembers = $state(false);
 
@@ -87,6 +91,9 @@
     session = null;
     vault = null;
     canDiscover = false;
+    unseen = 0;
+    badgeIds = [];
+    clearInterval(badgeTimer);
     canManageMembers = false;
     error = message;
     notice = '';
@@ -132,7 +139,34 @@
     if (gen !== generation || !session) return;
     canDiscover = res.ok && res.data.some((w) => canEdit(w.role));
     canManageMembers = res.ok && res.data.some((w) => w.role === 'admin');
+    if (res.ok) void refreshUnseen(res.data.filter((w) => canEdit(w.role)).map((w) => w.id));
   }
+
+  /** Workspaces whose badge counts are read, at most. */
+  const maxBadgeWorkspaces = 16;
+  /** How often the badge is read again. */
+  const badgeMs = 5 * 60_000;
+  let badgeIds: string[] = [];
+  let badgeTimer: ReturnType<typeof setInterval> | undefined;
+
+  async function refreshUnseen(ids: string[] = badgeIds) {
+    const gen = generation;
+    badgeIds = ids.slice(0, maxBadgeWorkspaces);
+    clearInterval(badgeTimer);
+    if (badgeIds.length === 0) {
+      unseen = 0;
+      return;
+    }
+    badgeTimer = setInterval(() => {
+      if (!document.hidden) void refreshUnseen();
+    }, badgeMs);
+    const counts = await Promise.all(badgeIds.map((id) => unseenCount(api, id)));
+    if (gen !== generation || !session) return;
+    unseen = counts.reduce((n, r) => n + (r.ok ? r.data : 0), 0);
+  }
+
+  const onSeen = () => void refreshUnseen();
+  window.addEventListener('lumarack:discovery-seen', onSeen);
 
   /**
    * Called as a change request starts. A success after a sign-out meanwhile
@@ -263,7 +297,11 @@
     else error = `You are still signed in. ${errorText(res)}`;
   }
 
-  onDestroy(() => clearTimeout(expiryTimer));
+  onDestroy(() => {
+    clearTimeout(expiryTimer);
+    clearInterval(badgeTimer);
+    window.removeEventListener('lumarack:discovery-seen', onSeen);
+  });
 
   /** Keeps the open workspace (?w=, an ID only) when following a top-bar link. */
   function keepWorkspace(event: Event) {
@@ -286,7 +324,9 @@
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
         {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings'], ...(canManageMembers && !desktop ? [['/members', 'Members']] : []), ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
-          <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}>{text}</a>
+          <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
+            >{text}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
+          >
         {/each}
       </nav>
     {/if}

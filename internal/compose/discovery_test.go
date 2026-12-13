@@ -28,7 +28,7 @@ func TestStartDiscovery(t *testing.T) {
 	lg := audit.New(db.DB)
 	authz := rbac.New(db.DB, lg)
 	var logs bytes.Buffer
-	d, err := StartDiscovery(t.Context(), db.DB, lg, authz, inventory.New(db.DB, lg, authz),
+	d, err := StartDiscovery(t.Context(), db.DB, lg, authz, inventory.New(db.DB, lg, authz), nil,
 		slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)

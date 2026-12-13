@@ -31,6 +31,10 @@ var unattended = map[string][]string{
 	// ProbeTLS talks to an unpinned device; only discovery's fixed,
 	// credential-free probes may use it (T5.3 Decision 2, T31, T44).
 	"ProbeTLS": {"internal/bmc/discovery"},
+	// startUnattended starts a discovery scan with no user; only the
+	// scheduler, after checking its creator is still a workspace admin,
+	// may (T9.8 Decision 1).
+	"startUnattended": {"internal/core/discovery/schedule.go"},
 }
 
 // collectorOnly are the collector's own poll paths: inside

@@ -646,6 +646,21 @@ describe('discovery link', () => {
     expect(await screen.findByRole('link', { name: 'Discover devices' })).toHaveAttribute('href', '/discovery');
   });
 
+  it('counts new and changed devices of unopened scheduled runs, and counts again once one is opened (T9.8b)', async () => {
+    fakeServer({
+      ...session,
+      'GET /api/workspaces': member('operator'),
+      'GET /api/workspaces/w1/discovery/unseen': [
+        { status: 200, body: { count: 3 } },
+        { status: 200, body: { count: 0 } },
+      ],
+    });
+    start();
+    expect(await screen.findByRole('link', { name: 'Discover devices 3 new' })).toHaveAttribute('href', '/discovery');
+    window.dispatchEvent(new CustomEvent('lumarack:discovery-seen'));
+    expect(await screen.findByRole('link', { name: 'Discover devices' })).toBeInTheDocument();
+  });
+
   it('is not shown to a viewer', async () => {
     const server = fakeServer({ ...session, 'GET /api/workspaces': member('viewer') });
     start();
