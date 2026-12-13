@@ -189,7 +189,12 @@ func parsePath(r *http.Request) ([]byte, string, bool) {
 	if r.URL.RawPath != "" {
 		return nil, "", false
 	}
-	rest, ok := strings.CutPrefix(r.URL.Path, "/vm/")
+	return parseTokenPath(r.URL.Path)
+}
+
+// parseTokenPath splits a decoded /vm/<token>/<image name> path.
+func parseTokenPath(path string) ([]byte, string, bool) {
+	rest, ok := strings.CutPrefix(path, "/vm/")
 	if !ok {
 		return nil, "", false
 	}

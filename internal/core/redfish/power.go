@@ -49,6 +49,10 @@ var (
 
 // limits holds the power rate limits and the refusal gate, in memory.
 type limits struct {
+	// gap and max are the endpoint gap and one user's actions a window.
+	gap time.Duration
+	max int
+
 	mu       sync.Mutex
 	inFlight map[entryID]bool
 	lastAt   map[entryID]time.Time
@@ -61,8 +65,11 @@ type refusal struct {
 	suppressed int
 }
 
-func newLimits() *limits {
-	return &limits{inFlight: map[entryID]bool{}, lastAt: map[entryID]time.Time{}, byUser: map[string][]time.Time{},
+func newLimits() *limits { return newLimitsWith(endpointGap, userMax) }
+
+// newLimitsWith returns limits with another endpoint gap and user bound.
+func newLimitsWith(gap time.Duration, userMax int) *limits {
+	return &limits{gap: gap, max: userMax, inFlight: map[entryID]bool{}, lastAt: map[entryID]time.Time{}, byUser: map[string][]time.Time{},
 		refusals: map[string]*refusal{}}
 }
 
@@ -70,10 +77,17 @@ func newLimits() *limits {
 // ErrRateLimited. Expired entries are dropped first, so the maps hold
 // only the last minute's actions.
 func (l *limits) admit(user string, id entryID, now time.Time) error {
+	return l.take(user, l.max, id, now)
+}
+
+// take is admit with the user's own key and bound: power and media
+// actions share one endpoint's slot and gap but count per user apart
+// (T9.9b review L1).
+func (l *limits) take(user string, userMax int, id entryID, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for k, t := range l.lastAt {
-		if now.Sub(t) >= endpointGap && !l.inFlight[k] {
+		if now.Sub(t) >= l.gap && !l.inFlight[k] {
 			delete(l.lastAt, k)
 		}
 	}
@@ -94,7 +108,7 @@ func (l *limits) admit(user string, id entryID, now time.Time) error {
 	case l.inFlight[id]:
 		return ErrBusy
 	}
-	if t, ok := l.lastAt[id]; ok && now.Sub(t) < endpointGap {
+	if t, ok := l.lastAt[id]; ok && now.Sub(t) < l.gap {
 		return ErrRateLimited
 	}
 	l.inFlight[id], l.lastAt[id] = true, now
@@ -241,7 +255,9 @@ func (s *Service) reset(ctx context.Context, actorID string, id entryID, system,
 // reached the BMC's reset action: refusals before the POST did not.
 func mayHavePosted(err error) bool {
 	for _, e := range []error{ErrNotAllowed, ErrPin, ErrNoProfile, ErrCredential, ErrNotBMC, ErrNotFound,
-		vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember} {
+		vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember,
+		// Virtual media refusals before the POST (T9.9b).
+		ErrMediaNotOffered, ErrMediaInserted, ErrInvalidMedia, ErrNoImage, ErrMediaAddress, ErrMediaTooMany} {
 		if errors.Is(err, e) {
 			return false
 		}
@@ -260,7 +276,7 @@ func (s *Service) begin() bool {
 	return true
 }
 
-// Close refuses new power actions and waits, until ctx ends, for those in
+// Close refuses new power and virtual media actions and waits, until ctx ends, for those in
 // flight and their audit events, so none outlives the database. It runs
 // at shutdown before the collector stops.
 func (s *Service) Close(ctx context.Context) error {
@@ -277,8 +293,9 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 }
 
-// CloseTimeout bounds Close: one reset and its audit write.
-const CloseTimeout = powerTimeout + auditTimeout + time.Second
+// CloseTimeout bounds Close: one reset or media action, a token
+// revocation (bounded like an audit write) and the audit write.
+const CloseTimeout = max(powerTimeout, mediaTimeout) + 2*auditTimeout + time.Second
 
 // powerReason maps a reset error to the event's constant reason.
 func powerReason(err error) string {
@@ -310,7 +327,7 @@ func powerReason(err error) string {
 // refuse records a refusal before the BMC through the gate and returns
 // err.
 func (s *Service) refuse(ctx context.Context, ev audit.Event, reason string, err error) error {
-	ok, held := s.lim.pass(ev.UserID+"\x00"+ev.WorkspaceID+"\x00"+reason, s.c.now())
+	ok, held := s.lim.pass(ev.Action+"\x00"+ev.UserID+"\x00"+ev.WorkspaceID+"\x00"+reason, s.c.now())
 	if !ok {
 		return err
 	}

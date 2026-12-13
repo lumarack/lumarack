@@ -187,6 +187,8 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
+	// No built-in image serving on desktop (G10): operator URLs only.
+	redfish.EnableMedia(nil, inv)
 	// Schedules run only while the app is open and unlocked; a time missed
 	// while locked is skipped, never caught up (T9.8 Decision 7).
 	unlocked := func(ctx context.Context) bool {

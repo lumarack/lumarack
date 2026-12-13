@@ -20,6 +20,13 @@ type Redfish interface {
 	Statuses(ctx context.Context, actorID, workspaceID string) ([]rf.Row, error)
 	Status(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (rf.Status, error)
 	Power(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, resetType string) error
+	// Virtual media (T9.9b): the library for view, the rest for power,
+	// checked and audited by the service.
+	MediaImages(ctx context.Context, actorID, workspaceID string) (rf.MediaLibrary, error)
+	MediaSlots(ctx context.Context, actorID, workspaceID, hostID, endpointID, system string) ([]rf.MediaSlot, error)
+	InsertMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID string, req rf.InsertRequest) (rf.Inserted, error)
+	EjectMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, slot string) error
+	BootMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, confirm string) error
 }
 
 // maxPowerBody bounds a power request's body (T5.1 item 14).
@@ -47,6 +54,7 @@ func (h *redfishHandlers) register(rt *router) {
 	// that every refused attempt is audited as redfish.power naming the
 	// endpoint (T50). A write: CSRF and Origin apply (T19).
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/power", view, h.with(h.power))
+	h.registerMedia(rt)
 }
 
 // with answers 500 when the server was built without a Redfish service

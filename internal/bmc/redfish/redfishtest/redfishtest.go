@@ -1,7 +1,9 @@
 // Package redfishtest is a fake Redfish service for tests: DMTF-shaped
 // resources (ServiceRoot, ComputerSystem, Chassis, Thermal,
-// ThermalSubsystem, ThermalMetrics, Fan) behind HTTP Basic auth, with
-// per-path overrides for hostile answers. Serve it as a drivertest BMC's
+// ThermalSubsystem, ThermalMetrics, Fan, VirtualMedia, Manager) behind
+// HTTP Basic auth, with per-path overrides for hostile answers. Resets,
+// virtual media inserts and ejects and System PATCHes are recorded, and
+// inserts and ejects change the slot they name. Serve it as a drivertest BMC's
 // handler; it listens on nothing itself.
 package redfishtest
 
@@ -20,7 +22,28 @@ const (
 	SysPath   = "/redfish/v1/Systems/" + System
 	ResetPath = SysPath + "/Actions/ComputerSystem.Reset"
 	ChPath    = "/redfish/v1/Chassis/" + System
+	// VMPath is the System's VirtualMedia collection: slot 1 (CD, DVD)
+	// and slot 2 (USBStick).
+	VMPath    = SysPath + "/VirtualMedia"
+	CDPath    = VMPath + "/1"
+	USBPath   = VMPath + "/2"
+	InsertCD  = CDPath + "/Actions/VirtualMedia.InsertMedia"
+	EjectCD   = CDPath + "/Actions/VirtualMedia.EjectMedia"
+	InsertUSB = USBPath + "/Actions/VirtualMedia.InsertMedia"
+	// MgrPath is the System's Manager, with its own VirtualMedia (older
+	// iDRAC firmware has it there only).
+	MgrPath   = "/redfish/v1/Managers/iDRAC.Embedded.1"
+	MgrVMPath = MgrPath + "/VirtualMedia"
+	MgrCDPath = MgrVMPath + "/CD"
 )
+
+// slotJSON is a VirtualMedia resource at path offering types, empty.
+func slotJSON(path, types string) string {
+	return `{"@odata.id":"` + path + `","Id":"` + path[strings.LastIndexByte(path, '/')+1:] + `","MediaTypes":[` + types +
+		`],"Inserted":false,"Image":null,"WriteProtected":true,"Actions":{` +
+		`"#VirtualMedia.InsertMedia":{"target":"` + path + `/Actions/VirtualMedia.InsertMedia"},` +
+		`"#VirtualMedia.EjectMedia":{"target":"` + path + `/Actions/VirtualMedia.EjectMedia"}}}`
+}
 
 // Fixtures, shaped like an iDRAC9 on firmware 7.x. Chassis 2 has only
 // ThermalSubsystem, as newer services do.
@@ -35,7 +58,16 @@ var fixtures = map[string]string{
 		"Status":{"State":"Enabled","Health":"Warning","HealthRollup":"Critical","Conditions":[
 			{"MessageId":"PSU0003","Message":"The power input for power supply 2 is lost.","Severity":"Warning","Timestamp":"2026-12-01T10:00:00-06:00"}]},
 		"Actions":{"#ComputerSystem.Reset":{"target":"` + ResetPath + `",
-			"ResetType@Redfish.AllowableValues":["On","ForceOff","ForceRestart","GracefulRestart","GracefulShutdown","PushPowerButton","Nmi","PowerCycle"]}}}`,
+			"ResetType@Redfish.AllowableValues":["On","ForceOff","ForceRestart","GracefulRestart","GracefulShutdown","PushPowerButton","Nmi","PowerCycle"]}},
+		"VirtualMedia":{"@odata.id":"` + VMPath + `"},"Links":{"ManagedBy":[{"@odata.id":"` + MgrPath + `"}]},
+		"Boot":{"BootSourceOverrideEnabled":"Disabled","BootSourceOverrideTarget":"None",
+			"BootSourceOverrideTarget@Redfish.AllowableValues":["None","Pxe","Cd","Hdd","BiosSetup"]}}`,
+	VMPath:    `{"@odata.id":"` + VMPath + `","Members":[{"@odata.id":"` + CDPath + `"},{"@odata.id":"` + USBPath + `"}]}`,
+	CDPath:    slotJSON(CDPath, `"CD","DVD"`),
+	USBPath:   slotJSON(USBPath, `"USBStick"`),
+	MgrPath:   `{"@odata.id":"` + MgrPath + `","VirtualMedia":{"@odata.id":"` + MgrVMPath + `"}}`,
+	MgrVMPath: `{"@odata.id":"` + MgrVMPath + `","Members":[{"@odata.id":"` + MgrCDPath + `"}]}`,
+	MgrCDPath: slotJSON(MgrCDPath, `"CD"`),
 	"/redfish/v1/Chassis": `{"@odata.id":"/redfish/v1/Chassis","Members":[{"@odata.id":"` + ChPath + `"},
 		{"@odata.id":"/redfish/v1/Chassis/Enclosure.2"}],"Members@odata.count":2}`,
 	ChPath: `{"@odata.id":"` + ChPath + `","Id":"` + System + `","Status":{"State":"Enabled","Health":"OK","HealthRollup":"Warning"},
@@ -65,6 +97,13 @@ type Service struct {
 	resources map[string]string
 	overrides map[string]http.HandlerFunc
 	resets    []string
+	actions   []Action
+}
+
+// Action is one virtual media action or System PATCH the fake got.
+type Action struct {
+	Method, Path string
+	Body         map[string]any
 }
 
 // New returns a fake accepting user and password.
@@ -101,6 +140,41 @@ func (s *Service) Resets() []string {
 	return append([]string(nil), s.resets...)
 }
 
+// Actions returns the virtual media actions and PATCHes received.
+func (s *Service) Actions() []Action {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Action(nil), s.actions...)
+}
+
+// act records a media action or PATCH and updates the slot it names.
+func (s *Service) act(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.actions = append(s.actions, Action{Method: r.Method, Path: r.URL.Path, Body: body})
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	slot, action, _ := strings.Cut(r.URL.Path, "/Actions/")
+	var res map[string]any
+	if json.Unmarshal([]byte(s.resources[slot]), &res) == nil && res != nil {
+		if action == "VirtualMedia.InsertMedia" {
+			res["Inserted"], res["Image"] = true, body["Image"]
+		} else {
+			res["Inserted"], res["Image"] = false, nil
+		}
+		raw, _ := json.Marshal(res)
+		s.resources[slot] = string(raw)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ServeHTTP implements http.Handler.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -129,6 +203,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.resets = append(s.resets, in.ResetType)
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if (r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/Actions/VirtualMedia.InsertMedia") ||
+		strings.HasSuffix(r.URL.Path, "/Actions/VirtualMedia.EjectMedia"))) ||
+		(r.Method == http.MethodPatch && r.URL.Path == SysPath) {
+		s.act(w, r)
 		return
 	}
 	if r.Method != http.MethodGet || !found || strings.Contains(r.URL.RawQuery, "$") {

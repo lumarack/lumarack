@@ -271,6 +271,23 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		return err
 	}
 	defer stopVMedia()
+	// Virtual media actions issue and revoke the service's tokens; desktop
+	// has no built-in serving, so a nil store mounts operator URLs only.
+	var mediaTokens rf.MediaTokens
+	if vm != nil {
+		mediaTokens = vm.RedfishTokens()
+	}
+	redfish.EnableMedia(mediaTokens, inv)
+	// Deferred after the virtual media service, so it runs first: media
+	// actions in flight finish, with their token revocations and events,
+	// before the token store stops (T9.9b).
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
+		defer cancel()
+		if err := redfish.Close(cctx); err != nil {
+			logger.Error("stopping Redfish virtual media actions", "err", err)
+		}
+	}()
 	requests := &api.RequestCounts{}
 	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,
 		requests: requests, started: time.Now(), vmedia: vm}, logger)
