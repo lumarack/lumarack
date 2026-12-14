@@ -129,6 +129,12 @@ func New(db *sql.DB, log *audit.Log) *Service { return &Service{db: db, audit: l
 //
 // Instance admins have no implicit workspace access: a workspace permission
 // needs a membership for every user.
+//
+// A folder-scoped member (T10.1) gets ErrScoped for every workspace
+// permission, view included: Authorize asks about the whole workspace,
+// which such a member never holds. Callers that serve them use
+// AuthorizeHost, AuthorizeFolder or Visible instead, so that a call site
+// not yet adapted refuses rather than over-grants.
 func (s *Service) Authorize(ctx context.Context, userID string, perm Permission, workspaceID string) error {
 	if userID == "" {
 		return ErrForbidden
@@ -156,19 +162,20 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 		}
 		var role Role
 		var fleet int
+		var scope Scope
 		err := s.db.QueryRowContext(ctx,
-			`SELECT role, fleet FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
-		).Scan(&role, &fleet)
+			`SELECT role, fleet, scope FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
+		).Scan(&role, &fleet, &scope)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotMember
 		}
 		if err != nil {
 			return fmt.Errorf("reading membership: %w", err)
 		}
-		if rolePermissions[role][perm] {
-			return nil
+		if scope != ScopeWorkspace {
+			return ErrScoped
 		}
-		if perm == PermRunFleet && role == RoleOperator && fleet == 1 {
+		if workspaceAllows(role, fleet == 1, perm) {
 			return nil
 		}
 		return ErrForbidden
@@ -186,6 +193,10 @@ type Membership struct {
 	// Fleet is the run_fleet grant. It is set only on operators; admins
 	// hold run_fleet by role, so it is false for them.
 	Fleet bool
+	// Scoped marks a folder-scoped member (ScopeFolders), whose Role is
+	// the base role, none or viewer (T10.1). It is false for every
+	// workspace-wide membership.
+	Scoped bool
 }
 
 // Audit actions for membership changes.
@@ -211,6 +222,11 @@ func (s *Service) SetMembership(ctx context.Context, actorID, userID, workspaceI
 // demotion and a later promotion back to operator never bring it back.
 // The event carries "fleet" when it was given, "fleet_granted" when the
 // change added the grant, and "fleet_cleared" when it removed one.
+//
+// The membership becomes workspace-wide: a folder-scoped one loses its
+// folder grants in the same transaction, and the event then carries
+// "scope": "workspace", "previous_role", "previous_scope" and
+// "grants_cleared" with their number (T10.1).
 func (s *Service) SetMembershipFleet(ctx context.Context, actorID, userID, workspaceID string, role Role, fleet *bool) error {
 	ev := membershipEvent(ActionMembershipSet, actorID, userID, workspaceID)
 	ev.Details["role"] = auditValue(string(role), 32)
@@ -249,10 +265,26 @@ func (s *Service) SetMembershipFleet(ctx context.Context, actorID, userID, works
 		return fail(ErrNotFound)
 	}
 	var had int
+	var hadScope Scope
+	var hadRole string
 	err = tx.QueryRowContext(ctx,
-		`SELECT fleet FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&had)
+		`SELECT fleet, scope, role FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&had, &hadScope, &hadRole)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fail(fmt.Errorf("reading membership: %w", err))
+	}
+	if err == nil && hadScope != ScopeWorkspace {
+		res, err := tx.ExecContext(ctx, `DELETE FROM folder_grants WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID)
+		if err != nil {
+			return fail(fmt.Errorf("removing folder grants: %w", err))
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fail(fmt.Errorf("removing folder grants: %w", err))
+		}
+		ev.Details["scope"] = string(ScopeWorkspace)
+		ev.Details["previous_role"] = auditValue(hadRole, 32)
+		ev.Details["previous_scope"] = auditValue(string(hadScope), 32)
+		ev.Details["grants_cleared"] = n
 	}
 	// want is the grant after the change: cleared unless operator, and
 	// otherwise the given value or the one stored.
@@ -273,8 +305,8 @@ func (s *Service) SetMembershipFleet(ctx context.Context, actorID, userID, works
 		ev.Details["fleet_granted"] = true
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO memberships (user_id, workspace_id, role, fleet) VALUES (?, ?, ?, ?)
-		ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = excluded.role, fleet = excluded.fleet`,
+		INSERT INTO memberships (user_id, workspace_id, role, fleet, scope) VALUES (?, ?, ?, ?, 'workspace')
+		ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = excluded.role, fleet = excluded.fleet, scope = 'workspace'`,
 		userID, workspaceID, string(role), want); err != nil {
 		return fail(fmt.Errorf("storing membership: %w", err))
 	}
@@ -299,6 +331,16 @@ func (s *Service) RemoveMembership(ctx context.Context, actorID, userID, workspa
 	fail := func(err error) error {
 		_ = tx.Rollback()
 		return s.auditFailure(ctx, ev, err)
+	}
+	// The folder grants end with the membership (by the foreign key); the
+	// event records how many (T10.1).
+	var grants int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM folder_grants WHERE user_id = ? AND workspace_id = ?`,
+		userID, workspaceID).Scan(&grants); err != nil {
+		return fail(fmt.Errorf("counting folder grants: %w", err))
+	}
+	if grants > 0 {
+		ev.Details["grants_cleared"] = grants
 	}
 	// RETURNING fleet, so that the event records a run_fleet grant that
 	// ends with the membership (T9.3a).
@@ -361,7 +403,9 @@ func auditValue(v string, n int) string {
 func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error) error {
 	ev.Result = "failure"
 	ev.Details["error"] = "internal"
-	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) || errors.Is(cause, ErrFleetRole) {
+	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) || errors.Is(cause, ErrFleetRole) ||
+		errors.Is(cause, ErrBaseRole) || errors.Is(cause, ErrGrantRole) || errors.Is(cause, ErrNotScoped) ||
+		errors.Is(cause, ErrTooManyGrants) || errors.Is(cause, ErrFolderNotFound) || errors.Is(cause, ErrGrantNotFound) {
 		ev.Details["error"] = cause.Error()
 	}
 	// Written even if the request is cancelled, so that a client cannot
@@ -384,12 +428,13 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 
 // Memberships returns the user's memberships, ordered by workspace ID.
 func (s *Service) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.workspace_id`, userID)
 }
 
 // Members returns the workspace's memberships, ordered by username, or
-// ErrNotFound if the workspace does not exist.
+// ErrNotFound if the workspace does not exist. WorkspaceGrants has the
+// folder grants of its scoped members.
 func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM workspaces WHERE id = ?`, workspaceID).Scan(&n); err != nil {
@@ -398,7 +443,7 @@ func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.username`, workspaceID)
 }
 
@@ -483,10 +528,12 @@ func (s *Service) list(ctx context.Context, query, arg string) ([]Membership, er
 	for rows.Next() {
 		var m Membership
 		var fleet int
-		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role, &fleet); err != nil {
+		var scope Scope
+		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role, &fleet, &scope); err != nil {
 			return nil, fmt.Errorf("listing memberships: %w", err)
 		}
 		m.Fleet = fleet == 1
+		m.Scoped = scope != ScopeWorkspace
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {

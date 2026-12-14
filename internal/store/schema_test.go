@@ -300,3 +300,102 @@ func TestMembershipFleetMigration(t *testing.T) {
 		}
 	}
 }
+
+// 0022 adds folder-scoped memberships and folder grants (T10.1a): existing
+// memberships keep their role and run_fleet grant with workspace scope,
+// and the database refuses every state internal/core/rbac never writes.
+func TestFolderGrantsMigration(t *testing.T) {
+	t.Parallel()
+	db := openTemp(t)
+	ctx := t.Context()
+	entries, err := fs.ReadDir(embeddedMigrations(), ".")
+	if err != nil {
+		t.Fatalf("read migrations: %v", err)
+	}
+	before := fstest.MapFS{}
+	for _, e := range entries {
+		if e.Name() >= "0022" {
+			continue
+		}
+		b, err := fs.ReadFile(embeddedMigrations(), e.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		before[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	if err := migrate(ctx, db.DB, before); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name) VALUES ('ws-a', 'A'), ('ws-b', 'B')`,
+		`INSERT INTO users (id, username) VALUES ('u-1', 'alice'), ('u-2', 'bob'), ('u-3', 'carol'), ('u-4', 'dave'), ('u-5', 'erin')`,
+		`INSERT INTO memberships (user_id, workspace_id, role, fleet) VALUES ('u-1', 'ws-a', 'admin', 0),
+			('u-2', 'ws-a', 'operator', 1), ('u-3', 'ws-a', 'viewer', 0)`,
+		`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', 'ws-a', 'DC1'), ('f-b', 'ws-b', 'DC1')`,
+		`INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('f-a2', 'ws-a', 'f-a', 'Rack 1')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("setup %q: %v", q, err)
+		}
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	var kept string
+	if err := db.QueryRowContext(ctx, `SELECT group_concat(user_id || ':' || role || ':' || fleet || ':' || scope, ' ')
+		FROM (SELECT * FROM memberships ORDER BY user_id)`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if want := "u-1:admin:0:workspace u-2:operator:1:workspace u-3:viewer:0:workspace"; kept != want {
+		t.Fatalf("memberships after migration: %s, want %s", kept, want)
+	}
+	for _, q := range []string{
+		`INSERT INTO memberships (user_id, workspace_id, role, scope) VALUES ('u-4', 'ws-a', 'none', 'folders'), ('u-5', 'ws-a', 'viewer', 'folders')`,
+		`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role, fleet) VALUES ('ws-a', 'u-4', 'f-a', 'operator', 1), ('ws-a', 'u-5', 'f-a2', 'viewer', 0)`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("scoped setup %q: %v", q, err)
+		}
+	}
+	const check, fk, scoped = "CHECK constraint", "FOREIGN KEY constraint", "folder-scoped membership"
+	for name, tc := range map[string]struct{ q, want string }{
+		"workspace member with no role":   {`INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u-4', 'ws-b', 'none')`, check},
+		"scoped admin":                    {`INSERT INTO memberships (user_id, workspace_id, role, scope) VALUES ('u-4', 'ws-b', 'admin', 'folders')`, check},
+		"scoped operator":                 {`INSERT INTO memberships (user_id, workspace_id, role, scope) VALUES ('u-4', 'ws-b', 'operator', 'folders')`, check},
+		"unknown scope":                   {`INSERT INTO memberships (user_id, workspace_id, role, scope) VALUES ('u-4', 'ws-b', 'viewer', 'hosts')`, check},
+		"scoped base promoted":            {`UPDATE memberships SET role = 'operator' WHERE user_id = 'u-5'`, check},
+		"admin grant":                     {`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role) VALUES ('ws-a', 'u-5', 'f-a', 'admin')`, check},
+		"fleet on a viewer grant":         {`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role, fleet) VALUES ('ws-a', 'u-5', 'f-a', 'viewer', 1)`, check},
+		"grant on another workspace":      {`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role) VALUES ('ws-a', 'u-5', 'f-b', 'viewer')`, fk},
+		"grant without a membership":      {`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role) VALUES ('ws-b', 'u-5', 'f-b', 'viewer')`, ""},
+		"grant on a workspace membership": {`INSERT INTO folder_grants (workspace_id, user_id, folder_id, role) VALUES ('ws-a', 'u-3', 'f-a', 'viewer')`, scoped},
+		"scope change keeping grants":     {`UPDATE memberships SET scope = 'workspace', role = 'viewer' WHERE user_id = 'u-5'`, "delete the folder grants"},
+	} {
+		_, err := db.ExecContext(ctx, tc.q)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM folder_grants`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Deleting a folder deletes the grants on it; deleting a membership
+	// (here through its user) deletes the member's grants.
+	if _, err := db.ExecContext(ctx, `DELETE FROM folders WHERE id = 'f-a2'`); err != nil {
+		t.Fatalf("delete folder: %v", err)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("grants after folder delete: %d, want 1", n)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM users WHERE id = 'u-4'`); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("grants after membership delete: %d, want 0", n)
+	}
+}

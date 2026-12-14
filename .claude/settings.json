@@ -1,0 +1,13 @@
+{
+  "model": "opus",
+  "permissions": {
+    "deny": ["Read(./.env)", "Read(./data/**)", "Read(./secrets/**)"],
+    "ask": [
+      "Edit(./LICENSE)",
+      "Edit(./CLA.md)",
+      "Edit(./SECURITY.md)",
+      "Edit(./AGENTS.md)",
+      "Edit(./internal/store/migrations/**)"
+    ]
+  }
+}

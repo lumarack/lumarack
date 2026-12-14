@@ -10,13 +10,15 @@ The full design lives in `docs/PLAN.md`. When this file and the plan disagree, s
 
 ## How to work
 
-- **One task per session.** Tasks come from the "v1.0 task list" in `docs/PLAN.md`, in order; a task with a file in `docs/tasks/` uses that file as its brief. Do not start the next task, and do not implement anything from a later task "while you are there".
+- **One task per session.** Tasks come from the task lists in `docs/PLAN.md`; work on the task the maintainer names, and if none is named, ask. A task with a file in `docs/tasks/` uses that file as its brief. Do not start the next task, and do not implement anything from a later task "while you are there".
+- **Plan first.** Before writing code, list the files you plan to create or change and your approach, then wait for the maintainer's go-ahead. Foundation tasks (T0.x) need no go-ahead. For tasks that do not touch `vault`, `auth`, `rbac`, `audit`, `bmc/proxy`, `bmc/session` or `tlslegacy`, the maintainer may waive it for a session.
+- **Tick the task** in `docs/PLAN.md` in the same pull request that completes it.
 - **Read before writing.** Before changing a package, read its existing code and tests.
 - **Tests ship with the change.** A task is done only when its tests exist and `make check` passes.
 - **Small, reviewable diffs.** If a task turns out to need more than about 500 changed lines, stop and propose a split.
 - **Ask instead of guessing** when a requirement is ambiguous, a dependency is missing, or a decision is not covered by the plan.
 - **Security-relevant briefs cite the goals (G) and threats (T) from `docs/THREAT_MODEL.md` that they address.**
-- **Security review is mandatory.** Before ending any task that touches `internal/core/{vault,auth,rbac,audit,sshx,importexport}`, `internal/bmc/`, `internal/api/` or migrations, delegate to the `security-reviewer` subagent (`.claude/agents/security-reviewer.md`) with the task ID and the full list of changed files. Fix every critical and high finding before finishing; list medium and low findings in the session summary.
+- **Security review is mandatory.** Before ending any task that touches `internal/core/{vault,auth,rbac,audit,sshx,importexport,credential,fleet,telnetx,redfish}`, `internal/{vmedia,desktop}`, `internal/bmc/`, `internal/api/` or migrations, delegate to the `security-reviewer` subagent (`.claude/agents/security-reviewer.md`) with the task ID and the full list of changed files. Fix every critical and high finding before finishing; list medium and low findings in the session summary.
 - **Use the Explore subagent** when you need to read more than about ten files to understand existing code, so that raw file contents stay out of this session.
 - At the end of a session, summarize: what changed, what was tested, what is left, and any decision you made that the plan does not cover.
 
@@ -27,7 +29,7 @@ make build      # build the server binary (embeds the frontend)
 make test       # go test ./... with -race
 make lint       # golangci-lint run
 make vuln       # govulncheck: known vulnerabilities in reachable Go code
-make check      # lint + vuln + test; must pass before a task is done
+make check      # lint + lint-web + vuln + test + test-web; must pass before a task is done
 make web        # build the frontend (web/)
 make dev        # run the server with live frontend reload
 ```
@@ -36,19 +38,11 @@ If a command does not exist yet, creating it is part of the foundation tasks; do
 
 ## Repository layout
 
-```
-cmd/server/            web shell entry point
-cmd/desktop/           desktop shell (Wails, v1.1)
-internal/core/<pkg>/   business logic: org, inventory, vault, auth, rbac, audit,
-                       discovery, redfish, sshx, importexport
-internal/bmc/          proxy, session, drivers, tlslegacy
-internal/api/          HTTP handlers, JSON schemas, WebSocket endpoints
-internal/store/        SQLite connection and migrations
-web/                   SvelteKit frontend, static build, embedded via go:embed
-design/                design system: tokens.json (source), tokens.css (generated),
-                       components.css, fonts, brand book and component guidelines
-docs/                  plan and design documents
-```
+Read the tree for the package list. What it does not tell you:
+
+- `internal/core/<pkg>/` holds business logic; `internal/api/` and the shells in `cmd/` call it.
+- `design/tokens.json` is the source; `design/tokens.css` is generated with `make tokens`.
+- `web/` is built statically and embedded into the binary via `go:embed`.
 
 ## Architecture rules
 

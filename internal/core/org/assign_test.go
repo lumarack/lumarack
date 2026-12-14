@@ -163,3 +163,12 @@ func TestAssignmentAuthorizerError(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// rbac walks the folder tree for folder grants with its own query (T10.1)
+// and must stop at the same depth as ancestorChain.
+func TestFolderDepthMatchesRBAC(t *testing.T) {
+	t.Parallel()
+	if MaxDepth != rbac.MaxFolderDepth {
+		t.Fatalf("org.MaxDepth %d, rbac.MaxFolderDepth %d", MaxDepth, rbac.MaxFolderDepth)
+	}
+}

@@ -38,6 +38,46 @@ const (
 type access struct {
 	kind accessKind
 	perm rbac.Permission
+	// scoped marks a workspace route reviewed to serve folder-scoped
+	// members (T10.1): its handler lists through rbac.Visible or checks
+	// the object named by object with rbac.AuthorizeHost or
+	// AuthorizeFolder. On every other route rbac.Authorize refuses them.
+	scoped bool
+	object scopedObject
+}
+
+// scopedObject is what a scoped route's handler authorizes for a
+// folder-scoped member: a listing through a visible set, or the host or
+// folder named by a path value.
+type scopedObject struct {
+	kind      string // "list", "host" or "folder"
+	pathValue string
+}
+
+// scopedList: the handler lists through rbac.Visible only; the route
+// carries no {host} or {folder}.
+func (a access) scopedList() access {
+	a.scoped, a.object = true, scopedObject{kind: "list"}
+	return a
+}
+
+// scopedHost: the handler passes the path value pv to rbac.AuthorizeHost.
+func (a access) scopedHost(pv string) access {
+	a.scoped, a.object = true, scopedObject{kind: "host", pathValue: pv}
+	return a
+}
+
+// scopedFolder: the handler passes the path value pv to
+// rbac.AuthorizeFolder.
+func (a access) scopedFolder(pv string) access {
+	a.scoped, a.object = true, scopedObject{kind: "folder", pathValue: pv}
+	return a
+}
+
+// scopedPermissions are the permissions a folder grant can give; a route
+// that needs any other cannot serve scoped members.
+var scopedPermissions = map[rbac.Permission]bool{
+	rbac.PermView: true, rbac.PermConnect: true, rbac.PermPower: true, rbac.PermEdit: true, rbac.PermRunFleet: true,
 }
 
 // public: anyone, without a session.
@@ -61,7 +101,15 @@ func (a access) String() string {
 	case accessInstance:
 		return "instance(" + string(a.perm) + ")"
 	case accessWorkspace:
-		return "workspace(" + string(a.perm) + ")"
+		s := "workspace(" + string(a.perm) + ")"
+		if a.scoped {
+			s += ".scoped(" + a.object.kind
+			if a.object.pathValue != "" {
+				s += " {" + a.object.pathValue + "}"
+			}
+			s += ")"
+		}
+		return s
 	default:
 		return "undeclared"
 	}
@@ -185,13 +233,46 @@ func (rt *router) declare(pattern string, a access) {
 		if !strings.Contains(path, "{"+workspacePathValue+"}") {
 			panic(fmt.Sprintf("api: workspace route %q needs a {%s} wildcard", pattern, workspacePathValue))
 		}
+		if a.scoped {
+			declareScoped(pattern, path, a)
+		}
 	default:
 		panic(fmt.Sprintf("api: route %q has no access declaration", pattern))
+	}
+	if a.scoped && a.kind != accessWorkspace {
+		panic(fmt.Sprintf("api: route %q: only workspace routes can be scoped", pattern))
 	}
 	if a.kind == accessPublic && !safeMethod(method) && !publicWrites[pattern] {
 		panic(fmt.Sprintf("api: public write %q gets no CSRF check; add it to publicWrites only after review", pattern))
 	}
 	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
+}
+
+// declareScoped checks a scoped route (T10.1): a permission a folder grant
+// can give, and for a route that carries {host} or {folder}, the path
+// value its handler authorizes, which must be one the route has.
+func declareScoped(pattern, path string, a access) {
+	if !scopedPermissions[a.perm] {
+		panic(fmt.Sprintf("api: route %q: %q is never held by a folder-scoped member", pattern, a.perm))
+	}
+	carries := strings.Contains(path, "{host}") || strings.Contains(path, "{folder}")
+	switch a.object.kind {
+	case "list":
+		// A write names its objects in the body; it needs a declaration
+		// kind of its own, reviewed for that (T10.1b1).
+		if method, _, _ := strings.Cut(pattern, " "); method != http.MethodGet {
+			panic(fmt.Sprintf("api: scoped list route %q must be a GET", pattern))
+		}
+		if carries {
+			panic(fmt.Sprintf("api: scoped route %q carries {host} or {folder}; declare which one the handler authorizes", pattern))
+		}
+	case "host", "folder":
+		if a.object.pathValue == "" || !strings.Contains(path, "{"+a.object.pathValue+"}") {
+			panic(fmt.Sprintf("api: scoped route %q authorizes {%s}, which it does not carry", pattern, a.object.pathValue))
+		}
+	default:
+		panic(fmt.Sprintf("api: scoped route %q declares no object", pattern))
+	}
 }
 
 // guarded wraps h in the checks of every authenticated route: the session
@@ -337,6 +418,9 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		!strings.HasPrefix(path, "/api/") || !strings.Contains(path, "{"+workspacePathValue+"}") {
 		panic(fmt.Sprintf("api: WebSocket route %q must be a GET workspace route", pattern))
 	}
+	if a.scoped {
+		declareScoped(pattern, path, a)
+	}
 	rt.routes = append(rt.routes, route{pattern: pattern, access: a})
 	rt.wsRoutes = append(rt.wsRoutes, pattern)
 	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -449,7 +533,10 @@ func (rt *router) authenticate(w http.ResponseWriter, r *http.Request) (auth.Ses
 }
 
 // authorize asks rbac, or answers 403, 404 or 500. Non-members get 404 so
-// that workspace IDs cannot be probed.
+// that workspace IDs cannot be probed. A folder-scoped member (rbac answers
+// ErrScoped) passes only on a route declared scoped, whose handler then
+// asks rbac about the visible set or the object; everywhere else they get
+// 403 (T10.1).
 func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Session, a access) bool {
 	var ws string
 	switch a.kind {
@@ -462,6 +549,60 @@ func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Se
 	switch {
 	case err == nil:
 		return true
+	case errors.Is(err, rbac.ErrNotMember):
+		rt.deny(r, sess, a, ws, "not_member")
+		writeError(w, http.StatusNotFound, "No such workspace.")
+	case errors.Is(err, rbac.ErrScoped) && a.scoped:
+		return rt.authorizeScoped(w, r, sess, a, ws)
+	case errors.Is(err, rbac.ErrScoped):
+		rt.deny(r, sess, a, ws, "scoped")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	case errors.Is(err, rbac.ErrForbidden):
+		rt.deny(r, sess, a, ws, "forbidden")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	default:
+		rt.internalError(w, "checking permission", err)
+	}
+	return false
+}
+
+// objectAuthorizer is the part of the rbac service that answers for one
+// host or folder (T10.1). The router's Authorizer need not provide it: a
+// scoped route then refuses scoped members.
+type objectAuthorizer interface {
+	AuthorizeHost(ctx context.Context, userID string, perm rbac.Permission, workspaceID, hostID string) error
+	AuthorizeFolder(ctx context.Context, userID string, perm rbac.Permission, workspaceID, folderID string) error
+}
+
+// authorizeScoped decides a scoped route for a folder-scoped member. A
+// scopedHost or scopedFolder route is checked here, with the route's
+// permission, on the host or folder its path names: a hidden or missing
+// object answers 404, a visible one without the permission 403. A
+// scopedList route passes; its handler lists through rbac.Visible. The
+// handler still checks every other object it acts on.
+func (rt *router) authorizeScoped(w http.ResponseWriter, r *http.Request, sess auth.Session, a access, ws string) bool {
+	if a.object.kind == "list" {
+		return true
+	}
+	oa, ok := rt.rbac.(objectAuthorizer)
+	if !ok {
+		rt.deny(r, sess, a, ws, "scoped")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+		return false
+	}
+	id := r.PathValue(a.object.pathValue)
+	var err error
+	if a.object.kind == "host" {
+		err = oa.AuthorizeHost(r.Context(), sess.User.ID, a.perm, ws, id)
+	} else {
+		err = oa.AuthorizeFolder(r.Context(), sess.User.ID, a.perm, ws, id)
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, rbac.ErrNotVisible):
+		rt.deny(r, sess, a, ws, "not_visible")
+		writeError(w, http.StatusNotFound, "Not found.")
 	case errors.Is(err, rbac.ErrNotMember):
 		rt.deny(r, sess, a, ws, "not_member")
 		writeError(w, http.StatusNotFound, "No such workspace.")
@@ -492,7 +633,7 @@ func (rt *router) deny(r *http.Request, sess auth.Session, a access, ws, reason 
 	details := map[string]any{"permission": string(a.perm), "reason": reason}
 	var eventWS string
 	if ws != "" && len(ws) <= 64 && utf8.ValidString(ws) {
-		if reason == "forbidden" {
+		if reason == "forbidden" || reason == "scoped" || reason == "not_visible" {
 			eventWS = ws // membership verified by rbac
 		} else {
 			details["requested_workspace"] = ws
