@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -253,13 +254,36 @@ func ownTags(ctx context.Context, q org.Querier, workspaceID, hostID string) ([]
 	return out, nil
 }
 
-// Tags returns the workspace's tags in key, value order with the number of
-// hosts that carry each as their own tag. Inherited default tags are
-// folder settings, not tags of the workspace, and are not counted.
-func (s *Service) Tags(ctx context.Context, workspaceID string) ([]Tag, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.key, t.value, count(ht.host_id) FROM tags t
-		LEFT JOIN host_tags ht ON ht.workspace_id = t.workspace_id AND ht.tag_id = t.id
-		WHERE t.workspace_id = ? GROUP BY t.id ORDER BY t.key, t.value LIMIT ?`, workspaceID, MaxTags)
+// tagsQuery lists the tags of a workspace (?1) with the number of hosts
+// that carry each as their own tag, at most ?2. Unless every host is
+// visible (?3), only hosts in a visible folder count, and a tag no visible
+// host carries is left out (T10.1). The visible folders are hostsQuery's,
+// by the same walk: down from the top-level folders, at most org.MaxDepth
+// (?5) levels, a folder visible when it is granted (?4, a JSON array) or
+// its parent is visible.
+const tagsQuery = `WITH RECURSIVE tree (id, depth, visible) AS (
+		SELECT f.id, 1, f.id IN (SELECT value FROM json_each(?4))
+		FROM folders f WHERE f.workspace_id = ?1 AND f.parent_id IS NULL
+		UNION ALL
+		SELECT f.id, t.depth + 1, t.visible OR f.id IN (SELECT value FROM json_each(?4))
+		FROM folders f JOIN tree t ON f.parent_id = t.id
+		WHERE f.workspace_id = ?1 AND t.depth < ?5)
+	SELECT t.key, t.value, count(h.id) FROM tags t
+	LEFT JOIN host_tags ht ON ht.workspace_id = t.workspace_id AND ht.tag_id = t.id
+	LEFT JOIN hosts h ON h.workspace_id = ht.workspace_id AND h.id = ht.host_id
+		AND (?3 = 1 OR h.folder_id IN (SELECT id FROM tree WHERE visible))
+	WHERE t.workspace_id = ?1 GROUP BY t.id HAVING ?3 = 1 OR count(h.id) > 0
+	ORDER BY t.key, t.value LIMIT ?2`
+
+// Tags returns the tags of vis's workspace in key, value order with the
+// number of hosts that carry each as their own tag. Inherited default tags
+// are folder settings, not tags of the workspace, and are not counted. For
+// a member who sees part of the workspace, only the hosts vis shows count,
+// and only tags one of them carries are listed. The zero VisibleSet lists
+// nothing.
+func (s *Service) Tags(ctx context.Context, vis rbac.VisibleSet) ([]Tag, error) {
+	all, roots := visibleArgs(vis)
+	rows, err := s.db.QueryContext(ctx, tagsQuery, vis.WorkspaceID(), MaxTags, all, roots, org.MaxDepth)
 	if err != nil {
 		return nil, fmt.Errorf("listing tags: %w", err)
 	}

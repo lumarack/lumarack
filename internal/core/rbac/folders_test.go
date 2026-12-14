@@ -297,12 +297,28 @@ func TestVisible(t *testing.T) {
 	if v.Roots()[0] != "w-A1" {
 		t.Fatal("Roots shares its slice")
 	}
+	for _, tc := range []struct {
+		chain []string
+		want  bool
+	}{
+		{[]string{"w-A1"}, true},
+		{[]string{"w-A1x", "w-A1", "w-A"}, true},
+		{[]string{"w-B"}, true},
+		{[]string{"w-A"}, false},
+		{[]string{"w-A2", "w-A"}, false},
+		{nil, false},
+	} {
+		if got := v.Covers(tc.chain); got != tc.want {
+			t.Errorf("granted covers %v: %v, want %v", tc.chain, got, tc.want)
+		}
+	}
 	v, err = e.s.Visible(t.Context(), "viewer", "w")
-	if err != nil || !v.All() || !v.Scoped() {
+	if err != nil || !v.All() || !v.Scoped() || !v.Covers(nil) || !v.Covers([]string{"w-B"}) {
 		t.Fatalf("base viewer: %+v, %v", v, err)
 	}
 	var zero VisibleSet
-	if zero.All() || zero.Scoped() || len(zero.Roots()) != 0 || zero.WorkspaceID() != "" {
+	if zero.All() || zero.Scoped() || len(zero.Roots()) != 0 || zero.WorkspaceID() != "" ||
+		zero.Covers(nil) || zero.Covers([]string{"w-A"}) {
 		t.Fatal("the zero VisibleSet shows something")
 	}
 }

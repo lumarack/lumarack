@@ -12,7 +12,7 @@ import (
 
 func (e env) tags(t *testing.T, ws string) map[string]int {
 	t.Helper()
-	list, err := e.s.Tags(t.Context(), ws)
+	list, err := e.s.Tags(t.Context(), e.all(t, ws))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestEffectiveTags(t *testing.T) {
 		h3.ID: {[]string{}, []string{}, org.Source{Kind: org.SourceHost}, "lab", org.Source{Kind: org.SourceHost}},
 		h4.ID: {[]string{}, nil, org.Source{Kind: org.SourceDefault}, "", org.Source{Kind: org.SourceDefault}},
 	}
-	page, err := e.s.Hosts(t.Context(), ws, HostQuery{})
+	page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{})
 	if err != nil || len(page.Hosts) != 4 || page.Next != "" {
 		t.Fatalf("list %+v %v", page, err)
 	}
@@ -217,7 +217,7 @@ func TestHostListPages(t *testing.T) {
 	var names []string
 	q := HostQuery{Limit: 2}
 	for i := 0; ; i++ {
-		page, err := e.s.Hosts(t.Context(), ws, q)
+		page, err := e.s.Hosts(t.Context(), e.all(t, ws), q)
 		if err != nil || len(page.Hosts) > 2 || i > 3 {
 			t.Fatalf("page %d: %+v %v", i, page, err)
 		}
@@ -232,14 +232,14 @@ func TestHostListPages(t *testing.T) {
 	if strings.Join(names, ",") != "A,b,c,D,e,in-f" {
 		t.Fatalf("names %v", names)
 	}
-	if page, err := e.s.Hosts(t.Context(), ws, HostQuery{FolderID: f}); err != nil || len(page.Hosts) != 1 || page.Hosts[0].Name != "in-f" {
+	if page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{FolderID: f}); err != nil || len(page.Hosts) != 1 || page.Hosts[0].Name != "in-f" {
 		t.Fatalf("folder %+v %v", page, err)
 	}
-	if page, err := e.s.Hosts(t.Context(), ws, HostQuery{Unfiled: true}); err != nil || len(page.Hosts) != 5 || slices.ContainsFunc(page.Hosts, func(v HostView) bool { return v.FolderID != "" }) {
+	if page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{Unfiled: true}); err != nil || len(page.Hosts) != 5 || slices.ContainsFunc(page.Hosts, func(v HostView) bool { return v.FolderID != "" }) {
 		t.Fatalf("unfiled %+v %v", page, err)
 	}
 	for _, q := range []HostQuery{{Cursor: "%%"}, {Cursor: "e30"}, {Cursor: strings.Repeat("A", 600)}, {Limit: -1}, {Limit: MaxPage + 1}, {FolderID: f, Unfiled: true}} {
-		if _, err := e.s.Hosts(t.Context(), ws, q); !errors.Is(err, ErrInvalidPage) {
+		if _, err := e.s.Hosts(t.Context(), e.all(t, ws), q); !errors.Is(err, ErrInvalidPage) {
 			t.Errorf("%+v: %v", q, err)
 		}
 	}
@@ -260,7 +260,7 @@ func TestHostListCorrupt(t *testing.T) {
 		f := e.folder(t, ws, "", "F", org.Settings{})
 		e.host(t, ws, f, "h")
 		e.exec(t, `UPDATE folders SET settings = ? WHERE id = ?`, settings, f)
-		if _, err := e.s.Hosts(t.Context(), ws, HostQuery{}); !errors.Is(err, org.ErrCorruptSettings) {
+		if _, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{}); !errors.Is(err, org.ErrCorruptSettings) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -270,7 +270,7 @@ func TestHostListCorrupt(t *testing.T) {
 	g := e.folder(t, ws, f, "G", org.Settings{})
 	e.host(t, ws, g, "h")
 	e.exec(t, `UPDATE folders SET parent_id = ? WHERE id = ?`, g, f) // a cycle
-	if _, err := e.s.Hosts(t.Context(), ws, HostQuery{}); !errors.Is(err, org.ErrCorrupt) {
+	if _, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{}); !errors.Is(err, org.ErrCorrupt) {
 		t.Fatalf("cycle: %v", err)
 	}
 }
@@ -302,11 +302,11 @@ func TestTagsWorkspaceScoped(t *testing.T) {
 	if got := e.tags(t, b); len(got) != 2 || got["x:1"] != 1 {
 		t.Fatalf("B's tags %v", got)
 	}
-	page, err := e.s.Hosts(t.Context(), a, HostQuery{})
+	page, err := e.s.Hosts(t.Context(), e.all(t, a), HostQuery{})
 	if err != nil || len(page.Hosts) != 1 || page.Hosts[0].ID != ha.ID {
 		t.Fatalf("A lists %+v %v", page, err)
 	}
-	if page, err := e.s.Hosts(t.Context(), a, HostQuery{FolderID: fb}); err != nil || len(page.Hosts) != 0 {
+	if page, err := e.s.Hosts(t.Context(), e.all(t, a), HostQuery{FolderID: fb}); err != nil || len(page.Hosts) != 0 {
 		t.Fatalf("A lists B's folder %+v %v", page, err)
 	}
 	if _, _, err := e.s.Host(t.Context(), a, hb.ID); !errors.Is(err, ErrNotFound) {

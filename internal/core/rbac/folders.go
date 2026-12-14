@@ -292,6 +292,24 @@ func (v VisibleSet) Scoped() bool { return v.scoped }
 // it, sorted. It is empty when All is true.
 func (v VisibleSet) Roots() []string { return slices.Clone(v.roots) }
 
+// Covers reports whether the folder whose ancestor chain is chain (the
+// folder's ID first, then its parent's, up to a top-level folder) is
+// visible: always when All is true, otherwise when a granted folder is on
+// the chain. An empty chain (a host in no folder) is visible only when All
+// is true. This is the one rule every listing's visible-folders condition
+// follows.
+func (v VisibleSet) Covers(chain []string) bool {
+	if v.all {
+		return true
+	}
+	for _, id := range chain {
+		if _, ok := slices.BinarySearch(v.roots, id); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // Visible returns what userID may list in workspaceID: everything for a
 // workspace-wide member (every role holds view) and for a scoped member
 // whose base role is viewer, otherwise the granted subtrees. It answers

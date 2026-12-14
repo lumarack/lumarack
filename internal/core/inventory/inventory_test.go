@@ -10,6 +10,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -465,10 +466,10 @@ func TestCrossWorkspace(t *testing.T) {
 			t.Errorf("%s: %v, want ErrNotFound", name, err)
 		}
 	}
-	if p, _ := e.s.Hosts(ctx, a, HostQuery{FolderID: fb}); len(p.Hosts) != 0 {
+	if p, _ := e.s.Hosts(ctx, e.all(t, a), HostQuery{FolderID: fb}); len(p.Hosts) != 0 {
 		t.Fatalf("A lists B's folder: %+v", p)
 	}
-	if p, _ := e.s.Hosts(ctx, a, HostQuery{}); len(p.Hosts) != 1 || p.Hosts[0].ID != ha.ID {
+	if p, _ := e.s.Hosts(ctx, e.all(t, a), HostQuery{}); len(p.Hosts) != 1 || p.Hosts[0].ID != ha.ID {
 		t.Fatalf("A lists %+v", p)
 	}
 	if got, _, err := e.s.Host(ctx, b, hb.ID); err != nil || got.Host != hb {
@@ -501,4 +502,27 @@ func TestAuditIDs(t *testing.T) {
 	if err := e.db.QueryRowContext(t.Context(), `SELECT target FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&target); err != nil || target != "host:invalid" {
 		t.Fatalf("target %q %v", target, err)
 	}
+}
+
+// all returns what a workspace-wide viewer of ws may list: every host.
+func (e env) all(t testing.TB, ws string) rbac.VisibleSet {
+	t.Helper()
+	ctx := t.Context()
+	for _, q := range []string{
+		`INSERT OR IGNORE INTO users (id, username) VALUES ('lister', 'lister')`,
+		`INSERT OR IGNORE INTO memberships (user_id, workspace_id, role) VALUES ('lister', ?, 'viewer')`,
+	} {
+		var args []any
+		if strings.Contains(q, "?") {
+			args = []any{ws}
+		}
+		if _, err := e.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	vis, err := rbac.New(e.db.DB, audit.New(e.db.DB)).Visible(ctx, "lister", ws)
+	if err != nil || !vis.All() {
+		t.Fatalf("visible set of %s: %v", ws, err)
+	}
+	return vis
 }

@@ -306,12 +306,18 @@ func (s *Server) routes() http.Handler {
 	ah.register(rt)
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
+	objects, _ := s.cfg.RBAC.(objectAuthorizer)
 	oh := newOrgHandlers(s.cfg.Org, s.logger)
 	oh.names = s.cfg.Credentials
 	oh.authz = s.cfg.RBAC
+	oh.objects = objects
 	oh.register(rt)
 	ih := newInventoryHandlers(s.cfg.Inventory, s.logger)
 	ih.names = s.cfg.Credentials
+	if s.cfg.Org != nil {
+		ih.folders = s.cfg.Org
+	}
+	ih.objects = objects
 	ih.register(rt)
 	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)

@@ -284,7 +284,7 @@ func TestFolderRoutesAreWorkspaceScoped(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("create under A's folder from B: %d", rec.Code)
 	}
-	list, _ := oh.org.Folders(t.Context(), oh.a.ID)
+	list, _ := oh.org.Folders(t.Context(), oh.all(t, oh.a.ID))
 	if len(list) != 1 || list[0].Name != "in A" || list[0].ParentID != "" {
 		t.Fatalf("A's tree changed: %+v", list)
 	}

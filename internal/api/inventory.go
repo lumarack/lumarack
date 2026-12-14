@@ -22,10 +22,10 @@ type Inventory interface {
 	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
-	Hosts(ctx context.Context, workspaceID string, q inventory.HostQuery) (inventory.HostPage, error)
-	FilterHosts(ctx context.Context, workspaceID string, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
+	Hosts(ctx context.Context, vis rbac.VisibleSet, q inventory.HostQuery) (inventory.HostPage, error)
+	FilterHosts(ctx context.Context, vis rbac.VisibleSet, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
 	SetHostTags(ctx context.Context, actorID, workspaceID, hostID string, tags []string) ([]string, error)
-	Tags(ctx context.Context, workspaceID string) ([]inventory.Tag, error)
+	Tags(ctx context.Context, vis rbac.VisibleSet) ([]inventory.Tag, error)
 	SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error
 	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
 	CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in inventory.NewEndpoint) (inventory.Endpoint, error)
@@ -35,15 +35,20 @@ type Inventory interface {
 	CreateSmartFolder(ctx context.Context, actorID, workspaceID, name string, f inventory.Filter) (inventory.SmartFolder, error)
 	UpdateSmartFolder(ctx context.Context, actorID, workspaceID, smartID string, u inventory.SmartFolderUpdate) (inventory.SmartFolder, error)
 	DeleteSmartFolder(ctx context.Context, actorID, workspaceID, smartID string) error
-	SmartFolders(ctx context.Context, workspaceID string) ([]inventory.SmartFolder, error)
-	SmartFolderHosts(ctx context.Context, workspaceID, smartID string, q inventory.HostQuery) (inventory.HostPage, error)
+	SmartFolders(ctx context.Context, vis rbac.VisibleSet) ([]inventory.SmartFolder, error)
+	SmartFolderHosts(ctx context.Context, vis rbac.VisibleSet, smartID string, q inventory.HostQuery) (inventory.HostPage, error)
 }
 
 // inventoryHandlers serves hosts and their endpoints.
 type inventoryHandlers struct {
-	inv    Inventory
-	names  ProfileNamer // nil: settings show no profile names
-	logger *slog.Logger
+	inv   Inventory
+	names ProfileNamer // nil: settings show no profile names
+	// folders and objects redact answers to a folder-scoped member
+	// (T10.1); without folders their host reads fail, without objects
+	// every jump host is hidden from them.
+	folders folderLister
+	objects objectAuthorizer
+	logger  *slog.Logger
 }
 
 func newInventoryHandlers(inv Inventory, logger *slog.Logger) *inventoryHandlers {
@@ -53,27 +58,28 @@ func newInventoryHandlers(inv Inventory, logger *slog.Logger) *inventoryHandlers
 func (h *inventoryHandlers) register(rt *router) {
 	const base = "/api/workspaces/{workspace}/hosts"
 	view, edit := workspace(rbac.PermView), workspace(rbac.PermEdit)
-	rt.handle("GET "+base, view, h.with(h.hosts))
+	viewHost := view.scopedHost("host")
+	rt.handle("GET "+base, view.scopedList(), h.with(h.hosts))
 	rt.handle("POST "+base, edit, h.with(h.createHost))
-	rt.handle("POST "+base+"/filter", view, h.with(h.filterHosts))
-	rt.handle("GET "+base+"/{host}", view, h.with(h.host))
+	rt.handle("POST "+base+"/filter", view.scopedQuery(), h.with(h.filterHosts))
+	rt.handle("GET "+base+"/{host}", viewHost, h.with(h.host))
 	rt.handle("PATCH "+base+"/{host}", edit, h.with(h.updateHost))
 	rt.handle("DELETE "+base+"/{host}", edit, h.with(h.deleteHost))
 	rt.handle("POST "+base+"/{host}/move", edit, h.with(h.moveHost))
-	rt.handle("GET "+base+"/{host}/settings", view, h.with(h.hostSettings))
+	rt.handle("GET "+base+"/{host}/settings", viewHost, h.with(h.hostSettings))
 	rt.handle("PUT "+base+"/{host}/settings", edit, h.with(h.setHostSettings))
 	rt.handle("PUT "+base+"/{host}/tags", edit, h.with(h.setHostTags))
-	rt.handle("GET /api/workspaces/{workspace}/tags", view, h.with(h.tags))
-	rt.handle("GET "+base+"/{host}/endpoints", view, h.with(h.endpoints))
+	rt.handle("GET /api/workspaces/{workspace}/tags", view.scopedList(), h.with(h.tags))
+	rt.handle("GET "+base+"/{host}/endpoints", viewHost, h.with(h.endpoints))
 	rt.handle("POST "+base+"/{host}/endpoints", edit, h.with(h.createEndpoint))
 	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.updateEndpoint))
 	rt.handle("DELETE "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.deleteEndpoint))
 	const smart = "/api/workspaces/{workspace}/smart-folders"
-	rt.handle("GET "+smart, view, h.with(h.smartFolders))
+	rt.handle("GET "+smart, view.scopedList(), h.with(h.smartFolders))
 	rt.handle("POST "+smart, edit, h.with(h.createSmartFolder))
 	rt.handle("PATCH "+smart+"/{smart}", edit, h.with(h.updateSmartFolder))
 	rt.handle("DELETE "+smart+"/{smart}", edit, h.with(h.deleteSmartFolder))
-	rt.handle("GET "+smart+"/{smart}/hosts", view, h.with(h.smartFolderHosts))
+	rt.handle("GET "+smart+"/{smart}/hosts", view.scopedList(), h.with(h.smartFolderHosts))
 }
 
 // with answers 500 when the server was built without an inventory service
@@ -221,20 +227,20 @@ func hostQuery(w http.ResponseWriter, r *http.Request) (inventory.HostQuery, boo
 	return q, true
 }
 
+// hosts answers a page of the hosts the caller may list (the request's
+// visible set): a folder outside it lists nothing, as a missing one does.
 func (h *inventoryHandlers) hosts(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
 	q, ok := hostQuery(w, r)
 	if !ok {
 		return
 	}
-	page, err := h.inv.Hosts(r.Context(), ws, q)
-	h.writeHostPage(w, page, err)
+	page, err := h.inv.Hosts(r.Context(), visibleFrom(r.Context()), q)
+	h.writeHostPage(w, r, page, err)
 }
 
-// filterHosts answers the page of hosts that match an unsaved filter, for
-// a preview. It reads only, so it is not audited.
+// filterHosts answers the page of hosts the caller may list that match an
+// unsaved filter, for a preview. It reads only, so it is not audited.
 func (h *inventoryHandlers) filterHosts(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
 	q, ok := hostQuery(w, r)
 	if !ok {
 		return
@@ -253,11 +259,11 @@ func (h *inventoryHandlers) filterHosts(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	page, err := h.inv.FilterHosts(r.Context(), ws, f, q)
-	h.writeHostPage(w, page, err)
+	page, err := h.inv.FilterHosts(r.Context(), visibleFrom(r.Context()), f, q)
+	h.writeHostPage(w, r, page, err)
 }
 
-func (h *inventoryHandlers) writeHostPage(w http.ResponseWriter, page inventory.HostPage, err error) {
+func (h *inventoryHandlers) writeHostPage(w http.ResponseWriter, r *http.Request, page inventory.HostPage, err error) {
 	if errors.Is(err, inventory.ErrInvalidPage) {
 		writeError(w, http.StatusBadRequest, "The cursor is not valid. Start again from the first page.")
 		return
@@ -266,9 +272,16 @@ func (h *inventoryHandlers) writeHostPage(w http.ResponseWriter, page inventory.
 		h.internalError(w, "listing hosts", err)
 		return
 	}
+	rd, err := requestRedactor(r, h.folders, h.objects)
+	if err != nil {
+		h.internalError(w, "listing hosts", err)
+		return
+	}
 	out := make([]hostJSON, 0, len(page.Hosts))
 	for _, x := range page.Hosts {
-		out = append(out, listHostViewJSON(x))
+		j := listHostViewJSON(x)
+		rd.hostView(&j)
+		out = append(out, j)
 	}
 	resp := map[string]any{"hosts": out, "next": nil}
 	if page.Next != "" {
@@ -304,9 +317,10 @@ func (h *inventoryHandlers) setHostTags(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"tags": own})
 }
 
+// tags answers the workspace's tags; a folder-scoped member gets only the
+// tags of the hosts they may list, counted over those hosts.
 func (h *inventoryHandlers) tags(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
-	list, err := h.inv.Tags(r.Context(), ws)
+	list, err := h.inv.Tags(r.Context(), visibleFrom(r.Context()))
 	if err != nil {
 		h.internalError(w, "listing tags", err)
 		return
@@ -413,7 +427,13 @@ func (h *inventoryHandlers) host(w http.ResponseWriter, r *http.Request) {
 		h.inventoryError(w, "reading host", err)
 		return
 	}
+	rd, err := requestRedactor(r, h.folders, h.objects)
+	if err != nil {
+		h.internalError(w, "reading host", err)
+		return
+	}
 	out := listHostViewJSON(x)
+	rd.hostView(&out)
 	notes := x.Notes
 	out.Notes = &notes
 	writeJSON(w, http.StatusOK, map[string]any{"host": out, "endpoints": toEndpointsJSON(eps)})
@@ -493,7 +513,12 @@ func (h *inventoryHandlers) hostSettings(w http.ResponseWriter, r *http.Request)
 		h.inventoryError(w, "reading host settings", err)
 		return
 	}
-	out, err := settingsBody(r.Context(), h.names, ws, own, resolved)
+	rd, err := requestRedactor(r, h.folders, h.objects)
+	if err != nil {
+		h.internalError(w, "reading host settings", err)
+		return
+	}
+	out, err := settingsBody(r.Context(), h.names, ws, own, resolved, rd)
 	if err != nil {
 		h.inventoryError(w, "reading host settings", err)
 		return

@@ -166,7 +166,7 @@ func TestHostStatsSetting(t *testing.T) {
 	if err != nil || r.HostStats.Value == nil || !*r.HostStats.Value || r.HostStats.Source.Kind != org.SourceHost {
 		t.Fatalf("resolved %+v, %v", r.HostStats, err)
 	}
-	j := resolvedSettingsJSON(r, nil)
+	j := resolvedSettingsJSON(r, nil, redactor{})
 	b, _ := json.Marshal(j["host_stats"])
 	if !strings.Contains(string(b), `"value":true`) {
 		t.Fatalf("json %s", b)

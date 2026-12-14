@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // Bounds on a filter.
@@ -315,17 +316,19 @@ func (c *compiler) condition(n node) {
 	c.sql.WriteString(")")
 }
 
-// FilterHosts returns a page of the workspace's hosts that match f, in the
-// order and with the paging of Hosts. A folder or tag of another workspace
-// matches nothing.
-func (s *Service) FilterHosts(ctx context.Context, workspaceID string, f Filter, q HostQuery) (HostPage, error) {
+// FilterHosts returns a page of the hosts of vis's workspace that vis shows
+// and that match f, in the order and with the paging of Hosts. A folder or
+// tag of another workspace matches nothing, and so does a folder vis hides:
+// the visible-folders condition applies before f, so a filter naming a
+// hidden folder answers like one naming a missing folder (T10.1).
+func (s *Service) FilterHosts(ctx context.Context, vis rbac.VisibleSet, f Filter, q HostQuery) (HostPage, error) {
 	if f.root == nil {
 		return HostPage{}, invalidFilter("empty filter")
 	}
 	ctx, cancel := context.WithTimeout(ctx, filterTimeout)
 	defer cancel()
 	where, args := f.compile(hostsQueryParams + 1)
-	return s.hostPage(ctx, workspaceID, q, hostsQuery(where), args)
+	return s.hostPage(ctx, vis, q, hostsQuery(where), args)
 }
 
 // Canonical returns the filter's canonical JSON: no whitespace, keys in
