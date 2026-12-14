@@ -162,7 +162,7 @@ func (s *Service) Preview(ctx context.Context, c Caller, workspaceID, command st
 			return PreviewResult{}, s.refuse(ctx, ev, "invalid_rerun_of", err)
 		}
 	}
-	all, err := s.resolve(ctx, workspaceID, t)
+	all, err := s.resolve(ctx, c.UserID, workspaceID, t)
 	if err != nil {
 		if errors.Is(err, ErrInvalidTargets) || errors.Is(err, ErrTooManyTargets) || errors.Is(err, inventory.ErrInvalidFilter) ||
 			errors.Is(err, inventory.ErrNotFound) {
@@ -255,8 +255,9 @@ func (s *Service) takePreview(id string, now time.Time) (p *preview, expired boo
 }
 
 // resolve returns every host t selects in workspaceID, each with the
-// reason it cannot run, or "". More than MaxHosts is ErrTooManyTargets.
-func (s *Service) resolve(ctx context.Context, workspaceID string, t Targets) ([]Target, error) {
+// reason it cannot run, or "". More than MaxHosts is ErrTooManyTargets. A
+// smart folder or filter lists through what userID may list (rbac.Visible).
+func (s *Service) resolve(ctx context.Context, userID, workspaceID string, t Targets) ([]Target, error) {
 	set := 0
 	if len(t.HostIDs) > 0 {
 		set++
@@ -302,15 +303,18 @@ func (s *Service) resolve(ctx context.Context, workspaceID string, t Targets) ([
 	}
 	var views []inventory.HostView
 	q := inventory.HostQuery{Limit: MaxHosts + 1}
+	if t.SmartFolderID != "" && !validID(t.SmartFolderID) {
+		return nil, ErrInvalidTargets
+	}
+	vis, err := s.cfg.Authz.Visible(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("reading visible hosts: %w", err)
+	}
 	var page inventory.HostPage
-	var err error
 	if t.SmartFolderID != "" {
-		if !validID(t.SmartFolderID) {
-			return nil, ErrInvalidTargets
-		}
-		page, err = s.cfg.Inventory.SmartFolderHosts(ctx, workspaceID, t.SmartFolderID, q)
+		page, err = s.cfg.Inventory.SmartFolderHosts(ctx, vis, t.SmartFolderID, q)
 	} else {
-		page, err = s.cfg.Inventory.FilterHosts(ctx, workspaceID, *t.Filter, q)
+		page, err = s.cfg.Inventory.FilterHosts(ctx, vis, *t.Filter, q)
 	}
 	if err != nil {
 		return nil, err

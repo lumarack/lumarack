@@ -127,9 +127,11 @@ var (
 	ErrInvalidRerunOf  = errors.New("rerun_of is not a run of this workspace")
 )
 
-// Authorizer is the rbac.Authorize check.
+// Authorizer is the rbac.Authorize check, and rbac.Visible for resolving
+// targets through what the caller may list (T10.1).
 type Authorizer interface {
 	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
+	Visible(ctx context.Context, userID, workspaceID string) (rbac.VisibleSet, error)
 }
 
 // Inventory reads hosts in their workspace. Every method filters on it
@@ -137,8 +139,8 @@ type Authorizer interface {
 type Inventory interface {
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
 	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
-	FilterHosts(ctx context.Context, workspaceID string, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
-	SmartFolderHosts(ctx context.Context, workspaceID, smartID string, q inventory.HostQuery) (inventory.HostPage, error)
+	FilterHosts(ctx context.Context, vis rbac.VisibleSet, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
+	SmartFolderHosts(ctx context.Context, vis rbac.VisibleSet, smartID string, q inventory.HostQuery) (inventory.HostPage, error)
 }
 
 // Vault keeps each run's key.

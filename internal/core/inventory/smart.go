@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -34,13 +35,17 @@ const (
 )
 
 // SmartFolder is a saved filter of a workspace. Corrupt is set, and Filter
-// is the zero Filter, when the stored filter no longer parses.
+// is the zero Filter, when the stored filter no longer parses. FilterHidden
+// is set, and Filter is the zero Filter, when the list was read for a
+// folder-scoped member, whose answers never carry a smart folder's
+// definition: it can name hidden folders, tags and environments (T10.1).
 type SmartFolder struct {
-	ID          string
-	WorkspaceID string
-	Name        string
-	Filter      Filter
-	Corrupt     bool
+	ID           string
+	WorkspaceID  string
+	Name         string
+	Filter       Filter
+	Corrupt      bool
+	FilterHidden bool
 }
 
 // SmartFolderUpdate holds the fields to change; nil leaves a field as it is.
@@ -153,10 +158,14 @@ func (s *Service) DeleteSmartFolder(ctx context.Context, actorID, workspaceID, s
 	})
 }
 
-// SmartFolders returns the workspace's smart folders by name, ignoring
-// ASCII case. Each stored filter is re-parsed; a corrupt one is returned
-// with Corrupt set, so that it can be replaced or deleted.
-func (s *Service) SmartFolders(ctx context.Context, workspaceID string) ([]SmartFolder, error) {
+// SmartFolders returns the smart folders of vis's workspace by name,
+// ignoring ASCII case. Each stored filter is re-parsed; a corrupt one is
+// returned with Corrupt set, so that it can be replaced or deleted. For a
+// folder-scoped member (vis.Scoped) every filter is left out, with
+// FilterHidden set; the names are shown, and SmartFolderHosts lists each
+// one's visible hosts. The zero VisibleSet lists nothing.
+func (s *Service) SmartFolders(ctx context.Context, vis rbac.VisibleSet) ([]SmartFolder, error) {
+	workspaceID := vis.WorkspaceID()
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, filter FROM smart_folders
 		WHERE workspace_id = ? ORDER BY name COLLATE NOCASE, id`, workspaceID)
 	if err != nil {
@@ -171,6 +180,9 @@ func (s *Service) SmartFolders(ctx context.Context, workspaceID string) ([]Smart
 			return nil, fmt.Errorf("reading smart folder: %w", err)
 		}
 		sf.Filter, sf.Corrupt = storedFilter(raw)
+		if vis.Scoped() {
+			sf.Filter, sf.FilterHidden = Filter{}, true
+		}
 		out = append(out, sf)
 	}
 	if err := rows.Err(); err != nil {
@@ -179,18 +191,18 @@ func (s *Service) SmartFolders(ctx context.Context, workspaceID string) ([]Smart
 	return out, nil
 }
 
-// SmartFolderHosts returns a page of the hosts that match a smart folder's
-// filter, as FilterHosts. A corrupt stored filter answers ErrCorruptFilter,
-// never all hosts.
-func (s *Service) SmartFolderHosts(ctx context.Context, workspaceID, smartID string, q HostQuery) (HostPage, error) {
-	sf, _, err := smartFolder(ctx, s.db, workspaceID, smartID)
+// SmartFolderHosts returns a page of the hosts vis shows that match a smart
+// folder's filter, as FilterHosts. A corrupt stored filter answers
+// ErrCorruptFilter, never all hosts.
+func (s *Service) SmartFolderHosts(ctx context.Context, vis rbac.VisibleSet, smartID string, q HostQuery) (HostPage, error) {
+	sf, _, err := smartFolder(ctx, s.db, vis.WorkspaceID(), smartID)
 	if err != nil {
 		return HostPage{}, err
 	}
 	if sf.Corrupt {
 		return HostPage{}, fmt.Errorf("smart folder %s: %w", sf.ID, ErrCorruptFilter)
 	}
-	return s.FilterHosts(ctx, workspaceID, sf.Filter, q)
+	return s.FilterHosts(ctx, vis, sf.Filter, q)
 }
 
 // smartFolder reads a smart folder of the workspace with its stored filter

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -274,7 +275,7 @@ func TestFolderLifecycle(t *testing.T) {
 	if ev := e.lastEvent(t); ev.action != ActionFolderDelete || ev.result != "success" {
 		t.Fatalf("delete event %+v", ev)
 	}
-	list, err := e.s.Folders(ctx, w.ID)
+	list, err := e.s.Folders(ctx, e.all(t, w.ID))
 	if err != nil || len(list) != 2 {
 		t.Fatalf("folders = %+v %v", list, err)
 	}
@@ -303,11 +304,11 @@ func TestFoldersStayInTheirWorkspace(t *testing.T) {
 			t.Errorf("%s: %v, want ErrNotFound", name, err)
 		}
 	}
-	list, _ := e.s.Folders(ctx, a.ID)
+	list, _ := e.s.Folders(ctx, e.all(t, a.ID))
 	if len(list) != 1 || list[0].ID != fa.ID {
 		t.Fatalf("A lists %+v", list)
 	}
-	if got, _ := e.s.Folders(ctx, b.ID); len(got) != 1 || got[0].Name != "in B" {
+	if got, _ := e.s.Folders(ctx, e.all(t, b.ID)); len(got) != 1 || got[0].Name != "in B" {
 		t.Fatalf("B changed: %+v", got)
 	}
 }
@@ -427,4 +428,16 @@ func TestUnwrittenFailureEventIsReported(t *testing.T) {
 	if !errors.Is(err, ErrInvalidName) || !errors.Is(err, ErrNotAudited) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// all returns what a workspace-wide viewer of ws may list: every folder.
+func (e env) all(t *testing.T, ws string) rbac.VisibleSet {
+	t.Helper()
+	e.exec(t, `INSERT OR IGNORE INTO users (id, username) VALUES ('lister', 'lister')`)
+	e.exec(t, `INSERT OR IGNORE INTO memberships (user_id, workspace_id, role) VALUES ('lister', ?, 'viewer')`, ws)
+	vis, err := rbac.New(e.db.DB, audit.New(e.db.DB)).Visible(t.Context(), "lister", ws)
+	if err != nil || !vis.All() {
+		t.Fatalf("visible set of %s: %v", ws, err)
+	}
+	return vis
 }

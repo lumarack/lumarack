@@ -12,12 +12,17 @@ import (
 
 // resolvedJSON is one resolved setting with its source. FolderID and Path
 // are set for source "folder"; Path is the list of folder names from the
-// top level down, never a joined string.
+// top level down, never a joined string. For a folder-scoped member,
+// SourceHidden replaces FolderID and Path when the folder is above their
+// grants ("from a parent folder"), and ValueHidden replaces a jump host
+// they may not view (T10.1).
 type resolvedJSON struct {
-	Value    any      `json:"value"`
-	Source   string   `json:"source"`
-	FolderID string   `json:"folderId,omitempty"`
-	Path     []string `json:"path,omitempty"`
+	Value        any      `json:"value"`
+	Source       string   `json:"source"`
+	FolderID     string   `json:"folderId,omitempty"`
+	Path         []string `json:"path,omitempty"`
+	SourceHidden bool     `json:"sourceHidden,omitempty"`
+	ValueHidden  bool     `json:"valueHidden,omitempty"`
 }
 
 func toResolvedJSON[T any](r org.Resolved[T]) resolvedJSON {
@@ -35,22 +40,29 @@ type resolvedProfileJSON struct {
 	Name *string `json:"name"`
 }
 
-func resolvedSettingsJSON(r org.ResolvedSettings, names map[string]string) map[string]any {
+func resolvedSettingsJSON(r org.ResolvedSettings, names map[string]string, rd redactor) map[string]any {
+	src := func(j resolvedJSON) resolvedJSON {
+		rd.source(&j)
+		return j
+	}
+	jump := src(toResolvedJSON(r.JumpHost))
+	rd.jumpHost(&jump)
 	return map[string]any{
-		"environment":            toResolvedJSON(r.Environment),
-		"ssh_credential_profile": resolvedProfile(r.SSHCredentialProfile, names),
-		"bmc_credential_profile": resolvedProfile(r.BMCCredentialProfile, names),
-		"jump_host":              toResolvedJSON(r.JumpHost),
-		"ssh_user":               toResolvedJSON(r.SSHUser),
-		"ssh_port":               toResolvedJSON(r.SSHPort),
-		"default_tags":           toResolvedJSON(r.DefaultTags),
-		"terminal_font_size":     toResolvedJSON(r.TerminalFontSize),
-		"host_stats":             toResolvedJSON(r.HostStats),
+		"environment":            src(toResolvedJSON(r.Environment)),
+		"ssh_credential_profile": resolvedProfile(r.SSHCredentialProfile, names, rd),
+		"bmc_credential_profile": resolvedProfile(r.BMCCredentialProfile, names, rd),
+		"jump_host":              jump,
+		"ssh_user":               src(toResolvedJSON(r.SSHUser)),
+		"ssh_port":               src(toResolvedJSON(r.SSHPort)),
+		"default_tags":           src(toResolvedJSON(r.DefaultTags)),
+		"terminal_font_size":     src(toResolvedJSON(r.TerminalFontSize)),
+		"host_stats":             src(toResolvedJSON(r.HostStats)),
 	}
 }
 
-func resolvedProfile(r org.Resolved[string], names map[string]string) resolvedProfileJSON {
+func resolvedProfile(r org.Resolved[string], names map[string]string, rd redactor) resolvedProfileJSON {
 	out := resolvedProfileJSON{resolvedJSON: toResolvedJSON(r)}
+	rd.source(&out.resolvedJSON)
 	if r.Value != nil {
 		if name, ok := names[*r.Value]; ok {
 			out.Name = &name
@@ -66,9 +78,11 @@ type ProfileNamer interface {
 
 // settingsBody is a folder's or host's own settings and its resolved
 // settings, with the names of the resolved profiles read in the workspace
-// (T12). Own settings name the same profiles as the resolved ones.
+// (T12). Own settings name the same profiles as the resolved ones. rd
+// redacts them for a folder-scoped member: a hidden own jump host is left
+// out and listed under "hidden" (T10.1).
 func settingsBody(ctx context.Context, names ProfileNamer, ws string, own org.Settings,
-	resolved org.ResolvedSettings) (map[string]any, error) {
+	resolved org.ResolvedSettings, rd redactor) (map[string]any, error) {
 	var ids []string
 	for _, v := range []*string{resolved.SSHCredentialProfile.Value, resolved.BMCCredentialProfile.Value} {
 		if v != nil {
@@ -82,7 +96,11 @@ func settingsBody(ctx context.Context, names ProfileNamer, ws string, own org.Se
 			return nil, fmt.Errorf("naming profiles: %w", err)
 		}
 	}
-	return map[string]any{"settings": own, "resolved": resolvedSettingsJSON(resolved, found)}, nil
+	out := map[string]any{"settings": own, "resolved": resolvedSettingsJSON(resolved, found, rd)}
+	if rd.ownJumpHost(&own) {
+		out["settings"], out["hidden"] = own, []string{"jump_host"}
+	}
+	return out, nil
 }
 
 // folderSettings answers the folder's own settings and the resolved
@@ -98,7 +116,12 @@ func (h *orgHandlers) folderSettings(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, "reading folder settings", err)
 		return
 	}
-	out, err := settingsBody(r.Context(), h.names, ws, own, resolved)
+	rd, err := requestRedactor(r, h.org, h.objects)
+	if err != nil {
+		h.orgError(w, "reading folder settings", err)
+		return
+	}
+	out, err := settingsBody(r.Context(), h.names, ws, own, resolved, rd)
 	if err != nil {
 		h.orgError(w, "reading folder settings", err)
 		return
@@ -132,7 +155,7 @@ func (h *orgHandlers) setFolderSettings(w http.ResponseWriter, r *http.Request) 
 		h.orgError(w, "reading folder settings", err)
 		return
 	}
-	out, err := settingsBody(r.Context(), h.names, ws, own, resolved)
+	out, err := settingsBody(r.Context(), h.names, ws, own, resolved, redactor{})
 	if err != nil {
 		h.orgError(w, "reading folder settings", err)
 		return

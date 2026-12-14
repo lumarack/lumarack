@@ -50,14 +50,24 @@ type access struct {
 // folder-scoped member: a listing through a visible set, or the host or
 // folder named by a path value.
 type scopedObject struct {
-	kind      string // "list", "host" or "folder"
+	kind      string // "list", "query", "host" or "folder"
 	pathValue string
 }
 
-// scopedList: the handler lists through rbac.Visible only; the route
-// carries no {host} or {folder}.
+// scopedList: the handler lists through the request's visible set only;
+// the route is a GET and carries no {host} or {folder}.
 func (a access) scopedList() access {
 	a.scoped, a.object = true, scopedObject{kind: "list"}
+	return a
+}
+
+// scopedQuery: a POST that only reads, with its query in the body (a host
+// filter), and lists through the request's visible set only. Its body names
+// no object the handler acts on: anything it names (a folder in a filter)
+// only narrows the visible set's listing, so a hidden one matches nothing.
+// It carries no {host} or {folder}.
+func (a access) scopedQuery() access {
+	a.scoped, a.object = true, scopedObject{kind: "query"}
 	return a
 }
 
@@ -257,11 +267,21 @@ func declareScoped(pattern, path string, a access) {
 	}
 	carries := strings.Contains(path, "{host}") || strings.Contains(path, "{folder}")
 	switch a.object.kind {
-	case "list":
+	case "list", "query":
 		// A write names its objects in the body; it needs a declaration
-		// kind of its own, reviewed for that (T10.1b1).
-		if method, _, _ := strings.Cut(pattern, " "); method != http.MethodGet {
+		// kind of its own, reviewed for that (T10.1b1b). A query is a POST
+		// that only reads.
+		method, _, _ := strings.Cut(pattern, " ")
+		if a.object.kind == "list" && method != http.MethodGet {
 			panic(fmt.Sprintf("api: scoped list route %q must be a GET", pattern))
+		}
+		if a.object.kind == "query" && method != http.MethodPost {
+			panic(fmt.Sprintf("api: scoped query route %q must be a POST", pattern))
+		}
+		// The router checks no permission for a scoped listing, and the
+		// visible set is what the member may view: nothing more.
+		if a.perm != rbac.PermView {
+			panic(fmt.Sprintf("api: scoped listing %q must need view", pattern))
 		}
 		if carries {
 			panic(fmt.Sprintf("api: scoped route %q carries {host} or {folder}; declare which one the handler authorizes", pattern))
@@ -301,7 +321,11 @@ func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.Han
 		if !rt.authorize(w, r, sess, a) {
 			return
 		}
-		ctx := context.WithValue(r.Context(), sessionKey{}, sess)
+		ctx, ok := rt.withVisible(w, r, sess, a)
+		if !ok {
+			return
+		}
+		ctx = context.WithValue(ctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, csrfKey{}, csrfToken(token))
 		ctx = context.WithValue(ctx, liveKey{}, rt.live(token))
 		if a.kind == accessWorkspace {
@@ -454,7 +478,11 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		if !rt.authorize(w, r, sess, a) {
 			return
 		}
-		ctx = context.WithValue(ctx, sessionKey{}, sess)
+		vctx, ok := rt.withVisible(w, r.WithContext(ctx), sess, a)
+		if !ok {
+			return
+		}
+		ctx = context.WithValue(vctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		h(w, r.WithContext(ctx), rt.live(token))
 	})
@@ -578,10 +606,11 @@ type objectAuthorizer interface {
 // scopedHost or scopedFolder route is checked here, with the route's
 // permission, on the host or folder its path names: a hidden or missing
 // object answers 404, a visible one without the permission 403. A
-// scopedList route passes; its handler lists through rbac.Visible. The
-// handler still checks every other object it acts on.
+// scopedList or scopedQuery route passes; its handler lists through the
+// request's visible set (withVisible). The handler still checks every
+// other object it acts on.
 func (rt *router) authorizeScoped(w http.ResponseWriter, r *http.Request, sess auth.Session, a access, ws string) bool {
-	if a.object.kind == "list" {
+	if a.object.kind == "list" || a.object.kind == "query" {
 		return true
 	}
 	oa, ok := rt.rbac.(objectAuthorizer)
@@ -613,6 +642,56 @@ func (rt *router) authorizeScoped(w http.ResponseWriter, r *http.Request, sess a
 		rt.internalError(w, "checking permission", err)
 	}
 	return false
+}
+
+// visibility is the part of the rbac service that says what a member may
+// list (T10.1). The router's Authorizer need not provide it: scoped
+// routes then refuse folder-scoped members and list nothing.
+type visibility interface {
+	Visible(ctx context.Context, userID, workspaceID string) (rbac.VisibleSet, error)
+}
+
+type visibleKey struct{}
+
+// visibleFrom returns the visible set the router read for a scoped route:
+// what the caller may list in the route's workspace. Outside a scoped
+// route, and when the router could not read one, it is the zero set, which
+// shows nothing.
+func visibleFrom(ctx context.Context) rbac.VisibleSet {
+	v, _ := ctx.Value(visibleKey{}).(rbac.VisibleSet)
+	return v
+}
+
+// withVisible reads, for a scoped route, the caller's visible set in the
+// route's workspace and adds it to the request's context, for every
+// member: a workspace-wide member's set shows everything, so their
+// answers do not change. A member removed since authorize answers as a
+// non-member. Other routes get r's context unchanged.
+func (rt *router) withVisible(w http.ResponseWriter, r *http.Request, sess auth.Session, a access) (context.Context, bool) {
+	if !a.scoped {
+		return r.Context(), true
+	}
+	ws := r.PathValue(workspacePathValue)
+	v, ok := rt.rbac.(visibility)
+	if !ok {
+		rt.deny(r, sess, a, ws, "scoped")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+		return nil, false
+	}
+	vis, err := v.Visible(r.Context(), sess.User.ID, ws)
+	switch {
+	case err == nil:
+		return context.WithValue(r.Context(), visibleKey{}, vis), true
+	case errors.Is(err, rbac.ErrNotMember):
+		rt.deny(r, sess, a, ws, "not_member")
+		writeError(w, http.StatusNotFound, "No such workspace.")
+	case errors.Is(err, rbac.ErrForbidden):
+		rt.deny(r, sess, a, ws, "forbidden")
+		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	default:
+		rt.internalError(w, "checking permission", err)
+	}
+	return nil, false
 }
 
 // ActionAccessDenied is the audit action for a refused authorization.

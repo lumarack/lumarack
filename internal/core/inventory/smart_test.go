@@ -52,7 +52,7 @@ func (e env) storedFilter(t *testing.T, id string) string {
 
 func (e filterEnv) smartHosts(t *testing.T, ws, id string) []string {
 	t.Helper()
-	page, err := e.s.SmartFolderHosts(t.Context(), ws, id, HostQuery{})
+	page, err := e.s.SmartFolderHosts(t.Context(), e.all(t, ws), id, HostQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestSmartFolderAcceptance(t *testing.T) {
 		t.Fatalf("event %+v, stored %s", ev.details, stored)
 	}
 	// Another workspace's smart folder is not found from this one.
-	if _, err := e.s.SmartFolderHosts(t.Context(), e.b, sf.ID, HostQuery{}); !errors.Is(err, ErrSmartFolderNotFound) {
+	if _, err := e.s.SmartFolderHosts(t.Context(), e.all(t, e.b), sf.ID, HostQuery{}); !errors.Is(err, ErrSmartFolderNotFound) {
 		t.Fatalf("from B: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestSmartFolderCRUD(t *testing.T) {
 	if got := e.smartHosts(t, e.a, sf.ID); !slices.Equal(got, []string{"lab-01"}) {
 		t.Fatalf("hosts after update: %q", got)
 	}
-	list, err := e.s.SmartFolders(ctx, e.a)
+	list, err := e.s.SmartFolders(ctx, e.all(t, e.a))
 	if err != nil || len(list) != 2 || list[0].Name != "Lab" || list[1].Name != "Other" || list[0].Corrupt {
 		t.Fatalf("list: %+v %v", list, err)
 	}
@@ -173,10 +173,10 @@ func TestSmartFolderCrossWorkspace(t *testing.T) {
 	if err := e.s.DeleteSmartFolder(ctx, "u", e.b, sf.ID); !errors.Is(err, ErrSmartFolderNotFound) {
 		t.Fatalf("delete from B: %v", err)
 	}
-	if list, err := e.s.SmartFolders(ctx, e.b); err != nil || len(list) != 0 {
+	if list, err := e.s.SmartFolders(ctx, e.all(t, e.b)); err != nil || len(list) != 0 {
 		t.Fatalf("B lists %+v %v", list, err)
 	}
-	if list, err := e.s.SmartFolders(ctx, e.a); err != nil || len(list) != 1 || list[0].Name != "A only" {
+	if list, err := e.s.SmartFolders(ctx, e.all(t, e.a)); err != nil || len(list) != 1 || list[0].Name != "A only" {
 		t.Fatalf("A's smart folder changed: %+v %v", list, err)
 	}
 	// A smart folder in B naming A's folder matches nothing.
@@ -201,7 +201,7 @@ func TestSmartFolderDeletedFolder(t *testing.T) {
 	if got := e.smartHosts(t, e.a, sf.ID); !slices.Equal(got, []string{"lab-01"}) {
 		t.Fatalf("before: %q", got)
 	}
-	page, err := e.s.FilterHosts(t.Context(), e.a, mustFilter(t, cond("name", "eq", "lab-01")), HostQuery{})
+	page, err := e.s.FilterHosts(t.Context(), e.all(t, e.a), mustFilter(t, cond("name", "eq", "lab-01")), HostQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,10 +228,10 @@ func TestSmartFolderCorrupt(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"all":[]}`, cond("address", "eq", "x"), nest(6, cond("name", "eq", "x")),
 		`{"field":"name","op":"eq","value":"` + strings.Repeat("a", MaxFilterBytes) + `"}`} {
 		e.exec(t, `UPDATE smart_folders SET filter = ? WHERE id = ?`, raw, sf.ID)
-		if _, err := e.s.SmartFolderHosts(t.Context(), e.a, sf.ID, HostQuery{}); !errors.Is(err, ErrCorruptFilter) {
+		if _, err := e.s.SmartFolderHosts(t.Context(), e.all(t, e.a), sf.ID, HostQuery{}); !errors.Is(err, ErrCorruptFilter) {
 			t.Errorf("%.40s: hosts %v", raw, err)
 		}
-		list, err := e.s.SmartFolders(t.Context(), e.a)
+		list, err := e.s.SmartFolders(t.Context(), e.all(t, e.a))
 		if err != nil || len(list) != 1 || !list[0].Corrupt {
 			t.Errorf("%.40s: list %+v %v", raw, list, err)
 		}

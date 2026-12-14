@@ -12,15 +12,18 @@ const msgNoSmartFolder = "No such smart folder."
 
 // smartFolderJSON is a saved filter. Filter is null and corrupt true when
 // the stored filter no longer parses; it can then be replaced or deleted.
+// Filter is null and filterHidden true for a folder-scoped member, who
+// sees the names and each one's hosts but never a definition (T10.1).
 type smartFolderJSON struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-	Filter  inventory.Filter `json:"filter"`
-	Corrupt bool             `json:"corrupt,omitempty"`
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Filter       inventory.Filter `json:"filter"`
+	Corrupt      bool             `json:"corrupt,omitempty"`
+	FilterHidden bool             `json:"filterHidden,omitempty"`
 }
 
 func toSmartFolderJSON(sf inventory.SmartFolder) smartFolderJSON {
-	return smartFolderJSON{ID: sf.ID, Name: sf.Name, Filter: sf.Filter, Corrupt: sf.Corrupt}
+	return smartFolderJSON{ID: sf.ID, Name: sf.Name, Filter: sf.Filter, Corrupt: sf.Corrupt, FilterHidden: sf.FilterHidden}
 }
 
 // parseFilter parses a filter from a request body, or answers 400 with a
@@ -47,8 +50,7 @@ func smartPath(w http.ResponseWriter, r *http.Request) (ws, smartID string, ok b
 }
 
 func (h *inventoryHandlers) smartFolders(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
-	list, err := h.inv.SmartFolders(r.Context(), ws)
+	list, err := h.inv.SmartFolders(r.Context(), visibleFrom(r.Context()))
 	if err != nil {
 		h.internalError(w, "listing smart folders", err)
 		return
@@ -129,10 +131,11 @@ func (h *inventoryHandlers) deleteSmartFolder(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// smartFolderHosts answers a page of the hosts that match a smart folder,
-// with the folder, cursor and limit parameters of GET /hosts.
+// smartFolderHosts answers a page of the hosts the caller may list that
+// match a smart folder, with the folder, cursor and limit parameters of GET
+// /hosts.
 func (h *inventoryHandlers) smartFolderHosts(w http.ResponseWriter, r *http.Request) {
-	ws, id, ok := smartPath(w, r)
+	_, id, ok := smartPath(w, r)
 	if !ok {
 		return
 	}
@@ -140,10 +143,10 @@ func (h *inventoryHandlers) smartFolderHosts(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	page, err := h.inv.SmartFolderHosts(r.Context(), ws, id, q)
+	page, err := h.inv.SmartFolderHosts(r.Context(), visibleFrom(r.Context()), id, q)
 	if errors.Is(err, inventory.ErrSmartFolderNotFound) {
 		writeError(w, http.StatusNotFound, msgNoSmartFolder)
 		return
 	}
-	h.writeHostPage(w, page, err)
+	h.writeHostPage(w, r, page, err)
 }

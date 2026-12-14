@@ -211,7 +211,7 @@ func (e filterEnv) match(t *testing.T, ws, filter string) []string {
 	if err != nil {
 		t.Fatalf("%s: %v", filter, err)
 	}
-	page, err := e.s.FilterHosts(t.Context(), ws, f, HostQuery{})
+	page, err := e.s.FilterHosts(t.Context(), e.all(t, ws), f, HostQuery{})
 	if err != nil {
 		t.Fatalf("%s: %v", filter, err)
 	}
@@ -290,7 +290,7 @@ func TestFilterHostsWorkspaceScoped(t *testing.T) {
 	if got := e.match(t, e.b, cond("folder", "under", e.frankfurt)); len(got) != 0 {
 		t.Fatalf("A's folder from B: %q", got)
 	}
-	page, err := e.s.Hosts(t.Context(), e.b, HostQuery{})
+	page, err := e.s.Hosts(t.Context(), e.all(t, e.b), HostQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestFilterHostsPages(t *testing.T) {
 	var names []string
 	q := HostQuery{Limit: 2}
 	for {
-		page, err := e.s.FilterHosts(t.Context(), e.a, f, q)
+		page, err := e.s.FilterHosts(t.Context(), e.all(t, e.a), f, q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,10 +332,10 @@ func TestFilterHostsPages(t *testing.T) {
 	if !slices.Equal(names, []string{"db-01", "db-02", "web-01"}) {
 		t.Fatalf("pages: %q", names)
 	}
-	if _, err := e.s.FilterHosts(t.Context(), e.a, f, HostQuery{Limit: MaxPage + 1}); !errors.Is(err, ErrInvalidPage) {
+	if _, err := e.s.FilterHosts(t.Context(), e.all(t, e.a), f, HostQuery{Limit: MaxPage + 1}); !errors.Is(err, ErrInvalidPage) {
 		t.Fatalf("limit: %v", err)
 	}
-	if _, err := e.s.FilterHosts(t.Context(), e.a, Filter{}, HostQuery{}); !errors.Is(err, ErrInvalidFilter) {
+	if _, err := e.s.FilterHosts(t.Context(), e.all(t, e.a), Filter{}, HostQuery{}); !errors.Is(err, ErrInvalidFilter) {
 		t.Fatalf("zero filter: %v", err)
 	}
 }
@@ -365,7 +365,7 @@ func FuzzParseFilter(f *testing.F) {
 			}
 			return
 		}
-		if _, err := e.s.FilterHosts(t.Context(), ws.ID, filter, HostQuery{}); err != nil {
+		if _, err := e.s.FilterHosts(t.Context(), e.all(t, ws.ID), filter, HostQuery{}); err != nil {
 			t.Fatalf("%s: %v", data, err)
 		}
 		// The stored, canonical form parses to itself.

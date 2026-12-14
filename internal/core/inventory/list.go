@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // Page sizes of the host list.
@@ -91,8 +92,10 @@ func inherited(key string) (top, child string) {
 
 // hostsQueryParams is how many parameters hostsQuery uses itself: the
 // workspace (?1), org.MaxDepth (?2), the folder (?3), the cursor's name and
-// ID (?4, ?5), the limit (?6) and whether only unfiled hosts are listed (?7).
-const hostsQueryParams = 7
+// ID (?4, ?5), the limit (?6), whether only unfiled hosts are listed (?7),
+// whether every host is visible (?8) and otherwise the granted folders as a
+// JSON array (?9) (T10.1).
+const hostsQueryParams = 9
 
 // hostsQuery lists hosts with their resolved environment and default tags
 // from one recursive walk down the workspace's folder tree, bounded by
@@ -101,17 +104,22 @@ const hostsQueryParams = 7
 // leave their hosts without a tree row, reported as corrupt. extra, if not
 // empty, is a further condition on the hosts row h and its folder's tree
 // row t, built from constants only (Filter.compile).
+//
+// The walk also marks each folder visible (T10.1): a granted folder (?9)
+// and everything below it, which is rbac.VisibleSet.Covers in SQL. Unless
+// every host is visible (?8), only hosts in a visible folder are listed; a
+// host in no folder, or in a folder the walk does not reach, is not.
 func hostsQuery(extra string) string {
 	envTop, envChild := inherited("environment")
 	tagsTop, tagsChild := inherited("default_tags")
 	if extra != "" {
 		extra = " AND " + extra
 	}
-	return `WITH RECURSIVE tree (id, depth, environment, environment_src, default_tags, default_tags_src) AS (
-			SELECT f.id, 1, ` + envTop + `, ` + tagsTop + `
+	return `WITH RECURSIVE tree (id, depth, visible, environment, environment_src, default_tags, default_tags_src) AS (
+			SELECT f.id, 1, ` + grantedSQL + `, ` + envTop + `, ` + tagsTop + `
 			FROM folders f WHERE f.workspace_id = ?1 AND f.parent_id IS NULL
 			UNION ALL
-			SELECT f.id, t.depth + 1, ` + envChild + `, ` + tagsChild + `
+			SELECT f.id, t.depth + 1, t.visible OR ` + grantedSQL + `, ` + envChild + `, ` + tagsChild + `
 			FROM folders f JOIN tree t ON f.parent_id = t.id
 			WHERE f.workspace_id = ?1 AND t.depth < ?2)
 		SELECT h.id, coalesce(h.folder_id, ''), h.name, h.folder_id IS NULL OR t.id IS NOT NULL,
@@ -122,23 +130,39 @@ func hostsQuery(extra string) string {
 				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value))
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
 		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3) AND (?7 = 0 OR h.folder_id IS NULL)
+			AND (?8 = 1 OR coalesce(t.visible, 0) = 1)
 			AND (?4 IS NULL OR h.name > ?4 COLLATE NOCASE OR (h.name = ?4 COLLATE NOCASE AND h.id > ?5))` + extra + `
 		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?6`
 }
 
+// grantedSQL is true for a folder row f that the member was granted
+// (?9, a JSON array of folder IDs).
+const grantedSQL = `f.id IN (SELECT value FROM json_each(?9))`
+
 var hostListQuery = hostsQuery("")
 
-// Hosts returns a page of the workspace's hosts, ordered by name ignoring
-// ASCII case, with their resolved environment and effective tags. The
-// sources of inherited values carry the folder ID but no path; Host gives
-// the path.
-func (s *Service) Hosts(ctx context.Context, workspaceID string, q HostQuery) (HostPage, error) {
-	return s.hostPage(ctx, workspaceID, q, hostListQuery, nil)
+// visibleArgs are hostsQuery's visibility parameters (?8, ?9) for vis.
+func visibleArgs(vis rbac.VisibleSet) (all int, roots string) {
+	if vis.All() {
+		return 1, "[]"
+	}
+	data, _ := json.Marshal(append([]string{}, vis.Roots()...)) // strings only, cannot fail
+	return 0, string(data)
 }
 
-// hostPage runs query, a hostsQuery, for one page of q; extra are the
-// arguments of its further condition, numbered after hostsQueryParams.
-func (s *Service) hostPage(ctx context.Context, workspaceID string, q HostQuery, query string, extra []any) (HostPage, error) {
+// Hosts returns a page of the hosts of vis's workspace that vis shows,
+// ordered by name ignoring ASCII case, with their resolved environment and
+// effective tags. The sources of inherited values carry the folder ID but
+// no path; Host gives the path. The zero VisibleSet lists nothing.
+func (s *Service) Hosts(ctx context.Context, vis rbac.VisibleSet, q HostQuery) (HostPage, error) {
+	return s.hostPage(ctx, vis, q, hostListQuery, nil)
+}
+
+// hostPage runs query, a hostsQuery, for one page of q in vis's workspace,
+// limited to the hosts vis shows; extra are the arguments of its further
+// condition, numbered after hostsQueryParams.
+func (s *Service) hostPage(ctx context.Context, vis rbac.VisibleSet, q HostQuery, query string, extra []any) (HostPage, error) {
+	workspaceID := vis.WorkspaceID()
 	if q.Limit == 0 {
 		q.Limit = DefaultPage
 	}
@@ -155,7 +179,8 @@ func (s *Service) hostPage(ctx context.Context, workspaceID string, q HostQuery,
 		after, afterID = c.Name, c.ID
 	}
 	// One more than the page, to know whether a next page exists.
-	args := append([]any{workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit + 1, q.Unfiled}, extra...)
+	all, roots := visibleArgs(vis)
+	args := append([]any{workspaceID, org.MaxDepth, q.FolderID, after, afterID, q.Limit + 1, q.Unfiled, all, roots}, extra...)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return HostPage{}, fmt.Errorf("listing hosts: %w", err)

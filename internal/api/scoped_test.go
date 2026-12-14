@@ -9,7 +9,10 @@ import (
 	"testing/fstest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/store"
 )
 
 // scopedRoutes lists every route declared scoped (T10.1): its handler has
@@ -17,7 +20,19 @@ import (
 // object with rbac.AuthorizeHost or AuthorizeFolder. Adding one means
 // updating this list on purpose, after review, and the route answering
 // TestScopedMemberRoutes's not-found answer for folder B's IDs.
-var scopedRoutes = map[string]string{}
+var scopedRoutes = map[string]string{
+	// T10.1b1a: the inventory and organization reads.
+	"GET /api/workspaces/{workspace}/folders":                     "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/folders/{folder}/settings":   "workspace(view).scoped(folder {folder})",
+	"GET /api/workspaces/{workspace}/hosts":                       "workspace(view).scoped(list)",
+	"POST /api/workspaces/{workspace}/hosts/filter":               "workspace(view).scoped(query)",
+	"GET /api/workspaces/{workspace}/hosts/{host}":                "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/settings":       "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints":      "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/tags":                        "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/smart-folders":               "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/smart-folders/{smart}/hosts": "workspace(view).scoped(list)",
+}
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
 // as rbac does for a folder-scoped member, and grants view to "u-member".
@@ -55,6 +70,14 @@ func (scopedFakeRBAC) AuthorizeFolder(context.Context, string, rbac.Permission, 
 	return rbac.ErrNotVisible
 }
 
+// Visible answers the zero set, which shows nothing, to members of "w".
+func (scopedFakeRBAC) Visible(_ context.Context, _, ws string) (rbac.VisibleSet, error) {
+	if ws != "w" {
+		return rbac.VisibleSet{}, rbac.ErrNotMember
+	}
+	return rbac.VisibleSet{}, nil
+}
+
 func TestScopedDeclarations(t *testing.T) {
 	t.Parallel()
 	ok := []struct {
@@ -66,6 +89,7 @@ func TestScopedDeclarations(t *testing.T) {
 		{"POST /api/workspaces/{workspace}/hosts/{host}/power", workspace(rbac.PermPower).scopedHost("host"), "workspace(power).scoped(host {host})"},
 		{"PATCH /api/workspaces/{workspace}/folders/{folder}", workspace(rbac.PermEdit).scopedFolder("folder"), "workspace(edit).scoped(folder {folder})"},
 		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView), "workspace(view)"},
+		{"POST /api/workspaces/{workspace}/hosts/filter", workspace(rbac.PermView).scopedQuery(), "workspace(view).scoped(query)"},
 	}
 	for _, tc := range ok {
 		testRouter(&fakeAuth{}, &fakeRBAC{}, nil).handle(tc.pattern, tc.access, func(http.ResponseWriter, *http.Request) {})
@@ -87,6 +111,12 @@ func TestScopedDeclarations(t *testing.T) {
 		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView).scopedFolder("")},
 		{"GET /api/workspaces/{workspace}/hosts", access{kind: accessWorkspace, perm: rbac.PermView, scoped: true}},
 		{"POST /api/workspaces/{workspace}/hosts", workspace(rbac.PermEdit).scopedList()},
+		{"GET /api/workspaces/{workspace}/hosts", workspace(rbac.PermView).scopedQuery()},
+		{"PUT /api/workspaces/{workspace}/hosts", workspace(rbac.PermView).scopedQuery()},
+		{"POST /api/workspaces/{workspace}/hosts/{host}/filter", workspace(rbac.PermView).scopedQuery()},
+		{"POST /api/workspaces/{workspace}/filter", workspace(rbac.PermManageWorkspace).scopedQuery()},
+		{"GET /api/workspaces/{workspace}/runs", workspace(rbac.PermRunFleet).scopedList()},
+		{"POST /api/workspaces/{workspace}/filter", workspace(rbac.PermEdit).scopedQuery()},
 	}
 	for _, tc := range bad {
 		func() {
@@ -128,6 +158,7 @@ func TestScopedRouteRouter(t *testing.T) {
 		}
 	}
 	rt.handle("GET /api/workspaces/{workspace}/scoped", workspace(rbac.PermView).scopedList(), h("scoped"))
+	rt.handle("POST /api/workspaces/{workspace}/query", workspace(rbac.PermView).scopedQuery(), h("query"))
 	rt.handle("GET /api/workspaces/{workspace}/plain", workspace(rbac.PermView), h("plain"))
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/connect", workspace(rbac.PermConnect).scopedHost("host"), h("host"))
 	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}", workspace(rbac.PermView).scopedFolder("folder"), h("folder"))
@@ -144,9 +175,11 @@ func TestScopedRouteRouter(t *testing.T) {
 		{scoped, "/api/workspaces/other/scoped", http.StatusNotFound},
 		{member, "/api/workspaces/w/scoped", http.StatusNoContent},
 		{member, "/api/workspaces/w/plain", http.StatusNoContent},
+		{scoped, "/api/workspaces/w/query", http.StatusNoContent},
+		{member, "/api/workspaces/w/query", http.StatusNoContent},
 	} {
 		method := http.MethodGet
-		if strings.HasSuffix(tc.path, "/connect") {
+		if strings.HasSuffix(tc.path, "/connect") || strings.HasSuffix(tc.path, "/query") {
 			method = http.MethodPost
 		}
 		r := httptest.NewRequestWithContext(t.Context(), method, tc.path, nil)
@@ -160,7 +193,7 @@ func TestScopedRouteRouter(t *testing.T) {
 			t.Errorf("%s %s: %d, want %d", tc.cookie, tc.path, rec.Code, tc.want)
 		}
 	}
-	if reached["scoped"] != 2 || reached["plain"] != 1 || reached["host"] != 1 || reached["folder"] != 0 {
+	if reached["scoped"] != 2 || reached["plain"] != 1 || reached["host"] != 1 || reached["folder"] != 0 || reached["query"] != 2 {
 		t.Fatalf("handlers reached: %v", reached)
 	}
 	// An Authorizer without the object checks refuses scoped members on
@@ -212,12 +245,16 @@ func TestScopedRoutesReviewed(t *testing.T) {
 // a folder-scoped member of workspace A, with the real rbac service: first
 // with no grants, then with a grant on folder FA, each time with the host,
 // endpoint and folder IDs of folder FB. A route not declared scoped
-// refuses at the router (403, before its handler); a scoped one answers
-// the not-found answer a missing ID gets.
+// refuses at the router (403, before its handler); a scoped host or folder
+// route answers the not-found answer a missing ID gets; a scoped listing
+// answers, and nothing of FB is in its answer.
 func TestScopedMemberRoutes(t *testing.T) {
 	t.Parallel()
 	for _, granted := range []bool{false, true} {
-		oh := newUserHarness(t)
+		oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+			cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
+			cfg.Inventory = inventory.New(db.DB, log, authz)
+		})
 		ctx := t.Context()
 		a := oh.a.ID
 		for _, q := range []string{
@@ -225,6 +262,9 @@ func TestScopedMemberRoutes(t *testing.T) {
 			`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + a + `', 'FA'), ('f-b', '` + a + `', 'FB')`,
 			`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-a', '` + a + `', 'f-a', 'ha'), ('h-b', '` + a + `', 'f-b', 'hb')`,
 			`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-b', 'h-b', 'bmc', '192.0.2.1', 443)`,
+			`INSERT INTO tags (id, workspace_id, key, value) VALUES ('t-b', '` + a + `', 'bkey', 'bvalue')`,
+			`INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('` + a + `', 'h-b', 't-b')`,
+			`INSERT INTO smart_folders (id, workspace_id, name, filter) VALUES ('s-b', '` + a + `', 'SB', '` + filterUnderFB + `')`,
 		} {
 			if _, err := oh.db.ExecContext(ctx, q); err != nil {
 				t.Fatalf("%s: %v", q, err)
@@ -232,7 +272,7 @@ func TestScopedMemberRoutes(t *testing.T) {
 		}
 		oh.setScoped(t, a, granted)
 		token, _ := oh.auth.newSession("scoped", false)
-		values := map[string]string{"workspace": a, "host": "h-b", "folder": "f-b", "endpoint": "e-b"}
+		values := map[string]string{"workspace": a, "host": "h-b", "folder": "f-b", "endpoint": "e-b", "smart": "s-b"}
 		s := NewServer(testConfig(fstest.MapFS{}))
 		for _, rt := range s.apiRoutes {
 			if rt.access.kind != accessWorkspace {
@@ -247,11 +287,32 @@ func TestScopedMemberRoutes(t *testing.T) {
 			})
 			hdr := upgradeHeader()
 			hdr.Set("Sec-WebSocket-Protocol", terminalProtocol+", "+csrfProtocolPrefix+csrfToken(token))
-			rec := oh.do(t, req{method: method, path: path, cookie: token, origin: "http://" + testHost, header: hdr,
-				ctype: routeCType(method, path)})
+			body := ""
+			if rt.access.object.kind == "query" {
+				body = `{"filter":` + filterUnderFB + `}`
+			}
+			rec := oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token, origin: "http://" + testHost,
+				header: hdr, ctype: routeCType(method, path), body: body})
 			want := http.StatusForbidden
-			if _, ok := scopedRoutes[rt.pattern]; ok {
+			switch {
+			case !rt.access.scoped:
+			case rt.access.object.kind == "list" || rt.access.object.kind == "query":
+				want = http.StatusOK
+				for _, hidden := range []string{"h-b", "f-b", "e-b", "hb", "FB", "bkey", "192.0.2.1", "under"} {
+					if strings.Contains(rec.Body.String(), hidden) {
+						t.Errorf("granted %v: %s answers %q: %s", granted, rt.pattern, hidden, rec.Body)
+					}
+				}
+			default:
 				want = http.StatusNotFound
+				// A hidden ID answers exactly as a missing one (T10.1a L2).
+				missing := strings.NewReplacer("/h-b", "/h-none", "/f-b", "/f-none").Replace(path)
+				other := oh.do(t, req{method: method, path: missing, cookie: token, origin: "http://" + testHost,
+					header: hdr, ctype: routeCType(method, missing), body: body})
+				if other.Code != rec.Code || other.Body.String() != rec.Body.String() {
+					t.Errorf("granted %v: %s: hidden %d %s, missing %d %s", granted, rt.pattern,
+						rec.Code, rec.Body, other.Code, other.Body)
+				}
 			}
 			if rec.Code != want {
 				t.Errorf("granted %v: %s: %d %s, want %d", granted, rt.pattern, rec.Code, rec.Body, want)
@@ -263,6 +324,9 @@ func TestScopedMemberRoutes(t *testing.T) {
 		}
 	}
 }
+
+// filterUnderFB selects the hosts under folder FB.
+const filterUnderFB = `{"field":"folder","op":"under","value":"f-b"}`
 
 func workspaceRoutes(s *Server) int {
 	n := 0
@@ -390,7 +454,7 @@ func TestFolderGrantRoutes(t *testing.T) {
 	}
 	// A scoped member, even an operator on a folder, gets nothing from a
 	// workspace-wide route.
-	for _, path := range []string{"/api/workspaces/" + b + "/members", "/api/workspaces/" + b + "/hosts", "/api/workspaces/" + b + "/folders"} {
+	for _, path := range []string{"/api/workspaces/" + b + "/members", "/api/workspaces/" + b + "/credential-profiles"} {
 		if rec := oh.do(t, req{method: "GET", path: path, cookie: scoped}); rec.Code != http.StatusForbidden {
 			t.Errorf("scoped member GET %s: %d, want 403", path, rec.Code)
 		}
@@ -423,4 +487,22 @@ func TestFolderGrantRoutes(t *testing.T) {
 	if len(got) < len(want) || strings.Join(got[len(got)-len(want):], "\n") != strings.Join(want, "\n") {
 		t.Fatalf("events:\n%s\nwant to end with:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// all returns what a workspace-wide viewer of ws may list: everything.
+func (oh orgHarness) all(t *testing.T, ws string) rbac.VisibleSet {
+	t.Helper()
+	for _, q := range []string{
+		`INSERT OR IGNORE INTO users (id, username) VALUES ('lister', 'lister')`,
+		`INSERT OR IGNORE INTO memberships (user_id, workspace_id, role) VALUES ('lister', '` + ws + `', 'viewer')`,
+	} {
+		if _, err := oh.db.ExecContext(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	vis, err := rbac.New(oh.db.DB, audit.New(oh.db.DB)).Visible(t.Context(), "lister", ws)
+	if err != nil || !vis.All() {
+		t.Fatalf("visible set of %s: %v", ws, err)
+	}
+	return vis
 }

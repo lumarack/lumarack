@@ -22,7 +22,7 @@ type Org interface {
 	UpdateFolder(ctx context.Context, actorID, workspaceID, folderID string, u org.FolderUpdate) (org.Folder, error)
 	MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (org.Folder, error)
 	DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error
-	Folders(ctx context.Context, workspaceID string) ([]org.Folder, error)
+	Folders(ctx context.Context, vis rbac.VisibleSet) ([]org.Folder, error)
 	SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st org.Settings) error
 	FolderSettings(ctx context.Context, workspaceID, folderID string) (org.Settings, org.ResolvedSettings, error)
 }
@@ -33,8 +33,11 @@ type orgHandlers struct {
 	names ProfileNamer // nil: settings show no profile names
 	// authz answers whether the caller may run commands on many hosts in
 	// each of their workspaces (T9.3c); nil lists no grant.
-	authz  Authorizer
-	logger *slog.Logger
+	authz Authorizer
+	// objects checks single hosts for a folder-scoped member (T10.1); nil
+	// hides every jump host from them.
+	objects objectAuthorizer
+	logger  *slog.Logger
 }
 
 func newOrgHandlers(o Org, logger *slog.Logger) *orgHandlers {
@@ -51,13 +54,14 @@ func (h *orgHandlers) register(rt *router) {
 	rt.handle("PATCH /api/admin/workspaces/{id}", manage, h.with(h.updateWorkspace))
 	rt.handle("DELETE /api/admin/workspaces/{id}", manage, h.with(h.deleteWorkspace))
 
-	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView), h.with(h.folders))
+	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView).scopedList(), h.with(h.folders))
 	edit := workspace(rbac.PermEdit)
 	rt.handle("POST /api/workspaces/{workspace}/folders", edit, h.with(h.createFolder))
 	rt.handle("PATCH /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.updateFolder))
 	rt.handle("DELETE /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.deleteFolder))
 	rt.handle("POST /api/workspaces/{workspace}/folders/{folder}/move", edit, h.with(h.moveFolder))
-	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}/settings", workspace(rbac.PermView), h.with(h.folderSettings))
+	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}/settings", workspace(rbac.PermView).scopedFolder("folder"),
+		h.with(h.folderSettings))
 	rt.handle("PUT /api/workspaces/{workspace}/folders/{folder}/settings", edit, h.with(h.setFolderSettings))
 }
 
@@ -83,11 +87,15 @@ type workspaceJSON struct {
 	RunFleet bool `json:"runFleet,omitempty"`
 }
 
+// folderJSON is a folder of the tree. AncestorOnly marks, for a
+// folder-scoped member, a folder above their grants that they cannot open:
+// it gives the tree its shape (T10.1).
 type folderJSON struct {
-	ID        string  `json:"id"`
-	ParentID  *string `json:"parentId"`
-	Name      string  `json:"name"`
-	SortOrder int     `json:"sortOrder"`
+	ID           string  `json:"id"`
+	ParentID     *string `json:"parentId"`
+	Name         string  `json:"name"`
+	SortOrder    int     `json:"sortOrder"`
+	AncestorOnly bool    `json:"ancestorOnly,omitempty"`
 }
 
 func toWorkspaceJSON(w org.Workspace) workspaceJSON {
@@ -95,7 +103,7 @@ func toWorkspaceJSON(w org.Workspace) workspaceJSON {
 }
 
 func toFolderJSON(f org.Folder) folderJSON {
-	out := folderJSON{ID: f.ID, Name: f.Name, SortOrder: f.SortOrder}
+	out := folderJSON{ID: f.ID, Name: f.Name, SortOrder: f.SortOrder, AncestorOnly: f.AncestorOnly}
 	if f.ParentID != "" {
 		p := f.ParentID
 		out.ParentID = &p
@@ -208,8 +216,7 @@ func (h *orgHandlers) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *orgHandlers) folders(w http.ResponseWriter, r *http.Request) {
-	ws, _ := workspaceFrom(r.Context())
-	list, err := h.org.Folders(r.Context(), ws)
+	list, err := h.org.Folders(r.Context(), visibleFrom(r.Context()))
 	if err != nil {
 		h.internalError(w, "listing folders", err)
 		return

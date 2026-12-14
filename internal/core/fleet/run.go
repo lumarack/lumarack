@@ -95,7 +95,7 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 	if err := s.unsealed(ctx); err != nil {
 		return "", s.refuse(ctx, ev, "sealed", err)
 	}
-	all, err := s.resolve(ctx, workspaceID, p.targets)
+	all, err := s.resolve(ctx, c.UserID, workspaceID, p.targets)
 	if err != nil && !errors.Is(err, ErrTooManyTargets) {
 		return "", err
 	}

@@ -6,19 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
 // Folder is a node of a workspace's tree. ParentID is empty for a
-// top-level folder.
+// top-level folder. AncestorOnly marks, in a folder-scoped member's tree,
+// a folder above their grants that they cannot see: only its name and
+// place are given, so that the tree has a shape (T10.1).
 type Folder struct {
-	ID          string
-	WorkspaceID string
-	ParentID    string
-	Name        string
-	SortOrder   int
+	ID           string
+	WorkspaceID  string
+	ParentID     string
+	Name         string
+	SortOrder    int
+	AncestorOnly bool
 }
 
 // NewFolder describes a folder to create; an empty ParentID makes it a
@@ -252,9 +257,66 @@ func (s *Service) DeleteFolder(ctx context.Context, actorID, workspaceID, folder
 	})
 }
 
-// Folders returns every folder of the workspace, ordered by sort order and
+// Folders returns the folders of vis's workspace that vis shows, ordered by
+// sort order and name: every folder for a member who sees the whole
+// workspace; otherwise the granted folders and everything below them
+// (rbac.VisibleSet.Covers), and their ancestors flagged AncestorOnly. The
+// zero VisibleSet lists nothing. A tree that loops or is deeper than
+// MaxDepth answers ErrCorrupt for a scoped member, never a guess.
+func (s *Service) Folders(ctx context.Context, vis rbac.VisibleSet) ([]Folder, error) {
+	list, err := s.folders(ctx, vis.WorkspaceID())
+	if err != nil || vis.All() {
+		return list, err
+	}
+	parent := make(map[string]string, len(list))
+	for _, f := range list {
+		parent[f.ID] = f.ParentID
+	}
+	visible, ancestor := map[string]bool{}, map[string]bool{}
+	for _, f := range list {
+		chain, err := chainIn(parent, f.ID)
+		if err != nil {
+			return nil, err
+		}
+		if vis.Covers(chain) {
+			visible[f.ID] = true
+			for _, a := range chain[1:] {
+				ancestor[a] = true
+			}
+		}
+	}
+	out := []Folder{}
+	for _, f := range list {
+		switch {
+		case visible[f.ID]:
+			out = append(out, f)
+		case ancestor[f.ID]:
+			f.AncestorOnly = true
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// chainIn returns folderID and its ancestors, nearest first, from parent
+// (each folder's parent ID, "" for a top-level folder). A loop, a chain
+// longer than MaxDepth or a parent missing from the map is ErrCorrupt.
+func chainIn(parent map[string]string, folderID string) ([]string, error) {
+	chain := []string{}
+	for id := folderID; id != ""; {
+		p, ok := parent[id]
+		if !ok || len(chain) >= MaxDepth || slices.Contains(chain, id) {
+			return nil, ErrCorrupt
+		}
+		chain = append(chain, id)
+		id = p
+	}
+	return chain, nil
+}
+
+// folders returns every folder of the workspace, ordered by sort order and
 // name.
-func (s *Service) Folders(ctx context.Context, workspaceID string) ([]Folder, error) {
+func (s *Service) folders(ctx context.Context, workspaceID string) ([]Folder, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, workspace_id, coalesce(parent_id, ''), name, sort_order
 		FROM folders WHERE workspace_id = ? ORDER BY sort_order, name COLLATE NOCASE, id`, workspaceID)
 	if err != nil {
