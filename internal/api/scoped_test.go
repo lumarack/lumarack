@@ -1,0 +1,426 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+// scopedRoutes lists every route declared scoped (T10.1): its handler has
+// been reviewed to list through rbac.Visible or to check the declared
+// object with rbac.AuthorizeHost or AuthorizeFolder. Adding one means
+// updating this list on purpose, after review, and the route answering
+// TestScopedMemberRoutes's not-found answer for folder B's IDs.
+var scopedRoutes = map[string]string{}
+
+// scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
+// as rbac does for a folder-scoped member, and grants view to "u-member".
+type scopedFakeRBAC struct{}
+
+func (scopedFakeRBAC) Authorize(_ context.Context, userID string, perm rbac.Permission, ws string) error {
+	switch {
+	case ws != "w":
+		return rbac.ErrNotMember
+	case userID == "u-scoped":
+		return rbac.ErrScoped
+	case userID == "u-member" && perm == rbac.PermView:
+		return nil
+	}
+	return rbac.ErrForbidden
+}
+
+// AuthorizeHost: the scoped user may connect to h-in, only view h-view,
+// and sees no other host.
+func (scopedFakeRBAC) AuthorizeHost(_ context.Context, userID string, perm rbac.Permission, ws, host string) error {
+	switch {
+	case ws != "w" || userID != "u-scoped":
+		return rbac.ErrForbidden
+	case host == "h-in":
+		return nil
+	case host == "h-view" && perm == rbac.PermView:
+		return nil
+	case host == "h-view":
+		return rbac.ErrForbidden
+	}
+	return rbac.ErrNotVisible
+}
+
+func (scopedFakeRBAC) AuthorizeFolder(context.Context, string, rbac.Permission, string, string) error {
+	return rbac.ErrNotVisible
+}
+
+func TestScopedDeclarations(t *testing.T) {
+	t.Parallel()
+	ok := []struct {
+		pattern string
+		access  access
+		str     string
+	}{
+		{"GET /api/workspaces/{workspace}/hosts", workspace(rbac.PermView).scopedList(), "workspace(view).scoped(list)"},
+		{"POST /api/workspaces/{workspace}/hosts/{host}/power", workspace(rbac.PermPower).scopedHost("host"), "workspace(power).scoped(host {host})"},
+		{"PATCH /api/workspaces/{workspace}/folders/{folder}", workspace(rbac.PermEdit).scopedFolder("folder"), "workspace(edit).scoped(folder {folder})"},
+		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView), "workspace(view)"},
+	}
+	for _, tc := range ok {
+		testRouter(&fakeAuth{}, &fakeRBAC{}, nil).handle(tc.pattern, tc.access, func(http.ResponseWriter, *http.Request) {})
+		if tc.access.String() != tc.str {
+			t.Errorf("%s: %s, want %s", tc.pattern, tc.access, tc.str)
+		}
+	}
+	bad := []struct {
+		pattern string
+		access  access
+	}{
+		{"GET /api/admin/users", instance(rbac.PermManageUsers).scopedList()},
+		{"GET /api/session", authenticated().scopedList()},
+		{"GET /api/workspaces/{workspace}/members", workspace(rbac.PermManageWorkspace).scopedList()},
+		{"GET /api/workspaces/{workspace}/credentials", workspace(rbac.PermViewCredentials).scopedList()},
+		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView).scopedList()},
+		{"GET /api/workspaces/{workspace}/folders/{folder}", workspace(rbac.PermView).scopedList()},
+		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView).scopedHost("id")},
+		{"GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView).scopedFolder("")},
+		{"GET /api/workspaces/{workspace}/hosts", access{kind: accessWorkspace, perm: rbac.PermView, scoped: true}},
+		{"POST /api/workspaces/{workspace}/hosts", workspace(rbac.PermEdit).scopedList()},
+	}
+	for _, tc := range bad {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s %s: no panic", tc.pattern, tc.access)
+				}
+			}()
+			testRouter(&fakeAuth{}, &fakeRBAC{}, nil).handle(tc.pattern, tc.access, func(http.ResponseWriter, *http.Request) {})
+		}()
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("scoped WebSocket route carrying {host} without its object: no panic")
+			}
+		}()
+		testRouter(&fakeAuth{}, &fakeRBAC{}, nil).websocket("GET /api/workspaces/{workspace}/hosts/{host}/terminal",
+			workspace(rbac.PermConnect).scopedList(), func(http.ResponseWriter, *http.Request, liveSession) {})
+	}()
+}
+
+// The router lets a folder-scoped member through to a scoped route's
+// handler only; every other route refuses them with 403.
+func TestScopedRouteRouter(t *testing.T) {
+	t.Parallel()
+	fa := &fakeAuth{}
+	scoped, _ := fa.newSession("scoped", false)
+	member, _ := fa.newSession("member", false)
+	rt := testRouter(fa, scopedFakeRBAC{}, nil)
+	reached := map[string]int{}
+	h := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if ws, ok := workspaceFrom(r.Context()); !ok || ws != "w" {
+				t.Errorf("%s: workspace %q", name, ws)
+			}
+			reached[name]++
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+	rt.handle("GET /api/workspaces/{workspace}/scoped", workspace(rbac.PermView).scopedList(), h("scoped"))
+	rt.handle("GET /api/workspaces/{workspace}/plain", workspace(rbac.PermView), h("plain"))
+	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/connect", workspace(rbac.PermConnect).scopedHost("host"), h("host"))
+	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}", workspace(rbac.PermView).scopedFolder("folder"), h("folder"))
+	for _, tc := range []struct {
+		cookie, path string
+		want         int
+	}{
+		{scoped, "/api/workspaces/w/hosts/h-in/connect", http.StatusNoContent},
+		{scoped, "/api/workspaces/w/hosts/h-view/connect", http.StatusForbidden},
+		{scoped, "/api/workspaces/w/hosts/h-hidden/connect", http.StatusNotFound},
+		{scoped, "/api/workspaces/w/folders/f-any", http.StatusNotFound},
+		{scoped, "/api/workspaces/w/scoped", http.StatusNoContent},
+		{scoped, "/api/workspaces/w/plain", http.StatusForbidden},
+		{scoped, "/api/workspaces/other/scoped", http.StatusNotFound},
+		{member, "/api/workspaces/w/scoped", http.StatusNoContent},
+		{member, "/api/workspaces/w/plain", http.StatusNoContent},
+	} {
+		method := http.MethodGet
+		if strings.HasSuffix(tc.path, "/connect") {
+			method = http.MethodPost
+		}
+		r := httptest.NewRequestWithContext(t.Context(), method, tc.path, nil)
+		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: tc.cookie}) // #nosec G124 -- request side
+		if method == http.MethodPost {
+			r.Header.Set(CSRFHeader, csrfToken(tc.cookie))
+		}
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, r)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s: %d, want %d", tc.cookie, tc.path, rec.Code, tc.want)
+		}
+	}
+	if reached["scoped"] != 2 || reached["plain"] != 1 || reached["host"] != 1 || reached["folder"] != 0 {
+		t.Fatalf("handlers reached: %v", reached)
+	}
+	// An Authorizer without the object checks refuses scoped members on
+	// a scoped host route.
+	rt2 := testRouter(fa, onlyAuthorize{scopedFakeRBAC{}}, nil)
+	rt2.handle("GET /api/workspaces/{workspace}/hosts/{host}", workspace(rbac.PermView).scopedHost("host"), h("bare"))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/workspaces/w/hosts/h-in", nil)
+	r.AddCookie(&http.Cookie{Name: SessionCookie, Value: scoped}) // #nosec G124 -- request side
+	rec := httptest.NewRecorder()
+	rt2.ServeHTTP(rec, r)
+	if rec.Code != http.StatusForbidden || reached["bare"] != 0 {
+		t.Fatalf("without object checks: %d", rec.Code)
+	}
+}
+
+// onlyAuthorize hides every method but Authorize.
+type onlyAuthorize struct{ a Authorizer }
+
+func (o onlyAuthorize) Authorize(ctx context.Context, userID string, perm rbac.Permission, ws string) error {
+	return o.a.Authorize(ctx, userID, perm, ws)
+}
+
+// TestScopedRoutesReviewed: the routes declared scoped are exactly the
+// reviewed ones, each with the object its handler authorizes.
+func TestScopedRoutesReviewed(t *testing.T) {
+	t.Parallel()
+	s := NewServer(testConfig(fstest.MapFS{}))
+	seen := 0
+	for _, rt := range s.apiRoutes {
+		if !rt.access.scoped {
+			continue
+		}
+		seen++
+		if scopedRoutes[rt.pattern] != rt.access.String() {
+			t.Errorf("%s is %s; update scopedRoutes only after review", rt.pattern, rt.access)
+		}
+		_, path, _ := strings.Cut(rt.pattern, " ")
+		carries := strings.Contains(path, "{host}") || strings.Contains(path, "{folder}")
+		if carries && (rt.access.object.pathValue == "" || !strings.Contains(path, "{"+rt.access.object.pathValue+"}")) {
+			t.Errorf("%s carries {host} or {folder} but authorizes %q", rt.pattern, rt.access.object.pathValue)
+		}
+	}
+	if seen != len(scopedRoutes) {
+		t.Errorf("%d scoped routes registered, %d reviewed", seen, len(scopedRoutes))
+	}
+}
+
+// TestScopedMemberRoutes (T10.1 review H4) calls every workspace route as
+// a folder-scoped member of workspace A, with the real rbac service: first
+// with no grants, then with a grant on folder FA, each time with the host,
+// endpoint and folder IDs of folder FB. A route not declared scoped
+// refuses at the router (403, before its handler); a scoped one answers
+// the not-found answer a missing ID gets.
+func TestScopedMemberRoutes(t *testing.T) {
+	t.Parallel()
+	for _, granted := range []bool{false, true} {
+		oh := newUserHarness(t)
+		ctx := t.Context()
+		a := oh.a.ID
+		for _, q := range []string{
+			`INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`,
+			`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + a + `', 'FA'), ('f-b', '` + a + `', 'FB')`,
+			`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-a', '` + a + `', 'f-a', 'ha'), ('h-b', '` + a + `', 'f-b', 'hb')`,
+			`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-b', 'h-b', 'bmc', '192.0.2.1', 443)`,
+		} {
+			if _, err := oh.db.ExecContext(ctx, q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		oh.setScoped(t, a, granted)
+		token, _ := oh.auth.newSession("scoped", false)
+		values := map[string]string{"workspace": a, "host": "h-b", "folder": "f-b", "endpoint": "e-b"}
+		s := NewServer(testConfig(fstest.MapFS{}))
+		for _, rt := range s.apiRoutes {
+			if rt.access.kind != accessWorkspace {
+				continue
+			}
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			path = wildcard.ReplaceAllStringFunc(path, func(w string) string {
+				if v, ok := values[strings.Trim(w, "{}.")]; ok {
+					return v
+				}
+				return "x"
+			})
+			hdr := upgradeHeader()
+			hdr.Set("Sec-WebSocket-Protocol", terminalProtocol+", "+csrfProtocolPrefix+csrfToken(token))
+			rec := oh.do(t, req{method: method, path: path, cookie: token, origin: "http://" + testHost, header: hdr,
+				ctype: routeCType(method, path)})
+			want := http.StatusForbidden
+			if _, ok := scopedRoutes[rt.pattern]; ok {
+				want = http.StatusNotFound
+			}
+			if rec.Code != want {
+				t.Errorf("granted %v: %s: %d %s, want %d", granted, rt.pattern, rec.Code, rec.Body, want)
+			}
+		}
+		// Every refusal was the router's scoped refusal, not an earlier check.
+		if n, want := strings.Count(oh.logs.String(), "reason=scoped"), workspaceRoutes(s)-len(scopedRoutes); n != want {
+			t.Errorf("granted %v: %d scoped refusals logged, want %d", granted, n, want)
+		}
+	}
+}
+
+func workspaceRoutes(s *Server) int {
+	n := 0
+	for _, rt := range s.apiRoutes {
+		if rt.access.kind == accessWorkspace {
+			n++
+		}
+	}
+	return n
+}
+
+// setScoped makes u-scoped a folder-scoped member of ws with no base role,
+// and with an operator grant on f-a when granted.
+func (oh orgHarness) setScoped(t *testing.T, ws string, granted bool) {
+	t.Helper()
+	authz := rbac.New(oh.db.DB, audit.New(oh.db.DB))
+	if err := authz.SetScopedMembership(t.Context(), "u-root", "u-scoped", ws, rbac.RoleNone); err != nil {
+		t.Fatal(err)
+	}
+	if granted {
+		if err := authz.SetGrant(t.Context(), "u-root", "u-scoped", ws, "f-a", rbac.RoleOperator, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestFolderGrantRoutes (T10.1a): workspace admins and instance admins
+// (on the admin route) make members folder-scoped and grant folders; no
+// one else can, a scoped member can do nothing in the workspace, and every
+// change is audited.
+func TestFolderGrantRoutes(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	ctx := t.Context()
+	a, b := oh.a.ID, oh.b.ID
+	for _, q := range []string{
+		`INSERT INTO users (id, username) VALUES ('u-scoped', 'u-scoped')`,
+		`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + a + `', 'FA'), ('f-b', '` + b + `', 'FB')`,
+		`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-a', '` + a + `', 'f-a', 'ha')`,
+	} {
+		if _, err := oh.db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	scoped, _ := oh.auth.newSession("scoped", false)
+	authz := rbac.New(oh.db.DB, audit.New(oh.db.DB))
+	adminB := func(method, path, body string) int {
+		t.Helper()
+		return oh.do(t, req{method: method, path: "/api/workspaces/" + b + "/members/" + path, cookie: oh.otherTeam, body: body}).Code
+	}
+	root := func(method, path, body string) int {
+		t.Helper()
+		return oh.do(t, req{method: method, path: "/api/admin/workspaces/" + a + "/members/" + path, cookie: oh.root, body: body}).Code
+	}
+	steps := []struct {
+		name string
+		code int
+		want int
+	}{
+		{"scope a member in B", adminB("PUT", "u-scoped", `{"role":"none","scope":"folders"}`), 204},
+		{"grant FB", adminB("PUT", "u-scoped/grants/f-b", `{"role":"operator","fleet":true}`), 204},
+		{"grant another workspace's folder", adminB("PUT", "u-scoped/grants/f-a", `{"role":"viewer"}`), 404},
+		{"grant a missing folder", adminB("PUT", "u-scoped/grants/nope", `{"role":"viewer"}`), 404},
+		{"admin grant", adminB("PUT", "u-scoped/grants/f-b", `{"role":"admin"}`), 400},
+		{"fleet on a viewer grant", adminB("PUT", "u-scoped/grants/f-b", `{"role":"viewer","fleet":true}`), 400},
+		{"scoped operator base", adminB("PUT", "u-scoped", `{"role":"operator","scope":"folders"}`), 400},
+		{"scoped base with fleet", adminB("PUT", "u-scoped", `{"role":"viewer","scope":"folders","fleet":true}`), 400},
+		{"unknown scope", adminB("PUT", "u-scoped", `{"role":"viewer","scope":"hosts"}`), 400},
+		{"grant on a workspace member", adminB("PUT", "u-other/grants/f-b", `{"role":"viewer"}`), 409},
+		{"grant for an unknown user", adminB("PUT", "nobody/grants/f-b", `{"role":"viewer"}`), 404},
+		{"revoke a missing grant", adminB("DELETE", "u-scoped/grants/nope", ""), 404},
+		{"root scopes a member of A", root("PUT", "u-scoped", `{"role":"viewer","scope":"folders"}`), 204},
+		{"root grants FA", root("PUT", "u-scoped/grants/f-a", `{"role":"viewer"}`), 204},
+		{"root revokes FA", root("DELETE", "u-scoped/grants/f-a", ""), 204},
+	}
+	for _, s := range steps {
+		if s.code != s.want {
+			t.Errorf("%s: %d, want %d", s.name, s.code, s.want)
+		}
+	}
+	if err := authz.AuthorizeHost(ctx, "u-scoped", rbac.PermView, a, "h-a"); err != nil {
+		t.Fatalf("base viewer of A: %v", err)
+	}
+	if err := authz.AuthorizeFolder(ctx, "u-scoped", rbac.PermRunFleet, b, "f-b"); err != nil {
+		t.Fatalf("operator grant with fleet on FB: %v", err)
+	}
+
+	// The listing shows scope and grants.
+	rec := oh.do(t, req{method: "GET", path: "/api/workspaces/" + b + "/members", cookie: oh.otherTeam})
+	list := decodeInto[struct {
+		Members []memberJSON
+		Grants  map[string][]grantJSON
+	}](t, rec.Body.Bytes())
+	found := false
+	for _, m := range list.Members {
+		switch m.Username {
+		case "u-scoped":
+			found = m.Scope == "folders" && m.Role == "none"
+		case "u-other":
+			if m.Scope != "" {
+				t.Errorf("workspace member listed with scope %q", m.Scope)
+			}
+		}
+	}
+	if g := list.Grants["u-scoped"]; !found || len(g) != 1 || g[0] != (grantJSON{FolderID: "f-b", Role: "operator", Fleet: true}) {
+		t.Fatalf("listing: %s", rec.Body)
+	}
+
+	// No one but admins changes grants, and non-members get 404.
+	for _, tc := range []struct {
+		cookie, path string
+		want         int
+	}{
+		{oh.ops, "/api/workspaces/" + a + "/members/u-scoped/grants/f-a", http.StatusForbidden},
+		{oh.viewer, "/api/workspaces/" + a + "/members/u-scoped/grants/f-a", http.StatusForbidden},
+		{oh.ops, "/api/workspaces/" + b + "/members/u-scoped/grants/f-b", http.StatusNotFound},
+		{scoped, "/api/workspaces/" + b + "/members/u-scoped/grants/f-b", http.StatusForbidden},
+		{oh.otherTeam, "/api/admin/workspaces/" + b + "/members/u-scoped/grants/f-b", http.StatusForbidden},
+	} {
+		for _, m := range []string{"PUT", "DELETE"} {
+			if rec := oh.do(t, req{method: m, path: tc.path, cookie: tc.cookie, body: `{"role":"operator","fleet":true}`}); rec.Code != tc.want {
+				t.Errorf("%s %s: %d, want %d", m, tc.path, rec.Code, tc.want)
+			}
+		}
+	}
+	// A scoped member, even an operator on a folder, gets nothing from a
+	// workspace-wide route.
+	for _, path := range []string{"/api/workspaces/" + b + "/members", "/api/workspaces/" + b + "/hosts", "/api/workspaces/" + b + "/folders"} {
+		if rec := oh.do(t, req{method: "GET", path: path, cookie: scoped}); rec.Code != http.StatusForbidden {
+			t.Errorf("scoped member GET %s: %d, want 403", path, rec.Code)
+		}
+	}
+
+	// Back to workspace scope: grants go in the same change.
+	if c := adminB("PUT", "u-scoped", `{"role":"viewer"}`); c != http.StatusNoContent {
+		t.Fatalf("back to workspace scope: %d", c)
+	}
+	if g, err := authz.Grants(ctx, "u-scoped", b); err != nil || len(g) != 0 {
+		t.Fatalf("grants after scope change: %+v, %v", g, err)
+	}
+	got := oh.auditTail(t, "membership.")
+	want := []string{
+		`membership.set success u-other user:u-scoped ` + b + ` {"role":"none","scope":"folders"}`,
+		`membership.grant success u-other user:u-scoped ` + b + ` {"fleet":true,"folder":"f-b","role":"operator"}`,
+		`membership.grant failure u-other user:u-scoped ` + b + ` {"error":"folder not found","fleet":false,"folder":"f-a","role":"viewer"}`,
+		`membership.grant failure u-other user:u-scoped ` + b + ` {"error":"folder not found","fleet":false,"folder":"nope","role":"viewer"}`,
+		`membership.grant failure u-other user ` + b + ` {"error":"a folder grant's role must be viewer or operator","fleet":false,"folder":"f-b","role":"admin","username":"u-scoped"}`,
+		`membership.grant failure u-other user ` + b + ` {"error":"only operators can be granted run_fleet","fleet":true,"folder":"f-b","role":"viewer","username":"u-scoped"}`,
+		`membership.set failure u-other user ` + b + ` {"error":"a folder-scoped membership's base role must be none or viewer","role":"operator","scope":"folders","username":"u-scoped"}`,
+		`membership.grant failure u-other user:u-other ` + b + ` {"error":"the membership is not folder-scoped","fleet":false,"folder":"f-b","role":"viewer"}`,
+		`membership.grant failure u-other user ` + b + ` {"error":"user, workspace or membership not found","username":"nobody"}`,
+		`membership.revoke_grant failure u-other user:u-scoped ` + b + ` {"error":"folder grant not found","folder":"nope"}`,
+		`membership.set success u-root user:u-scoped ` + a + ` {"role":"viewer","scope":"folders"}`,
+		`membership.grant success u-root user:u-scoped ` + a + ` {"fleet":false,"folder":"f-a","role":"viewer"}`,
+		`membership.revoke_grant success u-root user:u-scoped ` + a + ` {"fleet":false,"folder":"f-a","role":"viewer"}`,
+		`membership.set success u-other user:u-scoped ` + b + ` {"grants_cleared":1,"previous_role":"none","previous_scope":"folders","role":"viewer","scope":"workspace"}`,
+	}
+	if len(got) < len(want) || strings.Join(got[len(got)-len(want):], "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant to end with:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

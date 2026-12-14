@@ -25,6 +25,14 @@ type Members interface {
 	// grant (T9.3a).
 	SetMember(ctx context.Context, actorID, workspaceID, username string, role rbac.Role, fleet *bool) error
 	RemoveMember(ctx context.Context, actorID, workspaceID, username string) error
+	// SetScopedMember makes the member folder-scoped with base role none
+	// or viewer (T10.1).
+	SetScopedMember(ctx context.Context, actorID, workspaceID, username string, base rbac.Role) error
+	// WorkspaceGrants returns the folder grants of the workspace's scoped
+	// members by user ID.
+	WorkspaceGrants(ctx context.Context, workspaceID string) (map[string][]rbac.Grant, error)
+	SetMemberGrant(ctx context.Context, actorID, workspaceID, username, folderID string, role rbac.Role, fleet bool) error
+	RemoveMemberGrant(ctx context.Context, actorID, workspaceID, username, folderID string) error
 }
 
 // userHandlers serves user management and workspace memberships.
@@ -51,10 +59,17 @@ func (h *userHandlers) register(rt *router) {
 	rt.handle("GET /api/workspaces/{workspace}/members", ws, h.withMembers(h.listMembers(fromWorkspace)))
 	rt.handle("PUT /api/workspaces/{workspace}/members/{user}", ws, h.withMembers(h.setMember(fromWorkspace)))
 	rt.handle("DELETE /api/workspaces/{workspace}/members/{user}", ws, h.withMembers(h.removeMember(fromWorkspace)))
+	// Folder grants of scoped members (T10.1): workspace admins only; the
+	// {folder} is the grant's target, checked by rbac against the
+	// workspace, not an object the caller acts on.
+	rt.handle("PUT /api/workspaces/{workspace}/members/{user}/grants/{folder}", ws, h.withMembers(h.setGrant(fromWorkspace)))
+	rt.handle("DELETE /api/workspaces/{workspace}/members/{user}/grants/{folder}", ws, h.withMembers(h.removeGrant(fromWorkspace)))
 	inst := instance(rbac.PermManageWorkspaces)
 	rt.handle("GET /api/admin/workspaces/{id}/members", inst, h.withMembers(h.listMembers(fromAdminPath)))
 	rt.handle("PUT /api/admin/workspaces/{id}/members/{user}", inst, h.withMembers(h.setMember(fromAdminPath)))
 	rt.handle("DELETE /api/admin/workspaces/{id}/members/{user}", inst, h.withMembers(h.removeMember(fromAdminPath)))
+	rt.handle("PUT /api/admin/workspaces/{id}/members/{user}/grants/{folder}", inst, h.withMembers(h.setGrant(fromAdminPath)))
+	rt.handle("DELETE /api/admin/workspaces/{id}/members/{user}/grants/{folder}", inst, h.withMembers(h.removeGrant(fromAdminPath)))
 }
 
 // withUsers and withMembers answer 500 when the server was built without
@@ -219,6 +234,16 @@ type memberJSON struct {
 	Role     string `json:"role"`
 	// Fleet is the run_fleet grant, set only on operators (T9.3a).
 	Fleet bool `json:"fleet"`
+	// Scope is "folders" for a folder-scoped member, whose Role is the
+	// base role (none or viewer) and whose grants are in the listing's
+	// "grants" by user ID; omitted for a workspace-wide member (T10.1).
+	Scope string `json:"scope,omitempty"`
+}
+
+type grantJSON struct {
+	FolderID string `json:"folderId"`
+	Role     string `json:"role"`
+	Fleet    bool   `json:"fleet"`
 }
 
 func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
@@ -232,11 +257,26 @@ func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
 			h.memberError(w, "listing members", err)
 			return
 		}
-		out := make([]memberJSON, 0, len(list))
-		for _, m := range list {
-			out = append(out, memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet})
+		grants, err := h.members.WorkspaceGrants(r.Context(), ws)
+		if err != nil {
+			h.memberError(w, "listing folder grants", err)
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"members": out})
+		out := make([]memberJSON, 0, len(list))
+		byUser := map[string][]grantJSON{}
+		for _, m := range list {
+			j := memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet}
+			if m.Scoped {
+				j.Scope = string(rbac.ScopeFolders)
+				gs := []grantJSON{}
+				for _, g := range grants[m.UserID] {
+					gs = append(gs, grantJSON{FolderID: g.FolderID, Role: string(g.Role), Fleet: g.Fleet})
+				}
+				byUser[m.UserID] = gs
+			}
+			out = append(out, j)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"members": out, "grants": byUser})
 	}
 }
 
@@ -257,11 +297,30 @@ func (h *userHandlers) setMember(src workspaceSource) http.HandlerFunc {
 			// Fleet omitted leaves an operator's run_fleet grant as it
 			// is; any role but operator clears it (T9.3a).
 			Fleet *bool `json:"fleet"`
+			// Scope omitted or "workspace" makes a workspace-wide
+			// member (and deletes folder grants); "folders" a scoped
+			// one with base Role none or viewer (T10.1).
+			Scope string `json:"scope"`
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		if err := h.members.SetMember(r.Context(), actor(r), ws, username, rbac.Role(body.Role), body.Fleet); err != nil {
+		var err error
+		switch rbac.Scope(body.Scope) {
+		case "", rbac.ScopeWorkspace:
+			err = h.members.SetMember(r.Context(), actor(r), ws, username, rbac.Role(body.Role), body.Fleet)
+		case rbac.ScopeFolders:
+			if body.Fleet != nil && *body.Fleet {
+				// The base role is never operator; grants carry run_fleet.
+				writeError(w, http.StatusBadRequest, "A folder-scoped member gets running commands on many hosts only through an operator folder grant.")
+				return
+			}
+			err = h.members.SetScopedMember(r.Context(), actor(r), ws, username, rbac.Role(body.Role))
+		default:
+			writeError(w, http.StatusBadRequest, "The scope must be workspace or folders.")
+			return
+		}
+		if err != nil {
 			h.memberError(w, "setting member", err)
 			return
 		}
@@ -287,6 +346,59 @@ func (h *userHandlers) removeMember(src workspaceSource) http.HandlerFunc {
 	}
 }
 
+// setGrant gives a folder-scoped member a viewer or operator grant on the
+// folder in the path (T10.1).
+func (h *userHandlers) setGrant(src workspaceSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := src(w, r)
+		if !ok {
+			return
+		}
+		username, ok := userPathID(w, r, "user")
+		if !ok {
+			return
+		}
+		folder, ok := pathID(w, r, "folder")
+		if !ok {
+			return
+		}
+		var body struct {
+			Role  string `json:"role"`
+			Fleet bool   `json:"fleet"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		if err := h.members.SetMemberGrant(r.Context(), actor(r), ws, username, folder, rbac.Role(body.Role), body.Fleet); err != nil {
+			h.memberError(w, "setting folder grant", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *userHandlers) removeGrant(src workspaceSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := src(w, r)
+		if !ok {
+			return
+		}
+		username, ok := userPathID(w, r, "user")
+		if !ok {
+			return
+		}
+		folder, ok := pathID(w, r, "folder")
+		if !ok {
+			return
+		}
+		if err := h.members.RemoveMemberGrant(r.Context(), actor(r), ws, username, folder); err != nil {
+			h.memberError(w, "removing folder grant", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func (h *userHandlers) memberError(w http.ResponseWriter, doing string, err error) {
 	if errors.Is(err, rbac.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", doing, "err", err)
@@ -298,6 +410,18 @@ func (h *userHandlers) memberError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusBadRequest, "The role must be admin, operator or viewer.")
 	case errors.Is(err, rbac.ErrFleetRole):
 		writeError(w, http.StatusBadRequest, "Only operators can be granted running commands on many hosts; admins have it already.")
+	case errors.Is(err, rbac.ErrFolderNotFound):
+		writeError(w, http.StatusNotFound, "No such folder.")
+	case errors.Is(err, rbac.ErrGrantNotFound):
+		writeError(w, http.StatusNotFound, "The member has no grant on this folder.")
+	case errors.Is(err, rbac.ErrBaseRole):
+		writeError(w, http.StatusBadRequest, "A folder-scoped member's workspace-wide role must be none or viewer.")
+	case errors.Is(err, rbac.ErrGrantRole):
+		writeError(w, http.StatusBadRequest, "A folder grant's role must be viewer or operator.")
+	case errors.Is(err, rbac.ErrNotScoped):
+		writeError(w, http.StatusConflict, "Folder grants are for folder-scoped members; change the member's scope first.")
+	case errors.Is(err, rbac.ErrTooManyGrants):
+		writeError(w, http.StatusConflict, "The member already has the most folder grants allowed.")
 	default:
 		h.internalError(w, doing, err)
 	}
