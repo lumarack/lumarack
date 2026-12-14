@@ -80,6 +80,9 @@ func (s *Service) SetHostTags(ctx context.Context, actorID, workspaceID, hostID 
 	var own []string
 	ev := newEvent(ActionHostTags, actorID, workspaceID, "host:"+auditID(hostID))
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		var err error
 		own, err = setHostTags(ctx, tx, workspaceID, hostID, tags, ev.Details)
 		return err

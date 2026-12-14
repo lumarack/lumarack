@@ -97,7 +97,10 @@ func newEnv(t *testing.T) *env {
 	}
 	log := audit.New(db.DB)
 	e := &env{db: db, prober: &tableProber{}, now: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)}
-	e.org = org.New(db.DB, log, roles{})
+	// One map, filled once the workspaces exist: org asks it too, for the
+	// folder a test creates (T10.1b1b).
+	authz := roles{}
+	e.org = org.New(db.DB, log, authz)
 	for _, name := range []string{"A", "B"} {
 		w, err := e.org.CreateWorkspace(t.Context(), "root", name, "")
 		if err != nil {
@@ -109,8 +112,10 @@ func newEnv(t *testing.T) *env {
 			e.b = w.ID
 		}
 	}
-	authz := roles{"admin/" + e.a: "admin", "ops/" + e.a: "operator", "viewer/" + e.a: "viewer",
-		"ops/" + e.b: "operator", "admin/" + e.b: "admin"}
+	for k, v := range map[string]string{"admin/" + e.a: "admin", "ops/" + e.a: "operator", "viewer/" + e.a: "viewer",
+		"ops/" + e.b: "operator", "admin/" + e.b: "admin"} {
+		authz[k] = v
+	}
 	e.inv = inventory.New(db.DB, log, authz)
 	e.Service = New(Config{DB: db.DB, Audit: log, Authz: authz, Inventory: e.inv, Prober: e.prober, Now: e.clock,
 		Own: func() ([]netip.Prefix, error) {

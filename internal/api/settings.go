@@ -155,7 +155,14 @@ func (h *orgHandlers) setFolderSettings(w http.ResponseWriter, r *http.Request) 
 		h.orgError(w, "reading folder settings", err)
 		return
 	}
-	out, err := settingsBody(r.Context(), h.names, ws, own, resolved, redactor{})
+	// The route serves folder-scoped members (T10.1b1b): the answer is
+	// redacted as the GET's is.
+	rd, err := requestRedactor(r, h.org, h.objects)
+	if err != nil {
+		h.orgError(w, "reading folder settings", err)
+		return
+	}
+	out, err := settingsBody(r.Context(), h.names, ws, own, resolved, rd)
 	if err != nil {
 		h.orgError(w, "reading folder settings", err)
 		return

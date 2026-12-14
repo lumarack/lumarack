@@ -58,22 +58,22 @@ func newInventoryHandlers(inv Inventory, logger *slog.Logger) *inventoryHandlers
 func (h *inventoryHandlers) register(rt *router) {
 	const base = "/api/workspaces/{workspace}/hosts"
 	view, edit := workspace(rbac.PermView), workspace(rbac.PermEdit)
-	viewHost := view.scopedHost("host")
+	viewHost, editHost := view.scopedHost("host"), edit.scopedHost("host")
 	rt.handle("GET "+base, view.scopedList(), h.with(h.hosts))
-	rt.handle("POST "+base, edit, h.with(h.createHost))
+	rt.handle("POST "+base, edit.scopedCreate(), h.with(h.createHost))
 	rt.handle("POST "+base+"/filter", view.scopedQuery(), h.with(h.filterHosts))
 	rt.handle("GET "+base+"/{host}", viewHost, h.with(h.host))
-	rt.handle("PATCH "+base+"/{host}", edit, h.with(h.updateHost))
-	rt.handle("DELETE "+base+"/{host}", edit, h.with(h.deleteHost))
-	rt.handle("POST "+base+"/{host}/move", edit, h.with(h.moveHost))
+	rt.handle("PATCH "+base+"/{host}", editHost, h.with(h.updateHost))
+	rt.handle("DELETE "+base+"/{host}", editHost, h.with(h.deleteHost))
+	rt.handle("POST "+base+"/{host}/move", editHost, h.with(h.moveHost))
 	rt.handle("GET "+base+"/{host}/settings", viewHost, h.with(h.hostSettings))
-	rt.handle("PUT "+base+"/{host}/settings", edit, h.with(h.setHostSettings))
-	rt.handle("PUT "+base+"/{host}/tags", edit, h.with(h.setHostTags))
+	rt.handle("PUT "+base+"/{host}/settings", editHost, h.with(h.setHostSettings))
+	rt.handle("PUT "+base+"/{host}/tags", editHost, h.with(h.setHostTags))
 	rt.handle("GET /api/workspaces/{workspace}/tags", view.scopedList(), h.with(h.tags))
 	rt.handle("GET "+base+"/{host}/endpoints", viewHost, h.with(h.endpoints))
-	rt.handle("POST "+base+"/{host}/endpoints", edit, h.with(h.createEndpoint))
-	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.updateEndpoint))
-	rt.handle("DELETE "+base+"/{host}/endpoints/{endpoint}", edit, h.with(h.deleteEndpoint))
+	rt.handle("POST "+base+"/{host}/endpoints", editHost, h.with(h.createEndpoint))
+	rt.handle("PATCH "+base+"/{host}/endpoints/{endpoint}", editHost, h.with(h.updateEndpoint))
+	rt.handle("DELETE "+base+"/{host}/endpoints/{endpoint}", editHost, h.with(h.deleteEndpoint))
 	const smart = "/api/workspaces/{workspace}/smart-folders"
 	rt.handle("GET "+smart, view.scopedList(), h.with(h.smartFolders))
 	rt.handle("POST "+smart, edit, h.with(h.createSmartFolder))
@@ -689,6 +689,10 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		fail(http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrProfileAssignment):
 		fail(http.StatusForbidden, msgProfileAssignment)
+	case errors.Is(err, org.ErrFolderPermission):
+		fail(http.StatusForbidden, msgFolderPermission)
+	case errors.Is(err, org.ErrJumpHostPermission):
+		fail(http.StatusForbidden, msgJumpHostPermission)
 	default:
 		h.internalError(w, doing, err)
 	}

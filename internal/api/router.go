@@ -50,7 +50,7 @@ type access struct {
 // folder-scoped member: a listing through a visible set, or the host or
 // folder named by a path value.
 type scopedObject struct {
-	kind      string // "list", "query", "host" or "folder"
+	kind      string // "list", "query", "create", "host" or "folder"
 	pathValue string
 }
 
@@ -68,6 +68,16 @@ func (a access) scopedList() access {
 // It carries no {host} or {folder}.
 func (a access) scopedQuery() access {
 	a.scoped, a.object = true, scopedObject{kind: "query"}
+	return a
+}
+
+// scopedCreate: a POST that creates a host or folder in the folder its body
+// names (T10.1b1b). The router checks no object; the core service checks
+// edit on the named folder (org.AuthorizeFolderEdit) before it reads
+// anything, so a hidden folder answers as a missing one and the top level
+// refuses scoped members. It carries no {host} or {folder}.
+func (a access) scopedCreate() access {
+	a.scoped, a.object = true, scopedObject{kind: "create"}
 	return a
 }
 
@@ -285,6 +295,16 @@ func declareScoped(pattern, path string, a access) {
 		}
 		if carries {
 			panic(fmt.Sprintf("api: scoped route %q carries {host} or {folder}; declare which one the handler authorizes", pattern))
+		}
+	case "create":
+		// A create needs edit on the folder its body names, which the core
+		// service checks; nothing else is reviewed to work that way.
+		method, _, _ := strings.Cut(pattern, " ")
+		if method != http.MethodPost || a.perm != rbac.PermEdit {
+			panic(fmt.Sprintf("api: scoped create route %q must be a POST that needs edit", pattern))
+		}
+		if carries {
+			panic(fmt.Sprintf("api: scoped create route %q carries {host} or {folder}", pattern))
 		}
 	case "host", "folder":
 		if a.object.pathValue == "" || !strings.Contains(path, "{"+a.object.pathValue+"}") {
@@ -607,10 +627,11 @@ type objectAuthorizer interface {
 // permission, on the host or folder its path names: a hidden or missing
 // object answers 404, a visible one without the permission 403. A
 // scopedList or scopedQuery route passes; its handler lists through the
-// request's visible set (withVisible). The handler still checks every
-// other object it acts on.
+// request's visible set (withVisible). A scopedCreate route passes; the
+// core service checks the folder its body names. The handler still checks
+// every other object it acts on.
 func (rt *router) authorizeScoped(w http.ResponseWriter, r *http.Request, sess auth.Session, a access, ws string) bool {
-	if a.object.kind == "list" || a.object.kind == "query" {
+	if a.object.kind == "list" || a.object.kind == "query" || a.object.kind == "create" {
 		return true
 	}
 	oa, ok := rt.rbac.(objectAuthorizer)

@@ -32,6 +32,24 @@ var scopedRoutes = map[string]string{
 	"GET /api/workspaces/{workspace}/tags":                        "workspace(view).scoped(list)",
 	"GET /api/workspaces/{workspace}/smart-folders":               "workspace(view).scoped(list)",
 	"GET /api/workspaces/{workspace}/smart-folders/{smart}/hosts": "workspace(view).scoped(list)",
+	// T10.1b1b: the inventory and organization writes. Creates check the
+	// folder their body names in the core service; moves and folder
+	// deletes also check the parent and the destination there, and every
+	// settings write checks a chosen jump host.
+	"POST /api/workspaces/{workspace}/folders":                             "workspace(edit).scoped(create)",
+	"PATCH /api/workspaces/{workspace}/folders/{folder}":                   "workspace(edit).scoped(folder {folder})",
+	"DELETE /api/workspaces/{workspace}/folders/{folder}":                  "workspace(edit).scoped(folder {folder})",
+	"POST /api/workspaces/{workspace}/folders/{folder}/move":               "workspace(edit).scoped(folder {folder})",
+	"PUT /api/workspaces/{workspace}/folders/{folder}/settings":            "workspace(edit).scoped(folder {folder})",
+	"POST /api/workspaces/{workspace}/hosts":                               "workspace(edit).scoped(create)",
+	"PATCH /api/workspaces/{workspace}/hosts/{host}":                       "workspace(edit).scoped(host {host})",
+	"DELETE /api/workspaces/{workspace}/hosts/{host}":                      "workspace(edit).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/move":                   "workspace(edit).scoped(host {host})",
+	"PUT /api/workspaces/{workspace}/hosts/{host}/settings":                "workspace(edit).scoped(host {host})",
+	"PUT /api/workspaces/{workspace}/hosts/{host}/tags":                    "workspace(edit).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints":              "workspace(edit).scoped(host {host})",
+	"PATCH /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}":  "workspace(edit).scoped(host {host})",
+	"DELETE /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}": "workspace(edit).scoped(host {host})",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
@@ -288,8 +306,13 @@ func TestScopedMemberRoutes(t *testing.T) {
 			hdr := upgradeHeader()
 			hdr.Set("Sec-WebSocket-Protocol", terminalProtocol+", "+csrfProtocolPrefix+csrfToken(token))
 			body := ""
-			if rt.access.object.kind == "query" {
+			switch {
+			case rt.access.object.kind == "query":
 				body = `{"filter":` + filterUnderFB + `}`
+			case rt.pattern == "POST /api/workspaces/{workspace}/hosts":
+				body = `{"name":"new","folderId":"f-b"}`
+			case rt.pattern == "POST /api/workspaces/{workspace}/folders":
+				body = `{"name":"new","parentId":"f-b"}`
 			}
 			rec := oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token, origin: "http://" + testHost,
 				header: hdr, ctype: routeCType(method, path), body: body})
@@ -306,9 +329,10 @@ func TestScopedMemberRoutes(t *testing.T) {
 			default:
 				want = http.StatusNotFound
 				// A hidden ID answers exactly as a missing one (T10.1a L2).
+				// A create names the hidden folder in its body.
 				missing := strings.NewReplacer("/h-b", "/h-none", "/f-b", "/f-none").Replace(path)
 				other := oh.do(t, req{method: method, path: missing, cookie: token, origin: "http://" + testHost,
-					header: hdr, ctype: routeCType(method, missing), body: body})
+					header: hdr, ctype: routeCType(method, missing), body: strings.ReplaceAll(body, `"f-b"`, `"f-none"`)})
 				if other.Code != rec.Code || other.Body.String() != rec.Body.String() {
 					t.Errorf("granted %v: %s: hidden %d %s, missing %d %s", granted, rt.pattern,
 						rec.Code, rec.Body, other.Code, other.Body)

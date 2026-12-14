@@ -50,11 +50,20 @@ const (
 
 // CreateFolder creates a folder in the workspace. The parent, if any, must
 // be in the same workspace, and sibling names are unique, ignoring ASCII
-// case.
+// case. It needs edit on the parent: a folder-scoped member creates only
+// under a folder they may edit, never at the top level (T10.1).
 func (s *Service) CreateFolder(ctx context.Context, actorID, workspaceID string, in NewFolder) (Folder, error) {
 	f := Folder{ID: id.New(), WorkspaceID: workspaceID, ParentID: in.ParentID, SortOrder: in.SortOrder}
 	ev := newEvent(ActionFolderCreate, actorID, workspaceID, "folder:"+f.ID)
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createFolder(ctx, tx, &f, in.Name, ev.Details) })
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		// First, so that nothing below answers differently for a hidden
+		// parent than for a missing one.
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, f.ParentID, ErrNotFound); err != nil {
+			ev.Details["parent"] = auditID(f.ParentID)
+			return err
+		}
+		return createFolder(ctx, tx, &f, in.Name, ev.Details)
+	})
 	if err != nil {
 		return Folder{}, err
 	}
@@ -62,8 +71,10 @@ func (s *Service) CreateFolder(ctx context.Context, actorID, workspaceID string,
 }
 
 // CreateFolderTx is CreateFolder inside tx, for a write that spans several
-// objects (T6.1b): the same checks, and its event appended through log in
-// tx with details added. A refusal is returned, not audited; the caller
+// objects (T6.1b): the same checks but the parent's (T10.1), and its event
+// appended through log in tx with details added. The caller must have
+// authorized edit on the whole workspace with rbac.Authorize, which refuses
+// folder-scoped members. A refusal is returned, not audited; the caller
 // rolls tx back and audits its own failure.
 func CreateFolderTx(ctx context.Context, tx *sql.Tx, log *audit.Log, actorID, workspaceID string, in NewFolder,
 	details map[string]any) (Folder, error) {
@@ -124,11 +135,20 @@ func (s *Service) UpdateFolder(ctx context.Context, actorID, workspaceID, folder
 	var f Folder
 	ev := newEvent(ActionFolderUpdate, actorID, workspaceID, "folder:"+auditID(folderID))
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
 		var err error
 		if f, err = folder(ctx, tx, workspaceID, folderID); err != nil {
 			return err
 		}
 		if u.Name != nil {
+			// The name must be free among the folder's siblings: for a
+			// granted top folder those may be hidden, so renaming needs
+			// edit on the parent too (T10.1b1b review M2).
+			if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, f.ParentID, ErrFolderPermission); err != nil {
+				return err
+			}
 			name, err := cleanName(*u.Name)
 			if err != nil {
 				return err
@@ -163,17 +183,32 @@ func (s *Service) UpdateFolder(ctx context.Context, actorID, workspaceID, folder
 // of its subfolders is refused, as is a move that would nest the subtree
 // deeper than MaxDepth. A nil sortOrder keeps the folder's sort order. A
 // move that changes which credential profile the folder resolves needs
-// manage_credentials (T45).
+// manage_credentials (T45). The move needs edit on the folder's current
+// parent and on the destination (the router checks the folder itself), and
+// a move that changes the jump host the folder resolves needs connect on
+// the new one (T10.1 Decision 4, review H1). Grants on the subtree move
+// with it; the event counts them ("grants_moved").
 func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (Folder, error) {
 	var f Folder
 	ev := newEvent(ActionFolderMove, actorID, workspaceID, "folder:"+auditID(folderID))
 	ev.Details["parent"] = auditID(parentID)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		// The destination first: a hidden one answers as a missing one
+		// before anything reads it.
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, parentID, ErrNotFound); err != nil {
+			return err
+		}
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
 		var err error
 		if f, err = folder(ctx, tx, workspaceID, folderID); err != nil {
 			return err
 		}
 		ev.Details["old_parent"] = f.ParentID
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, f.ParentID, ErrFolderPermission); err != nil {
+			return err
+		}
 		if sortOrder != nil {
 			if !validSortOrder(*sortOrder) {
 				return ErrInvalidSortOrder
@@ -216,13 +251,22 @@ func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID
 		// Record what the subtree now inherits differently (T2.1b review).
 		// Corrupt stored settings do not block a move by itself; the change
 		// is then recorded as unknown, and counts as a profile change.
-		keys, err := InheritedChangesDetails(ctx, tx, workspaceID, f.ID, Settings{}, before, beforeErr, ev.Details)
+		mc, err := InheritedChangesDetails(ctx, tx, workspaceID, f.ID, Settings{}, before, beforeErr, ev.Details)
 		if err != nil {
 			return err
 		}
 		// Every host in the subtree that does not set a profile itself
 		// resolves the folder's, so comparing the folder covers them (T45).
-		return AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, keys, ev.Details)
+		// The same holds for the jump host (review H1).
+		if err := AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, mc.ProfileKeys, ev.Details); err != nil {
+			return err
+		}
+		if err := AuthorizeJumpHost(ctx, s.authz, actorID, workspaceID, mc.JumpHost); err != nil {
+			return err
+		}
+		n, err := grantsBelow(ctx, tx, workspaceID, f.ID)
+		ev.Details["grants_moved"] = n
+		return err
 	})
 	if err != nil {
 		return Folder{}, err
@@ -231,14 +275,24 @@ func (s *Service) MoveFolder(ctx context.Context, actorID, workspaceID, folderID
 }
 
 // DeleteFolder deletes an empty folder: one without subfolders or hosts.
+// It needs edit on the folder's parent as well (the router checks the
+// folder), as creating it did (T10.1). The folder's grants go with it in
+// the same transaction; the event counts them ("grants_deleted"), and each
+// grant's own membership.grant event names its user.
 func (s *Service) DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error {
 	ev := newEvent(ActionFolderDelete, actorID, workspaceID, "folder:"+auditID(folderID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
 		f, err := folder(ctx, tx, workspaceID, folderID)
 		if err != nil {
 			return err
 		}
 		ev.Details["name"], ev.Details["parent"] = f.Name, f.ParentID
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, f.ParentID, ErrFolderPermission); err != nil {
+			return err
+		}
 		var used bool
 		if err := tx.QueryRowContext(ctx, `SELECT
 			EXISTS (SELECT 1 FROM folders WHERE workspace_id = ?1 AND parent_id = ?2) OR
@@ -249,6 +303,11 @@ func (s *Service) DeleteFolder(ctx context.Context, actorID, workspaceID, folder
 		if used {
 			return ErrNotEmpty
 		}
+		n, err := grantsBelow(ctx, tx, workspaceID, f.ID)
+		if err != nil {
+			return err
+		}
+		ev.Details["grants_deleted"] = n
 		if _, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE workspace_id = ? AND id = ?`,
 			workspaceID, f.ID); err != nil {
 			return fmt.Errorf("deleting folder: %w", err)

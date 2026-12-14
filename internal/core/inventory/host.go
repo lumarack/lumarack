@@ -74,20 +74,31 @@ func validNotes(notes string) bool {
 
 // CreateHost creates a host in the workspace, in in.FolderID if set. The
 // folder must be in the same workspace and host names are unique in the
-// workspace, ignoring ASCII case.
+// workspace, ignoring ASCII case. It needs edit on the folder: a
+// folder-scoped member creates hosts only in a folder they may edit
+// (T10.1).
 func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, in NewHost) (Host, error) {
 	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+h.ID)
 	ev.Details["folder"] = auditID(h.FolderID)
-	if err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createHost(ctx, tx, &h, in.Name, ev.Details) }); err != nil {
+	if err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		// First: a hidden folder answers as a missing one.
+		if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, h.FolderID, ErrNotFound); err != nil {
+			return err
+		}
+		return createHost(ctx, tx, &h, in.Name, ev.Details)
+	}); err != nil {
 		return Host{}, err
 	}
 	return h, nil
 }
 
 // CreateHostTx is CreateHost inside tx, for an import (T6.1b): the same
-// checks, and its event appended in tx with details added. A refusal is
-// returned, not audited; the caller rolls tx back and audits its failure.
+// checks but the folder's (T10.1), and its event appended in tx with
+// details added. The caller must have authorized edit on the whole
+// workspace with rbac.Authorize, which refuses folder-scoped members. A
+// refusal is returned, not audited; the caller rolls tx back and audits
+// its failure.
 func (s *Service) CreateHostTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, in NewHost,
 	details map[string]any) (Host, error) {
 	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
@@ -143,6 +154,9 @@ func (s *Service) UpdateHost(ctx context.Context, actorID, workspaceID, hostID s
 	var h Host
 	ev := newEvent(ActionHostUpdate, actorID, workspaceID, "host:"+auditID(hostID))
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		var err error
 		if h, _, err = host(ctx, tx, workspaceID, hostID); err != nil {
 			return err
@@ -180,18 +194,29 @@ func (s *Service) UpdateHost(ctx context.Context, actorID, workspaceID, hostID s
 // MoveHost moves a host into folderID (empty for outside any folder) in the
 // same workspace. The event records which resolved settings change. A move
 // that changes which credential profile the host resolves needs
-// manage_credentials (T45).
+// manage_credentials (T45). The move needs edit on the host's current
+// folder and on the destination (the router checks the host), and a move
+// that changes the jump host the host resolves needs connect on the new one
+// (T10.1 Decision 4, review H1).
 func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (Host, error) {
 	var h Host
 	ev := newEvent(ActionHostMove, actorID, workspaceID, "host:"+auditID(hostID))
 	ev.Details["folder"] = auditID(folderID)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		// The destination first: a hidden one answers as a missing one
+		// before anything reads it.
+		if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
 		var raw string
 		var err error
 		if h, raw, err = host(ctx, tx, workspaceID, hostID); err != nil {
 			return err
 		}
 		ev.Details["old_folder"] = h.FolderID
+		if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, h.FolderID, org.ErrFolderPermission); err != nil {
+			return err
+		}
 		if err := folderExists(ctx, tx, workspaceID, folderID); err != nil {
 			return err
 		}
@@ -210,11 +235,14 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 			nullable(h.FolderID), workspaceID, h.ID); err != nil {
 			return fmt.Errorf("moving host: %w", err)
 		}
-		keys, err := org.InheritedChangesDetails(ctx, tx, workspaceID, h.FolderID, overrides, before, beforeErr, ev.Details)
+		mc, err := org.InheritedChangesDetails(ctx, tx, workspaceID, h.FolderID, overrides, before, beforeErr, ev.Details)
 		if err != nil {
 			return err
 		}
-		return org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, keys, ev.Details)
+		if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, mc.ProfileKeys, ev.Details); err != nil {
+			return err
+		}
+		return org.AuthorizeJumpHost(ctx, s.authz, actorID, workspaceID, mc.JumpHost)
 	})
 	if err != nil {
 		return Host{}, err
@@ -229,6 +257,9 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error {
 	ev := newEvent(ActionHostDelete, actorID, workspaceID, "host:"+auditID(hostID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		h, _, err := host(ctx, tx, workspaceID, hostID)
 		if err != nil {
 			return err
@@ -276,6 +307,9 @@ func (s *Service) DeleteHost(ctx context.Context, actorID, workspaceID, hostID s
 func (s *Service) SetHostSettings(ctx context.Context, actorID, workspaceID, hostID string, st org.Settings) error {
 	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		return s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details)
 	})
 }
@@ -312,6 +346,8 @@ func (s *Service) setHostSettings(ctx context.Context, tx *sql.Tx, actorID, work
 	if err != nil && !corrupt {
 		return err
 	}
+	named := st.JumpHost
+	org.KeepHiddenJumpHost(ctx, s.authz, actorID, workspaceID, old, &st)
 	changed, err := org.SettingsChangeDetails(old, corrupt, st, details)
 	if err != nil {
 		return err
@@ -319,6 +355,13 @@ func (s *Service) setHostSettings(ctx context.Context, tx *sql.Tx, actorID, work
 	// Before CheckRefs, so that a refused user learns nothing about the
 	// IDs they named (T45).
 	if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, org.ProfileKeys(changed), details); err != nil {
+		return err
+	}
+	// Before CheckRefs too: a hidden jump host answers as a missing one
+	// (T10.1 review H1).
+	if err := org.AuthorizeNamedJumpHost(ctx, s.authz, actorID, workspaceID, named, changed, func() (string, error) {
+		return org.InheritedJumpHost(ctx, tx, workspaceID, h.FolderID, false)
+	}); err != nil {
 		return err
 	}
 	if err := org.CheckRefs(ctx, tx, workspaceID, st); err != nil {

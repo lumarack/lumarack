@@ -56,13 +56,14 @@ func (h *orgHandlers) register(rt *router) {
 
 	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView).scopedList(), h.with(h.folders))
 	edit := workspace(rbac.PermEdit)
-	rt.handle("POST /api/workspaces/{workspace}/folders", edit, h.with(h.createFolder))
-	rt.handle("PATCH /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.updateFolder))
-	rt.handle("DELETE /api/workspaces/{workspace}/folders/{folder}", edit, h.with(h.deleteFolder))
-	rt.handle("POST /api/workspaces/{workspace}/folders/{folder}/move", edit, h.with(h.moveFolder))
+	editFolder := edit.scopedFolder("folder")
+	rt.handle("POST /api/workspaces/{workspace}/folders", edit.scopedCreate(), h.with(h.createFolder))
+	rt.handle("PATCH /api/workspaces/{workspace}/folders/{folder}", editFolder, h.with(h.updateFolder))
+	rt.handle("DELETE /api/workspaces/{workspace}/folders/{folder}", editFolder, h.with(h.deleteFolder))
+	rt.handle("POST /api/workspaces/{workspace}/folders/{folder}/move", editFolder, h.with(h.moveFolder))
 	rt.handle("GET /api/workspaces/{workspace}/folders/{folder}/settings", workspace(rbac.PermView).scopedFolder("folder"),
 		h.with(h.folderSettings))
-	rt.handle("PUT /api/workspaces/{workspace}/folders/{folder}/settings", edit, h.with(h.setFolderSettings))
+	rt.handle("PUT /api/workspaces/{workspace}/folders/{folder}/settings", editFolder, h.with(h.setFolderSettings))
 }
 
 // with answers 500 when the server was built without an org service
@@ -327,6 +328,12 @@ func (h *orgHandlers) deleteFolder(w http.ResponseWriter, r *http.Request) {
 // msgProfileAssignment answers a refused profile assignment (T45).
 const msgProfileAssignment = "Only workspace admins can change which credential profile a host uses."
 
+// Refusals of folder-scoped writes (T10.1).
+const (
+	msgFolderPermission   = "You need the edit permission on every folder this change touches."
+	msgJumpHostPermission = "You need the connect permission on a host to choose it as jump host."
+)
+
 // orgError answers a refused change with its status and message, and
 // anything else with 500.
 func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
@@ -358,6 +365,10 @@ func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusBadRequest, "No such credential profile or jump host of the right kind in this workspace: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrProfileAssignment):
 		writeError(w, http.StatusForbidden, msgProfileAssignment)
+	case errors.Is(err, org.ErrFolderPermission):
+		writeError(w, http.StatusForbidden, msgFolderPermission)
+	case errors.Is(err, org.ErrJumpHostPermission):
+		writeError(w, http.StatusForbidden, msgJumpHostPermission)
 	default:
 		h.internalError(w, doing, err)
 	}
