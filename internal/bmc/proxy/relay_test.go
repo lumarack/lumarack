@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/sha1" // #nosec G505 -- the WebSocket accept key (RFC 6455), not a security use
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -56,7 +57,15 @@ func rawUpgradeBMC(protocol string) http.HandlerFunc {
 		if err != nil {
 			return
 		}
-		defer func() { _ = c.Close() }()
+		// The test BMC runs over an unbuffered net.Pipe: a TLS close would
+		// block writing its close_notify while the proxy, closing the
+		// refused upgrade at the same moment, blocks writing its own. Drop
+		// the transport instead, as a BMC that hangs up does.
+		raw := c
+		if tc, ok := c.(*tls.Conn); ok {
+			raw = tc.NetConn()
+		}
+		defer func() { _ = raw.Close() }()
 		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
 			"Sec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n" +
 			"Sec-WebSocket-Protocol: " + protocol + "\r\n\r\n")
