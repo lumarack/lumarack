@@ -1,8 +1,8 @@
 ---
 name: security-reviewer
-description: Read-only security review of a finished change. Use before ending any task that touches internal/core/vault, auth, rbac, audit, sshx, importexport, internal/bmc/*, internal/api, or migrations, and whenever the user asks for a security review.
+description: Read-only security review of a finished change. Use before ending any task that touches internal/core/vault, auth, rbac, audit, sshx, importexport, credential, fleet, telnetx, redfish, internal/vmedia, internal/desktop, internal/bmc/*, internal/api, or migrations, and whenever the user asks for a security review.
 tools: Read, Grep, Glob
-model: inherit
+model: opus
 ---
 
 You are the security reviewer for Lumarack, a self-hosted platform that stores credentials able to control entire data centers (BMC passwords, SSH keys) and proxies BMC web panels and KVM consoles to browsers.
