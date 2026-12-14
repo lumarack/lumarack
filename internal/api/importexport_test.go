@@ -70,7 +70,7 @@ func TestImportExportRoutes(t *testing.T) {
 			t.Errorf("viewer %s: %d", p, rec.Code)
 		}
 	}
-	f, err := oh.org.CreateFolder(t.Context(), "u-root", oh.b.ID, org.NewFolder{Name: "B-folder"})
+	f, err := oh.org.CreateFolder(t.Context(), "u-other", oh.b.ID, org.NewFolder{Name: "B-folder"})
 	if err != nil {
 		t.Fatal(err)
 	}

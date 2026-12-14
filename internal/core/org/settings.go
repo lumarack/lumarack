@@ -240,6 +240,9 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 func (s *Service) SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st Settings) error {
 	ev := newEvent(ActionFolderSettings, actorID, workspaceID, "folder:"+auditID(folderID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
 		return setFolderSettings(ctx, tx, s.authz, actorID, workspaceID, folderID, st, ev.Details)
 	})
 }
@@ -269,6 +272,8 @@ func setFolderSettings(ctx context.Context, tx *sql.Tx, authz Authorizer, actorI
 	if err != nil && !corrupt {
 		return err
 	}
+	named := st.JumpHost
+	KeepHiddenJumpHost(ctx, authz, actorID, workspaceID, old, &st)
 	changed, err := SettingsChangeDetails(old, corrupt, st, details)
 	if err != nil {
 		return err
@@ -276,6 +281,13 @@ func setFolderSettings(ctx context.Context, tx *sql.Tx, authz Authorizer, actorI
 	// Before CheckRefs, so that a refused user learns nothing about the
 	// IDs they named (T45).
 	if err := AuthorizeAssignment(ctx, authz, actorID, workspaceID, ProfileKeys(changed), details); err != nil {
+		return err
+	}
+	// Before CheckRefs too: a hidden jump host answers as a missing one
+	// (T10.1 review H1).
+	if err := AuthorizeNamedJumpHost(ctx, authz, actorID, workspaceID, named, changed, func() (string, error) {
+		return InheritedJumpHost(ctx, tx, workspaceID, folderID, true)
+	}); err != nil {
 		return err
 	}
 	if err := CheckRefs(ctx, tx, workspaceID, st); err != nil {
@@ -495,21 +507,50 @@ func InheritedChanges(before, after ResolvedSettings) ([]string, map[string]stri
 // and records in details what changed against before, which was resolved
 // before the move with error beforeErr. Corrupt stored settings on either
 // side record "inherited_changed": "unknown" instead of refusing the move.
-// It returns the profile settings that changed (see ProfileKeys); an
-// unknown change counts as changing both.
+// It returns what the move changes that needs a permission of its own.
 func InheritedChangesDetails(ctx context.Context, q Querier, workspaceID, folderID string, overrides Settings,
-	before ResolvedSettings, beforeErr error, details map[string]any) ([]string, error) {
+	before ResolvedSettings, beforeErr error, details map[string]any) (MoveChanges, error) {
 	after, err := ResolveIn(ctx, q, workspaceID, folderID, overrides)
 	if err != nil && !errors.Is(err, ErrCorruptSettings) {
-		return nil, err
+		return MoveChanges{}, err
 	}
-	if err != nil || beforeErr != nil {
+	var mc MoveChanges
+	switch {
+	case err != nil:
+		// Corrupt after the move: no connection resolves a jump host
+		// through these settings until they are repaired.
 		details["inherited_changed"] = "unknown"
-		return ProfileKeys([]string{"*"}), nil
+		mc.ProfileKeys = ProfileKeys([]string{"*"})
+	case beforeErr != nil:
+		details["inherited_changed"] = "unknown"
+		mc.ProfileKeys = ProfileKeys([]string{"*"})
+		mc.JumpHost = valueOf(after.JumpHost)
+	default:
+		changed, values := InheritedChanges(before, after)
+		details["inherited_changed"], details["inherited"] = changed, values
+		mc.ProfileKeys = ProfileKeys(changed)
+		if slices.Contains(changed, "jump_host") {
+			mc.JumpHost = valueOf(after.JumpHost)
+		}
 	}
-	changed, values := InheritedChanges(before, after)
-	details["inherited_changed"], details["inherited"] = changed, values
-	return ProfileKeys(changed), nil
+	return mc, nil
+}
+
+// MoveChanges is what a move changes in the resolved settings that needs a
+// permission of its own: ProfileKeys are the profile settings that changed
+// (see ProfileKeys; an unknown change counts as changing both), JumpHost
+// the jump host resolved after the move when it changed or the change is
+// unknown, "" when it did not change or none is resolved any more.
+type MoveChanges struct {
+	ProfileKeys []string
+	JumpHost    string
+}
+
+func valueOf(r Resolved[string]) string {
+	if r.Value == nil {
+		return ""
+	}
+	return *r.Value
 }
 
 // values maps each setting's key to its resolved value pointer.

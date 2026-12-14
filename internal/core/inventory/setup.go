@@ -84,7 +84,12 @@ func (s *Service) CreateHostSetup(ctx context.Context, actorID, workspaceID stri
 // host.create event; it is appended once the host row exists.
 func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, in HostSetup,
 	out *CreatedHost, ev audit.Event) error {
-	// T45 first: on a new host every profile it names is a change, so an
+	// The folder first, as in CreateHost: a hidden one answers as a
+	// missing one (T10.1).
+	if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, in.Host.FolderID, ErrNotFound); err != nil {
+		return err
+	}
+	// T45 next: on a new host every profile it names is a change, so an
 	// operator's attempt is refused and audited with profile_keys before
 	// any other part can fail, and before CheckRefs looks the IDs up.
 	if in.Settings != nil {

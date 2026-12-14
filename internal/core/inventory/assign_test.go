@@ -12,11 +12,20 @@ import (
 )
 
 // admins is a test Authorizer: the listed users hold manage_credentials,
-// everyone else is refused.
+// everyone else is refused it. Every user is a workspace-wide member who
+// may view, connect and edit, as the router already checked for the
+// routes that call these writes (T10.1b1b asks again in the service).
 type admins map[string]bool
 
 func (a admins) Authorize(_ context.Context, userID string, perm rbac.Permission, workspaceID string) error {
-	if perm != rbac.PermManageCredentials || workspaceID == "" {
+	if workspaceID == "" {
+		return fmt.Errorf("unexpected check %s in %q", perm, workspaceID)
+	}
+	switch perm {
+	case rbac.PermView, rbac.PermConnect, rbac.PermEdit:
+		return nil
+	case rbac.PermManageCredentials:
+	default:
 		return fmt.Errorf("unexpected check %s in %q", perm, workspaceID)
 	}
 	if !a[userID] {
@@ -114,10 +123,16 @@ func TestMoveHostAssignment(t *testing.T) {
 	e.wantRefused(t, err, ActionHostMove, "[bmc_credential_profile ssh_credential_profile]")
 }
 
-// fixed is an Authorizer that always returns err.
+// fixed is an Authorizer that returns err for manage_credentials; the
+// router and the folder checks (T10.1b1b) see a workspace-wide editor.
 type fixed struct{ err error }
 
-func (f fixed) Authorize(context.Context, string, rbac.Permission, string) error { return f.err }
+func (f fixed) Authorize(_ context.Context, _ string, perm rbac.Permission, _ string) error {
+	if perm != rbac.PermManageCredentials {
+		return nil
+	}
+	return f.err
+}
 
 // TestHostAssignmentRefusals: a refused user gets ErrProfileAssignment
 // whether or not the named profile exists, a non-member is refused the

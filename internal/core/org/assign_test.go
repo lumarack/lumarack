@@ -11,11 +11,20 @@ import (
 )
 
 // admins is a test Authorizer: the listed users hold manage_credentials,
-// everyone else is refused.
+// everyone else is refused it. Every user is a workspace-wide member who
+// may view, connect and edit, as the router already checked for the
+// routes that call these writes (T10.1b1b asks again in the service).
 type admins map[string]bool
 
 func (a admins) Authorize(_ context.Context, userID string, perm rbac.Permission, workspaceID string) error {
-	if perm != rbac.PermManageCredentials || workspaceID == "" {
+	if workspaceID == "" {
+		return fmt.Errorf("unexpected check %s in %q", perm, workspaceID)
+	}
+	switch perm {
+	case rbac.PermView, rbac.PermConnect, rbac.PermEdit:
+		return nil
+	case rbac.PermManageCredentials:
+	default:
 		return fmt.Errorf("unexpected check %s in %q", perm, workspaceID)
 	}
 	if !a[userID] {
@@ -135,10 +144,14 @@ func TestMoveFolderAssignment(t *testing.T) {
 	}
 }
 
-// failing is an Authorizer that cannot decide.
+// failing is an Authorizer that cannot decide about manage_credentials;
+// the folder checks (T10.1b1b) see a workspace-wide editor.
 type failing struct{}
 
-func (failing) Authorize(context.Context, string, rbac.Permission, string) error {
+func (failing) Authorize(_ context.Context, _ string, perm rbac.Permission, _ string) error {
+	if perm != rbac.PermManageCredentials {
+		return nil
+	}
 	return errors.New("database is gone")
 }
 

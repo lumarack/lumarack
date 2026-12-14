@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -162,7 +163,12 @@ func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, host
 	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
 	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
 	ev.Details["host"] = auditID(hostID)
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error { return createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details) })
+	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
+		return createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details)
+	})
 	if err != nil {
 		return Endpoint{}, err
 	}
@@ -235,6 +241,9 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 	ev := newEvent(ActionEndpointUpdate, actorID, workspaceID, "endpoint:"+auditID(endpointID))
 	ev.Details["host"] = auditID(hostID)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		var err error
 		if e, err = endpoint(ctx, tx, workspaceID, hostID, endpointID); err != nil {
 			return err
@@ -318,6 +327,9 @@ func (s *Service) DeleteEndpoint(ctx context.Context, actorID, workspaceID, host
 	ev := newEvent(ActionEndpointDelete, actorID, workspaceID, "endpoint:"+auditID(endpointID))
 	ev.Details["host"] = auditID(hostID)
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		e, err := endpoint(ctx, tx, workspaceID, hostID, endpointID)
 		if err != nil {
 			return err

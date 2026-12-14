@@ -45,7 +45,8 @@ var (
 var ErrCorrupt = errors.New("folder tree is corrupt")
 
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidColor, ErrInvalidSortOrder,
-	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrInvalidSettings, ErrUnknownRef, ErrProfileAssignment}
+	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrInvalidSettings, ErrUnknownRef, ErrProfileAssignment,
+	ErrFolderPermission, ErrJumpHostPermission}
 
 func refused(err error) bool {
 	for _, r := range refusals {
