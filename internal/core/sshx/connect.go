@@ -59,6 +59,11 @@ type Client struct {
 	// actorID and workspaceID are whom and where Connect authenticated
 	// for; RunCommand refuses a client of another user or workspace.
 	actorID, workspaceID string
+	// forHostID is the host the user was authorized to connect to, which
+	// every recheck asks about (T10.1b2): HostID for Connect, the Telnet
+	// target's host for DialThrough, whose chain ends at a jump host the
+	// user may not see.
+	forHostID string
 }
 
 // newSession opens a session on the target. It is unexported: only sshx
@@ -167,16 +172,31 @@ type hop struct {
 // An unconfirmed or changed key is stored as pending and refuses the whole
 // chain. Every outcome writes ssh.connect (G4, T18). Nothing dials while
 // the vault is sealed (G9). The caller closes the returned client.
+//
+// The user needs connect on hostID (rbac.CheckHost, T10.1b2); a host
+// hidden from a folder-scoped member answers ErrNotFound. The jump hosts
+// in front of it are transit: the user needs no permission on them, and
+// their credentials are used for this connection (T10.1 Decision 5).
 func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*Client, error) {
+	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID)
+}
+
+// connect is Connect to hostID on behalf of forHostID, the host the user
+// is authorized on: hostID itself, or for DialThrough the Telnet target's
+// host, whose jump host hostID is.
+func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string) (*Client, error) {
 	ev := newEvent(ActionConnect, actorID, workspaceID, endpointID)
 	ev.Details["host"] = auditID(hostID)
+	if forHostID != hostID {
+		ev.Details["for_host"] = auditID(forHostID)
+	}
 	connID := id.New()
 	ev.Details["connection"] = connID
-	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, &ev, false)
+	hops, err := s.plan(ctx, actorID, workspaceID, forHostID, hostID, endpointID, &ev, false)
 	if err != nil {
 		return nil, s.auditFailure(ctx, ev, err)
 	}
-	c, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, hops, &ev)
+	c, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, forHostID, hops, &ev)
 	// The handshakes may have used up the request's deadline; the writes
 	// below must still happen.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
@@ -207,9 +227,18 @@ func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, end
 
 // plan does Connect's checks before any dial: permission, vault, the
 // target, the jump chain, and every hop's profile, user and address. For a
-// scan, the target needs no profile: nothing authenticates to it.
-func (s *Service) plan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent, scan bool) ([]hop, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+// scan, the target needs no profile: nothing authenticates to it. A
+// connection needs connect on forHostID (T10.1b2); a scan keeps the
+// workspace-wide check, so folder-scoped members never scan host keys
+// (T10.1 Decision 6).
+func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string, ev *auditEvent, scan bool) ([]hop, error) {
+	var err error
+	if scan {
+		err = s.authorize(ctx, actorID, rbac.PermConnect, workspaceID)
+	} else {
+		err = s.authorizeOpen(ctx, actorID, workspaceID, forHostID)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := s.unsealed(ctx); err != nil {
@@ -291,7 +320,7 @@ func (s *Service) hop(ctx context.Context, workspaceID string, ch chainHost) (ho
 // dialChain connects to each hop in turn, each one behind the one before.
 // On failure it closes what it opened and returns the failed hop's index
 // and, if its handshake got that far, its key check.
-func (s *Service) dialChain(ctx context.Context, actorID, workspaceID string, hops []hop, ev *auditEvent) (*Client, int, *keyCheck, error) {
+func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID string, hops []hop, ev *auditEvent) (*Client, int, *keyCheck, error) {
 	details, _ := ev.Details["hops"].([]map[string]any)
 	var clients []*ssh.Client
 	fail := func(i int, kc *keyCheck, err error) (*Client, int, *keyCheck, error) {
@@ -301,7 +330,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID string, ho
 		return nil, i, kc, err
 	}
 	out := &Client{HostID: hops[len(hops)-1].host.ID, EndpointID: hops[len(hops)-1].ep.ID, actorID: actorID,
-		workspaceID: workspaceID}
+		workspaceID: workspaceID, forHostID: forHostID}
 	for i := range hops {
 		h := &hops[i]
 		var conn net.Conn
@@ -331,7 +360,8 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID string, ho
 			return fail(i, nil, err)
 		}
 		kc := &keyCheck{pinned: p.pinned}
-		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, profileID: h.profile.ID, kc: kc}
+		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
+			profileID: h.profile.ID, kc: kc}
 		var b banner
 		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(h.profile.SecretType), HostKeyCallback: kc.callback,
 			HostKeyAlgorithms: hostKeyAlgorithms(p.pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
@@ -374,13 +404,15 @@ var errAuthOnce = errors.New("credential already offered")
 // method, so credential.Use is called only once the server proved it holds
 // the pinned key (G7, T32); the check here backs that up.
 type hopAuth struct {
-	s                               *Service
-	ctx                             context.Context //nolint:containedctx // lives for one handshake
-	actorID, workspaceID, profileID string
-	kc                              *keyCheck
-	used                            bool
-	err                             error
-	edKey                           ed25519.PrivateKey
+	s   *Service
+	ctx context.Context //nolint:containedctx // lives for one handshake
+	// forHostID is the host the connection is for: every hop's credential
+	// is used on the user's connect permission there (T10.1b2).
+	actorID, workspaceID, forHostID, profileID string
+	kc                                         *keyCheck
+	used                                       bool
+	err                                        error
+	edKey                                      ed25519.PrivateKey
 }
 
 func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
@@ -400,7 +432,7 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		return credential.Credential{}, a.err
 	}
 	a.used = true
-	c, err := a.s.creds.Use(a.ctx, a.actorID, a.workspaceID, a.profileID, credential.KindSSH)
+	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH)
 	switch {
 	case err == nil:
 		return c, nil

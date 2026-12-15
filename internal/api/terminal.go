@@ -92,9 +92,9 @@ func newTerminalHandlers(t Terminals, reg *terminalRegistry, logger *slog.Logger
 
 func (h *terminalHandlers) register(rt *router) {
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal",
-		workspace(rbac.PermConnect), h.serve)
+		workspace(rbac.PermConnect).scopedHost("host"), h.serve)
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach",
-		workspace(rbac.PermConnect), h.attach)
+		workspace(rbac.PermConnect).scopedHost("host"), h.attach)
 	// run_fleet on the route: the router checks it through rbac.Authorize
 	// on every line, not only at the terminals' rechecks (T9.4, T14).
 	rt.handle("POST /api/workspaces/{workspace}/multiexec/lines", workspace(rbac.PermRunFleet), h.mx.lines)

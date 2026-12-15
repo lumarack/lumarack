@@ -98,11 +98,13 @@ func (n *fakeNet) state() (int, []string) {
 
 // fakeSSH records DialThrough calls and serves them like fakeNet.
 type fakeSSH struct {
-	mu      sync.Mutex
-	calls   []string
-	net     *fakeNet
-	err     error
-	recheck atomic.Pointer[error]
+	mu    sync.Mutex
+	calls []string
+	// forHosts are the forHostID of each call, in order.
+	forHosts []string
+	net      *fakeNet
+	err      error
+	recheck  atomic.Pointer[error]
 }
 
 // fakeTunnel is a Tunnel whose recheck returns what the test sets.
@@ -120,9 +122,10 @@ func (f fakeTunnel) Recheck(context.Context) error {
 
 func (fakeTunnel) ConnectionID() string { return "conn-1" }
 
-func (f *fakeSSH) DialThrough(_ context.Context, actorID, workspaceID, jumpHostID string, dest sshx.Destination) (Tunnel, error) {
+func (f *fakeSSH) DialThrough(_ context.Context, actorID, workspaceID, forHostID, jumpHostID string, dest sshx.Destination) (Tunnel, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, actorID+"|"+workspaceID+"|"+jumpHostID+"|"+dest.String())
+	f.forHosts = append(f.forHosts, forHostID)
 	f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
@@ -768,7 +771,10 @@ func TestOpenThroughJumpHost(t *testing.T) {
 	if lookups, _ := e.net.state(); lookups != 0 {
 		t.Fatalf("resolved a name on the jump path: %d", lookups)
 	}
-	if len(e.ssh.calls) != 1 || e.ssh.calls[0] != e.oper+"|"+e.ws+"|"+jump+"|console.internal:23" {
+	// The tunnel is for the target's host, which the user needs connect on;
+	// the jump host is transit (T10.1b2).
+	if len(e.ssh.calls) != 1 || e.ssh.calls[0] != e.oper+"|"+e.ws+"|"+jump+"|console.internal:23" ||
+		len(e.ssh.forHosts) != 1 || e.ssh.forHosts[0] != e.host {
 		t.Fatalf("calls %v", e.ssh.calls)
 	}
 	evs := e.events(t, seq)

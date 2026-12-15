@@ -48,13 +48,16 @@ func keepalive(c *Client, interval time.Duration, ended <-chan struct{}, end fun
 	}
 }
 
-// recheck checks again that actorID may still connect in workspaceID,
-// that the vault is unsealed (T14, G9), and that every host of c's chain is
-// still pinned to the key it presented (G7): an admin's reset, or deleting
-// the endpoint or host, ends what runs on c. It returns rbac.ErrForbidden,
-// rbac.ErrNotMember, ErrSealed or ErrPinRevoked when not.
+// recheck checks again that actorID may still connect to the host c was
+// opened for (c.forHostID, T10.1b2), that the vault is unsealed (T14, G9),
+// and that every host of c's chain is still pinned to the key it presented
+// (G7): an admin's reset, or deleting the endpoint or host, ends what runs
+// on c. A revoked grant, or the host moved out of a folder-scoped member's
+// grants, answers rbac.ErrForbidden (rbac.ErrNotVisible wraps it), as a
+// revoked role does. It returns rbac.ErrForbidden, rbac.ErrNotMember,
+// ErrSealed or ErrPinRevoked when not.
 func (s *Service) recheck(ctx context.Context, actorID, workspaceID string, c *Client) error {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+	if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, c.forHostID); err != nil {
 		return err
 	}
 	if err := s.unsealed(ctx); err != nil {

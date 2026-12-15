@@ -266,7 +266,7 @@ type scanOutcome struct {
 // holds the key seen and the pin, when the handshake got that far.
 func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpointID string, ev *auditEvent) (scanOutcome, error) {
 	o := scanOutcome{failed: -1}
-	hops, err := s.plan(ctx, actorID, workspaceID, hostID, endpointID, ev, true)
+	hops, err := s.plan(ctx, actorID, workspaceID, hostID, hostID, endpointID, ev, true)
 	if err != nil {
 		return o, err
 	}
@@ -283,7 +283,7 @@ func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpoi
 		}
 		ev.Details["dialed"] = dialed
 	} else {
-		jc, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, o.jumps, ev)
+		jc, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, hostID, o.jumps, ev)
 		// dialChain records the last jump host's key as the connection's.
 		delete(ev.Details, "fingerprint")
 		if err != nil {

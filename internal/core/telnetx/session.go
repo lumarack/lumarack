@@ -125,7 +125,13 @@ func (s *Service) Open(ctx context.Context, actorID, workspaceID, hostID, target
 
 // open does Open's checks and dials, recording the path in ev.
 func (s *Service) open(ctx context.Context, sess *Session, ev *audit.Event) (net.Conn, error) {
-	if err := s.authorize(ctx, sess.actorID, rbac.PermConnect, sess.workspaceID); err != nil {
+	// connect on the target's host (T10.1b2); a host hidden from a
+	// folder-scoped member answers as a missing one.
+	err := s.authorizeHost(ctx, sess.actorID, rbac.PermConnect, sess.workspaceID, sess.HostID)
+	if errors.Is(err, rbac.ErrNotVisible) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := s.unsealed(ctx); err != nil {
@@ -147,7 +153,7 @@ func (s *Service) open(ctx context.Context, sess *Session, ev *audit.Event) (net
 	if jump := r.JumpHost.Value; jump != nil && *jump != "" {
 		sess.Path, sess.Via = PathJump, *jump
 		ev.Details["path"], ev.Details["via"] = PathJump, auditID(*jump)
-		tc, err := s.cfg.SSH.DialThrough(ctx, sess.actorID, sess.workspaceID, *jump,
+		tc, err := s.cfg.SSH.DialThrough(ctx, sess.actorID, sess.workspaceID, sess.HostID, *jump,
 			sshx.Destination{Host: t.Address, Port: t.Port})
 		if err != nil {
 			return nil, err
@@ -232,12 +238,14 @@ func (s *Service) resolve(ctx context.Context, address string) ([]netip.Addr, er
 	return out, nil
 }
 
-// Recheck reports whether sess may go on: the user still has connect, the
+// Recheck reports whether sess may go on: the user still has connect on
+// the target's host (a revoked grant, or the host moved out of a
+// folder-scoped member's grants, ends it as access revoked, T10.1b2), the
 // vault is unsealed, the policy is on, and the target still exists at the
 // same address and port. T9.7b calls it every 15 s and ends the session
 // with the returned reason.
 func (s *Service) Recheck(ctx context.Context, sess *Session) (EndReason, error) {
-	if err := s.authorize(ctx, sess.actorID, rbac.PermConnect, sess.workspaceID); err != nil {
+	if err := s.authorizeHost(ctx, sess.actorID, rbac.PermConnect, sess.workspaceID, sess.HostID); err != nil {
 		if errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotMember) {
 			return EndAccessRevoked, err
 		}

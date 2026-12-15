@@ -232,6 +232,73 @@ func TestUse(t *testing.T) {
 	}
 }
 
+// TestUseForHost: the credential is used on connect on the host the user
+// connects to (T10.1b2): a folder-scoped operator inside their grant gets
+// it, outside it or for a missing host gets rbac.ErrNotVisible, a viewer
+// grant gets rbac.ErrForbidden; workspace members get Authorize's answer.
+func TestUseForHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws := e.workspace(t, "A")
+	ops, viewer := e.member(t, ws, rbac.RoleOperator), e.member(t, ws, rbac.RoleViewer)
+	fa, err := e.org.CreateFolder(t.Context(), "actor", ws, org.NewFolder{Name: "FA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := e.org.CreateFolder(t.Context(), "actor", ws, org.NewFolder{Name: "FB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ha, hb := id.New(), id.New()
+	e.exec(t, `INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES (?, ?, ?, 'a'), (?, ?, ?, 'b')`,
+		ha, ws, fa.ID, hb, ws, fb.ID)
+	scoped, scopedViewer := e.member(t, ws, rbac.RoleViewer), e.member(t, ws, rbac.RoleViewer)
+	for _, u := range []struct {
+		id   string
+		role rbac.Role
+	}{{scoped, rbac.RoleOperator}, {scopedViewer, rbac.RoleViewer}} {
+		if err := e.rbac.SetScopedMembership(t.Context(), "actor", u.id, ws, rbac.RoleNone); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.rbac.SetGrant(t.Context(), "actor", u.id, ws, fa.ID, u.role, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := e.mkProfile(t, ws, "web", KindSSH, "host-Secret-7")
+
+	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH); err != nil || string(c.Secret) != "host-Secret-7" {
+		t.Fatalf("scoped operator inside the grant: %v, %v", c, err)
+	}
+	if c, err := e.s.UseForHost(t.Context(), ops, ws, hb, p.ID, KindSSH); err != nil || c.Secret == nil {
+		t.Fatalf("workspace operator: %v, %v", c, err)
+	}
+	tests := []struct {
+		name         string
+		actor, host  string
+		want         error
+		wantNotVisib bool
+	}{
+		{"scoped outside the grant", scoped, hb, rbac.ErrNotVisible, true},
+		{"scoped, missing host", scoped, id.New(), rbac.ErrNotVisible, true},
+		{"scoped viewer grant", scopedViewer, ha, rbac.ErrForbidden, false},
+		{"workspace viewer", viewer, ha, rbac.ErrForbidden, false},
+	}
+	for _, tc := range tests {
+		c, err := e.s.UseForHost(t.Context(), tc.actor, ws, tc.host, p.ID, KindSSH)
+		if !errors.Is(err, tc.want) || errors.Is(err, rbac.ErrNotVisible) != tc.wantNotVisib || c.Secret != nil {
+			t.Errorf("%s: %v, %v, want %v", tc.name, c, err, tc.want)
+		}
+	}
+	// The workspace-wide Use still refuses folder-scoped members (ErrScoped).
+	if c, err := e.s.Use(t.Context(), scoped, ws, p.ID, KindSSH); !errors.Is(err, rbac.ErrScoped) || c.Secret != nil {
+		t.Fatalf("Use for a scoped member: %v, %v", c, err)
+	}
+	e.vault.Seal()
+	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
+		t.Fatalf("sealed: %v, %v", c, err)
+	}
+}
+
 // TestUseUnattended: no user, but the workspace, kind and seal still hold.
 func TestUseUnattended(t *testing.T) {
 	t.Parallel()

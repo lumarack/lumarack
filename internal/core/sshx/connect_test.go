@@ -29,18 +29,18 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
-// countingCreds counts credential.Use calls.
+// countingCreds counts credential.UseForHost calls.
 type countingCreds struct {
 	*credential.Service
 	mu   sync.Mutex
 	uses int
 }
 
-func (c *countingCreds) Use(ctx context.Context, actorID, workspaceID, profileID string, k credential.Kind) (credential.Credential, error) {
+func (c *countingCreds) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error) {
 	c.mu.Lock()
 	c.uses++
 	c.mu.Unlock()
-	return c.Service.Use(ctx, actorID, workspaceID, profileID, k)
+	return c.Service.UseForHost(ctx, actorID, workspaceID, hostID, profileID, k)
 }
 
 func (c *countingCreds) count() int {
