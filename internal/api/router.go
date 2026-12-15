@@ -731,6 +731,15 @@ func (rt *router) deny(r *http.Request, sess auth.Session, a access, ws, reason 
 		return
 	}
 	details := map[string]any{"permission": string(a.perm), "reason": reason}
+	if a.object.kind == "host" && reason == "not_visible" {
+		// A refused object is named (its path values, if plain IDs), so an
+		// admin can see what a member reached for (T82).
+		for _, pv := range []string{a.object.pathValue, "endpoint"} {
+			if v := r.PathValue(pv); validPathID(v) {
+				details[pv] = v
+			}
+		}
+	}
 	var eventWS string
 	if ws != "" && len(ws) <= 64 && utf8.ValidString(ws) {
 		if reason == "forbidden" || reason == "scoped" || reason == "not_visible" {
@@ -754,3 +763,20 @@ func (rt *router) internalError(w http.ResponseWriter, doing string, err error) 
 	rt.logger.Error(doing, "err", err)
 	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
 }
+
+// validPathID reports whether v is a short plain ID (letters, digits, dots,
+// underscores and hyphens), safe to write to the audit log.
+func validPathID(v string) bool {
+	if v == "" || len(v) > 64 {
+		return false
+	}
+	for _, c := range v {
+		if !strings.ContainsRune(pathIDChars, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// pathIDChars are the characters a plain ID may hold.
+const pathIDChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."

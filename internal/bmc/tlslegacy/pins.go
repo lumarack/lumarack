@@ -167,6 +167,22 @@ func (s *PinService) authorize(ctx context.Context, actorID string, perm rbac.Pe
 	return err
 }
 
+// authorizeHost is authorize for one host (T10.1b2b): a folder-scoped
+// member's host outside their grants, or a missing one, is ErrNotFound, the
+// answer a missing host gets, so the answer reveals nothing about hidden hosts.
+func (s *PinService) authorizeHost(ctx context.Context, actorID string, perm rbac.Permission, workspaceID, hostID string) error {
+	err := rbac.CheckHost(ctx, s.authz, actorID, perm, workspaceID, hostID)
+	switch {
+	case errors.Is(err, rbac.ErrNotVisible):
+		// Wraps rbac.ErrNotVisible too, so a session ends as access revoked
+		// (readyReason), while the answer stays the missing host's.
+		return fmt.Errorf("%w: %w", ErrNotFound, rbac.ErrNotVisible)
+	case err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember):
+		return fmt.Errorf("authorizing: %w", err)
+	}
+	return err
+}
+
 // unsealed refuses with vault.ErrSealed unless the vault is unsealed (G9).
 func (s *PinService) unsealed(ctx context.Context) error {
 	st, err := s.vault.Status(ctx)

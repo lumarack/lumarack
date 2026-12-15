@@ -98,7 +98,7 @@ func (st *sharedTransport) retire() {
 // New connections come from Dialer's checks. cfg's Address, Port and Dial
 // are ignored; its limits apply to this client's requests.
 func (s *PinService) Client(ctx context.Context, actorID, workspaceID, hostID, endpointID string, cfg ClientConfig) (*http.Client, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+	if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID); err != nil {
 		return nil, err
 	}
 	t, err := s.target(ctx, workspaceID, hostID, endpointID)
@@ -196,7 +196,7 @@ func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, 
 // pool skips the permission check, for SessionClient only.
 func (s *PinService) shared(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID, own string) (*sharedTransport, error) {
 	if !pool {
-		if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+		if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID); err != nil {
 			return nil, err
 		}
 	}

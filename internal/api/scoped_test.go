@@ -60,6 +60,21 @@ var scopedRoutes = map[string]string{
 	"PUT /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet":                               "workspace(view).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal":             "workspace(connect).scoped(host {host})",
+	// T10.1b2b: BMC and Redfish. The router checks the host with the route's
+	// permission; rbac.CheckHost in the BMC proxy, the pin service, the
+	// Redfish service and the credential use check connect, view or power
+	// on it again, at redeem, per request and per action. The status table
+	// lists through the visible set. Library and console release stay
+	// workspace-wide and refuse scoped members.
+	"GET /api/workspaces/{workspace}/redfish/status":                                                  "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish":                       "workspace(view).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/power":                "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media":         "workspace(view).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/insert": "workspace(view).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/eject":  "workspace(view).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/boot":   "workspace(view).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket":                   "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console":                       "workspace(connect).scoped(host {host})",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
@@ -331,6 +346,12 @@ func TestScopedMemberRoutes(t *testing.T) {
 			case !rt.access.scoped:
 			case rt.access.object.kind == "list" || rt.access.object.kind == "query":
 				want = http.StatusOK
+				if rt.pattern == "GET /api/workspaces/{workspace}/redfish/status" {
+					// This harness has no Redfish service, which answers 500 as it
+					// does without one (TestRedfishNoService); the rows are covered in
+					// internal/core/redfish (TestScopedStatuses).
+					want = http.StatusInternalServerError
+				}
 				for _, hidden := range []string{"h-b", "f-b", "e-b", "hb", "FB", "bkey", "192.0.2.1", "under"} {
 					if strings.Contains(rec.Body.String(), hidden) {
 						t.Errorf("granted %v: %s answers %q: %s", granted, rt.pattern, hidden, rec.Body)

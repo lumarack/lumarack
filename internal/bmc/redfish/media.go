@@ -77,7 +77,7 @@ func (r *Reader) mediaConn(ctx context.Context, actorID string, t rf.Target) (cn
 	if err != nil {
 		return nil, profile, nil, mapErr(err)
 	}
-	cred, err := r.creds.Use(ctx, actorID, t.WorkspaceID, profile, credential.KindBMC)
+	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC)
 	if err := password(&cred, err); err != nil {
 		c.CloseIdleConnections()
 		return nil, profile, nil, err

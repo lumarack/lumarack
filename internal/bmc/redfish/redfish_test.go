@@ -35,8 +35,8 @@ func (k *keeper) keep(c credential.Credential, err error) (credential.Credential
 	return c, err
 }
 
-func (k *keeper) Use(ctx context.Context, actor, ws, p string, kind credential.Kind) (credential.Credential, error) {
-	return k.keep(k.Credentials.Use(ctx, actor, ws, p, kind))
+func (k *keeper) UseForHost(ctx context.Context, actor, ws, host, p string, kind credential.Kind) (credential.Credential, error) {
+	return k.keep(k.Credentials.UseForHost(ctx, actor, ws, host, p, kind))
 }
 
 func (k *keeper) UseUnattended(ctx context.Context, ws, p string, kind credential.Kind) (credential.Credential, error) {

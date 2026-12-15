@@ -198,9 +198,11 @@ type MediaTokens interface {
 }
 
 // Hosts reads a host and its endpoints with no permission check, for the
-// prod confirmation. *inventory.Service implements it.
+// prod confirmation, and lists the IDs of the hosts a visible set shows, for
+// Statuses (T10.1b2b). *inventory.Service implements it.
 type Hosts interface {
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
+	VisibleHostIDs(ctx context.Context, vis rbac.VisibleSet) (map[string]bool, error)
 }
 
 // EnableMedia turns on the virtual media actions over the collector's
@@ -258,7 +260,7 @@ func (s *Service) match(workspaceID, endpointID string) TokenMatch {
 // and 30 per user a minute.
 func (s *Service) MediaSlots(ctx context.Context, actorID, workspaceID, hostID, endpointID, system string) ([]MediaSlot, error) {
 	ev := s.mediaEvent(ActionMediaRead, actorID, workspaceID, hostID, endpointID, system, "")
-	if err := s.mediaAuthz(ctx, &ev, workspaceID); err != nil {
+	if err := s.mediaAuthz(ctx, &ev, workspaceID, hostID); err != nil {
 		return nil, err
 	}
 	if !ValidSystemID(system) {
@@ -374,7 +376,7 @@ func usbImage(name string) bool { return strings.HasSuffix(strings.ToLower(name)
 // the URL's SHA-256; never the token or the URL.
 func (s *Service) InsertMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID string, req InsertRequest) (Inserted, error) {
 	ev := s.mediaEvent(ActionMediaInsert, actorID, workspaceID, hostID, endpointID, req.System, req.Slot)
-	if err := s.mediaAuthz(ctx, &ev, workspaceID); err != nil {
+	if err := s.mediaAuthz(ctx, &ev, workspaceID, hostID); err != nil {
 		return Inserted{}, err
 	}
 	var out Inserted
@@ -469,7 +471,7 @@ func slotKey(system, slot string) string { return system + "/" + slot }
 // attempt is audited as vmedia.eject.
 func (s *Service) EjectMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, slot string) error {
 	ev := s.mediaEvent(ActionMediaEject, actorID, workspaceID, hostID, endpointID, system, slot)
-	if err := s.mediaAuthz(ctx, &ev, workspaceID); err != nil {
+	if err := s.mediaAuthz(ctx, &ev, workspaceID, hostID); err != nil {
 		return err
 	}
 	if !ValidSystemID(system) || !ValidSystemID(slot) {
@@ -511,7 +513,7 @@ func (s *Service) EjectMedia(ctx context.Context, actorID, workspaceID, hostID, 
 // name (T9.9 Decision 5). Every attempt is audited as vmedia.boot.
 func (s *Service) BootMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, confirm string) error {
 	ev := s.mediaEvent(ActionMediaBoot, actorID, workspaceID, hostID, endpointID, system, "")
-	if err := s.mediaAuthz(ctx, &ev, workspaceID); err != nil {
+	if err := s.mediaAuthz(ctx, &ev, workspaceID, hostID); err != nil {
 		return err
 	}
 	if !ValidSystemID(system) {
@@ -585,13 +587,16 @@ func (s *Service) mediaEvent(action, actorID, workspaceID, hostID, endpointID, s
 	return ev
 }
 
-// mediaAuthz checks power and the IDs, recording a refusal.
-func (s *Service) mediaAuthz(ctx context.Context, ev *audit.Event, workspaceID string) error {
+// mediaAuthz checks power on the host and the IDs, recording a refusal. A
+// host the member may not see is not_found, as a missing one (T10.1b2b).
+func (s *Service) mediaAuthz(ctx context.Context, ev *audit.Event, workspaceID, hostID string) error {
 	if s.media == nil {
 		return s.refuse(ctx, *ev, "not_offered", ErrMediaNotOffered)
 	}
-	if err := s.authz.Authorize(ctx, ev.UserID, rbac.PermPower, workspaceID); err != nil {
+	if err := rbac.CheckHost(ctx, s.authz, ev.UserID, rbac.PermPower, workspaceID, hostID); err != nil {
 		switch {
+		case errors.Is(err, rbac.ErrNotVisible):
+			return s.refuse(ctx, *ev, "not_found", ErrNotFound)
 		case errors.Is(err, rbac.ErrForbidden):
 			return s.refuse(ctx, *ev, "forbidden", err)
 		case errors.Is(err, rbac.ErrNotMember):

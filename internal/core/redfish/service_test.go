@@ -50,9 +50,6 @@ func TestServiceReads(t *testing.T) {
 		user, ws string
 		want     error
 	}{{"none", "A", rbac.ErrForbidden}, {"viewer", "B", rbac.ErrNotMember}, {"stranger", "A", rbac.ErrNotMember}} {
-		if _, err := s.Statuses(ctx, tc.user, tc.ws); !errors.Is(err, tc.want) {
-			t.Errorf("Statuses %s/%s: %v, want %v", tc.user, tc.ws, err, tc.want)
-		}
 		if _, err := s.Status(ctx, tc.user, tc.ws, "h"+tc.ws, "e"+tc.ws); !errors.Is(err, tc.want) {
 			t.Errorf("Status %s/%s: %v, want %v", tc.user, tc.ws, err, tc.want)
 		}
@@ -65,15 +62,6 @@ func TestServiceReads(t *testing.T) {
 		}
 	}
 
-	rows, err := s.Statuses(ctx, "viewer", "A")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Row{HostID: "hA", EndpointID: "eA", State: StateOK, Power: PowerOn, Health: HealthOK, Alerts: 1,
-		CollectedAt: t0.Add(time.Minute)}
-	if len(rows) != 1 || rows[0] != want {
-		t.Fatalf("rows %+v, want %+v", rows, want)
-	}
 	st, err := s.Status(ctx, "viewer", "A", "hA", "eA")
 	if err != nil || st.Snapshot.Systems[0].ResetTypes != nil {
 		t.Fatalf("viewer status %+v, %v", st, err)

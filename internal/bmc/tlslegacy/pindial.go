@@ -106,7 +106,7 @@ func (a *attempt) details(ev *audit.Event) {
 func (s *PinService) connect(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID string, want *inventory.Endpoint, ev *audit.Event) (*Conn, *attempt, error) {
 	a := &attempt{}
 	if !pool {
-		if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+		if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID); err != nil {
 			return nil, a, err
 		}
 	}
@@ -218,7 +218,7 @@ func (s *PinService) ScanCertificate(ctx context.Context, actorID, workspaceID, 
 // proven certificate as pending and writes tls.pin.scan. Successful dials
 // are not audited here.
 func (s *PinService) Dialer(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (DialFunc, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+	if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID); err != nil {
 		return nil, err
 	}
 	if _, err := s.target(ctx, workspaceID, hostID, endpointID); err != nil {

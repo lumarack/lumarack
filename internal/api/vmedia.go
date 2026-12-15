@@ -25,10 +25,10 @@ func (h *redfishHandlers) registerMedia(rt *router) {
 	view := workspace(rbac.PermView)
 	rt.handle("GET /api/workspaces/{workspace}/virtual-media/images", view, h.with(h.mediaImages))
 	base := "/api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media"
-	rt.handle("GET "+base, view, h.with(h.mediaSlots))
-	rt.handle("POST "+base+"/insert", view, h.with(h.mediaInsert))
-	rt.handle("POST "+base+"/eject", view, h.with(h.mediaEject))
-	rt.handle("POST "+base+"/boot", view, h.with(h.mediaBoot))
+	rt.handle("GET "+base, view.scopedHost("host"), h.with(h.mediaSlots))
+	rt.handle("POST "+base+"/insert", view.scopedHost("host"), h.with(h.mediaInsert))
+	rt.handle("POST "+base+"/eject", view.scopedHost("host"), h.with(h.mediaEject))
+	rt.handle("POST "+base+"/boot", view.scopedHost("host"), h.with(h.mediaBoot))
 }
 
 // mediaLibraryJSON is the image library for the insert dialog. Enabled is

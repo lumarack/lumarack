@@ -87,7 +87,7 @@ type Settings interface {
 // Credentials reads and uses credential profiles.
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
-	Use(ctx context.Context, actorID, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
 	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
 }
 
@@ -525,7 +525,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 		return nil, nil, "", err
 	}
 	uc.Jar = e.jar
-	cred, err := p.cfg.Credentials.Use(ctx, s.UserID, k.workspaceID, k.profileID, credential.KindBMC)
+	cred, err := p.cfg.Credentials.UseForHost(ctx, s.UserID, k.workspaceID, k.hostID, k.profileID, credential.KindBMC)
 	switch {
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrUnreadable),
 		errors.Is(err, credential.ErrWrongKind):
