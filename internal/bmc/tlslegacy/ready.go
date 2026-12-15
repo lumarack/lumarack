@@ -24,7 +24,7 @@ type Ready struct {
 // whose device has since shown another key is ErrPinChanged, since every
 // dial would be refused.
 func (s *PinService) Ready(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (Ready, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+	if err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID); err != nil {
 		return Ready{}, err
 	}
 	if err := s.unsealed(ctx); err != nil {

@@ -71,11 +71,11 @@ func newBMCTicketHandlers(p BMCProxy, a Auth, inv Inventory, members Members, lo
 
 func (h *bmcTicketHandlers) register(rt *router) {
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket",
-		workspace(rbac.PermConnect), h.issue)
+		workspace(rbac.PermConnect).scopedHost("host"), h.issue)
 	// Members with connect see who holds the console; admins release it,
 	// which ends a colleague's console (T4.3b2, Decision 10).
 	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",
-		workspace(rbac.PermConnect), h.console)
+		workspace(rbac.PermConnect).scopedHost("host"), h.console)
 	rt.handle("DELETE /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",
 		workspace(rbac.PermManageWorkspace), h.releaseConsole)
 }

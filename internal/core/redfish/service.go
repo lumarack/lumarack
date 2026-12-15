@@ -42,28 +42,56 @@ func NewService(c *Collector, authz Authorizer) *Service {
 	return &Service{c: c, authz: authz, lim: newLimits()}
 }
 
-// Statuses returns the compact cached status of every BMC endpoint of the
-// workspace for a user with view (T5.1 item 12). Rows carry no snapshot,
-// so no reset types.
-func (s *Service) Statuses(ctx context.Context, actorID, workspaceID string) ([]Row, error) {
-	if err := s.authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+// Statuses returns the compact cached status of the BMC endpoints of the
+// workspace that vis shows (T5.1 item 12, T10.1b2b): all of them for a
+// workspace-wide member, and for a folder-scoped one those of the hosts the
+// inventory lists for vis, so the status table and the host list share one
+// rule. A workspace-wide set of another workspace shows nothing, and a
+// scoped set lists only its own workspace's hosts, whose IDs match only
+// those rows. The router checks view. Rows carry no snapshot, so no reset
+// types.
+func (s *Service) Statuses(ctx context.Context, workspaceID string, vis rbac.VisibleSet) ([]Row, error) {
+	if vis.All() && vis.WorkspaceID() != workspaceID {
+		return []Row{}, nil
+	}
+	rows := s.c.rows(workspaceID)
+	if vis.All() {
+		return rows, nil
+	}
+	if s.hosts == nil {
+		return []Row{}, nil
+	}
+	ids, err := s.hosts.VisibleHostIDs(ctx, vis)
+	if err != nil {
 		return nil, err
 	}
-	return s.c.rows(workspaceID), nil
+	return visibleRows(rows, ids), nil
 }
 
-// Status returns one endpoint's cached status for a user with view; an
-// endpoint of another workspace or host is ErrNotFound (G3, T12). The
-// reset types are kept only for a user who also has power.
+// visibleRows keeps the rows whose host is in ids.
+func visibleRows(rows []Row, ids map[string]bool) []Row {
+	out := []Row{}
+	for _, r := range rows {
+		if ids[r.HostID] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Status returns one endpoint's cached status for a user with view on the
+// host; a host the user may not see, or an endpoint of another workspace or
+// host, is ErrNotFound (G3, T12, T10.1b2b). The reset types are kept only
+// for a user who also has power on the host.
 func (s *Service) Status(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (Status, error) {
-	if err := s.authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+	if err := s.hostAuthz(ctx, actorID, rbac.PermView, workspaceID, hostID); err != nil {
 		return Status{}, err
 	}
 	st, err := s.c.lookup(workspaceID, hostID, endpointID)
 	if err != nil {
 		return Status{}, err
 	}
-	power, err := s.canPower(ctx, actorID, workspaceID)
+	power, err := s.canPower(ctx, actorID, workspaceID, hostID)
 	if err != nil {
 		return Status{}, err
 	}
@@ -73,10 +101,20 @@ func (s *Service) Status(ctx context.Context, actorID, workspaceID, hostID, endp
 	return st, nil
 }
 
-// canPower reports whether the actor holds power in the workspace; any
-// other error is returned.
-func (s *Service) canPower(ctx context.Context, actorID, workspaceID string) (bool, error) {
-	err := s.authz.Authorize(ctx, actorID, rbac.PermPower, workspaceID)
+// hostAuthz checks perm on hostID through rbac.CheckHost. A host the actor
+// may not see is ErrNotFound, the answer a missing host gets (T10.1b2b).
+func (s *Service) hostAuthz(ctx context.Context, actorID string, perm rbac.Permission, workspaceID, hostID string) error {
+	err := rbac.CheckHost(ctx, s.authz, actorID, perm, workspaceID, hostID)
+	if errors.Is(err, rbac.ErrNotVisible) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// canPower reports whether the actor holds power on the host; any other
+// error is returned.
+func (s *Service) canPower(ctx context.Context, actorID, workspaceID, hostID string) (bool, error) {
+	err := s.hostAuthz(ctx, actorID, rbac.PermPower, workspaceID, hostID)
 	switch {
 	case err == nil:
 		return true, nil

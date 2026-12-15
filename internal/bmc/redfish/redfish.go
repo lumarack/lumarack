@@ -49,7 +49,7 @@ type Inventory interface {
 
 // Credentials reads BMC credentials.
 type Credentials interface {
-	Use(ctx context.Context, actorID, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
 	UseUnattended(ctx context.Context, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
 }
 
@@ -354,7 +354,7 @@ func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system,
 		return profile, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cred, err := r.creds.Use(ctx, actorID, t.WorkspaceID, profile, credential.KindBMC)
+	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC)
 	if err := password(&cred, err); err != nil {
 		return profile, err
 	}

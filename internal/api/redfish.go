@@ -17,7 +17,7 @@ import (
 // The service checks view, and power for Power, itself, and audits every
 // power attempt.
 type Redfish interface {
-	Statuses(ctx context.Context, actorID, workspaceID string) ([]rf.Row, error)
+	Statuses(ctx context.Context, workspaceID string, vis rbac.VisibleSet) ([]rf.Row, error)
 	Status(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (rf.Status, error)
 	Power(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, resetType string) error
 	// Virtual media (T9.9b): the library for view, the rest for power,
@@ -48,12 +48,14 @@ func newRedfishHandlers(r Redfish, logger *slog.Logger) *redfishHandlers {
 
 func (h *redfishHandlers) register(rt *router) {
 	view := workspace(rbac.PermView)
-	rt.handle("GET /api/workspaces/{workspace}/redfish/status", view, h.with(h.statuses))
-	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish", view, h.with(h.status))
+	// The status table lists through the request's visible set (T10.1b2b).
+	rt.handle("GET /api/workspaces/{workspace}/redfish/status", view.scopedList(), h.with(h.statuses))
+	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish", view.scopedHost("host"), h.with(h.status))
 	// The router admits members only; the service checks power itself, so
 	// that every refused attempt is audited as redfish.power naming the
-	// endpoint (T50). A write: CSRF and Origin apply (T19).
-	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/power", view, h.with(h.power))
+	// endpoint (T50). A hidden host is refused by the router, which audits it
+	// as access.denied naming the host and endpoint IDs (T10.1b2b). A write: CSRF and Origin apply (T19).
+	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/power", view.scopedHost("host"), h.with(h.power))
 	h.registerMedia(rt)
 }
 
@@ -106,7 +108,7 @@ func timeOrNil(t time.Time) *time.Time {
 
 func (h *redfishHandlers) statuses(w http.ResponseWriter, r *http.Request) {
 	ws, _ := workspaceFrom(r.Context())
-	list, err := h.rf.Statuses(r.Context(), actor(r), ws)
+	list, err := h.rf.Statuses(r.Context(), ws, visibleFrom(r.Context()))
 	if err != nil {
 		h.redfishError(w, "listing Redfish status", err)
 		return

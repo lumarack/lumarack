@@ -263,11 +263,12 @@ func slicesAny(es []ast.Expr, f func(ast.Node) bool) bool {
 // permission checked for another host (T10.1b2a review L1), each with the
 // only directories whose non-test files may name it: UseForHost decrypts
 // any SSH profile of the workspace on connect for one host, so only sshx
-// passes it the profiles a chain resolves; DialThrough tunnels through a
+// passes it the profiles a chain resolves; the BMC callers pass the host's own
+// BMC profile for the endpoint's host, which is not transit (T10.1b2b). DialThrough tunnels through a
 // jump host for the Telnet target's host, so only telnetx calls it. The
 // package that defines each may name it.
 var transitCallers = map[string][]string{
-	"UseForHost":  {"internal/core/credential", sshxDir},
+	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session"},
 	"DialThrough": {sshxDir, "internal/core/telnetx"},
 }
 

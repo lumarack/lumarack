@@ -179,8 +179,11 @@ func (s *Service) Power(ctx context.Context, actorID, workspaceID, hostID, endpo
 	if ValidSystemID(system) && ValidResetType(resetType) {
 		ev.Details["system"], ev.Details["reset_type"] = system, resetType
 	}
-	if err := s.authz.Authorize(ctx, actorID, rbac.PermPower, workspaceID); err != nil {
+	if err := rbac.CheckHost(ctx, s.authz, actorID, rbac.PermPower, workspaceID, hostID); err != nil {
 		switch {
+		case errors.Is(err, rbac.ErrNotVisible):
+			// A host the member may not see answers as a missing one (T10.1b2b).
+			return s.refuse(ctx, ev, "not_found", ErrNotFound)
 		case errors.Is(err, rbac.ErrForbidden):
 			return s.refuse(ctx, ev, "forbidden", err)
 		case errors.Is(err, rbac.ErrNotMember):

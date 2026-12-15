@@ -158,6 +158,28 @@ func (s *Service) Hosts(ctx context.Context, vis rbac.VisibleSet, q HostQuery) (
 	return s.hostPage(ctx, vis, q, hostListQuery, nil)
 }
 
+// VisibleHostIDs returns the IDs of every host vis shows in its workspace
+// (T10.1b2b). Redfish Statuses filters its cache by it, so the status table
+// and the host list share one rule. It pages through Hosts with vis, so a
+// listed host is one the same visible set would list.
+func (s *Service) VisibleHostIDs(ctx context.Context, vis rbac.VisibleSet) (map[string]bool, error) {
+	ids := map[string]bool{}
+	q := HostQuery{Limit: MaxPage}
+	for {
+		page, err := s.Hosts(ctx, vis, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range page.Hosts {
+			ids[h.ID] = true
+		}
+		if page.Next == "" {
+			return ids, nil
+		}
+		q.Cursor = page.Next
+	}
+}
+
 // hostPage runs query, a hostsQuery, for one page of q in vis's workspace,
 // limited to the hosts vis shows; extra are the arguments of its further
 // condition, numbered after hostsQueryParams.

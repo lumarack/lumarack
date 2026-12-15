@@ -14,6 +14,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/internal/vmedia"
@@ -337,4 +338,9 @@ func TestMediaURLInsert(t *testing.T) {
 		strings.Contains(h.logs.String(), "SIGNED") {
 		t.Fatalf("audit %s", all)
 	}
+}
+
+// VisibleHostIDs lists no host: the fake has no visible set (T10.1b2b).
+func (prodHosts) VisibleHostIDs(context.Context, rbac.VisibleSet) (map[string]bool, error) {
+	return map[string]bool{}, nil
 }

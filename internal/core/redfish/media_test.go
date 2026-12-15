@@ -701,3 +701,8 @@ func TestMediaSlotBinding(t *testing.T) {
 		t.Fatalf("read events %+v", evs)
 	}
 }
+
+// VisibleHostIDs lists no host: the fake has no visible set (T10.1b2b).
+func (fakeHosts) VisibleHostIDs(context.Context, rbac.VisibleSet) (map[string]bool, error) {
+	return map[string]bool{}, nil
+}

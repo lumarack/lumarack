@@ -108,8 +108,8 @@ type secretTypeCreds struct {
 	typ credential.SecretType
 }
 
-func (c secretTypeCreds) Use(ctx context.Context, actorID, ws, profileID string, k credential.Kind) (credential.Credential, error) {
-	cred, err := c.Credentials.Use(ctx, actorID, ws, profileID, k)
+func (c secretTypeCreds) UseForHost(ctx context.Context, actorID, ws, hostID, profileID string, k credential.Kind) (credential.Credential, error) {
+	cred, err := c.Credentials.UseForHost(ctx, actorID, ws, hostID, profileID, k)
 	cred.SecretType = c.typ
 	return cred, err
 }
