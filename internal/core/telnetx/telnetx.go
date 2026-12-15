@@ -113,7 +113,10 @@ func Code(err error) string {
 	return "internal"
 }
 
-// Authorizer is the rbac.Authorize check.
+// Authorizer is the rbac.Authorize check. Sessions and their rechecks ask
+// about the target's host through rbac.CheckHost, which uses AuthorizeHost
+// when the Authorizer has it and otherwise the workspace, which refuses
+// folder-scoped members (T10.1b2).
 type Authorizer interface {
 	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
 }
@@ -137,16 +140,18 @@ type Tunnel interface {
 
 // SSH opens the direct-tcpip path through a jump host; SSHDialer adapts
 // *sshx.Service to it.
+// forHostID is the host the Telnet target belongs to: the user needs
+// connect there, not on the jump host (T10.1b2).
 type SSH interface {
-	DialThrough(ctx context.Context, actorID, workspaceID, jumpHostID string, dest sshx.Destination) (Tunnel, error)
+	DialThrough(ctx context.Context, actorID, workspaceID, forHostID, jumpHostID string, dest sshx.Destination) (Tunnel, error)
 }
 
 // SSHDialer adapts *sshx.Service to SSH.
 type SSHDialer struct{ S *sshx.Service }
 
 // DialThrough calls sshx.Service.DialThrough.
-func (d SSHDialer) DialThrough(ctx context.Context, actorID, workspaceID, jumpHostID string, dest sshx.Destination) (Tunnel, error) {
-	c, err := d.S.DialThrough(ctx, actorID, workspaceID, jumpHostID, dest)
+func (d SSHDialer) DialThrough(ctx context.Context, actorID, workspaceID, forHostID, jumpHostID string, dest sshx.Destination) (Tunnel, error) {
+	c, err := d.S.DialThrough(ctx, actorID, workspaceID, forHostID, jumpHostID, dest)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +294,17 @@ func (s *Service) now() string { return s.cfg.Now().UTC().Format(time.RFC3339Nan
 // internal.
 func (s *Service) authorize(ctx context.Context, actorID string, perm rbac.Permission, workspaceID string) error {
 	err := s.cfg.Authz.Authorize(ctx, actorID, perm, workspaceID)
+	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
+		return fmt.Errorf("authorizing: %w", err)
+	}
+	return err
+}
+
+// authorizeHost is authorize for one host (T10.1b2), through
+// rbac.CheckHost. A host hidden from a folder-scoped member answers
+// rbac.ErrNotVisible, which wraps rbac.ErrForbidden.
+func (s *Service) authorizeHost(ctx context.Context, actorID string, perm rbac.Permission, workspaceID, hostID string) error {
+	err := rbac.CheckHost(ctx, s.cfg.Authz, actorID, perm, workspaceID, hostID)
 	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
 		return fmt.Errorf("authorizing: %w", err)
 	}

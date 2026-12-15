@@ -73,9 +73,9 @@ func newSFTPHandlers(f FilesOpener, reg *filesRegistry, logger *slog.Logger, now
 
 func (h *sftpHandlers) register(rt *router) {
 	const base = "/api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp"
-	rt.handle("POST "+base+"/list", workspace(rbac.PermConnect), h.list)
-	rt.stream("GET "+base+"/file", workspace(rbac.PermConnect), h.download)
-	rt.stream("PUT "+base+"/file", workspace(rbac.PermConnect), h.upload)
+	rt.handle("POST "+base+"/list", workspace(rbac.PermConnect).scopedHost("host"), h.list)
+	rt.stream("GET "+base+"/file", workspace(rbac.PermConnect).scopedHost("host"), h.download)
+	rt.stream("PUT "+base+"/file", workspace(rbac.PermConnect).scopedHost("host"), h.upload)
 }
 
 type sftpEntry struct {

@@ -258,3 +258,91 @@ func slicesAny(es []ast.Expr, f func(ast.Node) bool) bool {
 	}
 	return false
 }
+
+// transitCallers are the methods that act on a host's chain on the
+// permission checked for another host (T10.1b2a review L1), each with the
+// only directories whose non-test files may name it: UseForHost decrypts
+// any SSH profile of the workspace on connect for one host, so only sshx
+// passes it the profiles a chain resolves; DialThrough tunnels through a
+// jump host for the Telnet target's host, so only telnetx calls it. The
+// package that defines each may name it.
+var transitCallers = map[string][]string{
+	"UseForHost":  {"internal/core/credential", sshxDir},
+	"DialThrough": {sshxDir, "internal/core/telnetx"},
+}
+
+// TestTransitCallers: no non-test file outside its allowed directories
+// names UseForHost or DialThrough, as an identifier or a string
+// (reflect), and each allowed caller still names it.
+func TestTransitCallers(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			switch rel {
+			case ".git", ".claude", "bin", "design", "docs":
+				return filepath.SkipDir
+			}
+			if d.Name() == "node_modules" || d.Name() == ".svelte-kit" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		dir := filepath.ToSlash(filepath.Dir(rel))
+		check := func(pos token.Pos, name string) {
+			allowed, ok := transitCallers[name]
+			if !ok {
+				return
+			}
+			for _, a := range allowed {
+				if dir == a {
+					seen[name+" "+dir] = true
+					return
+				}
+			}
+			t.Errorf("%s: %s names %s; only %v may", fset.Position(pos), rel, name, allowed)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				check(n.Pos(), n.Name)
+			case *ast.BasicLit:
+				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil {
+					check(n.Pos(), v)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, dirs := range transitCallers {
+		for _, d := range dirs {
+			if !seen[name+" "+d] {
+				t.Errorf("%s no longer names %s; the allowlist test is checking nothing", d, name)
+			}
+		}
+	}
+}

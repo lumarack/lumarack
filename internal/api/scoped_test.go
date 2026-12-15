@@ -50,6 +50,16 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints":              "workspace(edit).scoped(host {host})",
 	"PATCH /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}":  "workspace(edit).scoped(host {host})",
 	"DELETE /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}": "workspace(edit).scoped(host {host})",
+	// T10.1b2a: SSH and Telnet. The router checks connect on the host; sshx
+	// and telnetx check it again on open and on every recheck, with the
+	// jump hosts as transit; the endpoint or target must be the host's.
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal":        "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach": "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/list":      "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
+	"PUT /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/telnet":                               "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal":             "workspace(connect).scoped(host {host})",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,

@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
-	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ThroughDialTimeout bounds opening the direct-tcpip channel once the SSH
@@ -47,15 +46,19 @@ func (c *ThroughConn) Close() error {
 
 // DialThrough opens a TCP connection to dest as a direct-tcpip channel
 // through jumpHostID, a host of the workspace with exactly one SSH
-// endpoint (T9.7 Decision 4). The SSH connection is Connect's, with its
-// checks: connect, the vault unsealed, the jump host's own jump chain, and
-// every hop's pinned key before its credential (G7, G9, T34); Connect
-// writes ssh.connect. dest is resolved by the jump host, as for a hop
-// behind a jump host; an IP literal must pass inventory.DeniedAddr. The
-// jump host's refusal text is not passed on. The caller closes the
-// returned connection.
-func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, jumpHostID string, dest Destination) (*ThroughConn, error) {
-	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
+// endpoint (T9.7 Decision 4), for a connection to forHostID, the host whose
+// resolved jump host it must be (anything else is ErrJumpChain, so the
+// caller cannot pick the jump host). The user needs connect on forHostID, not on
+// the jump host, which is transit (T10.1 Decision 5), and every recheck
+// asks about forHostID. The SSH connection is Connect's, with its checks:
+// the vault unsealed, the jump host's own jump chain, and every hop's
+// pinned key before its credential (G7, G9, T34); it writes ssh.connect
+// with for_host. dest is resolved by the jump host, as for a hop behind a
+// jump host; an IP literal must pass inventory.DeniedAddr. The jump host's
+// refusal text is not passed on. The caller closes the returned
+// connection.
+func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, forHostID, jumpHostID string, dest Destination) (*ThroughConn, error) {
+	if err := s.authorizeOpen(ctx, actorID, workspaceID, forHostID); err != nil {
 		return nil, err
 	}
 	if err := ValidDestination(dest); err != nil {
@@ -63,6 +66,20 @@ func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, jumpHos
 	}
 	if ip, err := netip.ParseAddr(dest.Host); err == nil && inventory.DeniedAddr(ip) {
 		return nil, ErrDeniedAddress
+	}
+	// The jump host must be the one forHostID resolves now: the permission
+	// was checked on forHostID only, so a caller cannot name another host
+	// to tunnel through (T10.1b2a review M1). Any mismatch, a missing host
+	// or none set is the same ErrJumpChain.
+	_, r, err := s.inv.HostSettings(ctx, workspaceID, forHostID)
+	if errors.Is(err, inventory.ErrNotFound) {
+		return nil, ErrJumpChain
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolving settings: %w", err)
+	}
+	if r.JumpHost.Value == nil || *r.JumpHost.Value != jumpHostID {
+		return nil, ErrJumpChain
 	}
 	_, eps, err := s.inv.Host(ctx, workspaceID, jumpHostID)
 	if errors.Is(err, inventory.ErrNotFound) {
@@ -80,7 +97,7 @@ func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, jumpHos
 	if n != 1 {
 		return nil, ErrJumpChain
 	}
-	c, err := s.Connect(ctx, actorID, workspaceID, jumpHostID, endpointID)
+	c, err := s.connect(ctx, actorID, workspaceID, forHostID, jumpHostID, endpointID)
 	if err != nil {
 		return nil, err
 	}

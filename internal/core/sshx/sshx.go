@@ -81,7 +81,10 @@ const (
 
 type auditEvent = audit.Event
 
-// Authorizer is the rbac.Authorize check.
+// Authorizer is the rbac.Authorize check. Connections and their rechecks
+// ask about the host through rbac.CheckHost, which uses AuthorizeHost when
+// the Authorizer has it (rbac.HostAuthorizer) and otherwise the workspace,
+// which refuses folder-scoped members (T10.1b2).
 type Authorizer interface {
 	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
 }
@@ -96,7 +99,7 @@ type Inventory interface {
 // Credentials is what sshx reads from the credential service.
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
-	Use(ctx context.Context, actorID, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
 	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
 }
 
@@ -186,6 +189,29 @@ func (s *Service) authorize(ctx context.Context, actorID string, perm rbac.Permi
 	err := s.authz.Authorize(ctx, actorID, perm, workspaceID)
 	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
 		return fmt.Errorf("authorizing: %w", err)
+	}
+	return err
+}
+
+// authorizeHost is authorize for one host (T10.1b2): rbac.CheckHost, with
+// the same wrapping. A host hidden from a folder-scoped member answers
+// rbac.ErrNotVisible, which wraps rbac.ErrForbidden; callers that open
+// something map it to ErrNotFound, rechecks end as access revoked.
+func (s *Service) authorizeHost(ctx context.Context, actorID string, perm rbac.Permission, workspaceID, hostID string) error {
+	err := rbac.CheckHost(ctx, s.authz, actorID, perm, workspaceID, hostID)
+	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
+		return fmt.Errorf("authorizing: %w", err)
+	}
+	return err
+}
+
+// authorizeOpen is authorizeHost for opening a connection: a hidden host
+// answers ErrNotFound, exactly as a missing one, so the answer is no
+// existence oracle (T10.1a review L2).
+func (s *Service) authorizeOpen(ctx context.Context, actorID, workspaceID, hostID string) error {
+	err := s.authorizeHost(ctx, actorID, rbac.PermConnect, workspaceID, hostID)
+	if errors.Is(err, rbac.ErrNotVisible) {
+		return ErrNotFound
 	}
 	return err
 }

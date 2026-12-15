@@ -47,14 +47,14 @@ type telnetHandlers struct {
 func (h *telnetHandlers) register(rt *router) {
 	rt.handle("GET /api/workspaces/{workspace}/telnet-policy", workspace(rbac.PermView), h.policy)
 	rt.handle("PUT /api/workspaces/{workspace}/telnet-policy", workspace(rbac.PermManageWorkspace), h.setPolicy)
-	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/telnet", workspace(rbac.PermView), h.list)
+	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/telnet", workspace(rbac.PermView).scopedHost("host"), h.list)
 	// Only workspace admins change targets (T9.7 Decision 1); the service
 	// checks manage_workspace again.
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/telnet", workspace(rbac.PermManageWorkspace), h.create)
 	rt.handle("PATCH /api/workspaces/{workspace}/hosts/{host}/telnet/{target}", workspace(rbac.PermManageWorkspace), h.update)
 	rt.handle("DELETE /api/workspaces/{workspace}/hosts/{host}/telnet/{target}", workspace(rbac.PermManageWorkspace), h.remove)
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal",
-		workspace(rbac.PermConnect), h.serve)
+		workspace(rbac.PermConnect).scopedHost("host"), h.serve)
 }
 
 type telnetPolicyJSON struct {
