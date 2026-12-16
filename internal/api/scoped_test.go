@@ -90,16 +90,20 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/runs":         "workspace(view).scoped(own)",
 	// The service checks run_fleet on every host of the targets, as for
 	// Run Command (T10.2b).
-	"POST /api/workspaces/{workspace}/runbooks/{runbook}/preview":     "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/runbook-runs":                   "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runs":                            "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runs/{run}":                      "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/runs/{run}/cancel":              "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runs/{run}/hosts/{host}/output":  "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/macros":                          "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/macros/shared/{macro}/revisions": "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/macros-prefs":                    "workspace(view).scoped(own)",
-	"PUT /api/workspaces/{workspace}/macros-prefs":                    "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runbooks/{runbook}/preview":    "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runbook-runs":                  "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs":                           "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs/{run}":                     "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runs/{run}/cancel":             "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs/{run}/hosts/{host}/output": "workspace(view).scoped(own)",
+	// T10.2c: a runbook run's steps on one host and one step's output; the
+	// service lets only the run's user and view_recordings holders read.
+	"GET /api/workspaces/{workspace}/runs/{run}/hosts/{host}/steps":               "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs/{run}/hosts/{host}/steps/{step}/output": "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros":                                      "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros/shared/{macro}/revisions":             "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros-prefs":                                "workspace(view).scoped(own)",
+	"PUT /api/workspaces/{workspace}/macros-prefs":                                "workspace(view).scoped(own)",
 	// T10.2a: runbooks. A scoped member reads the list, one runbook without
 	// its targets block and raw text, and its file names; the raw text, the
 	// revisions and every write stay workspace-wide.
