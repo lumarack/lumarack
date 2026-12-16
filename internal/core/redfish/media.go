@@ -226,8 +226,24 @@ type MediaLibrary struct {
 }
 
 // MediaImages lists the library for a user with view (T9.9 Decision 2).
-func (s *Service) MediaImages(ctx context.Context, actorID, workspaceID string) (MediaLibrary, error) {
-	if err := s.authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+// A folder-scoped member lists it (T10.1c) only when they hold power on at
+// least one host they can see, the permission an insert needs; otherwise
+// the list is empty, as for a member with nothing visible. vis is the
+// request's visible set (the router reads it for scoped routes).
+func (s *Service) MediaImages(ctx context.Context, actorID, workspaceID string, vis rbac.VisibleSet) (MediaLibrary, error) {
+	if vis.Scoped() {
+		if vis.WorkspaceID() != workspaceID {
+			return MediaLibrary{}, rbac.ErrForbidden
+		}
+		err := rbac.CheckSomeHost(ctx, s.authz, actorID, rbac.PermPower, workspaceID)
+		switch {
+		case err == nil:
+		case errors.Is(err, rbac.ErrNotVisible), errors.Is(err, rbac.ErrScoped), errors.Is(err, rbac.ErrForbidden):
+			return MediaLibrary{Images: []LibraryImage{}}, nil
+		default:
+			return MediaLibrary{}, err
+		}
+	} else if err := s.authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
 		return MediaLibrary{}, err
 	}
 	if s.tokens == nil {

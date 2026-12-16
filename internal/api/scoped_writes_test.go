@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +18,8 @@ import (
 // naming a hidden jump host, answer exactly as a missing one; the top
 // level is refused; and the answers to their writes are redacted as their
 // reads are.
+var uuidShape = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
 func TestScopedWriteAnswers(t *testing.T) {
 	t.Parallel()
 	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
@@ -52,6 +55,8 @@ func TestScopedWriteAnswers(t *testing.T) {
 	// the ancestors' names, which the member's tree shows.
 	noLeak := func(name, body string) {
 		t.Helper()
+		// Random UUID IDs can contain "f-b" by chance; hidden test IDs never look like UUIDs.
+		body = uuidShape.ReplaceAllString(body, "")
 		for _, hidden := range []string{jump, "f-r", "f-b", "FB"} {
 			if strings.Contains(body, hidden) {
 				t.Errorf("%s answers %q: %s", name, hidden, body)

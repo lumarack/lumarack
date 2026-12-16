@@ -75,6 +75,9 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/boot":   "workspace(view).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket":                   "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console":                       "workspace(connect).scoped(host {host})",
+	// T10.1c: the image library lists for a scoped member only with power on
+	// a visible host (rbac.AuthorizeSomeHost), and is empty otherwise.
+	"GET /api/workspaces/{workspace}/virtual-media/images": "workspace(view).scoped(list)",
 	// T10.1b2c: fleet, MultiExec and own objects. Own routes serve the
 	// caller's own runs, recordings, personal macros, layouts and prefs, and
 	// the shared macros; the service checks run_fleet on each target host
@@ -378,10 +381,11 @@ func TestScopedMemberRoutes(t *testing.T) {
 			case !rt.access.scoped:
 			case rt.access.object.kind == "list" || rt.access.object.kind == "query":
 				want = http.StatusOK
-				if rt.pattern == "GET /api/workspaces/{workspace}/redfish/status" {
+				if rt.pattern == "GET /api/workspaces/{workspace}/redfish/status" ||
+					rt.pattern == "GET /api/workspaces/{workspace}/virtual-media/images" {
 					// This harness has no Redfish service, which answers 500 as it
 					// does without one (TestRedfishNoService); the rows are covered in
-					// internal/core/redfish (TestScopedStatuses).
+					// internal/core/redfish (TestScopedStatuses, TestMediaImagesScoped).
 					want = http.StatusInternalServerError
 				}
 				for _, hidden := range []string{"h-b", "f-b", "e-b", "hb", "FB", "bkey", "192.0.2.1", "under"} {

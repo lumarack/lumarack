@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
@@ -335,5 +336,33 @@ func TestUnauditedRefusalIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(oh.logs.String(), "writing audit event") {
 		t.Fatalf("not logged: %s", oh.logs.String())
+	}
+}
+
+// TestMyWorkspacesScopeMarker (T10.1c): a folder-scoped member's workspace
+// carries "scope": "folders" (the picker's "Limited access" marker); a
+// workspace-wide member's carries no scope key, as the members listing.
+func TestMyWorkspacesScopeMarker(t *testing.T) {
+	t.Parallel()
+	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	oh.setScoped(t, oh.a.ID, false)
+	scoped, _ := oh.auth.newSession("scoped", false)
+	for _, tc := range []struct {
+		tok    string
+		scoped bool
+	}{{scoped, true}, {oh.viewer, false}} {
+		rec := oh.do(t, req{method: "GET", path: "/api/workspaces", cookie: tc.tok})
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || strings.Contains(body, `"scope":"folders"`) != tc.scoped {
+			t.Errorf("%d %s", rec.Code, body)
+		}
+		if !tc.scoped && strings.Contains(body, `"scope"`) {
+			t.Errorf("workspace member has a scope key: %s", body)
+		}
 	}
 }

@@ -584,7 +584,7 @@ func TestMediaTokens(t *testing.T) {
 		URL: "http://10.1.2.3/a.iso"}); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := s.MediaImages(ctx, "viewer", "A")
+	lib, err := s.MediaImages(ctx, "viewer", "A", rbac.VisibleSet{})
 	if err != nil || lib.Enabled || len(lib.Images) != 0 {
 		t.Fatalf("%+v %v", lib, err)
 	}
@@ -628,11 +628,11 @@ func TestMediaImages(t *testing.T) {
 	t.Parallel()
 	_, s, _, _ := mediaHarness(t)
 	ctx := context.Background()
-	lib, err := s.MediaImages(ctx, "viewer", "A")
+	lib, err := s.MediaImages(ctx, "viewer", "A", rbac.VisibleSet{})
 	if err != nil || !lib.Enabled || lib.Scheme != "http" || len(lib.Images) != 1 || lib.Images[0].Name != "rescue.iso" {
 		t.Fatalf("%+v %v", lib, err)
 	}
-	if _, err := s.MediaImages(ctx, "stranger", "A"); !errors.Is(err, rbac.ErrNotMember) {
+	if _, err := s.MediaImages(ctx, "stranger", "A", rbac.VisibleSet{}); !errors.Is(err, rbac.ErrNotMember) {
 		t.Fatalf("stranger: %v", err)
 	}
 }

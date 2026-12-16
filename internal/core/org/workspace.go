@@ -20,7 +20,12 @@ type Workspace struct {
 // MemberWorkspace is a workspace together with a user's role in it.
 type MemberWorkspace struct {
 	Workspace
+	// Role is the user's role: the whole-workspace role, or the base role
+	// (none or viewer) of a folder-scoped member.
 	Role string
+	// Scope is "folders" for a folder-scoped member and "workspace"
+	// otherwise (T10.1c: the workspace picker shows "Limited access").
+	Scope string
 }
 
 // WorkspaceUpdate holds the fields to change; nil leaves a field as it is.
@@ -204,7 +209,7 @@ func (s *Service) AllWorkspaces(ctx context.Context) ([]Workspace, error) {
 // WorkspacesOf returns the workspaces userID is a member of, with the
 // user's role, ordered by name.
 func (s *Service) WorkspacesOf(ctx context.Context, userID string) ([]MemberWorkspace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.name, w.color, m.role
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.name, w.color, m.role, m.scope
 		FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
 		WHERE m.user_id = ? ORDER BY w.name COLLATE NOCASE, w.id`, userID)
 	if err != nil {
@@ -214,7 +219,7 @@ func (s *Service) WorkspacesOf(ctx context.Context, userID string) ([]MemberWork
 	out := []MemberWorkspace{}
 	for rows.Next() {
 		var w MemberWorkspace
-		if err := rows.Scan(&w.ID, &w.Name, &w.Color, &w.Role); err != nil {
+		if err := rows.Scan(&w.ID, &w.Name, &w.Color, &w.Role, &w.Scope); err != nil {
 			return nil, fmt.Errorf("listing workspaces: %w", err)
 		}
 		out = append(out, w)

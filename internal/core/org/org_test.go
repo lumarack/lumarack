@@ -441,3 +441,22 @@ func (e env) all(t *testing.T, ws string) rbac.VisibleSet {
 	}
 	return vis
 }
+
+// TestWorkspacesOfShowsScope (T10.1c): a folder-scoped membership is marked
+// "folders" and a workspace-wide one "workspace", with the base role.
+func TestWorkspacesOfShowsScope(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	a, b := e.workspace(t, "A side"), e.workspace(t, "B side")
+	e.exec(t, `INSERT INTO users (id, username) VALUES ('u1', 'u1')`)
+	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role, scope) VALUES ('u1', ?, 'none', 'folders'),
+		('u1', ?, 'viewer', 'workspace')`, a.ID, b.ID)
+	got, err := e.s.WorkspacesOf(t.Context(), "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != a.ID || got[0].Scope != "folders" || got[0].Role != "none" ||
+		got[1].ID != b.ID || got[1].Scope != "workspace" || got[1].Role != "viewer" {
+		t.Fatalf("got %+v", got)
+	}
+}

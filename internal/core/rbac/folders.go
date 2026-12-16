@@ -160,6 +160,53 @@ func (s *Service) AuthorizeFolder(ctx context.Context, userID string, perm Permi
 	return s.authorizeObject(ctx, objectFolder, userID, perm, workspaceID, folderID)
 }
 
+// AuthorizeSomeHost answers whether userID holds perm on at least one host
+// of the workspace (T10.1c), for listings that are not about one host, such
+// as the virtual media image library. A workspace-wide member gets
+// Authorize's answer. A folder-scoped member holds it only through an
+// operator grant (base roles none and viewer give no operator permission)
+// on a folder whose subtree holds a host; otherwise the answer is
+// ErrNotVisible, which wraps ErrForbidden, so callers show nothing. Only
+// the operator role's permissions count, so a viewer grant never answers
+// yes. run_fleet is not answered here: it is a fleet grant, not an operator
+// role permission, so a scoped member gets ErrNotVisible for it. The subtree
+// walk is bounded by UNION (a loop adds nothing new) and filters on the
+// workspace at every step.
+func (s *Service) AuthorizeSomeHost(ctx context.Context, userID string, perm Permission, workspaceID string) error {
+	if userID == "" || workspaceID == "" || !perm.IsWorkspace() {
+		return ErrForbidden
+	}
+	var scope Scope
+	err := s.db.QueryRowContext(ctx, `SELECT scope FROM memberships WHERE user_id = ?1 AND workspace_id = ?2`,
+		userID, workspaceID).Scan(&scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotMember
+	}
+	if err != nil {
+		return fmt.Errorf("reading membership: %w", err)
+	}
+	if scope != ScopeFolders {
+		return s.Authorize(ctx, userID, perm, workspaceID)
+	}
+	if !rolePermissions[RoleOperator][perm] {
+		return ErrNotVisible
+	}
+	var found bool
+	err = s.db.QueryRowContext(ctx, `WITH RECURSIVE down (id) AS (
+			SELECT folder_id FROM folder_grants WHERE workspace_id = ?2 AND user_id = ?1 AND role = ?3
+			UNION
+			SELECT f.id FROM folders f JOIN down d ON f.parent_id = d.id WHERE f.workspace_id = ?2)
+		SELECT EXISTS (SELECT 1 FROM hosts h JOIN down d ON d.id = h.folder_id WHERE h.workspace_id = ?2)`,
+		userID, workspaceID, string(RoleOperator)).Scan(&found)
+	if err != nil {
+		return fmt.Errorf("reading folder grants: %w", err)
+	}
+	if !found {
+		return ErrNotVisible
+	}
+	return nil
+}
+
 func (s *Service) authorizeObject(ctx context.Context, kind objectKind, userID string, perm Permission, workspaceID, objectID string) error {
 	if userID == "" || workspaceID == "" || !perm.IsWorkspace() {
 		return ErrForbidden
