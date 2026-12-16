@@ -158,4 +158,15 @@ describe('Telnet policy (T9.7)', () => {
     expect(await within(card).findByText(/Telnet is on in this workspace/)).toBeInTheDocument();
     expect(within(card).queryByRole('button')).toBeNull();
   });
+
+  it('degrades quietly when a scoped member is refused the workspace policies', async () => {
+    routes('operator', {
+      [`GET ${ws}/recording-policy`]: { status: 403, body: { error: 'You do not have permission to do that.' } },
+      [`GET ${ws}/telnet-policy`]: { status: 403, body: { error: 'You do not have permission to do that.' } },
+    });
+    await start();
+    expect(await screen.findByText(/Recording policy applies to the whole workspace/)).toBeInTheDocument();
+    expect(screen.getByText(/Telnet setting applies to the whole workspace/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

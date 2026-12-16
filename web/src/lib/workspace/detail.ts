@@ -29,6 +29,7 @@ export type Subject = { host: string } | { folder: string };
 export function sourceText(r: ResolvedSetting, subject: Subject): string {
   if (r.source === 'host') return 'Set on this host';
   if (r.source === 'folder') {
+    if (r.sourceHidden) return 'From a parent folder';
     if ('folder' in subject && r.folderId === subject.folder) return 'Set on this folder';
     return r.path.length > 0 ? `From ${r.path.join(' / ')}` : 'From a parent folder';
   }
@@ -37,6 +38,7 @@ export function sourceText(r: ResolvedSetting, subject: Subject): string {
 
 /** A resolved value for people; profiles by name only, never anything else about them. */
 export function valueText(key: SettingKey, r: ResolvedSetting, hostName: (id: string) => string | undefined): string {
+  if (r.valueHidden) return 'A host you cannot view';
   const text = describe(key, r, hostName);
   return text === 'not set' ? 'Not set' : text;
 }

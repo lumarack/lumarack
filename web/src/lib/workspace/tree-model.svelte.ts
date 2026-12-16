@@ -147,6 +147,9 @@ export class TreeModel {
    * refuses them too.
    */
   canMove(row: Row, dest: string | null): boolean {
+    // A folder above a scoped member's grants is only the way down: never moved, never a destination.
+    if (row.folder?.ancestorOnly) return false;
+    if (dest && this.folder(dest)?.ancestorOnly) return false;
     if (row.kind === 'host' && row.host) return row.host.folderId !== dest;
     if (row.kind === 'folder' && row.folder) {
       if (row.folder.parentId === dest) return false;
@@ -163,6 +166,8 @@ export class TreeModel {
 
   setExpanded(key: string, open: boolean) {
     this.expanded[key] = open;
+    // An ancestor-only folder has no hosts the member may list.
+    if (key.startsWith('folder:') && this.folder(key.slice(7))?.ancestorOnly) return;
     if (open && key !== smartRootKey && !this.lists[key]) void this.loadHosts(key);
   }
 
@@ -239,6 +244,7 @@ export class TreeModel {
       });
     }
     const subfolders = d.kind === 'folder' ? this.childFolders(d.folder!.id).map((f) => this.#folderDraft(f, level, d.key)) : [];
+    if (d.folder?.ancestorOnly) return subfolders;
     return [...subfolders, ...this.#hostDrafts(d, level, subfolders.length > 0)];
   }
 

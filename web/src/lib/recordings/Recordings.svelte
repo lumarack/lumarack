@@ -25,6 +25,9 @@
 
   let policy = $state<Policy | null>(null);
   let policyError = $state('');
+  /** The server refused the policy reads: a folder-scoped member (T10.1) cannot see workspace-wide policy. */
+  let policyHidden = $state(false);
+  let telnetHidden = $state(false);
   let mode = $state<Mode>('off');
   let retention = $state('90');
   let saving = $state(false);
@@ -85,6 +88,7 @@
     playing = null;
     telnet = null;
     [policyError, listError, playError, saved, telnetError, telnetSaved] = ['', '', '', '', '', ''];
+    policyHidden = telnetHidden = false;
     const url = new URL(location.href);
     url.searchParams.set('w', ws.id);
     try {
@@ -97,12 +101,14 @@
     if (tp.ok) {
       telnet = tp.data;
       telnetMode = tp.data;
-    } else telnetError = errorText(tp);
+    } else if (tp.status === 403) telnetHidden = true;
+    else telnetError = errorText(tp);
     if (p.ok) {
       policy = p.data;
       mode = p.data.mode;
       retention = String(p.data.retentionDays);
-    } else policyError = errorText(p);
+    } else if (p.status === 403) policyHidden = true;
+    else policyError = errorText(p);
     if (list.ok) recordings = list.data;
     else listError = errorText(list);
   }
@@ -215,6 +221,9 @@
       {#if policyError}
         <p class="lr-field__error" role="alert">{policyError}</p>
       {/if}
+      {#if policyHidden}
+        <p class="small muted">Recording policy applies to the whole workspace and is shown to members with workspace-wide access.</p>
+      {/if}
       {#if policy && admin}
         <form class="policy" onsubmit={save}>
           <fieldset>
@@ -249,6 +258,9 @@
       </p>
       {#if telnetError}
         <p class="lr-field__error" role="alert">{telnetError}</p>
+      {/if}
+      {#if telnetHidden}
+        <p class="small muted">The Telnet setting applies to the whole workspace and is shown to members with workspace-wide access.</p>
       {/if}
       {#if telnet && admin}
         <form class="policy" onsubmit={saveTelnet}>
