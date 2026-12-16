@@ -16,6 +16,25 @@ type HostAuthorizer interface {
 	AuthorizeHost(ctx context.Context, userID string, perm Permission, workspaceID, hostID string) error
 }
 
+// SomeHostAuthorizer is the listing check for "some host": Service.AuthorizeSomeHost.
+type SomeHostAuthorizer interface {
+	AuthorizeSomeHost(ctx context.Context, userID string, perm Permission, workspaceID string) error
+}
+
+// CheckSomeHost asks a whether userID holds perm on at least one host of
+// workspaceID (T10.1c): through AuthorizeSomeHost when a provides it,
+// otherwise through Authorize, which refuses folder-scoped members
+// (ErrScoped), so an adapter without the method fails closed.
+func CheckSomeHost(ctx context.Context, a WorkspaceAuthorizer, userID string, perm Permission, workspaceID string) error {
+	if a == nil {
+		return errNoAuthorizer
+	}
+	if sa, ok := a.(SomeHostAuthorizer); ok {
+		return sa.AuthorizeSomeHost(ctx, userID, perm, workspaceID)
+	}
+	return a.Authorize(ctx, userID, perm, workspaceID)
+}
+
 // errNoAuthorizer refuses a check made without an authorizer.
 var errNoAuthorizer = errors.New("no authorizer configured")
 

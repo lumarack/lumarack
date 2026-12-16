@@ -22,7 +22,7 @@ type Redfish interface {
 	Power(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, resetType string) error
 	// Virtual media (T9.9b): the library for view, the rest for power,
 	// checked and audited by the service.
-	MediaImages(ctx context.Context, actorID, workspaceID string) (rf.MediaLibrary, error)
+	MediaImages(ctx context.Context, actorID, workspaceID string, vis rbac.VisibleSet) (rf.MediaLibrary, error)
 	MediaSlots(ctx context.Context, actorID, workspaceID, hostID, endpointID, system string) ([]rf.MediaSlot, error)
 	InsertMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID string, req rf.InsertRequest) (rf.Inserted, error)
 	EjectMedia(ctx context.Context, actorID, workspaceID, hostID, endpointID, system, slot string) error

@@ -12,8 +12,10 @@
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import { getShell } from '../shell';
-  import { listWorkspaces, type Role, type Workspace } from '../workspace/api';
-  import { listMembers, removeMember, setMember, type Member } from './api';
+  import { listFolders, listWorkspaces, type Role, type Workspace } from '../workspace/api';
+  import GrantList from './GrantList.svelte';
+  import ScopeFields from './ScopeFields.svelte';
+  import { folderPaths, listMembers, removeGrant, removeMember, setGrant, setMember, type FolderPath, type GrantRole, type Member, type MemberRole } from './api';
 
   const api = getApi();
   const shell = getShell();
@@ -31,7 +33,13 @@
   let busy = $state<string | null>(null);
   let removing = $state<Member | null>(null);
   let newName = $state('');
-  let newRole = $state<Role>('viewer');
+  let newRole = $state<MemberRole>('viewer');
+  let newScope = $state<'workspace' | 'folders'>('workspace');
+  /** The member whose access dialog is open, and its pending choice. */
+  let editing = $state<Member | null>(null);
+  let editScope = $state<'workspace' | 'folders'>('workspace');
+  let editRole = $state<MemberRole>('viewer');
+  let folders = $state<FolderPath[]>([]);
   let gen = 0;
   /** Changes on every read, so controls a refused change left behind show the server's state again. */
   let version = $state(0);
@@ -56,6 +64,7 @@
     const at = ++gen;
     current = ws;
     members = null;
+    folders = [];
     [listError, actionError] = ['', ''];
     const url = new URL(location.href);
     url.searchParams.set('w', ws.id);
@@ -75,7 +84,22 @@
       members = res.data;
       version++;
       listError = '';
+      // Folder names are needed only to show and add grants.
+      if (folders.length === 0 && res.data.some((m) => m.scope === 'folders')) {
+        const f = await listFolders(api, current.id);
+        if (at !== gen) return;
+        if (f.ok) folders = folderPaths(f.data);
+        else actionError = errorText(f);
+      }
     } else listError = errorText(res);
+  }
+
+  /** The server's own text; a clear fallback for a refusal that carried none. */
+  function grantError(res: { status: number; message: string }) {
+    if (!res.message.startsWith('The request failed')) return res.message;
+    if (res.status === 409) return 'Folder grants are for folder-scoped members only, and a member can hold at most 200.';
+    if (res.status === 400) return 'The grant role or the run-commands setting was refused.';
+    return res.message;
   }
 
   function pick(event: Event) {
@@ -84,7 +108,7 @@
   }
 
   /** Sends one change, then reads the list again: the server's answer is the truth. */
-  async function change(username: string, role: Role, fleet?: boolean, expect?: Role | null) {
+  async function change(username: string, role: MemberRole, fleet?: boolean, expect?: MemberRole | null, scope?: 'workspace' | 'folders') {
     if (!current || busy) return false;
     const at = gen;
     busy = username;
@@ -106,12 +130,38 @@
         expect === null ? `${username} is already a member; change their role in the list.` : `${username}'s role changed meanwhile. Check it and try again.`;
       return false;
     }
-    const res = await setMember(api, current.id, username, role, fleet);
+    const res = await setMember(api, current.id, username, role, fleet, scope);
     busy = null;
     if (at !== gen) return false;
     if (!res.ok) actionError = errorText(res);
     await reload(at);
     return res.ok;
+  }
+
+  /** One grant change for a scoped member, then the list again. */
+  async function grant(m: Member, call: (ws: string) => ReturnType<typeof setGrant>) {
+    if (!current || busy) return false;
+    const at = gen;
+    busy = m.username;
+    actionError = '';
+    const res = await call(current.id);
+    busy = null;
+    if (at !== gen) return false;
+    if (!res.ok) actionError = grantError(res);
+    await reload(at);
+    return res.ok;
+  }
+
+  function openAccess(m: Member) {
+    editing = m;
+    editScope = m.scope === 'folders' ? 'folders' : 'workspace';
+    editRole = m.role;
+  }
+
+  async function saveAccess() {
+    const m = editing;
+    if (!m) return;
+    if (await change(m.username, editRole, undefined, m.role, editScope)) editing = null;
   }
 
   function roleChanged(m: Member, event: Event) {
@@ -127,7 +177,7 @@
     event.preventDefault();
     const name = newName.trim();
     if (!name) return;
-    if (await change(name, newRole, undefined, null)) newName = '';
+    if (await change(name, newRole, undefined, null, newScope === 'folders' ? 'folders' : undefined)) newName = '';
   }
 
   async function remove() {
@@ -191,12 +241,18 @@
             <tr>
               <td class="mono-small">{m.username}</td>
               <td>
+                {#if m.scope === 'folders'}
+                  Folders only: {m.role === 'none' ? 'no base access' : 'viewer of all folders'}
+                {:else}
                 <select class="lr-input" aria-label="Role of {m.username}" value={m.role} disabled={busy !== null} onchange={(e) => roleChanged(m, e)}>
                   {#each Object.entries(roleText) as [r, text] (r)}<option value={r}>{text}</option>{/each}
                 </select>
+                {/if}
               </td>
               <td>
-                {#if m.role === 'operator'}
+                {#if m.scope === 'folders'}
+                  <span class="small muted">Per folder grant</span>
+                {:else if m.role === 'operator'}
                   <label class="check">
                     <input type="checkbox" checked={m.fleet} disabled={busy !== null} onchange={(e) => fleetChanged(m, e)} />
                     <span class="lr-visually-hidden">Let {m.username} run commands on many hosts</span>
@@ -206,8 +262,25 @@
                   <span class="small muted">{m.role === 'admin' ? 'By role' : 'Never for viewers'}</span>
                 {/if}
               </td>
-              <td><Button variant="ghost" disabled={busy !== null} onclick={() => (removing = m)}>Remove {m.username}</Button></td>
+              <td>
+                <Button variant="ghost" disabled={busy !== null} onclick={() => openAccess(m)}>Access of {m.username}</Button>
+                <Button variant="ghost" disabled={busy !== null} onclick={() => (removing = m)}>Remove {m.username}</Button>
+              </td>
             </tr>
+            {#if m.scope === 'folders'}
+              <tr>
+                <td colspan="4">
+                  <GrantList
+                    username={m.username}
+                    grants={m.grants}
+                    {folders}
+                    disabled={busy !== null}
+                    onset={(id, role: GrantRole, fleet) => grant(m, (ws) => setGrant(api, ws, m.username, id, role, fleet))}
+                    onremove={(id) => grant(m, (ws) => removeGrant(api, ws, m.username, id))}
+                  />
+                </td>
+              </tr>
+            {/if}
           {/each}
         </tbody>
         {/key}
@@ -218,17 +291,37 @@
       </p>
       <form class="inline" onsubmit={add}>
         <Input label="Username to add" bind:value={newName} autocomplete="off" spellcheck={false} />
-        <div class="lr-field">
-          <label class="lr-field__label" for="members-new-role">Role</label>
-          <select id="members-new-role" class="lr-input" bind:value={newRole}>
-            {#each Object.entries(roleText) as [r, text] (r)}<option value={r}>{text}</option>{/each}
-          </select>
-        </div>
+        <ScopeFields id="members-new" bind:scope={newScope} bind:role={newRole} />
         <Button type="submit" disabled={busy !== null || !newName.trim()}>Add member</Button>
       </form>
     {/if}
   {/if}
 </main>
+
+{#if editing}
+  {@const m = editing}
+  {@const wasScoped = m.scope === 'folders'}
+  <Dialog title="Access of {m.username}" onClose={() => busy === null && (editing = null)}>
+    <ScopeFields id="members-edit" bind:scope={editScope} bind:role={editRole} disabled={busy !== null} />
+    {#if wasScoped && editScope === 'workspace'}
+      <p class="lr-dialog__body" role="alert">
+        Making {m.username} workspace-wide removes their {m.grants.length} folder grant{m.grants.length === 1 ? '' : 's'}. This cannot be undone.
+      </p>
+    {:else if !wasScoped && editScope === 'folders'}
+      <p class="lr-dialog__body" role="alert">
+        {m.username}'s current role ({roleText[m.role as Role]}) is replaced. They reach folders only through grants.
+      </p>
+    {/if}
+    <div class="lr-dialog__actions">
+      <Button disabled={busy !== null} onclick={() => (editing = null)}>Cancel</Button>
+      <Button
+        variant={wasScoped && editScope === 'workspace' ? 'danger' : 'primary'}
+        disabled={busy !== null || (editScope === (wasScoped ? 'folders' : 'workspace') && editRole === m.role)}
+        onclick={saveAccess}>{wasScoped && editScope === 'workspace' ? 'Remove grants and save' : 'Save'}</Button
+      >
+    </div>
+  </Dialog>
+{/if}
 
 {#if removing}
   {@const m = removing}

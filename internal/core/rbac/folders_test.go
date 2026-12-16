@@ -595,3 +595,63 @@ func TestScopedMemberByUsername(t *testing.T) {
 		t.Fatalf("workspace grants: %+v, %v", all, err)
 	}
 }
+
+// TestAuthorizeSomeHost (T10.1c): a folder-scoped member holds a permission
+// on some host only through an operator grant whose subtree holds a host.
+// Viewer grants, empty subtrees and no grant answer ErrNotVisible; a
+// workspace-wide member gets Authorize's answer.
+func TestAuthorizeSomeHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.workspace(t, "w")
+	e.tree(t, "w")
+	e.exec(t, `INSERT INTO folders (id, workspace_id, parent_id, name) VALUES ('w-E', 'w', 'w-R', 'E')`)
+	for _, u := range []string{"none", "viewer", "empty", "leaf", "top", "stranger", "admin", "oper"} {
+		e.user(t, u, false)
+	}
+	e.scoped(t, "none", "w", RoleNone)
+	e.scoped(t, "viewer", "w", RoleNone, Grant{FolderID: "w-B", Role: RoleViewer})
+	e.scoped(t, "empty", "w", RoleNone, Grant{FolderID: "w-E", Role: RoleOperator})
+	e.scoped(t, "leaf", "w", RoleNone, Grant{FolderID: "w-A1x", Role: RoleOperator})
+	e.scoped(t, "top", "w", RoleViewer, Grant{FolderID: "w-R", Role: RoleOperator})
+	e.member(t, "admin", "w", RoleAdmin)
+	e.member(t, "oper", "w", RoleOperator)
+	// A member with an operator grant with a host in workspace x and nothing in w.
+	e.workspace(t, "x")
+	e.tree(t, "x")
+	e.user(t, "cross", false)
+	e.scoped(t, "cross", "w", RoleNone)
+	e.scoped(t, "cross", "x", RoleNone, Grant{FolderID: "x-R", Role: RoleOperator})
+	if err := e.s.AuthorizeSomeHost(t.Context(), "cross", PermPower, "w"); !errors.Is(err, ErrNotVisible) {
+		t.Errorf("operator in another workspace unlocks w: %v", err)
+	}
+	for _, tc := range []struct {
+		user string
+		perm Permission
+		want error
+	}{
+		{"none", PermPower, ErrNotVisible},
+		{"viewer", PermPower, ErrNotVisible},
+		{"viewer", PermView, ErrNotVisible},
+		{"empty", PermPower, ErrNotVisible},
+		{"leaf", PermPower, nil},
+		{"leaf", PermConnect, nil},
+		{"top", PermPower, nil},
+		{"top", PermManageWorkspace, ErrNotVisible},
+		{"leaf", PermManageWorkspace, ErrNotVisible},
+		{"admin", PermPower, nil},
+		{"oper", PermPower, nil},
+		{"stranger", PermPower, ErrNotMember},
+	} {
+		got := e.s.AuthorizeSomeHost(t.Context(), tc.user, tc.perm, "w")
+		switch {
+		case tc.want == nil && got != nil:
+			t.Errorf("%s %s: %v, want nil", tc.user, tc.perm, got)
+		case tc.want != nil && !errors.Is(got, tc.want):
+			t.Errorf("%s %s: %v, want %v", tc.user, tc.perm, got, tc.want)
+		}
+	}
+	if err := e.s.AuthorizeSomeHost(t.Context(), "leaf", PermPower, "other"); !errors.Is(err, ErrNotMember) {
+		t.Errorf("another workspace: %v", err)
+	}
+}

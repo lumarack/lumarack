@@ -83,6 +83,10 @@ type workspaceJSON struct {
 	Name  string `json:"name"`
 	Color string `json:"color"`
 	Role  string `json:"role,omitempty"`
+	// Scope is "folders" for a folder-scoped member (their Role is the base
+	// role, and the UI shows "Limited access"); omitted for a workspace-wide
+	// member, as in the members listing (T10.1c).
+	Scope string `json:"scope,omitempty"`
 	// RunFleet tells the caller whether rbac grants them run_fleet in the
 	// workspace, so the UI offers Run Command; the server decides each run.
 	RunFleet bool `json:"runFleet,omitempty"`
@@ -142,6 +146,9 @@ func (h *orgHandlers) myWorkspaces(w http.ResponseWriter, r *http.Request) {
 	for _, m := range list {
 		j := toWorkspaceJSON(m.Workspace)
 		j.Role = m.Role
+		if m.Scope == string(rbac.ScopeFolders) {
+			j.Scope = m.Scope
+		}
 		if h.authz != nil {
 			err := h.authz.Authorize(r.Context(), actor(r), rbac.PermRunFleet, m.ID)
 			if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {

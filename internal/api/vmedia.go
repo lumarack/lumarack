@@ -23,7 +23,9 @@ const (
 // (T79). Writes: CSRF and Origin apply (T19).
 func (h *redfishHandlers) registerMedia(rt *router) {
 	view := workspace(rbac.PermView)
-	rt.handle("GET /api/workspaces/{workspace}/virtual-media/images", view, h.with(h.mediaImages))
+	// The library lists through the request's visible set: a scoped member
+	// sees it only with power on a host they can see (T10.1c).
+	rt.handle("GET /api/workspaces/{workspace}/virtual-media/images", view.scopedList(), h.with(h.mediaImages))
 	base := "/api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media"
 	rt.handle("GET "+base, view.scopedHost("host"), h.with(h.mediaSlots))
 	rt.handle("POST "+base+"/insert", view.scopedHost("host"), h.with(h.mediaInsert))
@@ -42,7 +44,7 @@ type mediaLibraryJSON struct {
 
 func (h *redfishHandlers) mediaImages(w http.ResponseWriter, r *http.Request) {
 	ws, _ := workspaceFrom(r.Context())
-	lib, err := h.rf.MediaImages(r.Context(), actor(r), ws)
+	lib, err := h.rf.MediaImages(r.Context(), actor(r), ws, visibleFrom(r.Context()))
 	if err != nil {
 		h.redfishError(w, "listing virtual media images", err)
 		return
