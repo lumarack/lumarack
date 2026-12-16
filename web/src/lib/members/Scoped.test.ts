@@ -131,7 +131,7 @@ describe('members, folder scope', () => {
     // slow CI runner can re-render between the two, so allow longer.
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove grant for DC2' }));
     await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `${grantsPath}/f3`)).toBe(true), { timeout: 5000 });
-  });
+  }, 15000);
 
   it('leaves granted folders out of the picker and adds a grant', async () => {
     const server = routes({ [`PUT ${grantsPath}/f3`]: { status: 204 } });
