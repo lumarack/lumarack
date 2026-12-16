@@ -19,6 +19,7 @@
   import { escapeControls, hiddenChars } from '../runs/text';
   import { duration, hostStatusText, reasonText, resultBadge, resultOf, runStatusText } from '../runs/words';
   import { relativeTime } from '../time';
+  import RunbookResults from './RunbookResults.svelte';
   import { asRunPreview, previewRunbook, startRunbook, type Runbook, type RunbookPreview } from './api';
 
   interface Props {
@@ -253,23 +254,27 @@
           {#if r.status === 'running'}<Button variant="danger" disabled={cancelling} onclick={cancel}>Cancel run</Button>{/if}
           <Button variant="ghost" onclick={() => { poll?.stop(); poll = null; }}>Close</Button>
         </div>
-        <table class="lr-hosttable">
-          <thead>
-            <tr><th scope="col">Host</th><th scope="col">Result</th><th scope="col">Duration</th></tr>
-          </thead>
-          <tbody>
-            {#each detail.hosts as h (h.hostId)}
-              <tr>
-                <td><span class="mono-small">{h.hostName}</span> <EnvironmentTag environment={h.environment} /></td>
-                <td>
-                  <Badge status={resultBadge[resultOf(h)]} label={hostStatusText[h.status]} />
-                  {#if h.reason && h.status !== 'done'}<span class="small">{reasonText(h.reason)}</span>{/if}
-                </td>
-                <td class="small">{duration(h.startedAt, h.endedAt)}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        {#if detail.runbook}
+          <RunbookResults {workspace} run={r.id} runbook={detail.runbook} hosts={detail.hosts} />
+        {:else}
+          <table class="lr-hosttable">
+            <thead>
+              <tr><th scope="col">Host</th><th scope="col">Result</th><th scope="col">Duration</th></tr>
+            </thead>
+            <tbody>
+              {#each detail.hosts as h (h.hostId)}
+                <tr>
+                  <td><span class="mono-small">{h.hostName}</span> <EnvironmentTag environment={h.environment} /></td>
+                  <td>
+                    <Badge status={resultBadge[resultOf(h)]} label={hostStatusText[h.status]} />
+                    {#if h.reason && h.status !== 'done'}<span class="small">{reasonText(h.reason)}</span>{/if}
+                  </td>
+                  <td class="small">{duration(h.startedAt, h.endedAt)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
       {/if}
     </section>
   {/if}

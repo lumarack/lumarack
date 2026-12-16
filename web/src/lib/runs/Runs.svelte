@@ -33,6 +33,7 @@
   } from './api';
   import CommandEditor from './CommandEditor.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import RunbookResults from '../runbooks/RunbookResults.svelte';
   import OutputViewer from './OutputViewer.svelte';
   import { RunPoll } from './poll.svelte';
   import Results from './Results.svelte';
@@ -398,17 +399,26 @@
             {runStatusText[r.status]}. Started {@render when(r.startedAt)} by <span class="mono-small">{r.username}</span> on {r.hostCount}
             {r.hostCount === 1 ? 'host' : 'hosts'}{r.confirmedEnvironment ? ', prod confirmed' : ''}{r.confirmedDestructive ? ', destructive confirmed' : ''}.
           </p>
-          <pre class="mono-small command" aria-label="Command">{escapeControls(detail.command)}</pre>
+          {#if detail.runbook}
+            <p class="small">
+              This run came from the runbook <span class="mono-small">{escapeControls(detail.runbook.name)}</span>, revision {detail.runbook.revision}. Its steps
+              are shown below by host; it cannot be re-run from here.
+            </p>
+          {:else}
+            <pre class="mono-small command" aria-label="Command">{escapeControls(detail.command)}</pre>
+          {/if}
           <div class="actions">
             {#if r.status === 'running'}
               <Button variant="danger" disabled={cancelling} onclick={cancel}>Cancel run</Button>
             {/if}
-            {#if canRun && failedHosts.length > 0}
+            {#if canRun && !detail.runbook && failedHosts.length > 0}
               <Button onclick={rerunFailed}>Re-run {failedHosts.length} failed {failedHosts.length === 1 ? 'host' : 'hosts'}…</Button>
             {/if}
             <Button variant="ghost" onclick={() => follow(null)}>Close</Button>
           </div>
-          {#if current}
+          {#if current && detail.runbook}
+            <RunbookResults workspace={current.id} run={r.id} runbook={detail.runbook} hosts={detail.hosts} />
+          {:else if current}
             <Results workspace={current.id} run={r.id} hosts={detail.hosts} onView={(h) => (viewing = h)} />
           {/if}
         {/if}
