@@ -62,9 +62,17 @@ export interface DesktopSetup {
 export type ApiError =
   | { kind: 'unauthorized'; status: 401; message: string; code?: string }
   | { kind: 'throttled'; status: 429; message: string; code?: string; retryAfter: number | null }
-  | { kind: 'error'; status: number; message: string; code?: string };
+  | { kind: 'error'; status: number; message: string; code?: string; line?: number; column?: number };
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | ({ ok: false } & ApiError);
+
+/** The line and column a refused text names (runbooks, T10.2a); small positive integers only. */
+function placeOf(data: unknown): { line?: number; column?: number } {
+  if (!data || typeof data !== 'object') return {};
+  const { line, column } = data as { line?: unknown; column?: unknown };
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0 && n < 1e6;
+  return ok(line) ? { line, ...(ok(column) ? { column } : {}) } : {};
+}
 
 type Fetch = typeof fetch;
 
@@ -252,7 +260,7 @@ export class Api {
     if (status === 429) {
       return { ok: false, kind: 'throttled', status: 429, message, code, retryAfter: parseRetryAfter(retryAfterHeader) };
     }
-    return { ok: false, kind: 'error', status, message, code };
+    return { ok: false, kind: 'error', status, message, code, ...placeOf(data) };
   }
 
   /**
@@ -295,13 +303,14 @@ export class Api {
     path: string,
     file: Blob,
     isValid?: (data: unknown) => data is T,
+    method: 'POST' | 'PUT' = 'POST',
   ): Promise<ApiResult<T> | ({ ok: false; body: unknown } & ApiError)> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('postFile: not an API path');
     if (this.#csrfToken === null) return { ok: false, kind: 'error', status: 0, message: 'Log in again to send the file.', body: undefined };
     let res: Response;
     try {
       res = await this.#fetch(path, {
-        method: 'POST',
+        method,
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
