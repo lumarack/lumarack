@@ -68,7 +68,7 @@
       },
       {
         title: 'Folders',
-        options: matchNames(model.folders, q).map((f) => ({
+        options: matchNames(model.folders.filter((f) => !f.ancestorOnly), q).map((f) => ({
           id: `folder:${f.id}`,
           label: f.name,
           detail: f.parentId ? where(f.parentId) : 'Top level',

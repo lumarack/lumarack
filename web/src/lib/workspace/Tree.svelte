@@ -68,7 +68,7 @@
   function activate(r: Row) {
     if (r.kind === 'more') void model.loadHosts(r.group!, true);
     else if (r.kind === 'status' && r.failed) void model.loadHosts(r.group!);
-    else if (selectable(r)) onSelect(r);
+    else if (selectable(r) && !greyed(r)) onSelect(r);
   }
 
   function click(r: Row) {
@@ -83,7 +83,9 @@
     return order.find((x) => selectable(x) && x.label.toLowerCase().startsWith(ch));
   }
 
-  const movable = (r: Row) => r.kind === 'folder' || r.kind === 'host';
+  /** A folder above a scoped member's grants: shown as the way down, nothing more (T10.1). */
+  const greyed = (r: Row) => !!r.folder?.ancestorOnly;
+  const movable = (r: Row) => (r.kind === 'folder' || r.kind === 'host') && !greyed(r);
 
   /** The folder ID a row takes drops for, null for Unfiled, undefined for none. */
   function destOf(target: Row | null, r: Row): string | null | undefined {
@@ -175,11 +177,11 @@
         activate(r);
         break;
       case 'F2':
-        if (onRename && (r.kind === 'folder' || r.kind === 'host')) onRename(r);
+        if (onRename && movable(r)) onRename(r);
         else handled = false;
         break;
       case 'Delete':
-        if (onDelete && (r.kind === 'folder' || r.kind === 'host')) onDelete(r);
+        if (onDelete && movable(r)) onDelete(r);
         else handled = false;
         break;
       default:
@@ -214,6 +216,7 @@
       class:lr-tree__item--more={r.kind === 'more'}
       class:lr-tree__item--deep={r.level >= deepLevel}
       class:lr-tree__item--drop={dropKey === r.key}
+      class:lr-tree__item--ancestor={greyed(r)}
       draggable={draggable(r) ? 'true' : undefined}
       role="treeitem"
       tabindex={r.key === current?.key ? 0 : -1}
@@ -221,7 +224,8 @@
       aria-posinset={r.posinset}
       aria-setsize={r.setsize}
       aria-expanded={r.expandable ? r.expanded : undefined}
-      aria-selected={selectable(r) ? r.key === selected : undefined}
+      aria-selected={selectable(r) && !greyed(r) ? r.key === selected : undefined}
+      aria-disabled={greyed(r) ? 'true' : undefined}
       onclick={() => click(r)}
       onfocus={() => (focusKey = r.key)}
       ondragstart={(e) => dragStart(e, r)}
@@ -244,6 +248,7 @@
         </span>
       {/if}
       <span class="lr-tree__label" class:lr-tree__label--host={r.kind === 'host'}>{r.label}</span>
+      {#if greyed(r)}<span class="lr-visually-hidden">(no access to this folder itself)</span>{/if}
       {#if r.host}
         {@const st = status?.(r.host.id)}
         {#if st}<StatusIndicator status={st} />{/if}

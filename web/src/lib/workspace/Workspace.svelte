@@ -124,7 +124,7 @@
   const editable = $derived(!!current && canEdit(current.role));
   /** Operators and admins hold connect; viewers see no terminal action. */
   const canConnect = $derived(!!current && canEdit(current.role));
-  const renamable = $derived(selected?.kind === 'folder' || selected?.kind === 'host');
+  const renamable = $derived((selected?.kind === 'folder' && !selected.folder?.ancestorOnly) || selected?.kind === 'host');
 
   /** The fleet table's source for a selected folder, smart folder or Unfiled; null for anything else. */
   function fleetSourceOf(r: Row | null): FleetSource | null {
@@ -566,9 +566,12 @@
     if (ws) void open(ws);
   }
 
+  /** The picker's marker for a workspace: a folder-scoped member sees "Limited access", not a role (T10.1c). */
+  const roleLabel = (w: Workspace) => (w.limited ? 'Limited access' : w.role);
+
   /** Where new items go: the selected folder, the selected host's folder, else the top level. */
   function parentOfSelection(): string | null {
-    if (selected?.kind === 'folder') return selected.folder!.id;
+    if (selected?.kind === 'folder') return selected.folder!.ancestorOnly ? null : selected.folder!.id;
     if (selected?.kind === 'host') return selected.host!.folderId;
     return null;
   }
@@ -941,7 +944,7 @@
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
     for (const w of workspaces) {
-      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${w.role})`, run: () => void open(w) });
+      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
     }
     return out;
   });
@@ -1015,9 +1018,12 @@
         <label class="lr-field__label" for="workspace-picker">Workspace</label>
         <select id="workspace-picker" class="lr-input" value={current?.id} onchange={pick}>
           {#each workspaces as w (w.id)}
-            <option value={w.id}>{w.name} ({w.role})</option>
+            <option value={w.id}>{w.name} ({roleLabel(w)})</option>
           {/each}
         </select>
+        {#if current?.limited}
+          <p class="small muted">Limited access: you see only the folders an admin gave you.</p>
+        {/if}
       </div>
 
       <div class="toolbar" role="toolbar" aria-label="Inventory actions">

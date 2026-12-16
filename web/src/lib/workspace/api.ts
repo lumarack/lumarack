@@ -9,6 +9,8 @@ export interface Workspace {
   id: string;
   name: string;
   role: Role;
+  /** True for a member scoped to folders: the role is their base role (T10.1c). */
+  limited?: boolean;
   /** Whether rbac grants the caller run_fleet here (T9.3c); the server decides each run. */
   runFleet: boolean;
 }
@@ -18,6 +20,8 @@ export interface Folder {
   parentId: string | null;
   name: string;
   sortOrder: number;
+  /** In a scoped member's tree: a folder above their grants, shown only as the way down (T10.1). */
+  ancestorOnly?: boolean;
 }
 
 export interface Host {
@@ -70,14 +74,20 @@ function listOf<T>(key: string, item: (v: unknown) => T | null) {
 }
 
 function workspaceOf(v: unknown): Workspace | null {
-  if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || !isStr(v.role) || !roles.includes(v.role)) return null;
-  return { id: v.id, name: v.name, role: v.role as Role, runFleet: v.runFleet === true };
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.name)) return null;
+  const limited = v.scope === 'folders';
+  // A scoped member's base role may be none, which the server may send as 'none' or leave out.
+  const role = limited && (v.role === undefined || v.role === 'none') ? 'viewer' : v.role;
+  if (!isStr(role) || !roles.includes(role)) return null;
+  return { id: v.id, name: v.name, role: role as Role, limited, runFleet: v.runFleet === true };
 }
 
 function folderOf(v: unknown): Folder | null {
   if (!isObj(v) || !isStr(v.id) || !isNullableStr(v.parentId) || !isStr(v.name)) return null;
   if (typeof v.sortOrder !== 'number') return null;
-  return { id: v.id, parentId: v.parentId, name: v.name, sortOrder: v.sortOrder };
+  const out: Folder = { id: v.id, parentId: v.parentId, name: v.name, sortOrder: v.sortOrder };
+  if (v.ancestorOnly === true) out.ancestorOnly = true;
+  return out;
 }
 
 /**
@@ -276,6 +286,10 @@ export interface ResolvedSetting {
   path: string[];
   /** For profile keys: the profile's name, null when unset or unknown. */
   name: string | null;
+  /** The folder it comes from lies above the member's grants (T10.1). */
+  sourceHidden?: boolean;
+  /** The value is a jump host the member may not view (T10.1). */
+  valueHidden?: boolean;
 }
 
 export type ResolvedSettings = Record<SettingKey, ResolvedSetting>;
@@ -293,6 +307,8 @@ function resolvedOf(v: unknown): ResolvedSetting | null {
     folderId: isStr(v.folderId) ? v.folderId : null,
     path: Array.isArray(v.path) ? (v.path as string[]) : [],
     name: isStr(v.name) ? v.name : null,
+    ...(v.sourceHidden === true ? { sourceHidden: true } : {}),
+    ...(v.valueHidden === true ? { valueHidden: true } : {}),
   };
 }
 
