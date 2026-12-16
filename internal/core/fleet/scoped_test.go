@@ -231,3 +231,37 @@ func TestScopedOwnRuns(t *testing.T) {
 	}
 	check("revoked")
 }
+
+// TestScopedCancelOwnRun (T10.1b2c): a folder-scoped member cancels their own
+// running run; another user's cancel of it answers not_found.
+func TestScopedCancelOwnRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	fx := e.scopedFixture(t)
+	started := make(chan struct{})
+	e.setExec(func(ctx context.Context, _ string, _ io.Writer, connected func(string)) (int, error) {
+		connected("c")
+		close(started)
+		<-ctx.Done()
+		return 0, ctx.Err()
+	})
+	ctx := t.Context()
+	p, err := e.svc.Preview(ctx, e.caller(fx.user), e.ws, "sleep 60", Targets{HostIDs: []string{fx.a}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.svc.Start(ctx, e.caller(fx.user), e.ws, p.ID, Confirm{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := e.svc.Cancel(ctx, "u-ops", e.ws, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another user's cancel: %v", err)
+	}
+	if err := e.svc.Cancel(ctx, fx.user, e.ws, id); err != nil {
+		t.Fatalf("own cancel: %v", err)
+	}
+	if s := e.wait(t, id); s != StatusCancelled {
+		t.Fatalf("status %s", s)
+	}
+}
