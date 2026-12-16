@@ -26,6 +26,10 @@ const (
 	ReasonSeveralSSH     = "several_ssh_endpoints"
 	ReasonKeyUnconfirmed = "host_key_unconfirmed"
 	ReasonNoProfile      = "no_profile"
+	// ReasonNotPermitted: the caller may not run commands on the host. It
+	// is the answer for a host outside the caller's grants or a missing one
+	// alike (T10.1b2c), so it tells nothing about the host.
+	ReasonNotPermitted = "not_permitted"
 )
 
 // envProd is the environment that needs a typed confirmation.
@@ -147,7 +151,8 @@ func (s *Service) options(o Options) (Options, error) {
 func (s *Service) Preview(ctx context.Context, c Caller, workspaceID, command string, t Targets, o Options) (PreviewResult, error) {
 	ev := newEvent(ActionRun, c.UserID, workspaceID, "workspace:"+auditID(workspaceID))
 	ev.Details["phase"] = "preview"
-	if err := s.cfg.Authz.Authorize(ctx, c.UserID, rbac.PermRunFleet, workspaceID); err != nil {
+	// A folder-scoped member passes here and is checked per host in resolve.
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, c.UserID, rbac.PermRunFleet, workspaceID); err != nil {
 		return PreviewResult{}, s.refuse(ctx, ev, "forbidden", err)
 	}
 	if !sshx.ValidCommand(command) {
@@ -285,6 +290,15 @@ func (s *Service) resolve(ctx context.Context, userID, workspaceID string, t Tar
 				continue
 			}
 			seen[id] = true
+			// A host the caller may not run on, hidden or missing, is
+			// not_permitted before anything is read about it (T10.1b2c).
+			switch err := rbac.CheckHost(ctx, s.cfg.Authz, userID, rbac.PermRunFleet, workspaceID, id); {
+			case errors.Is(err, rbac.ErrForbidden):
+				out = append(out, Target{HostID: id, Reason: ReasonNotPermitted})
+				continue
+			case err != nil:
+				return nil, fmt.Errorf("checking host: %w", err)
+			}
 			hv, eps, err := s.cfg.Inventory.Host(ctx, workspaceID, id)
 			if errors.Is(err, inventory.ErrNotFound) {
 				out = append(out, Target{HostID: id, Reason: ReasonNotFound})
@@ -335,6 +349,16 @@ func (s *Service) resolve(ctx context.Context, userID, workspaceID string, t Tar
 		tg, err := s.target(ctx, workspaceID, hv, eps)
 		if err != nil {
 			return nil, err
+		}
+		// A listed host the member may view but not run on is skipped
+		// with not_permitted (T10.1b2c). Workspace members all pass.
+		if vis.Scoped() {
+			switch err := rbac.CheckHost(ctx, s.cfg.Authz, userID, rbac.PermRunFleet, workspaceID, v.ID); {
+			case errors.Is(err, rbac.ErrForbidden):
+				tg.Reason = ReasonNotPermitted
+			case err != nil:
+				return nil, fmt.Errorf("checking host: %w", err)
+			}
 		}
 		out = append(out, tg)
 	}

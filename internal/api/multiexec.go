@@ -322,7 +322,9 @@ func (mx *multiExec) join(ctx context.Context, t *heldTerminal, id string, confi
 	}
 	cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 	defer cancel()
-	switch err := mx.authz.Authorize(cctx, t.user, rbac.PermRunFleet, t.ws); {
+	// run_fleet on the terminal's host: a folder-scoped member's grant
+	// decides per host (T10.1b2c).
+	switch err := rbac.CheckHost(cctx, mx.authz, t.user, rbac.PermRunFleet, t.ws, t.host); {
 	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
 		refuse("forbidden")
 		return
@@ -502,7 +504,7 @@ func (mx *multiExec) setLive(ctx context.Context, t *heldTerminal, on bool, reas
 		cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 		err := errors.New("no authorizer")
 		if mx.authz != nil {
-			err = mx.authz.Authorize(cctx, t.user, rbac.PermRunFleet, ws)
+			err = rbac.CheckHost(cctx, mx.authz, t.user, rbac.PermRunFleet, ws, t.host)
 		}
 		cancel()
 		if err != nil {
@@ -583,7 +585,7 @@ func (mx *multiExec) recheck(ctx context.Context, t *heldTerminal) {
 	r.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
 	defer cancel()
-	switch err := mx.authz.Authorize(cctx, t.user, rbac.PermRunFleet, ws); {
+	switch err := rbac.CheckHost(cctx, mx.authz, t.user, rbac.PermRunFleet, ws, t.host); {
 	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
 		mx.leave(ctx, t, leaveRevoked)
 		return
@@ -791,6 +793,15 @@ func (mx *multiExec) deliverOne(ctx context.Context, key groupKey, m memberSnap,
 	t := m.t
 	if isDone(t.ending) {
 		return lineEnded
+	}
+	// Each line checks run_fleet on the member's host again (T10.1b2c): a
+	// revoked grant on one host removes that member, as a revoked role does.
+	cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)
+	err := rbac.CheckHost(cctx, mx.authz, t.user, rbac.PermRunFleet, t.ws, t.host)
+	cancel()
+	if err != nil {
+		mx.leave(ctx, t, leaveRevoked)
+		return lineRefused
 	}
 	if !m.prodConfirmed {
 		cctx, cancel := context.WithTimeout(ctx, terminalWriteTimeout)

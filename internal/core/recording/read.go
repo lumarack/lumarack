@@ -60,7 +60,8 @@ func scanInfo(sc interface{ Scan(...any) error }) (Info, error) {
 // newest first, at most MaxList: every one with view_recordings, else the
 // actor's own (view).
 func (s *Service) List(ctx context.Context, actorID, workspaceID string) ([]Info, error) {
-	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+	// A folder-scoped member lists their own recordings only (T10.1b2c).
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, actorID, rbac.PermView, workspaceID); err != nil {
 		return nil, err
 	}
 	all := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermViewRecordings, workspaceID) == nil
@@ -99,7 +100,7 @@ func (s *Service) Read(ctx context.Context, actorID, workspaceID, recID string, 
 	if download {
 		ev.Details["mode"] = "download"
 	}
-	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, actorID, rbac.PermView, workspaceID); err != nil {
 		return Info{}, nil, s.failure(ctx, ev, "forbidden", err)
 	}
 	if !s.takeRead(actorID) {

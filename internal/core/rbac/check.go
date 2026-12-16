@@ -38,6 +38,20 @@ func CheckSomeHost(ctx context.Context, a WorkspaceAuthorizer, userID string, pe
 // errNoAuthorizer refuses a check made without an authorizer.
 var errNoAuthorizer = errors.New("no authorizer configured")
 
+// AuthorizePerHost is Authorize for a caller that checks every host it
+// touches with CheckHost (T10.1b2c): a folder-scoped member gets nil,
+// because their rights exist only per host, and the caller must then check
+// each host before acting on it. Every other answer is Authorize's. Use it
+// only for an own-object or per-host path; a workspace-wide check keeps
+// Authorize.
+func AuthorizePerHost(ctx context.Context, a WorkspaceAuthorizer, userID string, perm Permission, workspaceID string) error {
+	err := a.Authorize(ctx, userID, perm, workspaceID)
+	if errors.Is(err, ErrScoped) {
+		return nil
+	}
+	return err
+}
+
 // CheckHost asks a whether userID holds perm on hostID of workspaceID
 // (T10.1b2): through AuthorizeHost when a provides it, otherwise through
 // Authorize on the workspace, which refuses folder-scoped members
