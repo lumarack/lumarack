@@ -219,6 +219,32 @@ describe('run command flow', () => {
   });
 });
 
+describe('a runbook run in the history (T10.2c)', () => {
+  it('shows the step grid, no whole-host output buttons and no re-run', async () => {
+    history.replaceState(null, '', '/runs?w=w1&run=r1');
+    sessionStorage.clear();
+    const step = { index: 0, status: 'failed', reason: 'exit', exitCode: 1, startedAt: '2026-12-12T10:00:00Z', endedAt: '2026-12-12T10:00:02Z', durationMs: 2000, outputBytes: 4, outputTruncated: false };
+    routes({
+      [`GET ${base}/r1`]: {
+        status: 200,
+        body: {
+          run: runInfo({ status: 'complete', endedAt: '2026-12-12T10:00:05Z' }),
+          command: 'runbook demo revision 3',
+          runbook: { id: 'rb1', name: hostile, revision: 3, batchSize: 2, maxFailPercent: 10, steps: [{ index: 0, name: 'install', kind: 'run' }] },
+          hosts: [host({ status: 'done', exitCode: 1, steps: [step] })],
+        },
+      },
+    });
+    const { container } = await start();
+    expect(await screen.findByText(/This run came from the runbook/)).toBeInTheDocument();
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByRole('table', { name: 'Results of each step on each host' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /View output of step 1/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View output of web-01' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Re-run/ })).not.toBeInTheDocument();
+  });
+});
+
 describe('admin', () => {
   it('lists every run an admin can read', async () => {
     fakeServer({

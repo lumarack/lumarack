@@ -80,13 +80,52 @@ export interface RunHost {
   outputTruncated: boolean;
   /** The start of the output as the server decoded it; shown escaped, never as HTML. */
   head: string;
+  /** A runbook run's steps that started on the host (T10.2c); empty for a Run Command run. */
+  steps: RunStep[];
+}
+
+/** One step of one host of a runbook run. */
+export interface RunStep {
+  index: number;
+  /** done, failed, timeout, skipped, or running while the host runs. */
+  status: string;
+  reason: string;
+  exitCode: number | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number;
+  outputBytes: number;
+  outputTruncated: boolean;
+  /** Only from the host steps route; shown escaped, never as HTML. */
+  head: string;
+}
+
+export interface RunbookStepName {
+  index: number;
+  /** Shown escaped: the admin wrote it. */
+  name: string;
+  kind: 'run' | 'copy';
+}
+
+/** A runbook run's steps by name; absent from a Run Command run. */
+export interface RunbookInfo {
+  id: string;
+  name: string;
+  revision: number;
+  batchSize: number;
+  maxFailPercent: number;
+  steps: RunbookStepName[];
 }
 
 export interface RunDetail {
   run: RunInfo;
   command: string;
   hosts: RunHost[];
+  runbook: RunbookInfo | null;
 }
+
+/** Steps a runbook has at most. */
+export const maxSteps = 50;
 
 type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -160,11 +199,61 @@ export function runInfoOf(v: unknown): RunInfo | null {
   };
 }
 
+const cutHead = (v: unknown) => (isStr(v) ? [...v].slice(0, maxHeadChars).join('') : '');
+
+function runStepOf(v: unknown): RunStep | null {
+  if (!isObj(v) || !isCount(v.index) || v.index >= maxSteps || !isStr(v.status) || !/^[a-z_]{1,20}$/.test(v.status) || !isReason(v.reason ?? '')) return null;
+  const exit = v.exitCode;
+  if (exit !== null && exit !== undefined && !(typeof exit === 'number' && Number.isInteger(exit))) return null;
+  return {
+    index: v.index,
+    status: v.status,
+    reason: (v.reason as string | undefined) ?? '',
+    exitCode: typeof exit === 'number' ? exit : null,
+    startedAt: timeOrNull(v.startedAt),
+    endedAt: timeOrNull(v.endedAt),
+    durationMs: isCount(v.durationMs) ? v.durationMs : 0,
+    outputBytes: isCount(v.outputBytes) ? v.outputBytes : 0,
+    outputTruncated: v.outputTruncated === true,
+    head: cutHead(v.head),
+  };
+}
+
+function stepsOf(v: unknown): RunStep[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > maxSteps) return null;
+  const out = v.map(runStepOf);
+  if (!out.every((s) => s !== null)) return null;
+  // The index keys the grid's cells.
+  return new Set(out.map((s) => s!.index)).size === out.length ? (out as RunStep[]) : null;
+}
+
+function runbookInfoOf(v: unknown): RunbookInfo | null {
+  if (!isObj(v) || !isId(v.id) || !isCount(v.revision) || !Array.isArray(v.steps) || v.steps.length > maxSteps) return null;
+  const steps: RunbookStepName[] = [];
+  for (const s of v.steps) {
+    if (!isObj(s) || !isCount(s.index) || s.index >= maxSteps || !isStr(s.name) || (s.kind !== 'run' && s.kind !== 'copy')) return null;
+    steps.push({ index: s.index, name: [...s.name].slice(0, 256).join(''), kind: s.kind });
+  }
+  if (new Set(steps.map((s) => s.index)).size !== steps.length) return null;
+  return {
+    id: v.id,
+    name: nameOf(v.name),
+    revision: v.revision,
+    batchSize: isCount(v.batchSize) ? v.batchSize : 0,
+    maxFailPercent: isCount(v.maxFailPercent) ? v.maxFailPercent : 0,
+    steps: steps.sort((a, b) => a.index - b.index),
+  };
+}
+
 function runHostOf(v: unknown): RunHost | null {
   if (!isObj(v) || !isCount(v.seq) || !isId(v.hostId) || !oneOf(hostStatuses, v.status) || !isReason(v.reason ?? '')) return null;
   const exit = v.exitCode;
   if (exit !== null && exit !== undefined && !(typeof exit === 'number' && Number.isInteger(exit))) return null;
+  const steps = stepsOf(v.steps);
+  if (!steps) return null;
   return {
+    steps,
     seq: v.seq,
     hostId: v.hostId,
     hostName: nameOf(v.hostName),
@@ -188,7 +277,22 @@ export function runDetailOf(v: unknown): RunDetail | null {
   if (!run || !hosts.every((h) => h !== null)) return null;
   // Host IDs key the grid.
   if (new Set(hosts.map((h) => h!.hostId)).size !== hosts.length) return null;
-  return { run, command: v.command, hosts: hosts as RunHost[] };
+  const runbook = v.runbook === undefined || v.runbook === null ? null : runbookInfoOf(v.runbook);
+  if (v.runbook !== undefined && v.runbook !== null && !runbook) return null;
+  return { run, command: v.command, hosts: hosts as RunHost[], runbook };
+}
+
+/** One host with each step's head, from the host steps route (runbook runs only). */
+export interface HostSteps {
+  host: RunHost;
+  steps: RunStep[];
+}
+
+export function hostStepsOf(v: unknown): HostSteps | null {
+  if (!isObj(v)) return null;
+  const host = runHostOf(v.host);
+  const steps = Array.isArray(v.steps) ? stepsOf(v.steps) : null;
+  return host && steps ? { host, steps } : null;
 }
 
 function runListOf(v: unknown): RunInfo[] | null {
@@ -238,6 +342,20 @@ export function getRun(api: Api, ws: string, id: string): Promise<ApiResult<RunD
 
 export function cancelRun(api: Api, ws: string, id: string) {
   return api.send<undefined>('POST', `${base(ws)}/${enc(id)}/cancel`, {});
+}
+
+/** A runbook run's host with its steps' heads; not audited, like the run itself. */
+export function getHostSteps(api: Api, ws: string, run: string, host: string): Promise<ApiResult<HostSteps>> {
+  return call(api, 'GET', `${base(ws)}/${enc(run)}/hosts/${enc(host)}/steps`, undefined, hostStepsOf);
+}
+
+/** The same-origin attachment of one step's whole output; every read is audited. */
+export const stepOutputHref = (ws: string, run: string, host: string, step: number) =>
+  `${base(ws)}/${enc(run)}/hosts/${enc(host)}/steps/${Math.trunc(step)}/output`;
+
+/** One step's whole output as text, for the viewer; 409 while the host still runs. */
+export function fetchStepOutput(api: Api, ws: string, run: string, host: string, step: number): Promise<ApiResult<string>> {
+  return api.getText(stepOutputHref(ws, run, host, step), maxOutputBytes);
 }
 
 /** The same-origin attachment of one host's whole output; every read is audited. */
