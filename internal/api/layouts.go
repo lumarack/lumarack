@@ -38,11 +38,13 @@ type layoutHandlers struct {
 }
 
 func (h *layoutHandlers) register(rt *router) {
-	rt.handle("GET /api/workspaces/{workspace}/layouts", workspace(rbac.PermView), h.list)
-	rt.handle("POST /api/workspaces/{workspace}/layouts", workspace(rbac.PermView), h.create)
-	rt.handle("GET /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView), h.get)
-	rt.handle("PATCH /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView), h.update)
-	rt.handle("DELETE /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView), h.remove)
+	// Saved layouts are the caller's own (T10.1b2c): scoped members keep
+	// theirs; a layout grants no host access.
+	rt.handle("GET /api/workspaces/{workspace}/layouts", workspace(rbac.PermView).scopedOwn(), h.list)
+	rt.handle("POST /api/workspaces/{workspace}/layouts", workspace(rbac.PermView).scopedOwn(), h.create)
+	rt.handle("GET /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView).scopedOwn(), h.get)
+	rt.handle("PATCH /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView).scopedOwn(), h.update)
+	rt.handle("DELETE /api/workspaces/{workspace}/layouts/{layout}", workspace(rbac.PermView).scopedOwn(), h.remove)
 }
 
 // layoutSummaryJSON is a layout in the list, without its document.

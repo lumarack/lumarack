@@ -33,8 +33,9 @@ type recordingHandlers struct {
 func (h *recordingHandlers) register(rt *router) {
 	rt.handle("GET /api/workspaces/{workspace}/recording-policy", workspace(rbac.PermView), h.policy)
 	rt.handle("PUT /api/workspaces/{workspace}/recording-policy", workspace(rbac.PermManageWorkspace), h.setPolicy)
-	rt.handle("GET /api/workspaces/{workspace}/recordings", workspace(rbac.PermView), h.list)
-	rt.stream("GET /api/workspaces/{workspace}/recordings/{recording}/cast", workspace(rbac.PermView), h.cast)
+	// Scoped members see their own recordings only (T10.1b2c, Decision 6).
+	rt.handle("GET /api/workspaces/{workspace}/recordings", workspace(rbac.PermView).scopedOwn(), h.list)
+	rt.stream("GET /api/workspaces/{workspace}/recordings/{recording}/cast", workspace(rbac.PermView).scopedOwn(), h.cast)
 }
 
 type policyJSON struct {

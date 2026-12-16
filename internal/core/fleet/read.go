@@ -85,9 +85,11 @@ func scanRun(sc interface{ Scan(...any) error }) (RunInfo, error) {
 }
 
 // readAll reports whether actorID reads every run of the workspace
-// (view_recordings, the admin role), after checking view.
+// (view_recordings, the admin role), after checking view. A folder-scoped
+// member passes the view check and reads only their own runs: their
+// view_recordings check refuses (T10.1b2c, Decision 6).
 func (s *Service) readAll(ctx context.Context, actorID, workspaceID string) (bool, error) {
-	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, actorID, rbac.PermView, workspaceID); err != nil {
 		return false, err
 	}
 	return s.cfg.Authz.Authorize(ctx, actorID, rbac.PermViewRecordings, workspaceID) == nil, nil
