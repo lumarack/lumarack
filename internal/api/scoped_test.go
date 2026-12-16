@@ -86,8 +86,12 @@ var scopedRoutes = map[string]string{
 	// Writes that name no own object (fleet policy, recording policy,
 	// personal and shared macro writes, the virtual media library) stay
 	// workspace-wide and refuse scoped members.
-	"POST /api/workspaces/{workspace}/runs/preview":                   "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/runs":                           "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runs/preview": "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runs":         "workspace(view).scoped(own)",
+	// The service checks run_fleet on every host of the targets, as for
+	// Run Command (T10.2b).
+	"POST /api/workspaces/{workspace}/runbooks/{runbook}/preview":     "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runbook-runs":                   "workspace(view).scoped(own)",
 	"GET /api/workspaces/{workspace}/runs":                            "workspace(view).scoped(own)",
 	"GET /api/workspaces/{workspace}/runs/{run}":                      "workspace(view).scoped(own)",
 	"POST /api/workspaces/{workspace}/runs/{run}/cancel":              "workspace(view).scoped(own)",

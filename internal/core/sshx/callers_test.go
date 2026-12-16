@@ -41,7 +41,8 @@ var sshTypes = map[string]bool{"Client": true, "Session": true, "Conn": true, "C
 //   - sshx exports nothing whose type names an ssh client or session, so
 //     no other package can get one to call those methods on.
 //   - Outside sshx, only internal/core/fleet names RunCommand, which runs a
-//     user's command (T9.3 Decision 4, T73); and fleet itself calls it.
+//     user's command (T9.3 Decision 4, T73), and CopyFile, which writes a
+//     runbook's file (T10.2 Decision 7, T75); and fleet itself calls them.
 func TestSessionCallers(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../..")
@@ -51,7 +52,7 @@ func TestSessionCallers(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root: %v", err)
 	}
-	files, fleetCalls := 0, 0
+	files, fleetCalls, fleetCopyCalls := 0, 0, 0
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -105,13 +106,18 @@ func TestSessionCallers(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.Ident:
-				if n.Name == "RunCommand" && dir != fleetDir {
-					t.Errorf("%s: %s names RunCommand; only %s may run a user's command", fset.Position(n.Pos()),
-						rel, fleetDir)
+				if (n.Name == "RunCommand" || n.Name == "CopyFile") && dir != fleetDir {
+					t.Errorf("%s: %s names %s; only %s may run a user's command or write a file", fset.Position(n.Pos()),
+						rel, n.Name, fleetDir)
 				}
 			case *ast.CallExpr:
-				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RunCommand" && dir == fleetDir {
-					fleetCalls++
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && dir == fleetDir {
+					switch sel.Sel.Name {
+					case "RunCommand":
+						fleetCalls++
+					case "CopyFile":
+						fleetCopyCalls++
+					}
 				}
 			case *ast.SelectorExpr:
 				name := n.Sel.Name
@@ -131,7 +137,7 @@ func TestSessionCallers(t *testing.T) {
 				}
 			case *ast.BasicLit:
 				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil &&
-					(v == "NewSession" || v == "RunCommand") {
+					(v == "NewSession" || v == "RunCommand" || v == "CopyFile") {
 					t.Errorf("%s: %s names %s in a string (reflect)", fset.Position(n.Pos()), rel, v)
 				}
 			}
@@ -145,6 +151,9 @@ func TestSessionCallers(t *testing.T) {
 	if files < 50 {
 		t.Fatalf("scanned only %d files", files)
 	}
+	if fleetCopyCalls == 0 {
+		t.Fatalf("%s no longer calls CopyFile; the allowlist test is checking nothing", fleetDir)
+	}
 	if fleetCalls == 0 {
 		t.Fatalf("%s no longer calls RunCommand; the allowlist test is checking nothing", fleetDir)
 	}
@@ -153,8 +162,10 @@ func TestSessionCallers(t *testing.T) {
 // execCommands are the only arguments sshx's own code may pass to exec as
 // the command, each in one function of one file only: the statistics
 // constant (G11), and the user's command in RunCommand, which checks
-// run_fleet and only fleet may call (T9.3).
-var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand"}
+// run_fleet and only fleet may call (T9.3), and CopyFile's fixed install
+// command (T10.2).
+var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand",
+	"installCommand": "copyfile.go:CopyFile"}
 
 // checkExecCalls fails for a call of exec in sshx whose command is not one
 // of execCommands in its function, or that is outside any function.

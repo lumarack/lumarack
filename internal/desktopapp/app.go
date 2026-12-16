@@ -231,7 +231,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	a.closers = append(a.closers, stopRecordings)
 	// Appended after the recordings, so it runs before them: running
 	// command runs end as interrupted before the database closes (T9.3b).
-	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, logger)
+	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, nil, nil, logger)
 	if err != nil {
 		return nil, err
 	}

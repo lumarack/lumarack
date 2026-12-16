@@ -42,6 +42,10 @@ func (f *fakeSSH) RunCommand(context.Context, string, string, *sshx.Client, stri
 	return sshx.RunResult{}, errors.New("not used")
 }
 
+func (f *fakeSSH) CopyFile(context.Context, string, string, *sshx.Client, string, string, bool, int64, io.Reader, time.Duration) error {
+	return errors.New("not used")
+}
+
 func (f *fakeSSH) HostKeyPinned(_ context.Context, _, endpointID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -269,15 +269,18 @@ func StartRecordings(ctx context.Context, dataDir string, db *sql.DB, log *audit
 // directory (T9.3b).
 const RunsDirName = "runs"
 
-// StartRuns builds the Run Command service (T9.3b) on <dataDir>/runs,
+// StartRuns builds the Run Command service (T9.3b) on <dataDir>/runs, with
+// runbook runs (T10.2b) when runbooks is not nil,
 // marks the runs a previous process left running as interrupted, and
 // purges expired runs every fleet.PurgeInterval. The returned stop function
 // ends running runs as interrupted, waits for them up to
 // fleet.CloseTimeout and stops the purge; call it before the database
 // closes.
 func StartRuns(ctx context.Context, dataDir string, db *sql.DB, log *audit.Log, authz *rbac.Service,
-	inv *inventory.Service, vlt *vault.Service, ssh *sshx.Service, logger *slog.Logger) (*fleet.Service, func(), error) {
+	inv *inventory.Service, vlt *vault.Service, ssh *sshx.Service, runbooks fleet.Runbooks, folders fleet.Folders,
+	logger *slog.Logger) (*fleet.Service, func(), error) {
 	runs, err := fleet.New(fleet.Config{DB: db, Audit: log, Authz: authz, Inventory: inv, Vault: vlt, SSH: ssh,
+		Runbooks: runbooks, Folders: folders,
 		Dir: filepath.Join(dataDir, RunsDirName), Logger: logger, FreeSpace: recording.DiskFree})
 	if err != nil {
 		return nil, nil, err

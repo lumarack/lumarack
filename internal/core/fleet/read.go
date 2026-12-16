@@ -263,6 +263,15 @@ func (s *Service) Output(ctx context.Context, actorID, workspaceID, runID, hostI
 	default:
 		return HostInfo{}, nil, s.refuse(ctx, ev, "busy", ErrBusy)
 	}
+	// A runbook run's output is per step; reading it is T10.2c's.
+	var steps int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM fleet_runbook_runs WHERE run_id = ? AND workspace_id = ?`,
+		i.ID, workspaceID).Scan(&steps); err != nil {
+		return HostInfo{}, nil, s.failure(ctx, ev, "storage_error", err)
+	}
+	if steps > 0 {
+		return HostInfo{}, nil, s.refuse(ctx, ev, "runbook_run", ErrNotFound)
+	}
 	hosts, err := s.hosts(ctx, i.ID)
 	if err != nil {
 		return HostInfo{}, nil, s.failure(ctx, ev, "storage_error", err)
