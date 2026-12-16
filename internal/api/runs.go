@@ -23,6 +23,8 @@ type Runs interface {
 	List(ctx context.Context, actorID, workspaceID string) ([]fleet.RunInfo, error)
 	Get(ctx context.Context, actorID, workspaceID, runID string) (fleet.Run, error)
 	Output(ctx context.Context, actorID, workspaceID, runID, hostID string) (fleet.HostInfo, []byte, error)
+	HostSteps(ctx context.Context, actorID, workspaceID, runID, hostID string) (fleet.HostInfo, error)
+	StepOutput(ctx context.Context, actorID, workspaceID, runID, hostID string, step int) (fleet.StepInfo, []byte, error)
 	Cancel(ctx context.Context, actorID, workspaceID, runID string) error
 	Policy(ctx context.Context, workspaceID string) (fleet.Policy, error)
 	SetPolicy(ctx context.Context, actorID, workspaceID string, p fleet.Policy) (fleet.Policy, error)
@@ -52,6 +54,10 @@ func (h *runHandlers) register(rt *router) {
 	rt.handle("GET "+base+"/{run}", view.scopedOwn(), h.with(h.get))
 	rt.handle("POST "+base+"/{run}/cancel", view.scopedOwn(), h.with(h.cancel))
 	rt.stream("GET "+base+"/{run}/hosts/{host}/output", view.scopedOwn(), h.with(h.output))
+	// A runbook run's steps on one host, with heads, and one step's whole
+	// output (T10.2c); same readers as the run.
+	rt.handle("GET "+base+"/{run}/hosts/{host}/steps", view.scopedOwn(), h.with(h.hostSteps))
+	rt.stream("GET "+base+"/{run}/hosts/{host}/steps/{step}/output", view.scopedOwn(), h.with(h.stepOutput))
 	rt.handle("GET /api/workspaces/{workspace}/fleet-policy", view, h.with(h.policy))
 	rt.handle("PUT /api/workspaces/{workspace}/fleet-policy", workspace(rbac.PermManageWorkspace), h.with(h.setPolicy))
 }
@@ -258,6 +264,71 @@ type runHostJSON struct {
 	// Head is the start of the output as text; invalid UTF-8 becomes
 	// U+FFFD. The client shows it as literal text only.
 	Head string `json:"head"`
+	// Steps are a runbook run's steps that started on the host, without
+	// heads; absent for a Run Command run.
+	Steps []runStepJSON `json:"steps,omitempty"`
+}
+
+// runStepJSON is one step of one host of a runbook run. Head is set by the
+// host steps route only.
+type runStepJSON struct {
+	Index           int     `json:"index"`
+	Status          string  `json:"status"`
+	Reason          string  `json:"reason"`
+	ExitCode        *int    `json:"exitCode"`
+	StartedAt       *string `json:"startedAt"`
+	EndedAt         *string `json:"endedAt"`
+	DurationMS      int64   `json:"durationMs"`
+	OutputBytes     int64   `json:"outputBytes"`
+	OutputTruncated bool    `json:"outputTruncated"`
+	OutputSHA256    string  `json:"outputSha256"`
+	FileSHA256      string  `json:"fileSha256"`
+	Head            *string `json:"head,omitempty"`
+}
+
+type runbookInfoJSON struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Revision       int               `json:"revision"`
+	BatchSize      int               `json:"batchSize"`
+	MaxFailPercent int               `json:"maxFailPercent"`
+	Steps          []runStepNameJSON `json:"steps"`
+}
+
+type runStepNameJSON struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+}
+
+func toRunStepsJSON(steps []fleet.StepInfo, heads bool) []runStepJSON {
+	if steps == nil {
+		return nil
+	}
+	out := make([]runStepJSON, 0, len(steps))
+	for _, st := range steps {
+		j := runStepJSON{Index: st.Index, Status: st.Status, Reason: st.Reason, ExitCode: st.ExitCode,
+			StartedAt: timeJSON(st.StartedAt), EndedAt: timeJSON(st.EndedAt), DurationMS: st.Duration.Milliseconds(),
+			OutputBytes: st.OutputBytes, OutputTruncated: st.OutputTruncated, OutputSHA256: st.OutputSHA256,
+			FileSHA256: st.FileSHA256}
+		if heads {
+			v := string(st.Head)
+			j.Head = &v
+		}
+		clear(st.Head)
+		out = append(out, j)
+	}
+	return out
+}
+
+func toRunHostJSON(x fleet.HostInfo) runHostJSON {
+	j := runHostJSON{Seq: x.Seq, HostID: x.HostID, HostName: x.HostName,
+		Environment: x.Environment, EndpointID: x.EndpointID, ConnectionID: x.ConnectionID, Status: x.Status,
+		Reason: x.Reason, ExitCode: x.ExitCode, StartedAt: timeJSON(x.StartedAt), EndedAt: timeJSON(x.EndedAt),
+		OutputBytes: x.OutputBytes, OutputTruncated: x.OutputTruncated, OutputSHA256: x.OutputSHA256,
+		Head: string(x.Head)}
+	clear(x.Head)
+	return j
 }
 
 func (h *runHandlers) get(w http.ResponseWriter, r *http.Request) {
@@ -269,15 +340,73 @@ func (h *runHandlers) get(w http.ResponseWriter, r *http.Request) {
 	}
 	hosts := make([]runHostJSON, 0, len(run.Hosts))
 	for _, x := range run.Hosts {
-		hosts = append(hosts, runHostJSON{Seq: x.Seq, HostID: x.HostID, HostName: x.HostName,
-			Environment: x.Environment, EndpointID: x.EndpointID, ConnectionID: x.ConnectionID, Status: x.Status,
-			Reason: x.Reason, ExitCode: x.ExitCode, StartedAt: timeJSON(x.StartedAt), EndedAt: timeJSON(x.EndedAt),
-			OutputBytes: x.OutputBytes, OutputTruncated: x.OutputTruncated, OutputSHA256: x.OutputSHA256,
-			Head: string(x.Head)})
-		clear(x.Head)
+		j := toRunHostJSON(x)
+		j.Steps = toRunStepsJSON(x.Steps, false)
+		hosts = append(hosts, j)
+	}
+	out := map[string]any{"run": toFleetRunJSON(run.RunInfo), "command": run.Command, "hosts": hosts}
+	if rb := run.Runbook; rb != nil {
+		steps := make([]runStepNameJSON, 0, len(rb.Steps))
+		for _, st := range rb.Steps {
+			steps = append(steps, runStepNameJSON{Index: st.Index, Name: st.Name, Kind: st.Kind})
+		}
+		out["runbook"] = runbookInfoJSON{ID: rb.RunbookID, Name: rb.Name, Revision: rb.Revision, BatchSize: rb.BatchSize,
+			MaxFailPercent: rb.MaxFailPercent, Steps: steps}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"run": toFleetRunJSON(run.RunInfo), "command": run.Command, "hosts": hosts})
+	writeJSON(w, http.StatusOK, out)
+}
+
+// hostSteps answers one host of a runbook run with its steps and the start
+// of each step's output.
+func (h *runHandlers) hostSteps(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	x, err := h.runs.HostSteps(r.Context(), actor(r), ws, r.PathValue("run"), r.PathValue("host"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	j := toRunHostJSON(x)
+	steps := toRunStepsJSON(x.Steps, true)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"host": j, "steps": steps})
+}
+
+// stepPathValue is the {step} of a path: 0 to 49 in plain decimal, else -1,
+// which the service refuses as not found (and audits).
+func stepPathValue(r *http.Request) int {
+	v := r.PathValue("step")
+	if v == "" || len(v) > 2 || (len(v) == 2 && v[0] == '0') {
+		return -1
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 49 {
+		return -1
+	}
+	return n
+}
+
+// stepOutput answers one step's whole output, served as output is: never
+// rendered, a text/plain attachment with nosniff, no-store and a sandboxing
+// CSP (T66).
+func (h *runHandlers) stepOutput(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	runID, step := r.PathValue("run"), stepPathValue(r)
+	_, data, err := h.runs.StepOutput(r.Context(), actor(r), ws, runID, r.PathValue("host"), step)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	hd := w.Header()
+	hd.Set("Content-Type", "text/plain; charset=utf-8")
+	hd.Set("X-Content-Type-Options", "nosniff")
+	hd.Set("Cache-Control", "no-store")
+	hd.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hd.Set("Content-Length", strconv.Itoa(len(data)))
+	hd.Set("Content-Disposition", attachment("run-"+runID+"-"+r.PathValue("host")+"-step-"+strconv.Itoa(step)+".txt"))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+	clear(data)
 }
 
 func (h *runHandlers) cancel(w http.ResponseWriter, r *http.Request) {

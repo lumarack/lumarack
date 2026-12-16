@@ -979,7 +979,7 @@ func TestRunbookStepOutputEncrypted(t *testing.T) {
 		t.Fatalf("output bytes %d %d %d", st[0].bytes, st[1].bytes, st[2].bytes)
 	}
 	// The reader of Run Command's outputs refuses a runbook run (the step
-	// reader is T10.2c's), without opening any file.
+	// reader is StepOutput), without opening any file.
 	if _, _, err := re.svc.Output(t.Context(), "u-ops", re.ws, id, h); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("output of a runbook run: %v", err)
 	}

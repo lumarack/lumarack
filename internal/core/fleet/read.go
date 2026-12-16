@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -45,14 +43,19 @@ type HostInfo struct {
 	OutputTruncated               bool
 	OutputSHA256                  string
 	Head                          []byte
-	keySecret, headSecret         string
+	// Steps are a runbook run's steps that started on the host, in order;
+	// nil for a Run Command run.
+	Steps                 []StepInfo
+	keySecret, headSecret string
 }
 
-// Run is a run with its command and hosts.
+// Run is a run with its command and hosts. Runbook is set for a runbook
+// run, whose Command is its description.
 type Run struct {
 	RunInfo
 	Command string
 	Hosts   []HostInfo
+	Runbook *RunbookInfo
 }
 
 const runColumns = `id, workspace_id, user_id, username, host_count, concurrency, timeout_ms, confirmed_environment,
@@ -188,7 +191,11 @@ func (s *Service) Get(ctx context.Context, actorID, workspaceID, runID string) (
 		}
 		h.headSecret, h.keySecret = "", ""
 	}
-	return Run{RunInfo: i, Command: string(cmd), Hosts: hosts}, nil
+	run := Run{RunInfo: i, Command: string(cmd), Hosts: hosts}
+	if err := s.addSteps(ctx, &run); err != nil {
+		return Run{}, err
+	}
+	return run, nil
 }
 
 func (s *Service) hosts(ctx context.Context, runID string) ([]HostInfo, error) {
@@ -263,7 +270,7 @@ func (s *Service) Output(ctx context.Context, actorID, workspaceID, runID, hostI
 	default:
 		return HostInfo{}, nil, s.refuse(ctx, ev, "busy", ErrBusy)
 	}
-	// A runbook run's output is per step; reading it is T10.2c's.
+	// A runbook run's output is per step: StepOutput reads it.
 	var steps int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM fleet_runbook_runs WHERE run_id = ? AND workspace_id = ?`,
 		i.ID, workspaceID).Scan(&steps); err != nil {
@@ -305,34 +312,8 @@ func (s *Service) Output(ctx context.Context, actorID, workspaceID, runID, hostI
 
 // readOutput decrypts and checks one host's output file.
 func (s *Service) readOutput(ctx context.Context, i RunInfo, h *HostInfo) ([]byte, error) {
-	f, err := os.Open(s.outputPath(i.ID, h.Seq))
-	if errors.Is(err, fs.ErrNotExist) && h.OutputBytes == 0 && h.OutputSHA256 == "" {
-		return []byte{}, nil // the host never started
-	}
-	if err != nil {
-		return nil, ErrTampered
-	}
-	defer func() { _ = f.Close() }()
-	if h.keySecret == "" {
-		return nil, ErrTampered
-	}
-	key, err := s.secret(ctx, h.keySecret, outputKeyBinding(i.WorkspaceID, i.ID, h.HostID))
-	if err != nil {
-		return nil, err
-	}
-	defer clear(key)
-	data, finished, err := vault.OpenStream(f, key, outputAAD(i.WorkspaceID, i.ID, h.HostID),
-		int(s.cfg.MaxHostOutput)+len(cutMarker))
-	if err != nil || !finished {
-		clear(data)
-		return nil, ErrTampered
-	}
-	sum := sha256.Sum256(data)
-	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(h.OutputSHA256)) != 1 {
-		clear(data)
-		return nil, ErrTampered
-	}
-	return data, nil
+	return s.openOutput(ctx, s.outputPath(i.ID, h.Seq), h.keySecret, outputKeyBinding(i.WorkspaceID, i.ID, h.HostID),
+		outputAAD(i.WorkspaceID, i.ID, h.HostID), h.OutputBytes, h.OutputSHA256, true)
 }
 
 func readReason(err error) string {
