@@ -546,11 +546,21 @@ func TestRunbookStepFailureSkipsTheRest(t *testing.T) {
 	if hr[0] != [2]string{HostFailed, "step_failed"} || hr[1][0] != HostDone {
 		t.Fatalf("hosts %v", hr)
 	}
+	// The hosts run side by side, so their events come in either order.
+	var ev *event
 	evs := re.events(t, ActionRunHost)
-	steps := evs[0].details["steps"].([]any)
-	if evs[0].result != "failure" || len(steps) != 3 ||
+	for i := range evs {
+		if evs[i].details["host"] == h1 {
+			ev = &evs[i]
+		}
+	}
+	if ev == nil {
+		t.Fatalf("no event for host 1: %v", evs)
+	}
+	steps := ev.details["steps"].([]any)
+	if ev.result != "failure" || len(steps) != 3 ||
 		steps[1].([]any)[1] != "exit" || steps[1].([]any)[2] != float64(3) || steps[2].([]any)[1] != "skipped" {
-		t.Fatalf("host event %v", evs[0].details)
+		t.Fatalf("host event %v", ev.details)
 	}
 }
 
