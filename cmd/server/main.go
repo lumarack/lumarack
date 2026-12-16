@@ -35,6 +35,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -341,6 +342,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Runs:           runs,
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),
+		Runbooks:       runbook.New(db.DB, auditLog),
 		MacroPrefs:     userPrefs,
 		HighlightRules: userPrefs,
 		Files:          ssh,

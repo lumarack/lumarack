@@ -27,15 +27,26 @@ func originGuard(o origins, next http.Handler) http.Handler {
 	})
 }
 
-// rawBodyPath reports whether a POST to path takes a raw file body: only
-// a workspace's import preview and import (T6.1b).
+// rawBodyPath reports whether a request to path takes a raw file body: a
+// POST to a workspace's import preview and import (T6.1b), or a PUT of a
+// runbook's attached file (T10.2a).
 func rawBodyPath(method, path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/workspaces/")
-	if method != http.MethodPost || !ok {
+	if !ok {
 		return false
 	}
 	ws, tail, ok := strings.Cut(rest, "/")
-	return ok && ws != "" && (tail == "import" || tail == "import/preview")
+	if !ok || ws == "" {
+		return false
+	}
+	switch method {
+	case http.MethodPost:
+		return tail == "import" || tail == "import/preview"
+	case http.MethodPut:
+		parts := strings.Split(tail, "/")
+		return len(parts) == 4 && parts[0] == "runbooks" && parts[1] != "" && parts[2] == "files" && parts[3] != ""
+	}
+	return false
 }
 
 func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
