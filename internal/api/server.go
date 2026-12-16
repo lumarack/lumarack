@@ -107,6 +107,9 @@ type Config struct {
 	// MacroPrefs keeps each user's macro state (T9.5); nil answers 500 on
 	// its routes (tests).
 	MacroPrefs MacroPrefs
+	// Runbooks stores YAML runbooks and their files (T10.2a); nil answers 500
+	// on its routes (tests).
+	Runbooks Runbooks
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
@@ -337,6 +340,7 @@ func (s *Server) routes() http.Handler {
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
 	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
 	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)
+	(&runbookHandlers{runbooks: s.cfg.Runbooks, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
