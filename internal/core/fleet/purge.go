@@ -158,10 +158,14 @@ func (s *Service) lowDisk() bool {
 	return err != nil || free < s.cfg.MinFree/2
 }
 
-// hostSecrets returns the output keys and heads of a run's hosts.
+// hostSecrets returns the output keys and heads of a run's hosts and steps,
+// and a runbook run's spec.
 func hostSecrets(ctx context.Context, tx *sql.Tx, runID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT key_secret FROM fleet_run_hosts WHERE run_id = ?1 AND key_secret IS NOT NULL
-		UNION ALL SELECT head_secret FROM fleet_run_hosts WHERE run_id = ?1 AND head_secret IS NOT NULL`, runID)
+		UNION ALL SELECT head_secret FROM fleet_run_hosts WHERE run_id = ?1 AND head_secret IS NOT NULL
+		UNION ALL SELECT key_secret FROM fleet_runbook_steps WHERE run_id = ?1 AND key_secret IS NOT NULL
+		UNION ALL SELECT head_secret FROM fleet_runbook_steps WHERE run_id = ?1 AND head_secret IS NOT NULL
+		UNION ALL SELECT spec_secret FROM fleet_runbook_runs WHERE run_id = ?1`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("listing run secrets: %w", err)
 	}

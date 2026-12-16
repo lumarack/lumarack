@@ -582,9 +582,13 @@ func (s *Service) supersede(ctx context.Context, tx *sql.Tx, actorID, ws, runboo
 		ws, runbookID, old.revision); err != nil {
 		return fmt.Errorf("trimming runbook files: %w", err)
 	}
+	// A revision that a run names (fleet_runbook_runs, T10.2b) is kept as
+	// long as that run is, so that what the run executed can still be
+	// explained.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM runbook_revisions WHERE workspace_id = ? AND runbook_id = ? AND revision NOT IN
-		(SELECT revision FROM runbook_revisions WHERE workspace_id = ? AND runbook_id = ? ORDER BY revision DESC LIMIT ?)`,
-		ws, runbookID, ws, runbookID, KeepRevisions); err != nil {
+		(SELECT revision FROM runbook_revisions WHERE workspace_id = ? AND runbook_id = ? ORDER BY revision DESC LIMIT ?)
+		AND revision NOT IN (SELECT revision FROM fleet_runbook_runs WHERE workspace_id = ? AND runbook_id = ?)`,
+		ws, runbookID, ws, runbookID, KeepRevisions, ws, runbookID); err != nil {
 		return fmt.Errorf("dropping old runbook revisions: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM runbook_files WHERE workspace_id = ? AND runbook_id = ? AND revision < ? AND revision <> ?

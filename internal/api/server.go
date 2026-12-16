@@ -110,6 +110,9 @@ type Config struct {
 	// Runbooks stores YAML runbooks and their files (T10.2a); nil answers 500
 	// on its routes (tests).
 	Runbooks Runbooks
+	// RunbookRuns previews and starts runbooks (T10.2b); nil answers 500 on
+	// its routes (tests).
+	RunbookRuns RunbookRuns
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
@@ -341,6 +344,7 @@ func (s *Server) routes() http.Handler {
 	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
 	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)
 	(&runbookHandlers{runbooks: s.cfg.Runbooks, logger: s.logger}).register(rt)
+	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval

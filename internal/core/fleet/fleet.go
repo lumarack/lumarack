@@ -5,6 +5,7 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -157,6 +158,9 @@ type SSH interface {
 	Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*sshx.Client, error)
 	RunCommand(ctx context.Context, actorID, workspaceID string, c *sshx.Client, command string, timeout time.Duration,
 		out io.Writer) (sshx.RunResult, error)
+	// CopyFile sends a runbook's file (T10.2b); only fleet may call it.
+	CopyFile(ctx context.Context, actorID, workspaceID string, c *sshx.Client, dest, mode string, sudo bool, size int64,
+		r io.Reader, timeout time.Duration) error
 	HostKeyPinned(ctx context.Context, workspaceID, endpointID string) (bool, error)
 }
 
@@ -168,6 +172,10 @@ type Config struct {
 	Inventory Inventory
 	Vault     Vault
 	SSH       SSH
+	// Runbooks and Folders serve runbook runs (T10.2b); without Runbooks a
+	// runbook preview is refused.
+	Runbooks Runbooks
+	Folders  Folders
 	// Dir holds the output files; New creates it 0700.
 	Dir    string
 	Logger *slog.Logger
@@ -186,8 +194,12 @@ type Config struct {
 	RecheckInterval time.Duration
 	FreeSpace       func(dir string) (uint64, error)
 
-	// execute replaces connecting and running in tests of the engine.
+	// execute replaces connecting and running in tests of the engine, and
+	// connect connecting to a host for a runbook run.
 	execute executeFunc
+	connect connectFunc
+	// runTimeout replaces a runbook's run timeout in tests.
+	runTimeout time.Duration
 }
 
 // executeFunc connects to one host and runs the command, writing its
@@ -247,6 +259,9 @@ func New(cfg Config) (*Service, error) {
 	if s.cfg.execute == nil {
 		s.cfg.execute = s.executeSSH
 	}
+	if s.cfg.connect == nil {
+		s.cfg.connect = s.connectSSH
+	}
 	return s, nil
 }
 
@@ -265,6 +280,50 @@ func (s *Service) executeSSH(ctx context.Context, actorID, workspaceID, hostID, 
 		return 0, err
 	}
 	return res.Exit, nil
+}
+
+// hostConn is one host's connection for the steps of a runbook run: every
+// step of the host goes over it (T10.2 Decision 7).
+type hostConn interface {
+	// Run runs a command, writing its output to out; the exit status is
+	// returned, or an error for a command that did not end.
+	Run(ctx context.Context, command string, timeout time.Duration, out io.Writer) (int, error)
+	// Copy sends data to dest with mode, through sudo when set.
+	Copy(ctx context.Context, dest, mode string, sudo bool, data []byte, timeout time.Duration) error
+	Close()
+}
+
+// connectFunc connects to a host as the user; id is the ssh.connect
+// connection ID.
+type connectFunc func(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (hostConn, string, error)
+
+type sshConn struct {
+	s         *Service
+	actor, ws string
+	client    *sshx.Client
+}
+
+func (c *sshConn) Run(ctx context.Context, command string, timeout time.Duration, out io.Writer) (int, error) {
+	res, err := c.s.cfg.SSH.RunCommand(ctx, c.actor, c.ws, c.client, command, timeout, out)
+	if err != nil {
+		return 0, err
+	}
+	return res.Exit, nil
+}
+
+func (c *sshConn) Copy(ctx context.Context, dest, mode string, sudo bool, data []byte, timeout time.Duration) error {
+	return c.s.cfg.SSH.CopyFile(ctx, c.actor, c.ws, c.client, dest, mode, sudo, int64(len(data)), bytes.NewReader(data), timeout)
+}
+
+func (c *sshConn) Close() { _ = c.client.Close() }
+
+// connectSSH is the real connectFunc: sshx.Connect as the user.
+func (s *Service) connectSSH(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (hostConn, string, error) {
+	c, err := s.cfg.SSH.Connect(ctx, actorID, workspaceID, hostID, endpointID)
+	if err != nil {
+		return nil, "", err
+	}
+	return &sshConn{s: s, actor: actorID, ws: workspaceID, client: c}, c.ID, nil
 }
 
 // Policy is a workspace's retention for runs.

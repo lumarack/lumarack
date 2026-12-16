@@ -247,7 +247,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// Deferred after the recordings, so it runs first: running command
 	// runs end as interrupted, with their events, before the database
 	// closes (T9.3b).
-	runs, stopRuns, err := compose.StartRuns(ctx, cfg.dataDir, db.DB, auditLog, authz, inv, vlt, ssh, logger)
+	orgs := org.New(db.DB, auditLog, authz)
+	runbooks := runbook.New(db.DB, auditLog)
+	runs, stopRuns, err := compose.StartRuns(ctx, cfg.dataDir, db.DB, auditLog, authz, inv, vlt, ssh, runbooks, orgs, logger)
 	if err != nil {
 		return err
 	}
@@ -263,7 +265,6 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Pins: pins, Inventory: inv, Credentials: creds, Audit: auditLog, Logger: logger, ClientIP: api.ClientAddr})
 		logger.Info("BMC proxy on", "hosts", "<endpoint-id>."+cfg.bmcDomain, "port", cfg.bmcPort)
 	}
-	orgs := org.New(db.DB, auditLog, authz)
 	// Deferred after the database and the audit head, so it runs first:
 	// reads in flight end and their events are written before the final
 	// head and the database close (T9.9a).
@@ -342,7 +343,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Runs:           runs,
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),
-		Runbooks:       runbook.New(db.DB, auditLog),
+		Runbooks:       runbooks,
+		RunbookRuns:    runs,
 		MacroPrefs:     userPrefs,
 		HighlightRules: userPrefs,
 		Files:          ssh,

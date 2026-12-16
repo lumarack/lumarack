@@ -80,9 +80,11 @@ type Caller struct {
 // one of the Reason constants.
 type Target struct {
 	HostID, HostName, Environment string
-	EndpointID, Address           string
-	Port                          int
-	Reason                        string
+	// FolderID is the host's folder, "" if none; it orders a runbook run.
+	FolderID            string
+	EndpointID, Address string
+	Port                int
+	Reason              string
 }
 
 // PreviewResult is what a preview answers.
@@ -105,6 +107,9 @@ type preview struct {
 	opts                            Options
 	prod, destructive               bool
 	created, expires                time.Time
+	// rb is set for the preview of a runbook (T10.2b); command then holds
+	// its one-line description.
+	rb *runbookPreview
 }
 
 // destructive are the patterns that need a second confirmation (T9.3
@@ -367,7 +372,7 @@ func (s *Service) resolve(ctx context.Context, userID, workspaceID string, t Tar
 
 // target describes one host and why it cannot run, if it cannot.
 func (s *Service) target(ctx context.Context, workspaceID string, hv inventory.HostView, eps []inventory.Endpoint) (Target, error) {
-	tg := Target{HostID: hv.ID, HostName: hv.Name}
+	tg := Target{HostID: hv.ID, HostName: hv.Name, FolderID: hv.FolderID}
 	if hv.Environment.Value != nil {
 		tg.Environment = *hv.Environment.Value
 	}

@@ -62,6 +62,8 @@ type run struct {
 	cancel          context.CancelCauseFunc
 	started         time.Time
 	total           atomic.Int64
+	// rb is set for a runbook run (T10.2b).
+	rb *runbookRun
 
 	mu     sync.Mutex
 	counts map[string]int
@@ -79,8 +81,27 @@ type run struct {
 // Refusals are audited as fleet.run phase start, at most once per user,
 // workspace and reason a minute.
 func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID string, cf Confirm) (string, error) {
+	return s.start(ctx, c, workspaceID, previewID, cf, false)
+}
+
+// StartRunbook runs the runbook preview named previewID (T10.2 Decision 6),
+// as Start runs a command: for the caller who made it, in its workspace,
+// once. Besides Start's checks it reloads the runbook and refuses
+// ErrRunbookChanged unless its revision and manifest SHA-256 are the
+// previewed ones, and ErrRunbookFiles while a file is missing. The steps run
+// as previewed, never expanded again. Only the HTTP handler of the
+// start request may call it (TestRunbookStartCallers): nothing else starts a
+// runbook.
+func (s *Service) StartRunbook(ctx context.Context, c Caller, workspaceID, previewID string, cf Confirm) (string, error) {
+	return s.start(ctx, c, workspaceID, previewID, cf, true)
+}
+
+func (s *Service) start(ctx context.Context, c Caller, workspaceID, previewID string, cf Confirm, isRunbook bool) (string, error) {
 	ev := newEvent(ActionRun, c.UserID, workspaceID, "workspace:"+auditID(workspaceID))
 	ev.Details["phase"] = "start"
+	if isRunbook {
+		ev.Details["kind"] = "runbook"
+	}
 	now := s.cfg.Now()
 	p, expired := s.takePreview(previewID, now)
 	switch {
@@ -90,6 +111,10 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 		return "", s.refuse(ctx, ev, "preview_not_yours", ErrPreviewNotFound)
 	case expired:
 		return "", s.refuse(ctx, ev, "preview_expired", ErrPreviewNotFound)
+	case (p.rb != nil) != isRunbook:
+		// A command preview is not a runbook's and the other way round; it
+		// is used up all the same.
+		return "", s.refuse(ctx, ev, "preview_kind", ErrPreviewNotFound)
 	}
 	// A folder-scoped member passes here; resolve checks each host, and the
 	// engine checks each host again before it runs (T10.1b2c).
@@ -98,6 +123,20 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 	}
 	if err := s.unsealed(ctx); err != nil {
 		return "", s.refuse(ctx, ev, "sealed", err)
+	}
+	var rr *runbookRun
+	if isRunbook {
+		// The revision and manifest first, then the hosts (Decision 6).
+		var err error
+		if rr, err = s.loadRunbook(ctx, workspaceID, p.rb); err != nil {
+			reason := "runbook_changed"
+			if errors.Is(err, ErrRunbookFiles) {
+				reason = "files_missing"
+			} else if !errors.Is(err, ErrRunbookChanged) {
+				reason = "storage_error"
+			}
+			return "", s.refuse(ctx, ev, reason, err)
+		}
 	}
 	all, err := s.resolve(ctx, c.UserID, workspaceID, p.targets)
 	if err != nil && !errors.Is(err, ErrTooManyTargets) {
@@ -114,6 +153,17 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 	if err != nil || !slices.Equal(targetKey(hosts), targetKey(p.hosts)) {
 		return "", s.refuse(ctx, ev, "targets_changed", ErrTargetsChanged)
 	}
+	if isRunbook {
+		// Run in the previewed order, with the environments as they are now.
+		fresh := make(map[string]Target, len(hosts))
+		for _, h := range hosts {
+			fresh[h.HostID] = h
+		}
+		hosts = hosts[:0:0]
+		for _, h := range p.hosts {
+			hosts = append(hosts, fresh[h.HostID])
+		}
+	}
 	if (prod || p.prod) && cf.Environment != envProd {
 		return "", s.refuse(ctx, ev, "confirm_environment", ErrConfirmProd)
 	}
@@ -126,7 +176,7 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 		}
 	}
 	r := &run{id: id.New(), workspaceID: workspaceID, caller: c, command: p.command, opts: p.opts, hosts: hosts,
-		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}, done: map[int]bool{}}
+		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}, done: map[int]bool{}, rb: rr}
 	// The run outlives the request: its context is its own (T9.3
 	// Decision 4). It exists before the slot, so Close can end it.
 	r.ctx, r.cancel = context.WithCancelCause(context.Background())
@@ -152,7 +202,13 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 		s.wg.Done()
 		return "", err
 	}
-	go s.engine(r)
+	if r.rb != nil {
+		// The preview's copy of the text is gone; the vault holds the run's.
+		r.rb.specJSON = nil
+		go s.engineRunbook(r)
+	} else {
+		go s.engine(r)
+	}
 	return r.id, nil
 }
 
@@ -280,6 +336,9 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 	if m := r.opts.Macro; m != nil {
 		ev.Details["macro"], ev.Details["macro_revision"] = m.ID, m.Revision
 	}
+	if r.rb != nil {
+		runbookEvent(ev, r.rb, r.opts.Concurrency)
+	}
 	if err := os.Mkdir(s.runDir(r.id), 0o700); err != nil {
 		s.cfg.Logger.Error("creating run directory", "err", err)
 		return s.failure(ctx, *ev, "storage_error", ErrStorage)
@@ -311,6 +370,11 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 				return fmt.Errorf("writing run host: %w", err)
 			}
 		}
+		if r.rb != nil {
+			if err := s.putRunbookRun(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		return s.audit.AppendTx(ctx, tx, *ev)
 	})
 	if err != nil {
@@ -325,32 +389,7 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 // caller's rights before each host, then ends the run.
 func (s *Service) engine(r *run) {
 	defer s.wg.Done()
-	// While hosts run, the rights are checked again every
-	// RecheckInterval, so a seal, logout or lost grant ends commands in
-	// flight too (T14, G9).
-	stopRecheck := make(chan struct{})
-	rechecked := make(chan struct{})
-	go func() {
-		defer close(rechecked)
-		t := time.NewTicker(s.cfg.RecheckInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-stopRecheck:
-				return
-			case <-r.ctx.Done():
-				return
-			case <-t.C:
-				if err := s.recheck(r); err != nil && r.ctx.Err() == nil {
-					r.cancel(errRevoked)
-				}
-			}
-		}
-	}()
-	defer func() {
-		close(stopRecheck)
-		<-rechecked
-	}()
+	defer s.startRecheck(r)()
 	sem := make(chan struct{}, r.opts.Concurrency)
 	var wg sync.WaitGroup
 	next := 0
@@ -377,6 +416,35 @@ func (s *Service) engine(r *run) {
 	wg.Wait()
 	s.finishRest(r, next)
 	s.endRun(r)
+}
+
+// startRecheck checks the caller's rights again every RecheckInterval while
+// hosts run, so a seal, logout or lost grant ends commands in flight too
+// (T14, G9). The returned function stops it and waits.
+func (s *Service) startRecheck(r *run) func() {
+	stopRecheck := make(chan struct{})
+	rechecked := make(chan struct{})
+	go func() {
+		defer close(rechecked)
+		t := time.NewTicker(s.cfg.RecheckInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopRecheck:
+				return
+			case <-r.ctx.Done():
+				return
+			case <-t.C:
+				if err := s.recheck(r); err != nil && r.ctx.Err() == nil {
+					r.cancel(errRevoked)
+				}
+			}
+		}
+	}()
+	return func() {
+		close(stopRecheck)
+		<-rechecked
+	}
 }
 
 // recheck checks again, before a host starts, that the caller still holds
@@ -424,7 +492,7 @@ func (s *Service) recheck(r *run) error {
 // cancellation cause.
 func causeStatus(cause error) string {
 	switch {
-	case errors.Is(cause, errCancelled):
+	case errors.Is(cause, errCancelled), errors.Is(cause, errRunTimeout):
 		return StatusCancelled
 	case errors.Is(cause, errShutdown):
 		return StatusInterrupted
@@ -439,6 +507,10 @@ type hostResult struct {
 	started                    string
 	duration                   time.Duration
 	out                        sinkResult
+	// steps and stepsSHA are a runbook host's steps and the SHA-256 of
+	// their result lines; nil and "" otherwise.
+	steps    []stepResult
+	stepsSHA string
 }
 
 // runHost connects to one host and runs the command, then records the
@@ -591,7 +663,9 @@ func failReason(err error) string {
 		{sshx.ErrChainChanged, "chain_changed"}, {sshx.ErrNotFound, "not_found"},
 		{sshx.ErrExecRefused, "exec_refused"}, {sshx.ErrPinRevoked, "pin_revoked"},
 		{vault.ErrSealed, "sealed"}, {rbac.ErrForbidden, "forbidden"}, {rbac.ErrNotMember, "forbidden"},
-		{ErrStorage, "storage_error"},
+		{ErrStorage, "storage_error"}, {sshx.ErrCopyFailed, "copy_failed"}, {sshx.ErrSFTPRefused, "sftp_refused"},
+		{sshx.ErrRemoteFailure, "remote_failure"}, {sshx.ErrPermissionDenied, "permission_denied"},
+		{sshx.ErrNoSuchFile, "no_such_file"}, {sshx.ErrBadPath, "bad_path"}, {sshx.ErrInvalidCopy, "invalid_copy"},
 	} {
 		if errors.Is(err, c.err) {
 			return c.reason
@@ -691,6 +765,11 @@ func (s *Service) writeHosts(r *run, results map[int]hostResult) error {
 			ev.Details["duration_ms"] = res.duration.Milliseconds()
 			ev.Details["output_bytes"], ev.Details["output_sha256"] = res.out.size, res.out.sha256
 			ev.Details["output_truncated"] = res.out.truncated
+			if r.rb != nil {
+				if err := s.writeSteps(ctx, tx, r, i, res, &ev); err != nil {
+					return err
+				}
+			}
 			if res.status != HostDone {
 				ev.Result = "failure"
 			}
@@ -720,7 +799,22 @@ func (s *Service) endRun(r *run) {
 		counts[k] = v
 	}
 	r.mu.Unlock()
-	ev.Details["phase"], ev.Details["run"], ev.Details["status"] = "end", r.id, status
+	evStatus := status
+	stopped, failing := false, 0
+	if r.rb != nil {
+		r.mu.Lock()
+		stopped, failing = r.rb.stopped, r.rb.failingBatch
+		r.mu.Unlock()
+		ev.Details["kind"] = "runbook"
+		if stopped {
+			evStatus = "stopped_threshold"
+			ev.Details["stopped_threshold"], ev.Details["failing_batch"] = true, failing
+		}
+		if errors.Is(cause, errRunTimeout) {
+			ev.Details["reason"] = "run_timeout"
+		}
+	}
+	ev.Details["phase"], ev.Details["run"], ev.Details["status"] = "end", r.id, evStatus
 	ev.Details["counts"] = counts
 	ev.Details["duration_ms"] = s.cfg.Now().Sub(r.started).Milliseconds()
 	ev.Details["output_bytes"] = r.total.Load()
@@ -728,6 +822,16 @@ func (s *Service) endRun(r *run) {
 		if _, err := tx.ExecContext(ctx, `UPDATE fleet_runs SET status = ?, ended_at = ?, output_bytes = ?
 			WHERE id = ?`, status, s.now(), r.total.Load(), r.id); err != nil {
 			return fmt.Errorf("ending run: %w", err)
+		}
+		if r.rb != nil {
+			var batch any
+			if failing > 0 {
+				batch = failing
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE fleet_runbook_runs SET stopped_threshold = ?, failing_batch = ?
+				WHERE run_id = ?`, stopped, batch, r.id); err != nil {
+				return fmt.Errorf("ending runbook run: %w", err)
+			}
 		}
 		return s.audit.AppendTx(ctx, tx, ev)
 	})
@@ -843,6 +947,11 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 		(SELECT id FROM fleet_runs WHERE status <> 'running')`, s.now()); err != nil {
 		return 0, fmt.Errorf("closing stale run hosts: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE fleet_runbook_steps SET status = 'interrupted', reason = 'interrupted',
+		ended_at = ? WHERE status IN ('pending', 'running') AND run_id IN
+		(SELECT id FROM fleet_runs WHERE status <> 'running')`, s.now()); err != nil {
+		return 0, fmt.Errorf("closing stale run steps: %w", err)
+	}
 	for n, o := range all {
 		err := s.write(ctx, func(tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `UPDATE fleet_run_hosts SET status = 'interrupted', reason = 'interrupted',
@@ -851,6 +960,10 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 				return fmt.Errorf("interrupting run hosts: %w", err)
 			}
 			hosts, _ := res.RowsAffected()
+			if _, err := tx.ExecContext(ctx, `UPDATE fleet_runbook_steps SET status = 'interrupted', reason = 'interrupted',
+				ended_at = ? WHERE run_id = ? AND status IN ('pending', 'running')`, s.now(), o.id); err != nil {
+				return fmt.Errorf("interrupting run steps: %w", err)
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE fleet_runs SET status = 'interrupted', ended_at = ?,
 				output_bytes = (SELECT COALESCE(SUM(output_bytes), 0) FROM fleet_run_hosts WHERE run_id = ?)
 				WHERE id = ?`, s.now(), o.id, o.id); err != nil {
