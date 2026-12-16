@@ -65,6 +65,8 @@ type run struct {
 
 	mu     sync.Mutex
 	counts map[string]int
+	// done marks the hosts whose results are written (guarded by mu).
+	done map[int]bool
 }
 
 // Start runs the command and targets of the preview named previewID, for
@@ -89,7 +91,9 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 	case expired:
 		return "", s.refuse(ctx, ev, "preview_expired", ErrPreviewNotFound)
 	}
-	if err := s.cfg.Authz.Authorize(ctx, c.UserID, rbac.PermRunFleet, workspaceID); err != nil {
+	// A folder-scoped member passes here; resolve checks each host, and the
+	// engine checks each host again before it runs (T10.1b2c).
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, c.UserID, rbac.PermRunFleet, workspaceID); err != nil {
 		return "", s.refuse(ctx, ev, "forbidden", err)
 	}
 	if err := s.unsealed(ctx); err != nil {
@@ -122,7 +126,7 @@ func (s *Service) Start(ctx context.Context, c Caller, workspaceID, previewID st
 		}
 	}
 	r := &run{id: id.New(), workspaceID: workspaceID, caller: c, command: p.command, opts: p.opts, hosts: hosts,
-		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}}
+		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}, done: map[int]bool{}}
 	// The run outlives the request: its context is its own (T9.3
 	// Decision 4). It exists before the slot, so Close can end it.
 	r.ctx, r.cancel = context.WithCancelCause(context.Background())
@@ -383,8 +387,28 @@ func (s *Service) recheck(r *run) error {
 	ctx, cancel := context.WithTimeout(r.ctx, recheckTimeout)
 	defer cancel()
 	for _, perm := range []rbac.Permission{rbac.PermRunFleet, rbac.PermConnect} {
-		if err := s.cfg.Authz.Authorize(ctx, r.caller.UserID, perm, r.workspaceID); err != nil {
-			return err
+		err := s.cfg.Authz.Authorize(ctx, r.caller.UserID, perm, r.workspaceID)
+		if !errors.Is(err, rbac.ErrScoped) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		// A folder-scoped member: every host not yet finished must still
+		// allow perm, so a grant revoked on one of them ends the run
+		// (T10.1b2c). Finished hosts are not checked: their result stands.
+		r.mu.Lock()
+		var open []string
+		for i, h := range r.hosts {
+			if !r.done[i] {
+				open = append(open, h.HostID)
+			}
+		}
+		r.mu.Unlock()
+		for _, hostID := range open {
+			if err := rbac.CheckHost(ctx, s.cfg.Authz, r.caller.UserID, perm, r.workspaceID, hostID); err != nil {
+				return err
+			}
 		}
 	}
 	if r.caller.Session == nil {
@@ -490,6 +514,11 @@ var errEnvironmentChanged = errors.New("the host is now in prod")
 func (s *Service) hostStillTarget(r *run, h Target) error {
 	ctx, cancel := context.WithTimeout(r.ctx, recheckTimeout)
 	defer cancel()
+	// run_fleet on this host, for a folder-scoped member (T10.1b2c); a
+	// revoked host ends the run as revoked, as a revoked role does.
+	if err := rbac.CheckHost(ctx, s.cfg.Authz, r.caller.UserID, rbac.PermRunFleet, r.workspaceID, h.HostID); err != nil {
+		return err
+	}
 	hv, _, err := s.cfg.Inventory.Host(ctx, r.workspaceID, h.HostID)
 	if err != nil {
 		return sshx.ErrNotFound
@@ -617,8 +646,9 @@ func (s *Service) finishHosts(r *run, results map[int]hostResult) {
 		}
 	}
 	r.mu.Lock()
-	for _, res := range results {
+	for i, res := range results {
 		r.counts[res.status]++
+		r.done[i] = true
 	}
 	r.mu.Unlock()
 }
@@ -717,7 +747,7 @@ func (s *Service) endRun(r *run) {
 func (s *Service) Cancel(ctx context.Context, actorID, workspaceID, runID string) error {
 	ev := newEvent(ActionCancel, actorID, workspaceID, "run:"+auditID(runID))
 	ev.Details["run"] = auditID(runID)
-	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermView, workspaceID); err != nil {
+	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, actorID, rbac.PermView, workspaceID); err != nil {
 		return s.refuse(ctx, ev, "forbidden", err)
 	}
 	if !validID(runID) {

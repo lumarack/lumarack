@@ -61,16 +61,19 @@ func (h *macroHandlers) register(rt *router) {
 	view := workspace(rbac.PermView)
 	connect := workspace(rbac.PermConnect)
 	admin := workspace(rbac.PermManageWorkspace)
-	rt.handle("GET "+base, view, h.with(h.list))
+	// The list and prefs are the caller's own (personal macros, layout of
+	// their panes) and the shared macros, which name no host: scoped
+	// members read them (T10.1b2c). Writes stay workspace-wide.
+	rt.handle("GET "+base, view.scopedOwn(), h.with(h.list))
 	rt.handle("POST "+base+"/personal", connect, h.with(h.create(macro.Personal)))
 	rt.handle("PATCH "+base+"/personal/{macro}", connect, h.with(h.update(macro.Personal)))
 	rt.handle("DELETE "+base+"/personal/{macro}", connect, h.with(h.remove(macro.Personal)))
 	rt.handle("POST "+base+"/shared", admin, h.with(h.create(macro.Shared)))
 	rt.handle("PATCH "+base+"/shared/{macro}", admin, h.with(h.update(macro.Shared)))
 	rt.handle("DELETE "+base+"/shared/{macro}", admin, h.with(h.remove(macro.Shared)))
-	rt.handle("GET "+base+"/shared/{macro}/revisions", view, h.with(h.revisions))
-	rt.handle("GET "+base+"-prefs", view, h.withPrefs(h.getPrefs))
-	rt.handle("PUT "+base+"-prefs", view, h.withPrefs(h.putPrefs))
+	rt.handle("GET "+base+"/shared/{macro}/revisions", view.scopedOwn(), h.with(h.revisions))
+	rt.handle("GET "+base+"-prefs", view.scopedOwn(), h.withPrefs(h.getPrefs))
+	rt.handle("PUT "+base+"-prefs", view.scopedOwn(), h.withPrefs(h.putPrefs))
 }
 
 func (h *macroHandlers) with(fn http.HandlerFunc) http.HandlerFunc {

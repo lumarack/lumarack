@@ -75,6 +75,32 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/boot":   "workspace(view).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket":                   "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console":                       "workspace(connect).scoped(host {host})",
+	// T10.1b2c: fleet, MultiExec and own objects. Own routes serve the
+	// caller's own runs, recordings, personal macros, layouts and prefs, and
+	// the shared macros; the service checks run_fleet on each target host
+	// (rbac.CheckHost, fleet.resolve, the engine's recheck) and, for
+	// MultiExec, on each member's host at join, toggle, recheck and line.
+	// Writes that name no own object (fleet policy, recording policy,
+	// personal and shared macro writes, the virtual media library) stay
+	// workspace-wide and refuse scoped members.
+	"POST /api/workspaces/{workspace}/runs/preview":                   "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runs":                           "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs":                            "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs/{run}":                      "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/runs/{run}/cancel":              "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runs/{run}/hosts/{host}/output":  "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros":                          "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros/shared/{macro}/revisions": "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/macros-prefs":                    "workspace(view).scoped(own)",
+	"PUT /api/workspaces/{workspace}/macros-prefs":                    "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts":                         "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/layouts":                        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts/{layout}":                "workspace(view).scoped(own)",
+	"PATCH /api/workspaces/{workspace}/layouts/{layout}":              "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/layouts/{layout}":             "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings":                      "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings/{recording}/cast":     "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/multiexec/lines":                "workspace(run_fleet).scoped(own)",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
@@ -275,7 +301,10 @@ func TestScopedRoutesReviewed(t *testing.T) {
 		}
 		_, path, _ := strings.Cut(rt.pattern, " ")
 		carries := strings.Contains(path, "{host}") || strings.Contains(path, "{folder}")
-		if carries && (rt.access.object.pathValue == "" || !strings.Contains(path, "{"+rt.access.object.pathValue+"}")) {
+		// An own route's {host} is an own run's host, which the handler
+		// does not authorize (scopedOwn).
+		if carries && rt.access.object.kind != "own" &&
+			(rt.access.object.pathValue == "" || !strings.Contains(path, "{"+rt.access.object.pathValue+"}")) {
 			t.Errorf("%s carries {host} or {folder} but authorizes %q", rt.pattern, rt.access.object.pathValue)
 		}
 	}
@@ -334,6 +363,9 @@ func TestScopedMemberRoutes(t *testing.T) {
 			switch {
 			case rt.access.object.kind == "query":
 				body = `{"filter":` + filterUnderFB + `}`
+			case rt.pattern == "POST /api/workspaces/{workspace}/runs/preview":
+				// Hidden and missing host IDs both answer not_permitted.
+				body = `{"command":"uptime","targets":{"hostIds":["h-b"]}}`
 			case rt.pattern == "POST /api/workspaces/{workspace}/hosts":
 				body = `{"name":"new","folderId":"f-b"}`
 			case rt.pattern == "POST /api/workspaces/{workspace}/folders":
@@ -359,17 +391,28 @@ func TestScopedMemberRoutes(t *testing.T) {
 				}
 			default:
 				want = http.StatusNotFound
+				if rt.access.object.kind == "own" {
+					// An own route serves the member's own objects, so its
+					// status is not fixed: it must answer as a missing ID does and
+					// name nothing of folder B.
+					want = -1
+					for _, hidden := range []string{"h-b", "f-b", "e-b", "hb", "FB", "192.0.2.1"} {
+						if strings.Contains(rec.Body.String(), hidden) {
+							t.Errorf("granted %v: %s answers %q: %s", granted, rt.pattern, hidden, rec.Body)
+						}
+					}
+				}
 				// A hidden ID answers exactly as a missing one (T10.1a L2).
 				// A create names the hidden folder in its body.
 				missing := strings.NewReplacer("/h-b", "/h-none", "/f-b", "/f-none").Replace(path)
 				other := oh.do(t, req{method: method, path: missing, cookie: token, origin: "http://" + testHost,
-					header: hdr, ctype: routeCType(method, missing), body: strings.ReplaceAll(body, `"f-b"`, `"f-none"`)})
+					header: hdr, ctype: routeCType(method, missing), body: strings.NewReplacer(`"f-b"`, `"f-none"`, `"h-b"`, `"h-none"`).Replace(body)})
 				if other.Code != rec.Code || other.Body.String() != rec.Body.String() {
 					t.Errorf("granted %v: %s: hidden %d %s, missing %d %s", granted, rt.pattern,
 						rec.Code, rec.Body, other.Code, other.Body)
 				}
 			}
-			if rec.Code != want {
+			if want >= 0 && rec.Code != want {
 				t.Errorf("granted %v: %s: %d %s, want %d", granted, rt.pattern, rec.Code, rec.Body, want)
 			}
 		}

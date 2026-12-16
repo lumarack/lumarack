@@ -57,7 +57,10 @@ func (s *Service) RunCommand(ctx context.Context, actorID, workspaceID string, c
 	if c.actorID != actorID || c.workspaceID != workspaceID {
 		return RunResult{}, ErrInvalidCommand
 	}
-	if err := s.authorize(ctx, actorID, rbac.PermRunFleet, workspaceID); err != nil {
+	// run_fleet on the host the connection is for (T10.1b2c): a folder-
+	// scoped member's grant decides per host, and a hidden host answers
+	// rbac.ErrNotVisible, which wraps ErrForbidden.
+	if err := s.authorizeHost(ctx, actorID, rbac.PermRunFleet, workspaceID, c.forHostID); err != nil {
 		return RunResult{}, err
 	}
 	if err := s.recheck(ctx, actorID, workspaceID, c); err != nil {

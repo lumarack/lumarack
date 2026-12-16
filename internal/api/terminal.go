@@ -96,8 +96,10 @@ func (h *terminalHandlers) register(rt *router) {
 	rt.websocket("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach",
 		workspace(rbac.PermConnect).scopedHost("host"), h.attach)
 	// run_fleet on the route: the router checks it through rbac.Authorize
-	// on every line, not only at the terminals' rechecks (T9.4, T14).
-	rt.handle("POST /api/workspaces/{workspace}/multiexec/lines", workspace(rbac.PermRunFleet), h.mx.lines)
+	// on every line, not only at the terminals' rechecks (T9.4, T14). A
+	// folder-scoped member passes the router and is checked per member
+	// host in lines (T10.1b2c).
+	rt.handle("POST /api/workspaces/{workspace}/multiexec/lines", workspace(rbac.PermRunFleet).scopedOwn(), h.mx.lines)
 }
 
 // serve upgrades the request and runs one terminal until either side ends

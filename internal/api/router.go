@@ -81,6 +81,19 @@ func (a access) scopedCreate() access {
 	return a
 }
 
+// scopedOwn (T10.1b2c): the handler serves the caller's own objects (their
+// runs, recordings, personal macros and layouts, and the workspace's shared
+// macros, which name no host), or checks each host it touches with
+// rbac.CheckHost (a run's or a preview's hosts, a MultiExec member's host).
+// The router checks no permission for it, and the core service refuses
+// anything else as a missing object. Its path may carry {host} or {run}:
+// the handler checks the caller's object, not the host, so a host an own
+// run once used stays readable to its owner (Decision 6, residual L4).
+func (a access) scopedOwn() access {
+	a.scoped, a.object = true, scopedObject{kind: "own"}
+	return a
+}
+
 // scopedHost: the handler passes the path value pv to rbac.AuthorizeHost.
 func (a access) scopedHost(pv string) access {
 	a.scoped, a.object = true, scopedObject{kind: "host", pathValue: pv}
@@ -296,6 +309,9 @@ func declareScoped(pattern, path string, a access) {
 		if carries {
 			panic(fmt.Sprintf("api: scoped route %q carries {host} or {folder}; declare which one the handler authorizes", pattern))
 		}
+	case "own":
+		// Any carried path value is the caller's own object's; the handler
+		// authorizes no host by it (see scopedOwn).
 	case "create":
 		// A create needs edit on the folder its body names, which the core
 		// service checks; nothing else is reviewed to work that way.
@@ -631,7 +647,7 @@ type objectAuthorizer interface {
 // core service checks the folder its body names. The handler still checks
 // every other object it acts on.
 func (rt *router) authorizeScoped(w http.ResponseWriter, r *http.Request, sess auth.Session, a access, ws string) bool {
-	if a.object.kind == "list" || a.object.kind == "query" || a.object.kind == "create" {
+	if a.object.kind == "list" || a.object.kind == "query" || a.object.kind == "create" || a.object.kind == "own" {
 		return true
 	}
 	oa, ok := rt.rbac.(objectAuthorizer)

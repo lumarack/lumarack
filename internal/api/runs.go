@@ -44,12 +44,14 @@ func (h *runHandlers) register(rt *router) {
 	view := workspace(rbac.PermView)
 	// view on the routes; the service needs run_fleet to preview and run,
 	// and lets only a run's user and view_recordings holders read it.
-	rt.handle("POST "+base+"/preview", view, h.with(h.preview))
-	rt.handle("POST "+base, view, h.with(h.start))
-	rt.handle("GET "+base, view, h.with(h.list))
-	rt.handle("GET "+base+"/{run}", view, h.with(h.get))
-	rt.handle("POST "+base+"/{run}/cancel", view, h.with(h.cancel))
-	rt.stream("GET "+base+"/{run}/hosts/{host}/output", view, h.with(h.output))
+	// Scoped as own objects (T10.1b2c): the service checks run_fleet on
+	// every target host, and a member reads only their own runs.
+	rt.handle("POST "+base+"/preview", view.scopedOwn(), h.with(h.preview))
+	rt.handle("POST "+base, view.scopedOwn(), h.with(h.start))
+	rt.handle("GET "+base, view.scopedOwn(), h.with(h.list))
+	rt.handle("GET "+base+"/{run}", view.scopedOwn(), h.with(h.get))
+	rt.handle("POST "+base+"/{run}/cancel", view.scopedOwn(), h.with(h.cancel))
+	rt.stream("GET "+base+"/{run}/hosts/{host}/output", view.scopedOwn(), h.with(h.output))
 	rt.handle("GET /api/workspaces/{workspace}/fleet-policy", view, h.with(h.policy))
 	rt.handle("PUT /api/workspaces/{workspace}/fleet-policy", workspace(rbac.PermManageWorkspace), h.with(h.setPolicy))
 }
