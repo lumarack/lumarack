@@ -89,18 +89,18 @@ export interface RunDetail {
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-const isStr = (v: unknown): v is string => typeof v === 'string';
-const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+export const isStr = (v: unknown): v is string => typeof v === 'string';
+export const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => list.includes(v as T);
-const isId = (v: unknown): v is string => isStr(v) && /^[A-Za-z0-9_-]{1,64}$/.test(v);
-const isTime = (v: unknown): v is string => isStr(v) && !Number.isNaN(Date.parse(v));
+export const isId = (v: unknown): v is string => isStr(v) && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+export const isTime = (v: unknown): v is string => isStr(v) && !Number.isNaN(Date.parse(v));
 const timeOrNull = (v: unknown): string | null => (isTime(v) ? v : null);
 /** A constant reason code from the server: short snake case, '' for none. */
 const isReason = (v: unknown): v is string => isStr(v) && /^[a-z_]{0,40}$/.test(v);
 const envOf = (v: unknown): Environment | null => (v === 'prod' || v === 'staging' || v === 'lab' ? v : null);
 /** Host names are clean on the server; cleaned and cut again for display. */
-const nameOf = (v: unknown): string => (isStr(v) ? clean(v, 128) : '');
+export const nameOf = (v: unknown): string => (isStr(v) ? clean(v, 128) : '');
 
 function targetOf(v: unknown): Target | null {
   if (!isObj(v) || !isId(v.hostId) || !isStr(v.hostName)) return null;
@@ -116,7 +116,7 @@ function targetOf(v: unknown): Target | null {
   };
 }
 
-const targetsOf = (v: unknown): Target[] | null => {
+export const targetsOf = (v: unknown): Target[] | null => {
   if (!Array.isArray(v) || v.length > maxHosts) return null;
   const out = v.map(targetOf);
   return out.every((t) => t !== null) ? (out as Target[]) : null;

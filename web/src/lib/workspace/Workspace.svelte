@@ -14,6 +14,7 @@
   import Trash from '@lucide/svelte/icons/trash-2';
   import Download from '@lucide/svelte/icons/download';
   import Upload from '@lucide/svelte/icons/upload';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
   import ImportDialog from '../importexport/ImportDialog.svelte';
@@ -153,6 +154,10 @@
     else if (r?.kind === 'folder' && r.folder) q.set('folder', r.folder.id);
     else if (r?.kind === 'smart' && r.smart) q.set('smart', r.smart.id);
     void goto(`/runs?${q}`);
+  }
+
+  function openRunbooks() {
+    if (current) void goto(`/runbooks?${new URLSearchParams({ w: current.id })}`);
   }
 
   /** Leaves the fleet view; focus goes to the active tab, if any. */
@@ -931,6 +936,7 @@
       const r = selected;
       const on = r && (r.kind === 'host' || r.kind === 'folder' || r.kind === 'smart') ? ` on ${r.label}` : '';
       out.push({ id: 'run-command', label: `Run command${on}…`, run: () => runCommand(r) });
+      out.push({ id: 'runbooks', label: 'Open runbooks', run: openRunbooks });
       // MultiExec (T9.4): the picker starts with the focused pane chosen.
       if (tabs.panes.some((p) => p.kind === 'terminal')) {
         const at = focusedPane;
@@ -1033,6 +1039,7 @@
         {/if}
         {#if canRunFleet}
           <Button variant="ghost" onclick={() => runCommand()}>{#snippet icon()}<SquareTerminal />{/snippet}Run command</Button>
+          <Button variant="ghost" onclick={openRunbooks}>{#snippet icon()}<ListChecks />{/snippet}Runbooks</Button>
         {/if}
       </div>
 
