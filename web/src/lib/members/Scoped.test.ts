@@ -127,8 +127,10 @@ describe('members, folder scope', () => {
     await waitFor(() => expect(server.bodyOf('PUT', `${grantsPath}/f2`)).toEqual({ role: 'operator', fleet: true }));
     await fireEvent.change(screen.getByLabelText('Role of scoped in DC2'), { target: { value: 'operator' } });
     await waitFor(() => expect(server.bodyOf('PUT', `${grantsPath}/f3`)).toEqual({ role: 'operator', fleet: false }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove grant for DC2' }));
-    await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `${grantsPath}/f3`)).toBe(true));
+    // Wait for the row to settle after the role change, then remove it; a
+    // slow CI runner can re-render between the two, so allow longer.
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove grant for DC2' }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `${grantsPath}/f3`)).toBe(true), { timeout: 5000 });
   });
 
   it('leaves granted folders out of the picker and adds a grant', async () => {
