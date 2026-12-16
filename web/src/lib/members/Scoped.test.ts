@@ -129,7 +129,9 @@ describe('members, folder scope', () => {
     await waitFor(() => expect(server.bodyOf('PUT', `${grantsPath}/f3`)).toEqual({ role: 'operator', fleet: false }));
     // Wait for the row to settle after the role change, then remove it; a
     // slow CI runner can re-render between the two, so allow longer.
-    await fireEvent.click(await screen.findByRole('button', { name: 'Remove grant for DC2' }));
+    // The remove button is disabled while the role change is saving; click it once enabled.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove grant for DC2' })).toBeEnabled());
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove grant for DC2' }));
     await waitFor(() => expect(server.calls.some((c) => c.method === 'DELETE' && c.path === `${grantsPath}/f3`)).toBe(true), { timeout: 5000 });
   }, 15000);
 

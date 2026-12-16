@@ -1,7 +1,14 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -49,7 +56,34 @@ func TestMultiExecScoped(t *testing.T) {
 	if code != 200 || len(a.Members) != 1 || a.Members[0].Result != lineRefused {
 		t.Fatalf("line after revoke %d %+v", code, a)
 	}
-	if m := decodeInto[groupMessage](t, readText(t, c)); m.State != "left" || m.Reason != leaveRevoked {
-		t.Fatalf("revoked member %+v", m)
+	if err := awaitRevoked(t, c); err != nil {
+		t.Fatalf("revoked member: %v", err)
+	}
+}
+
+// awaitRevoked reads the revoked member's socket until it shows the revocation.
+// The group's "left" message and the terminal's access_revoked close both mean
+// the grant is gone, and which one the socket sends first depends on which
+// recheck runs first, so either is accepted. Any other frame is an error.
+func awaitRevoked(t *testing.T, c *websocket.Conn) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		typ, b, err := c.Read(ctx)
+		if err != nil {
+			if strings.Contains(err.Error(), "access_revoked") {
+				return nil
+			}
+			return err
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var m groupMessage
+		if json.Unmarshal(b, &m) == nil && m.State == "left" && m.Reason == leaveRevoked {
+			return nil
+		}
+		return fmt.Errorf("unexpected message %s", b)
 	}
 }
