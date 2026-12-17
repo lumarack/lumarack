@@ -419,15 +419,16 @@ const streamIdle = 60 * time.Second
 // same-origin request by Sec-Fetch-Site, since a GET gets no Origin or
 // CSRF check and BMC subdomains are same-site (T25); an upload must be
 // application/octet-stream with a declared length of at most
-// maxStreamUpload. Then the checks of every route apply, CSRF included for
+// maxStreamUpload; a POST is a small JSON request (the desktop's Save
+// panel). Then the checks of every route apply, CSRF included for
 // uploads (T13, T19); originGuard checks an upload's Origin. An instance
 // route may stream downloads only (the encrypted backup, T6.1d2).
 func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 	method, _, _ := strings.Cut(pattern, " ")
-	workspaceRoute := a.kind == accessWorkspace && (method == http.MethodGet || method == http.MethodPut)
+	workspaceRoute := a.kind == accessWorkspace && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost)
 	instanceDownload := a.kind == accessInstance && method == http.MethodGet
 	if !workspaceRoute && !instanceDownload {
-		panic(fmt.Sprintf("api: stream route %q must be a GET or PUT workspace route or a GET instance route", pattern))
+		panic(fmt.Sprintf("api: stream route %q must be a GET, PUT or POST workspace route or a GET instance route", pattern))
 	}
 	rt.declare(pattern, a)
 	rt.streamRoutes = append(rt.streamRoutes, pattern)
@@ -440,6 +441,18 @@ func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 		case http.MethodGet:
 			if !sameOriginFetch(r, rt.desktop) {
 				writeError(w, http.StatusForbidden, "The request did not come from this site.")
+				return
+			}
+		case http.MethodPost:
+			// A small JSON request whose answer waits for the user (the
+			// desktop's Save panel): bounded, and never a file upload.
+			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mediaType != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, "Send the request as application/json.")
+				return
+			}
+			if r.ContentLength < 0 || r.ContentLength > maxBodyBytes {
+				writeError(w, http.StatusRequestEntityTooLarge, "The request is too large.")
 				return
 			}
 		case http.MethodPut:
@@ -536,6 +549,11 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		if reason := csrfProtocolCheck(r, token); reason != "" {
 			rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
 			writeError(w, http.StatusForbidden, csrfRejectedMsg)
+			return
+		}
+		// A socket ticket belongs to the session it was issued to.
+		if ref, ok := ticketRefFrom(r); ok && ref != sessionRef(token) {
+			writeError(w, http.StatusForbidden, "The connection was not authorized. Try again.")
 			return
 		}
 		if !rt.authorize(w, r, sess, a) {

@@ -21,44 +21,74 @@ import (
 	"github.com/lumarack/lumarack/internal/desktop"
 )
 
+func redeems(st *socketTickets, v string) bool {
+	_, ok := st.redeem(v, "/p", "o")
+	return ok
+}
+
+// TestSocketTicketBinding: a ticket is redeemed only for the path and
+// Origin it was issued for, and reports the session it belongs to; a
+// refused redemption uses it up (T91).
+func TestSocketTicketBinding(t *testing.T) {
+	t.Parallel()
+	st := newSocketTickets(time.Now)
+	b := socketBinding{ref: "sess", path: "/api/x", origin: "wails://wails"}
+	if ref, ok := st.redeem(st.issue(b), "/api/x", "wails://wails"); !ok || ref != "sess" {
+		t.Fatalf("redeem: %q %v", ref, ok)
+	}
+	for name, tc := range map[string][2]string{
+		"other path":   {"/api/y", "wails://wails"},
+		"other origin": {"/api/x", "http://evil.example"},
+		"no origin":    {"/api/x", ""},
+	} {
+		v := st.issue(b)
+		if _, ok := st.redeem(v, tc[0], tc[1]); ok {
+			t.Errorf("%s: redeemed", name)
+		}
+		if _, ok := st.redeem(v, "/api/x", "wails://wails"); ok {
+			t.Errorf("%s: a refused ticket was not used up", name)
+		}
+	}
+}
+
 // TestSocketTickets: a ticket is used up by its first redemption, expires
 // after 30 s, has a fixed length, and at most 32 are outstanding.
 func TestSocketTickets(t *testing.T) {
 	t.Parallel()
 	c := &clock{t: time.Now()}
 	st := newSocketTickets(c.now)
-	v := st.issue()
+	v := st.issue(socketBinding{ref: "r", path: "/p", origin: "o"})
 	if len(v) != 43 || strings.ContainsAny(v, "+/=") {
 		t.Fatalf("ticket %q", v)
 	}
-	if !st.redeem(v) || st.redeem(v) {
+	if !redeems(st, v) || redeems(st, v) {
 		t.Fatal("a ticket is redeemed exactly once")
 	}
-	cleared := st.issue()
+	cleared := st.issue(socketBinding{ref: "r", path: "/p", origin: "o"})
 	st.clear() // lock and logout
-	if st.redeem(cleared) {
+	if redeems(st, cleared) {
 		t.Fatal("a ticket survived clear")
 	}
-	old := st.issue()
+	old := st.issue(socketBinding{ref: "r", path: "/p", origin: "o"})
 	c.add(socketTicketTTL)
-	if st.redeem(old) {
+	if redeems(st, old) {
 		t.Fatal("an expired ticket was redeemed")
 	}
 	for _, bad := range []string{"", "x", v + "A", strings.Repeat("A", 43)} {
-		if st.redeem(bad) {
+		if redeems(st, bad) {
 			t.Fatalf("redeemed %q", bad)
 		}
 	}
 	for range maxSocketTickets {
-		if st.issue() == "" {
+		if st.issue(socketBinding{ref: "r", path: "/p", origin: "o"}) == "" {
 			t.Fatal("refused under the limit")
 		}
 	}
-	if st.issue() != "" {
+	if st.issue(socketBinding{ref: "r", path: "/p", origin: "o"}) != "" {
 		t.Fatal("issued over the limit")
 	}
 	c.add(socketTicketTTL)
-	if st.issue() == "" {
+	if st.issue(socketBinding{ref: "r", path: "/p", origin: "o"}) == "" {
 		t.Fatal("expired tickets still count")
 	}
 }
@@ -88,9 +118,10 @@ func TestTakeSocketTicket(t *testing.T) {
 // the operator: in process, and on a loopback listener.
 type desktopTerminal struct {
 	terminalHarness
-	s     *Server
-	addr  string
-	token string // the local session: the operator's, or root's
+	s      *Server
+	addr   string
+	token  string // the local session: the operator's, or root's
+	origin string // the app origin
 }
 
 func newDesktopTerminal(t *testing.T, asRoot bool) desktopTerminal {
@@ -105,9 +136,12 @@ func newDesktopTerminal(t *testing.T, asRoot bool) desktopTerminal {
 
 // newDesktopTerminalAs serves th's API in desktop mode with token as the
 // local session.
-func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string) desktopTerminal {
+func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string, tweak ...func(*Config)) desktopTerminal {
 	t.Helper()
 	cfg := *th.cfg
+	for _, f := range tweak {
+		f(&cfg)
+	}
 	cfg.Desktop = &fakeDesktop{setUp: true, token: token}
 	cfg.Forwards = th.ssh
 	cfg.forwardCheckInterval = 20 * time.Millisecond
@@ -127,43 +161,65 @@ func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string) deskto
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx, ln) }()
+	for s.loopback.Load() == nil { // Serve records the address first
+		time.Sleep(time.Millisecond)
+	}
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("serve: %v", err)
 		}
 	})
-	return desktopTerminal{terminalHarness: th, s: s, addr: ln.Addr().String(), token: token}
+	origin := "http://" + DesktopHost
+	if cfg.DesktopOrigin != "" {
+		origin = cfg.DesktopOrigin
+	}
+	return desktopTerminal{terminalHarness: th, s: s, addr: ln.Addr().String(), token: token, origin: origin}
 }
 
-// ticket asks for a socket ticket in process, as the page does.
-func (dt desktopTerminal) ticket(t *testing.T) string {
+// ticket asks for a socket ticket for path in process, as the page does.
+func (dt desktopTerminal) ticket(t *testing.T, path string) string {
 	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+DesktopHost+"/api/desktop/socket-ticket",
-		strings.NewReader("{}"))
-	r.Header.Set("Origin", "http://"+DesktopHost)
+	return dt.ticketAs(t, path, dt.origin, http.StatusOK).Ticket
+}
+
+// ticketAs asks as the page with origin and expects status.
+func (dt desktopTerminal) ticketAs(t *testing.T, path, origin string, status int) socketTicketJSON {
+	t.Helper()
+	path, _, _ = strings.Cut(path, "?") // the ticket is for the path; the query is not bound
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, dt.origin+"/api/desktop/socket-ticket",
+		strings.NewReader(`{"path":"`+path+`"}`))
+	r.Header.Set("Origin", origin)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set(CSRFHeader, csrfToken(dt.token))
 	rec := httptest.NewRecorder()
 	dt.s.Handler().ServeHTTP(rec, r)
-	if rec.Code != http.StatusOK {
+	if rec.Code != status {
 		t.Fatalf("socket ticket: %d %s", rec.Code, rec.Body)
 	}
-	return decodeInto[socketTicketJSON](t, rec.Body.Bytes()).Ticket
+	if status != http.StatusOK {
+		return socketTicketJSON{}
+	}
+	return decodeInto[socketTicketJSON](t, rec.Body.Bytes())
 }
 
 // dial upgrades on the loopback listener with host as the URL's host, as
 // the WebView does for ws://wails.localhost/ through its mapping.
 func (dt desktopTerminal) dial(t *testing.T, host, origin, path string, protocols ...string) (*websocket.Conn, int) {
 	t.Helper()
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", dt.addr)
-	}}}
 	hdr := http.Header{}
 	if origin != "" {
 		hdr.Set("Origin", origin)
 	}
+	return dt.dialWith(t, host, hdr, path, protocols...)
+}
+
+func (dt desktopTerminal) dialWith(t *testing.T, host string, hdr http.Header, path string, protocols ...string) (*websocket.Conn, int) {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", dt.addr)
+	}}}
 	c, resp, err := websocket.Dial(t.Context(), "ws://"+host+path, &websocket.DialOptions{HTTPClient: client,
 		HTTPHeader: hdr, Subprotocols: protocols})
 	status := 0
@@ -195,7 +251,7 @@ func TestDesktopLoopbackTerminal(t *testing.T) {
 	dt := newDesktopTerminal(t, false)
 	origin := "http://" + DesktopHost
 	path := dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)
-	c, status := dt.dial(t, DesktopHost, origin, path, dt.protocols(dt.ticket(t))...)
+	c, status := dt.dial(t, DesktopHost, origin, path, dt.protocols(dt.ticket(t, path))...)
 	if c == nil {
 		t.Fatalf("upgrade refused: %d", status)
 	}
@@ -221,7 +277,7 @@ func TestDesktopLoopbackRefusals(t *testing.T) {
 	origin := "http://" + DesktopHost
 	path := dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)
 
-	used := dt.ticket(t)
+	used := dt.ticket(t, path)
 	first, _ := dt.dial(t, DesktopHost, origin, path, dt.protocols(used)...)
 	if first == nil {
 		t.Fatal("first use refused")
@@ -237,12 +293,12 @@ func TestDesktopLoopbackRefusals(t *testing.T) {
 		"no ticket":      {DesktopHost, origin, path, dt.protocols(""), http.StatusForbidden},
 		"used ticket":    {DesktopHost, origin, path, dt.protocols(used), http.StatusForbidden},
 		"wrong ticket":   {DesktopHost, origin, path, dt.protocols(strings.Repeat("A", 43)), http.StatusForbidden},
-		"two tickets":    {DesktopHost, origin, path, append(dt.protocols(dt.ticket(t)), socketTicketProtocol+dt.ticket(t)), http.StatusForbidden},
-		"foreign origin": {DesktopHost, "http://evil.example", path, dt.protocols(dt.ticket(t)), http.StatusForbidden},
-		"loopback host":  {dt.addr, origin, path, dt.protocols(dt.ticket(t)), http.StatusMisdirectedRequest},
-		"rebound host":   {"evil.example", origin, path, dt.protocols(dt.ticket(t)), http.StatusMisdirectedRequest},
-		"host with port": {DesktopHost + ":80", origin, path, dt.protocols(dt.ticket(t)), http.StatusMisdirectedRequest},
-		"not ws route":   {DesktopHost, origin, "/api/session", dt.protocols(dt.ticket(t)), http.StatusNotFound},
+		"two tickets":    {DesktopHost, origin, path, append(dt.protocols(dt.ticket(t, path)), socketTicketProtocol+dt.ticket(t, path)), http.StatusForbidden},
+		"foreign origin": {DesktopHost, "http://evil.example", path, dt.protocols(dt.ticket(t, path)), http.StatusForbidden},
+		"loopback host":  {dt.addr, origin, path, dt.protocols(dt.ticket(t, path)), http.StatusMisdirectedRequest},
+		"rebound host":   {"evil.example", origin, path, dt.protocols(dt.ticket(t, path)), http.StatusMisdirectedRequest},
+		"host with port": {DesktopHost + ":80", origin, path, dt.protocols(dt.ticket(t, path)), http.StatusMisdirectedRequest},
+		"not ws route":   {DesktopHost, origin, "/api/session", dt.protocols(dt.ticket(t, path)), http.StatusNotFound},
 	} {
 		if c, status := dt.dial(t, tc.host, tc.origin, tc.path, tc.protocols...); c != nil || status != tc.want {
 			t.Errorf("%s: connected %v, status %d, want %d", name, c != nil, status, tc.want)
@@ -278,7 +334,7 @@ func TestDesktopLoopbackRefusals(t *testing.T) {
 func TestDesktopLockEndsTerminals(t *testing.T) {
 	t.Parallel()
 	dt := newDesktopTerminal(t, true) // root: an instance admin may lock
-	c, _ := dt.dial(t, DesktopHost, "http://"+DesktopHost, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID), dt.protocols(dt.ticket(t))...)
+	c, _ := dt.dial(t, DesktopHost, "http://"+DesktopHost, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID), dt.protocols(dt.ticket(t, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)))...)
 	if c == nil {
 		t.Fatal("upgrade refused")
 	}
@@ -368,4 +424,141 @@ func TestDesktopBMCPanel(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("no opener: %d", rec.Code)
 	}
+}
+
+// newDirectDesktopTerminal serves the desktop as on macOS and Linux:
+// WebKit's app origin and sockets opened directly on 127.0.0.1.
+func newDirectDesktopTerminal(t *testing.T) desktopTerminal {
+	t.Helper()
+	th := newTerminalHarness(t)
+	return newDesktopTerminalAs(t, th, th.ops, func(c *Config) {
+		c.DesktopOrigin = "wails://wails"
+		c.DesktopDirectSockets = true
+	})
+}
+
+// TestDesktopDirectTerminal: on macOS and Linux the page opens the terminal
+// on ws://127.0.0.1:<port> from the app origin. The upgrade is cross-site,
+// and it goes through only with a ticket bound to this session, this path
+// and the app's exact Origin. Nothing else is relaxed: the default
+// browser's Origin, a ticket for another route or session, no ticket, the
+// Windows host name and a rebound name all fail, and 127.0.0.1 is not an
+// app host (T91).
+func TestDesktopDirectTerminal(t *testing.T) {
+	t.Parallel()
+	dt := newDirectDesktopTerminal(t)
+	path := dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)
+	const appOrigin = "wails://wails"
+	hdr := func(origin string) http.Header {
+		h := http.Header{}
+		h.Set("Origin", origin)
+		h.Set("Sec-Fetch-Site", "cross-site")
+		h.Set("Sec-Fetch-Mode", "websocket")
+		return h
+	}
+
+	got := dt.ticketAs(t, path, appOrigin, http.StatusOK)
+	if got.Base != "ws://"+dt.addr {
+		t.Fatalf("base %q, want ws://%s", got.Base, dt.addr)
+	}
+	c, status := dt.dialWith(t, dt.addr, hdr(appOrigin), path, dt.protocols(got.Ticket)...)
+	if c == nil {
+		t.Fatalf("upgrade refused: %d", status)
+	}
+	if typ, b := read(t, c); typ != websocket.MessageText || string(b) != `{"type":"connected"}` {
+		t.Fatalf("first message %v %s", typ, b)
+	}
+
+	other := "/api/workspaces/" + dt.a.ID + "/hosts/" + dt.host.ID + "/endpoints/" + dt.ep.ID + "/terminal/attach"
+	foreignRef := dt.s.tickets.issue(socketBinding{ref: sessionRef("someone-else"), path: dt.path0(path), origin: appOrigin})
+	for name, tc := range map[string]struct {
+		host      string
+		origin    string
+		ticket    string
+		wantState int
+	}{
+		"browser origin":    {dt.addr, "http://evil.example", dt.ticket(t, path), http.StatusForbidden},
+		"no origin":         {dt.addr, "", dt.ticket(t, path), http.StatusForbidden},
+		"no ticket":         {dt.addr, appOrigin, "", http.StatusForbidden},
+		"ticket other path": {dt.addr, appOrigin, dt.ticket(t, other), http.StatusForbidden},
+		"other session":     {dt.addr, appOrigin, foreignRef, http.StatusForbidden},
+		"windows host":      {DesktopHost, appOrigin, dt.ticket(t, path), http.StatusMisdirectedRequest},
+		"rebound name":      {"evil.example:" + portOf(dt.addr), appOrigin, dt.ticket(t, path), http.StatusMisdirectedRequest},
+		"wrong port":        {"127.0.0.1:1", appOrigin, dt.ticket(t, path), http.StatusMisdirectedRequest},
+		"localhost name":    {"localhost:" + portOf(dt.addr), appOrigin, dt.ticket(t, path), http.StatusMisdirectedRequest},
+	} {
+		h := hdr(tc.origin)
+		if tc.origin == "" {
+			h.Del("Origin")
+		}
+		var protocols []string
+		if tc.ticket == "" {
+			protocols = dt.protocols("")
+		} else {
+			protocols = dt.protocols(tc.ticket)
+		}
+		if c, status := dt.dialWith(t, tc.host, h, path, protocols...); c != nil || status != tc.wantState {
+			t.Errorf("%s: connected %v, status %d, want %d", name, c != nil, status, tc.wantState)
+		}
+	}
+	// A cross-site request that is not a ticketed upgrade stays refused by
+	// the in-process chain's guard.
+	if conns, _ := dt.shell.state(); conns != 1 {
+		t.Fatalf("device saw %d connections, want only the first", conns)
+	}
+}
+
+// TestDesktopDirectTicketRequests: tickets are issued only to the app
+// origin and only for a declared WebSocket route.
+func TestDesktopDirectTicketRequests(t *testing.T) {
+	t.Parallel()
+	dt := newDirectDesktopTerminal(t)
+	path := dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)
+	dt.ticketAs(t, path, "http://"+DesktopHost, http.StatusForbidden)      // the Windows origin is not this app's
+	dt.ticketAs(t, path, "http://evil.example", http.StatusForbidden)      // the Origin guard
+	dt.ticketAs(t, "/api/session", "wails://wails", http.StatusBadRequest) // not a WebSocket route
+	dt.ticketAs(t, "/other", "wails://wails", http.StatusBadRequest)
+	dt.ticketAs(t, "", "wails://wails", http.StatusBadRequest)
+}
+
+// TestDesktopOriginConfig: a malformed DesktopOrigin accepts no Origin.
+func TestDesktopOriginConfig(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string][2]string{
+		"wails://wails":          {"wails", "wails"},
+		"http://wails.localhost": {"http", "wails.localhost"},
+		"wails://wails/":         {"", ""},
+		"wails://wails/x":        {"", ""},
+		"wails://u@wails":        {"", ""},
+		"wails://wails?x":        {"", ""},
+		"wails://wails#x":        {"", ""},
+		"wails:wails":            {"", ""},
+		"wails://":               {"", ""},
+		"":                       {"", ""},
+		"//wails":                {"", ""},
+		"http://127.0.0.1:1234":  {"", ""},
+		"wails://127.0.0.1":      {"", ""},
+		"wails://[::1]":          {"", ""},
+		"wails://localhost":      {"", ""},
+		"wails://app.localhost":  {"", ""},
+		"wails://wails:80":       {"", ""},
+		"wails://WAILS":          {"", ""},
+		"wails://*":              {"", ""},
+		"wails://-a":             {"", ""},
+	} {
+		if s, h := parseDesktopOrigin(in); s != want[0] || h != want[1] {
+			t.Errorf("%q: %q %q", in, s, h)
+		}
+	}
+}
+
+func portOf(addr string) string {
+	_, p, _ := net.SplitHostPort(addr)
+	return p
+}
+
+// path0 is path without its query.
+func (dt desktopTerminal) path0(p string) string {
+	p, _, _ = strings.Cut(p, "?")
+	return p
 }

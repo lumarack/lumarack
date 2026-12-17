@@ -33,6 +33,41 @@ describe('terminal socket', () => {
     expect(sock.binaryType).toBe('arraybuffer');
     expect(() => api.terminalSocket('//evil.example/api/x', 80, 24)).toThrow();
   });
+
+  it('opens the desktop socket on the loopback base, with the ticket as a subprotocol', async () => {
+    fakeServer({ 'GET /api/session': { status: 200, body: operator } });
+    const api = new Api(() => {});
+    await api.session();
+    const ticket = { ticket: 'A'.repeat(43), base: 'ws://127.0.0.1:41234' };
+    api.terminalSocket('/api/workspaces/w1/hosts/h1/endpoints/e1/terminal', 80, 24, ticket);
+    expect(sockets[0].url).toBe('ws://127.0.0.1:41234/api/workspaces/w1/hosts/h1/endpoints/e1/terminal?cols=80&rows=24');
+    expect(sockets[0].protocols).toEqual(['lumarack.terminal.v1', 'lumarack.csrf.csrf-operator', `lumarack.desktop.${'A'.repeat(43)}`]);
+    // Windows: no base, the page's own host.
+    api.terminalSocket('/api/workspaces/w1/hosts/h1/endpoints/e1/terminal', 80, 24, { ticket: 'A'.repeat(43) });
+    expect(sockets[1].url).toBe('ws://localhost:3000/api/workspaces/w1/hosts/h1/endpoints/e1/terminal?cols=80&rows=24');
+  });
+
+  it('asks for a ticket for one path and refuses a base that is not the loopback listener', async () => {
+    const good = 'A'.repeat(43);
+    const path = '/api/workspaces/w1/hosts/h1/endpoints/e1/terminal';
+    for (const [base, ok] of [
+      ['ws://127.0.0.1:41234', true],
+      ['ws://evil.example:80', false],
+      ['ws://127.0.0.1.evil.example:80', false],
+      ['wss://127.0.0.1:1', false],
+      ['ws://127.0.0.1:1/x', false],
+    ] as const) {
+      const fake = fakeServer({
+        'GET /api/session': { status: 200, body: operator },
+        'POST /api/desktop/socket-ticket': { status: 200, body: { ticket: good, base } },
+      });
+      const api = new Api(() => {});
+      await api.session();
+      const res = await api.socketTicket(path);
+      expect(res.ok, base).toBe(ok);
+      if (ok) expect(fake.bodyOf('POST', '/api/desktop/socket-ticket')).toEqual({ path });
+    }
+  });
 });
 
 describe('terminal session', () => {

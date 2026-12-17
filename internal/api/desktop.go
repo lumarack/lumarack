@@ -238,6 +238,12 @@ type desktopHandlers struct {
 	d       Desktop
 	logger  *slog.Logger
 	tickets *socketTickets
+	// isWebSocketRoute says whether a request matches a declared WebSocket
+	// route: tickets are issued for those only.
+	isWebSocketRoute func(*http.Request) bool
+	// direct returns the ws://127.0.0.1:<port> base the page opens sockets
+	// on (macOS and Linux), or nil on Windows.
+	direct func() string
 	// onLock ends what the locking session holds open.
 	onLock func(ref string)
 }

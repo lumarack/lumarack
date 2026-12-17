@@ -298,7 +298,9 @@ func isProxyHost(p BMCProxy, host string) bool {
 // without the header (non-browser clients) pass.
 func fetchSiteGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.URL.Path) >= 5 && r.URL.Path[:5] == "/api/" {
+		// A cross-site upgrade is the desktop's terminal socket on
+		// ws://127.0.0.1, let in only after its ticket was redeemed.
+		if len(r.URL.Path) >= 5 && r.URL.Path[:5] == "/api/" && !ticketedUpgrade(r) {
 			for _, v := range r.Header.Values("Sec-Fetch-Site") {
 				if v != "same-origin" && v != "none" {
 					writeError(w, http.StatusForbidden, "The request did not come from this site.")

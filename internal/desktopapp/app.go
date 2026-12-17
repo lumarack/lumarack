@@ -86,6 +86,15 @@ type Options struct {
 	// Windows opens the secondary windows (desktop.Windows, T9.2c); nil
 	// answers 503 on the window route (tests).
 	Windows api.DesktopWindows
+	// Origin is the origin the WebView loads the app from (api.Config
+	// DesktopOrigin); empty is Windows' http://wails.localhost.
+	Origin string
+	// DirectSockets is set on macOS and Linux: terminal sockets open on
+	// ws://127.0.0.1:<port> with a bound socket ticket.
+	DirectSockets bool
+	// SaveDialog opens the native Save panel for exports where the
+	// WebView has no showSaveFilePicker; nil leaves the route at 503.
+	SaveDialog api.SaveDialog
 }
 
 // App is the assembled desktop app.
@@ -296,9 +305,10 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Desktop:        a.desktop,
 		DesktopOpen:    opts.OpenURL,
 		DesktopWindows: opts.Windows,
-		BMC:            bmc,
-		Forwards:       ssh,
-		Updates:        updates,
+		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
+		BMC:      bmc,
+		Forwards: ssh,
+		Updates:  updates,
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},

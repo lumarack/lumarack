@@ -112,10 +112,38 @@ describe('save as on desktop', () => {
   });
 });
 
+describe('native Save panel on a desktop without a picker (macOS and Linux)', () => {
+  const dialogPath = '/api/workspaces/w1/export/dialog';
+
+  it('asks Go for the panel with the format only, and shows the base name it saved', async () => {
+    const server = await start(true, { [`POST ${dialogPath}`]: { status: 200, body: { saved: true, name: 'inv.csv' } } });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText('CSV'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save CSV…' }));
+    await screen.findByText('Saved as inv.csv.');
+    expect(server.bodyOf('POST', dialogPath)).toEqual({ format: 'csv' });
+    // The page asked for no export itself: Go wrote the file.
+    expect(server.calls.some((c) => c.path.includes('/export?'))).toBe(false);
+  });
+
+  it('says nothing when the user cancels', async () => {
+    await start(true, { [`POST ${dialogPath}`]: { status: 200, body: { saved: false } } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save JSON…' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save JSON…' })).toBeEnabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Saved as/)).not.toBeInTheDocument();
+  });
+
+  it('shows a refusal', async () => {
+    await start(true, { [`POST ${dialogPath}`]: { status: 409, body: { error: 'Another export is running.', code: 'busy' } } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save JSON…' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Another export is running.');
+  });
+});
+
 describe('the download link stays', () => {
   it.each([
     ['on the web, even with a picker', false, true],
-    ['on a desktop without a picker', true, false],
   ])('%s', async (_name, desktop, hasPicker) => {
     if (hasPicker) vi.stubGlobal('showSaveFilePicker', vi.fn());
     await start(desktop);

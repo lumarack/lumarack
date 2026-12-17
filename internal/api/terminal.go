@@ -120,8 +120,7 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol},
-		CompressionMode: websocket.CompressionDisabled})
+	conn, err := websocket.Accept(w, r, wsAcceptOptions(r, []string{terminalProtocol}))
 	if err != nil {
 		h.logger.Info("terminal upgrade failed", "user_id", sess.User.ID, "err", err)
 		return
