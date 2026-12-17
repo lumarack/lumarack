@@ -31,6 +31,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/macro"
+	"github.com/lumarack/lumarack/internal/core/oidc"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -317,7 +318,23 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	self.Hosts = append(self.Hosts, cfg.allowedHosts...)
 	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
 		Vault: vlt, Self: self})
+	var sso api.OIDC // nil interface: OIDC is off
+	var ssoIssuers api.SSOProviders
+	if cfg.oidc.enabled() {
+		oc, err := cfg.oidc.build()
+		if err != nil {
+			return err
+		}
+		svc, err := oidc.New(oc, users, auditLog, logger)
+		if err != nil {
+			return err
+		}
+		sso, ssoIssuers = svc, svc
+		logger.Info("OIDC sign-in on", "providers", len(oc.Providers))
+	}
 	return api.NewServer(api.Config{
+		OIDC:           sso,
+		SSOProviders:   ssoIssuers,
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
 		TrustedProxies: cfg.trustedProxies,

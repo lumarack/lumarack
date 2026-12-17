@@ -56,6 +56,8 @@ type config struct {
 	vmListen, vmPublicHost, vmCertFile, vmKeyFile string
 	vmDirs                                        []string
 	vmAllowHTTP                                   bool
+	// oidc is the optional OpenID Connect section (T10.3b), file only.
+	oidc oidcFile
 	// sources names where each non-default setting came from, in
 	// settings order; filled by parseConfig and logged at startup.
 	sources []settingSource
@@ -131,6 +133,7 @@ type fileConfig struct {
 		TLSKeyFile  string   `yaml:"tls_key_file"`
 		AllowHTTP   *bool    `yaml:"allow_http"`
 	} `yaml:"virtual_media"`
+	OIDC oidcFile `yaml:"oidc"`
 }
 
 // setting is one config value, settable by flag, environment and file.
@@ -163,6 +166,7 @@ type rawConfig struct {
 	redfish        string
 	vmDirs         string
 	vmAllowHTTP    string
+	oidcSection    oidcFile
 }
 
 var settings = []setting{
@@ -311,6 +315,7 @@ func parseConfig(args []string, getenv func(string) (string, bool), output io.Wr
 			raw.sources = append(raw.sources, settingSource{key: s.key, source: source, value: value})
 		}
 	}
+	raw.oidcSection = file.OIDC
 	return raw.validate()
 }
 
@@ -394,6 +399,10 @@ func (raw rawConfig) validate() (config, error) {
 	if err := cfg.setVMedia(raw.vmDirs, raw.vmAllowHTTP); err != nil {
 		return config{}, err
 	}
+	if err := raw.oidcSection.check(cfg); err != nil {
+		return config{}, err
+	}
+	cfg.oidc = raw.oidcSection
 	return cfg, nil
 }
 

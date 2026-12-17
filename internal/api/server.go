@@ -131,6 +131,9 @@ type Config struct {
 	// SSOProviders resolves the configured single sign-on providers for
 	// linking identities; nil means none is configured (T10.3a).
 	SSOProviders SSOProviders
+	// OIDC serves OpenID Connect sign-in (T10.3b); nil means none is
+	// configured and its routes are absent. Never set in desktop mode.
+	OIDC OIDC
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -313,6 +316,9 @@ func (s *Server) routes() http.Handler {
 		}
 	}
 	ah.register(rt)
+	if s.cfg.OIDC != nil && s.cfg.Desktop == nil {
+		newOIDCHandlers(s.cfg.OIDC, ah, s.logger, s.cfg.Now).register(rt)
+	}
 	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	objects, _ := s.cfg.RBAC.(objectAuthorizer)
@@ -406,6 +412,13 @@ func (s *Server) routes() http.Handler {
 	// which buffers the whole response; router.stream sets their
 	// deadlines.
 	for _, p := range rt.streamRoutes {
+		mux.Handle(p, rt)
+	}
+	// OIDC navigations (T10.3b) are outside /api/ and its guards, which
+	// refuse the provider's cross-site redirect. Their outbound requests
+	// each have the OIDC client's own 10-second bound, which a
+	// TimeoutHandler would only cut short.
+	for _, p := range rt.navRoutes {
 		mux.Handle(p, rt)
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))

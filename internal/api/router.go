@@ -32,6 +32,9 @@ const (
 	accessAuthenticated
 	accessInstance
 	accessWorkspace
+	// accessNavigation is a browser navigation outside /api/ (T10.3b): the
+	// OIDC start and callback. See navigation.
+	accessNavigation
 )
 
 // access declares who may call a route. Every route has one (T13).
@@ -122,6 +125,14 @@ func authenticated() access { return access{kind: accessAuthenticated} }
 // instance: users holding the instance permission p.
 func instance(p rbac.Permission) access { return access{kind: accessInstance, perm: p} }
 
+// navigation: a GET under /auth/oidc/ that a browser navigates to, outside
+// /api/ because the identity provider's redirect back is a cross-site
+// top-level navigation, which fetchSiteGuard refuses on /api/ and which does
+// not carry SameSite=Strict cookies. The route has no session: its handler
+// checks the attempt cookie and state itself (T10.3 decision 1), and it is
+// never served on BMC hosts nor in desktop mode.
+func navigation() access { return access{kind: accessNavigation} }
+
 // workspace: members of the {workspace} in the path whose role grants p.
 func workspace(p rbac.Permission) access { return access{kind: accessWorkspace, perm: p} }
 
@@ -129,6 +140,8 @@ func (a access) String() string {
 	switch a.kind {
 	case accessPublic:
 		return "public"
+	case accessNavigation:
+		return "navigation"
 	case accessAuthenticated:
 		return "authenticated"
 	case accessInstance:
@@ -147,6 +160,9 @@ func (a access) String() string {
 		return "undeclared"
 	}
 }
+
+// navigationPrefix is the only path navigation routes may have.
+const navigationPrefix = "/auth/oidc/"
 
 // workspacePathValue is the path wildcard that names the workspace.
 const workspacePathValue = "workspace"
@@ -177,6 +193,8 @@ type router struct {
 	streamRoutes []string
 	// desktop leaves out the routes refusedOnDesktop names (T8.D1).
 	desktop bool
+	// navRoutes are the navigation route patterns, served outside /api/.
+	navRoutes []string
 }
 
 // newRouter returns a router on its own mux. The mux is reachable only
@@ -240,6 +258,11 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 		return // answered by notFound (T8.D1 Decision 4)
 	}
 	rt.declare(pattern, a)
+	if a.kind == accessNavigation {
+		rt.navRoutes = append(rt.navRoutes, pattern)
+		rt.mux.HandleFunc(pattern, h)
+		return
+	}
 	if a.kind == accessPublic {
 		rt.mux.HandleFunc(pattern, h)
 		return
@@ -250,11 +273,15 @@ func (rt *router) handle(pattern string, a access, h http.HandlerFunc) {
 // declare checks and records a route's declaration.
 func (rt *router) declare(pattern string, a access) {
 	method, path, ok := strings.Cut(pattern, " ")
-	if !ok || method == "" || !strings.HasPrefix(path, "/api/") {
+	if a.kind == accessNavigation {
+		if method != http.MethodGet || !strings.HasPrefix(path, navigationPrefix) {
+			panic(fmt.Sprintf("api: navigation route %q must be a GET under %s", pattern, navigationPrefix))
+		}
+	} else if !ok || method == "" || !strings.HasPrefix(path, "/api/") {
 		panic(fmt.Sprintf("api: route %q needs a method and an /api/ path", pattern))
 	}
 	switch a.kind {
-	case accessPublic, accessAuthenticated:
+	case accessPublic, accessAuthenticated, accessNavigation:
 	case accessInstance:
 		if !a.perm.IsInstance() {
 			panic(fmt.Sprintf("api: route %q: %q is not an instance permission", pattern, a.perm))

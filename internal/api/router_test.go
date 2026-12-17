@@ -195,7 +195,7 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 	ast.Inspect(decl, func(n ast.Node) bool {
 		if rs, ok := n.(*ast.RangeStmt); ok {
 			if sel, ok := rs.X.(*ast.SelectorExpr); ok && isIdent(sel.X, "rt") &&
-				(sel.Sel.Name == "wsRoutes" || sel.Sel.Name == "streamRoutes") {
+				(sel.Sel.Name == "wsRoutes" || sel.Sel.Name == "streamRoutes" || sel.Sel.Name == "navRoutes") {
 				routerLoops = append(routerLoops, rs)
 			}
 		}
