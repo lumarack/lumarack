@@ -3,6 +3,7 @@
   import { errorText, getApi, type Session } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
+  import { listProviders, startPath, type SsoProvider } from './sso';
 
   let { onLogin }: { onLogin: (session: Session) => void } = $props();
 
@@ -11,6 +12,7 @@
   let password = $state('');
   let error = $state('');
   let busy = $state(false);
+  let providers = $state<SsoProvider[]>([]);
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -23,6 +25,8 @@
     if (res.ok) onLogin(res.data);
     else error = errorText(res);
   }
+
+  void listProviders(api).then((list) => (providers = list));
 </script>
 
 <form class="auth-card" onsubmit={submit} aria-labelledby="login-title">
@@ -38,4 +42,19 @@
   />
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   <Button type="submit" variant="primary" disabled={busy}>Sign in</Button>
+  {#if providers.length > 0}
+    <div class="sso" role="group" aria-label="Single sign-on">
+      {#each providers as p (p.id)}
+        <a class="lr-btn lr-btn--secondary" href={startPath(p)}>Sign in with {p.name}</a>
+      {/each}
+    </div>
+  {/if}
 </form>
+
+<style>
+  .sso {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+</style>

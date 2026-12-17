@@ -1,0 +1,135 @@
+// Typed calls for single sign-on (T10.3c). The provider list is public; the
+// link calls need a session. The identity and name shown for a pending link
+// come from the identity provider's verified token and are shown as text
+// only. Nothing here stores a password or a token.
+import type { Api, ApiResult } from '../api';
+
+export interface SsoProvider {
+  id: string;
+  name: string;
+}
+
+export interface PendingLink {
+  provider: string;
+  providerName: string;
+  subject: string;
+  name: string;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The server's provider ID shape (T10.3 decision 6); it ends up in a URL path. */
+const idPattern = /^[a-z0-9-]{1,32}$/;
+
+function providerOf(v: unknown): SsoProvider | null {
+  if (!isObj(v) || typeof v.id !== 'string' || typeof v.name !== 'string') return null;
+  if (!idPattern.test(v.id) || v.name.length === 0 || v.name.length > 100) return null;
+  return { id: v.id, name: v.name };
+}
+
+const isList = (data: unknown): data is { providers: unknown[] } => isObj(data) && Array.isArray(data.providers);
+
+/** The configured providers; an empty list when none or when the list cannot be read. */
+export async function listProviders(api: Api): Promise<SsoProvider[]> {
+  const res = await api.send('GET', '/api/auth/oidc/providers', undefined, isList);
+  if (!res.ok) return [];
+  return res.data.providers.map(providerOf).filter((p): p is SsoProvider => p !== null).slice(0, 4);
+}
+
+/** The path a sign-in button navigates to. */
+export const startPath = (p: SsoProvider) => `/auth/oidc/${p.id}/start`;
+
+const isUrl = (data: unknown): data is { url: string } => isObj(data) && typeof data.url === 'string';
+
+/**
+ * Starts link mode after re-checking the password. The answer is the
+ * provider's authorization URL; only an https URL is accepted.
+ */
+export async function startLink(api: Api, provider: string, password: string): Promise<ApiResult<{ url: string }>> {
+  if (!idPattern.test(provider)) throw new Error('startLink: bad provider');
+  const res = await api.send('POST', `/api/auth/oidc/${provider}/link`, { password }, isUrl);
+  if (!res.ok) return res;
+  try {
+    if (new URL(res.data.url).protocol !== 'https:') throw new Error('not https');
+  } catch {
+    return { ok: false, kind: 'error', status: res.status, message: 'The server sent a sign-in address that cannot be used.' };
+  }
+  return res;
+}
+
+function pendingOf(v: unknown): v is PendingLink {
+  return (
+    isObj(v) &&
+    typeof v.provider === 'string' &&
+    typeof v.providerName === 'string' &&
+    typeof v.subject === 'string' &&
+    typeof v.name === 'string' &&
+    v.subject.length <= 255 &&
+    v.name.length <= 255
+  );
+}
+
+/** The identity waiting for confirmation; a 404 means none is. */
+export function pendingLink(api: Api): Promise<ApiResult<PendingLink>> {
+  return api.send('GET', '/api/auth/oidc/link/pending', undefined, pendingOf);
+}
+
+export function confirmLink(api: Api): Promise<ApiResult<undefined>> {
+  return api.send('POST', '/api/auth/oidc/link/confirm', {});
+}
+
+// Admin: the users list, lifecycle and the password policy (T10.3a routes).
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  instanceAdmin: boolean;
+  disabled: boolean;
+  hasPassword: boolean;
+  identity: { provider: string; subject: string } | null;
+}
+
+function userOf(v: unknown): AdminUser | null {
+  if (!isObj(v)) return null;
+  const { id, username, instanceAdmin, disabled, hasPassword, identity } = v;
+  if (typeof id !== 'string' || typeof username !== 'string') return null;
+  if (typeof instanceAdmin !== 'boolean' || typeof disabled !== 'boolean' || typeof hasPassword !== 'boolean') return null;
+  let ident: AdminUser['identity'] = null;
+  if (identity !== null && identity !== undefined) {
+    if (!isObj(identity) || typeof identity.provider !== 'string' || typeof identity.subject !== 'string') return null;
+    ident = { provider: identity.provider, subject: identity.subject };
+  }
+  return { id, username, instanceAdmin, disabled, hasPassword, identity: ident };
+}
+
+const isUsers = (data: unknown): data is { users: unknown[] } => isObj(data) && Array.isArray(data.users);
+
+export async function listUsers(api: Api): Promise<ApiResult<AdminUser[]>> {
+  const res = await api.send('GET', '/api/admin/users', undefined, isUsers);
+  if (!res.ok) return res;
+  return { ...res, data: res.data.users.map(userOf).filter((u): u is AdminUser => u !== null) };
+}
+
+const userPath = (id: string) => `/api/admin/users/${encodeURIComponent(id)}`;
+
+export const setDisabled = (api: Api, id: string, disabled: boolean) => api.send('PUT', `${userPath(id)}/disabled`, { disabled });
+
+export const linkIdentity = (api: Api, id: string, provider: string, subject: string, ssoOnly: boolean) =>
+  api.send('PUT', `${userPath(id)}/identity`, { provider, subject, ssoOnly });
+
+export const unlinkIdentity = (api: Api, id: string) => api.send('DELETE', `${userPath(id)}/identity`);
+
+export type PasswordLogin = 'all' | 'admins_only';
+
+const isPolicy = (data: unknown): data is { mode: PasswordLogin } => isObj(data) && (data.mode === 'all' || data.mode === 'admins_only');
+
+export async function getPasswordLogin(api: Api): Promise<ApiResult<PasswordLogin>> {
+  const res = await api.send('GET', '/api/admin/password-login', undefined, isPolicy);
+  return res.ok ? { ...res, data: res.data.mode } : res;
+}
+
+export async function setPasswordLogin(api: Api, mode: PasswordLogin): Promise<ApiResult<PasswordLogin>> {
+  const res = await api.send('PUT', '/api/admin/password-login', { mode }, isPolicy);
+  return res.ok ? { ...res, data: res.data.mode } : res;
+}

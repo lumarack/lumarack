@@ -259,6 +259,89 @@ Let only the BMC network reach `virtual_media.listen`, and only from BMC address
 
 The listener and `public_host` are added to the addresses a Telnet target may not point at (see Telnet above).
 
+## Single sign-on (OpenID Connect)
+
+Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack. Single sign-on is for the server only: the desktop app has one local user and no login.
+
+Password login stays. By default everyone may still use a password; an instance admin can set **Password sign-in** to *Instance admins only* under Administration, Users and sign-in, so that other users must use the IdP while admins keep a password as a break-glass path. Do not make every account passwordless: during an IdP outage Lumarack is the tool you need. Passwords have no second factor (TOTP is not implemented), so give the break-glass admins long passwords. `lumarack admin reset-password` works for anyone regardless of the policy.
+
+### The `oidc` section
+
+The section is file-only (there is no flag or environment form), and it needs HTTPS: the server's own TLS, or `trusted_proxies` for a proxy that terminates it.
+
+```yaml
+oidc:
+  redirect_base: https://lumarack.example.com   # https origin; its host must be in allowed_hosts
+  providers:                                    # at most 4
+    - id: corp                                  # [a-z0-9-]{1,32}; appears in the redirect URI
+      name: Corp SSO                            # the button label
+      issuer: https://login.example.com/realms/ops
+      client_id: lumarack
+      client_secret_file: /etc/lumarack/oidc-corp.secret   # a private file (mode 0600), the secret only
+      scopes: [email, profile]                  # "openid" is always sent
+      username_claim: preferred_username        # used only when provision is true
+      provision: false                          # create unknown users on first sign-in
+      required_acr: ""                          # optional: the token must carry this acr
+      required_amr: ""                          # optional: the token's amr must contain this
+      ca_file: ""                               # optional PEM bundle for a private IdP (replaces the system roots for it)
+```
+
+- **Redirect URI** to register at the IdP: `<redirect_base>/auth/oidc/<id>/callback`, for example `https://lumarack.example.com/auth/oidc/corp/callback`.
+- **Client type:** confidential (a client secret), authorization code flow with PKCE (S256). Only the ID token is used; access and refresh tokens are discarded.
+- **Issuer:** exactly the `issuer` string in the IdP's `/.well-known/openid-configuration`, with no trailing slash unless the IdP has one. A different value makes the provider unavailable.
+- **Signing algorithms:** `RS256` and `ES256`. Set the IdP's ID token signature algorithm to one of them.
+- The server logs the redirect base and each provider's ID, issuer, `provision`, `required_acr` and `required_amr` at start. It never logs a secret or its path.
+
+### How accounts are matched
+
+An identity is the pair *(issuer, `sub`)*. Email addresses, usernames and names are **never** used to find an existing user, because anyone who can set them at the IdP could otherwise take over an account. Link an account in one of three ways:
+
+1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Single sign-on only* also removes the password.
+2. The user links it: Account, *Linked sign-in*. Lumarack asks for the password, sends the user to the IdP (which must sign them in again), shows the verified identifier, and links only after the user confirms. A user whose account is already linked cannot replace the link; ask an admin.
+3. With `provision: true`, an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace.
+
+Users who sign in with the IdP are shown with their provider and subject in the admin users list, so a username that someone claimed at the IdP is visibly an SSO account. **Disable** a user there to end their sessions at once: Lumarack learns of a leaver at the IdP only when they next sign in, and a live session lasts up to 12 hours.
+
+When a sign-in is refused, the page names a constant reason (`state_mismatch`, `expired`, `idp_error`, `token_invalid`, `issuer_changed`, `unknown_identity`, `disabled`, `username_taken`, `throttled`) and the server writes an `auth.oidc_login` audit event with the same reason.
+
+### Keycloak
+
+1. In the realm, create a client: *Client type* OpenID Connect, *Client authentication* on, *Standard flow* on, other flows off. Set *Valid redirect URIs* to the redirect URI above and *Web origins* empty. Under *Advanced*, set *Proof Key for Code Exchange Code Challenge Method* to `S256`.
+2. Copy the secret from the client's *Credentials* tab into the secret file.
+3. The issuer is `https://<keycloak>/realms/<realm>`. The `sub` is the user's ID shown on the user's page.
+4. For MFA, require the second factor in the realm's authentication flow and set `required_acr` to the level your flow maps (for example `2`), or use `required_amr: otp` if the realm adds `amr`. Test it: a login without the second factor must be refused.
+
+### Microsoft Entra ID
+
+1. App registrations, *New registration*, platform *Web*, with the redirect URI above. Under *Certificates & secrets* create a client secret and write its **value** (not its ID) to the secret file; it expires, so note the date.
+2. Use the v2.0 endpoint: `issuer: https://login.microsoftonline.com/<tenant-id>/v2.0`. Under the app's manifest, set `requestedAccessTokenVersion` to `2`.
+3. Use a single-tenant registration. The `sub` in an Entra ID token is specific to the application (pairwise), so use link mode (the user links their own account and sees the exact identifier) rather than copying an object ID from the portal; the `oid` claim is not what Lumarack matches.
+4. `preferred_username` is the user principal name and may not be a valid Lumarack username (it contains `@`); with `provision: true` that user is refused as `unknown_identity`. Set `username_claim` to a claim that matches `[A-Za-z0-9._-]{1,64}`, or create users first and link them.
+
+### Google Workspace
+
+1. In the Google Cloud console, *APIs & Services*, *Credentials*, create an *OAuth client ID* of type *Web application* with the redirect URI above. Put the client secret in the secret file.
+2. `issuer: https://accounts.google.com`. Google's `sub` is a stable numeric ID; copy it from link mode or the admin console's user ID.
+3. Restrict who can sign in by making the OAuth consent screen *Internal* to your Workspace. Lumarack does not match or filter on email or the `hd` claim, so a consent screen open to any Google account would let any Google user *start* a sign-in (they are still refused as `unknown_identity` unless `provision` is on: leave it off for Google).
+4. Google does not offer `required_acr` or `required_amr`.
+
+### Authentik
+
+1. Create an *OAuth2/OpenID Provider*: client type *Confidential*, the redirect URI above as a strict redirect, signing key set to an RSA or EC key (not HMAC), and the `openid`, `email` and `profile` scope mappings.
+2. Create an *Application* for the provider. The issuer is shown on the provider page, `https://<authentik>/application/o/<application-slug>/`, **with the trailing slash**.
+3. Authentik's default subject mode is a hash of the user ID; choose the subject mode before linking users, because changing it later changes every `sub`.
+
+### Checking a setup
+
+After configuring a provider, check these; a failure in any is a configuration error to fix before relying on it:
+
+1. Link a test user by subject (admin) and another by link mode (self); sign in with each, and confirm an `auth.oidc_login` event with `success` in the audit log.
+2. Replace the client secret file with a wrong value and restart: sign-in fails with `token_invalid` or `idp_error`, and nothing but that reason is logged.
+3. Disable the user in Lumarack: their sessions end and every sign-in is refused as `disabled`.
+4. With `required_acr` or `required_amr` set, a sign-in without the second factor is refused as `token_invalid`.
+5. With `provision: true`, a new IdP user lands with no memberships, and one whose username is taken is refused as `username_taken`.
+6. With *Password sign-in* set to *Instance admins only*, a password login by a non-admin is refused and a break-glass admin can still sign in.
+
 ## Windows crash dumps
 
 On Linux and other Unix systems the server disables core dumps, so a crash cannot write the vault key to disk. On Windows, crash dumps are controlled by Windows Error Reporting, and a `LocalDumps` configuration can write full process memory, including the unsealed vault key. Do not configure `LocalDumps` (under `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting`) globally or for `lumarack.exe` on a Lumarack host, and keep the dump folder (`%LOCALAPPDATA%\CrashDumps` by default) empty and restricted. The server logs a warning about this at every start on Windows.

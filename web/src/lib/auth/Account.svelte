@@ -1,0 +1,166 @@
+<!--
+  The signed-in user's account page: linked sign-in (T10.3c). Linking asks
+  for the Lumarack password, sends the browser to the identity provider, and
+  on return shows the verified identity for a same-origin confirmation; the
+  link is written only on that confirmation (T10.3 decision 3). Unlinking is
+  an admin action (Administration, Users).
+-->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { errorText, getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import Input from '../components/Input.svelte';
+  import { confirmLink, listProviders, pendingLink, startLink, type PendingLink, type SsoProvider } from './sso';
+
+  const api = getApi();
+  let providers = $state<SsoProvider[] | null>(null);
+  let pending = $state<PendingLink | null>(null);
+  let choice = $state('');
+  let password = $state('');
+  let busy = $state(false);
+  let error = $state('');
+  let notice = $state('');
+
+  async function load() {
+    providers = await listProviders(api);
+    if (!choice && providers[0]) choice = providers[0].id;
+    // The callback of a link-mode attempt leaves a verified identity waiting.
+    if (new URL(location.href).searchParams.get('oidc') === 'link') {
+      const res = await pendingLink(api);
+      if (res.ok) pending = res.data;
+      else if (res.status === 404) error = 'The sign-in took too long or was already used. Start again.';
+      else error = errorText(res);
+    }
+  }
+
+  async function begin(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy || !choice) return;
+    busy = true;
+    error = notice = '';
+    const p = password;
+    password = '';
+    const res = await startLink(api, choice, p);
+    busy = false;
+    if (res.ok) location.assign(res.data.url);
+    else error = errorText(res);
+  }
+
+  async function confirm() {
+    if (busy) return;
+    busy = true;
+    error = '';
+    const res = await confirmLink(api);
+    busy = false;
+    if (res.ok) {
+      notice = `Your account is now linked to ${pending?.providerName ?? 'the provider'}. You can sign in with it.`;
+      pending = null;
+    } else error = errorText(res);
+  }
+
+  function cancel() {
+    // The attempt expires on its own and the cookie is cleared by the next sign-in.
+    pending = null;
+    notice = 'Nothing was linked.';
+  }
+
+  onMount(() => void load());
+</script>
+
+<main class="account">
+  <h1 class="heading-2">Account</h1>
+  <section aria-labelledby="sso-title">
+    <h2 id="sso-title" class="heading-2">Linked sign-in</h2>
+    {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+    {#if notice}<p class="body" role="status">{notice}</p>{/if}
+
+    {#if pending}
+      <div class="confirm" role="group" aria-labelledby="confirm-title">
+        <p id="confirm-title" class="body">
+          Link your Lumarack account to this {pending.providerName} identity?
+        </p>
+        <dl class="ident">
+          {#if pending.name}<dt>Name</dt><dd>{pending.name}</dd>{/if}
+          <dt>Identifier</dt><dd class="mono-small">{pending.subject}</dd>
+        </dl>
+        <p class="small">Check that this is your identity at the provider. Linking it lets whoever controls it sign in as you.</p>
+        <div class="row">
+          <Button variant="primary" disabled={busy} onclick={confirm}>Link this identity</Button>
+          <Button disabled={busy} onclick={cancel}>Cancel</Button>
+        </div>
+      </div>
+    {:else if providers === null}
+      <p class="body" role="status">Loading…</p>
+    {:else if providers.length === 0}
+      <p class="body">No single sign-in provider is set up on this server.</p>
+    {:else}
+      <p class="body">
+        Link your account to a provider to sign in with it. This asks for your Lumarack password and then signs you in again
+        at the provider. Your roles and workspaces stay as they are. To change or remove a link, ask an instance admin.
+      </p>
+      <form class="link" onsubmit={begin} aria-label="Link a sign-in provider">
+        <div class="lr-field">
+          <label class="lr-field__label" for="sso-provider">Provider</label>
+          <select id="sso-provider" class="lr-input" bind:value={choice} disabled={busy}>
+            {#each providers as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+        </div>
+        <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
+        <Button type="submit" variant="primary" disabled={busy}>Link to provider</Button>
+      </form>
+    {/if}
+  </section>
+</main>
+
+<style>
+  .account {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-6) var(--space-4);
+    max-width: 48rem;
+  }
+
+  section,
+  .confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  h1,
+  h2,
+  p,
+  dl,
+  dd {
+    margin: 0;
+  }
+
+  .link {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .ident {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  dt {
+    color: var(--ink-200);
+  }
+
+  dd {
+    overflow-wrap: anywhere;
+  }
+
+  .row {
+    display: flex;
+    gap: var(--space-2);
+  }
+</style>

@@ -217,6 +217,10 @@ Admin commands read `LUMARACK_DATA_DIR` (set to `/data` in the image) and `LUMAR
 
 **Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it, and without it every stored credential is lost.
 
+### Optional: single sign-on
+
+Users can sign in through an OpenID Connect identity provider (Keycloak, Microsoft Entra ID, Google Workspace, Authentik). It is set up in the config file's `oidc` section and needs HTTPS; see [Single sign-on](CONFIGURATION.md#single-sign-on-openid-connect). Local password login stays as the break-glass path.
+
 ## Unsealing after a restart
 
 The vault starts sealed after every start of the container: an upgrade, a certificate renewal, a host reboot or `restart: unless-stopped` after a crash. Until an admin unseals it in the web UI, Lumarack opens no BMC panel or SSH session and polls no BMC. This is deliberate; the passphrase is never stored on the server.

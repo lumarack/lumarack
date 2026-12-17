@@ -268,6 +268,11 @@
       return;
     }
     const res = await api.session();
+    // Back from the provider in link mode: the confirmation lives on /account.
+    if (res.ok && location.pathname === '/' && new URL(location.href).searchParams.get('oidc') === 'link') {
+      location.replace('/account?oidc=link');
+      return;
+    }
     if (res.ok) signedIn(res.data);
     else if (res.kind === 'unauthorized') signedOut();
     else {
@@ -340,6 +345,7 @@
           <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
         {:else}
           {#if view === 'workspace' && !popout}
+            <a class="lr-btn lr-btn--ghost" href="/account">Account</a>
             <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
           {/if}
           <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
