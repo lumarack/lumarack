@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"net"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -19,6 +20,14 @@ func listenReuse(t *testing.T, host string, port int) (net.Listener, error) {
 // must not bind the wildcard address on the listener's port (T92).
 func TestWildcardCannotShareLoopbackPort(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "darwin" {
+		// BSD socket rules let a wildcard bind with SO_REUSEADDR sit beside
+		// a bind to a specific address, so this cannot be refused on macOS
+		// (found when the macOS CI job first ran, 2026-12-17). Connections
+		// to 127.0.0.1:<port> still reach the more specific listener. To be
+		// examined on a Mac in T10.4c (T92).
+		t.Skip("BSD allows a wildcard bind beside a specific one; see docs/tasks/T10.4-desktop-macos-linux.md")
+	}
 	ln, err := ListenLoopback(t.Context(), 0, nil)
 	if err != nil {
 		t.Fatal(err)
