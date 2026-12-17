@@ -77,7 +77,10 @@ jobs:
 
   desktop-macos:
     name: desktop core (macos)
-    runs-on: macos-14
+    runs-on: macos-15
+    # macos-14 is no longer offered ("configuration macos-14-arm64-us-default is
+    # not supported"). The runner image does not set the app's minimum macOS
+    # (14, T10.4c); that comes from build settings.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
