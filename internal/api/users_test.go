@@ -18,7 +18,16 @@ func newUserHarness(t *testing.T) orgHarness {
 	t.Helper()
 	return newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
 		cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
+		cfg.SSOProviders = fakeProviders{"corp": "https://login.example.com/realms/ops"}
 	})
+}
+
+// fakeProviders maps provider IDs to issuers, as the OIDC config will.
+type fakeProviders map[string]string
+
+func (f fakeProviders) Issuer(id string) (string, bool) {
+	iss, ok := f[id]
+	return iss, ok
 }
 
 // auditTail returns "action result user target workspace details" for the
@@ -61,6 +70,11 @@ func TestUserRoutesAccess(t *testing.T) {
 		{"POST", "/api/admin/users", `{"username":"new1"}`, [4]int{401, 403, 403, 201}},
 		{"POST", "/api/admin/users/u-ops/reset-password", "", [4]int{401, 403, 403, 200}},
 		{"PUT", "/api/admin/users/u-ops/instance-admin", `{"instanceAdmin":false}`, [4]int{401, 403, 403, 204}},
+		{"PUT", "/api/admin/users/u-viewer/disabled", `{"disabled":false}`, [4]int{401, 403, 403, 204}},
+		{"PUT", "/api/admin/users/u-viewer/identity", `{"provider":"corp","subject":"s-1"}`, [4]int{401, 403, 403, 204}},
+		{"DELETE", "/api/admin/users/u-viewer/identity", "", [4]int{401, 403, 403, 204}},
+		{"GET", "/api/admin/password-login", "", [4]int{401, 403, 403, 200}},
+		{"PUT", "/api/admin/password-login", `{"mode":"all"}`, [4]int{401, 403, 403, 200}},
 		{"GET", "/api/admin/workspaces/" + a + "/members", "", [4]int{401, 403, 403, 200}},
 		{"PUT", "/api/admin/workspaces/" + a + "/members/u-viewer", `{"role":"viewer"}`, [4]int{401, 403, 403, 204}},
 		{"DELETE", "/api/admin/workspaces/" + b + "/members/u-ops", "", [4]int{401, 403, 403, 404}},
@@ -137,6 +151,107 @@ func TestUserEndpoints(t *testing.T) {
 		if strings.Contains(r, created.Password) {
 			t.Fatal("one-time password in the audit log")
 		}
+	}
+}
+
+// The lifecycle routes map every refusal to its answer; the issuer comes
+// from the provider configuration, never from the request (T10.3a).
+func TestUserLifecycleEndpoints(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"PUT", "/api/admin/users/u-ops/disabled", `{}`, 400},
+		{"PUT", "/api/admin/users/ghost/disabled", `{"disabled":true}`, 404},
+		{"PUT", "/api/admin/users/u-root/disabled", `{"disabled":true}`, 409},
+		{"PUT", "/api/admin/users/u-ops/identity", `{"provider":"other","subject":"s"}`, 400},
+		{"PUT", "/api/admin/users/u-ops/identity", `{"provider":"corp","subject":"s","issuer":"https://evil.example"}`, 400},
+		{"PUT", "/api/admin/users/u-ops/identity", `{"provider":"corp","subject":""}`, 400},
+		{"PUT", "/api/admin/users/u-ops/identity", `{"provider":"corp","subject":"s-ops"}`, 204},
+		{"PUT", "/api/admin/users/u-viewer/identity", `{"provider":"corp","subject":"s-ops"}`, 409},
+		{"DELETE", "/api/admin/users/u-viewer/identity", "", 409},
+		{"DELETE", "/api/admin/users/ghost/identity", "", 404},
+		{"PUT", "/api/admin/password-login", `{"mode":"nobody"}`, 400},
+		// The harness's users have no passwords: no break-glass admin.
+		{"PUT", "/api/admin/password-login", `{"mode":"admins_only"}`, 409},
+		{"PUT", "/api/admin/users/u-ops/disabled", `{"disabled":true}`, 204},
+	} {
+		if rec := oh.do(t, req{method: c.method, path: c.path, body: c.body, cookie: oh.root}); rec.Code != c.want {
+			t.Errorf("%s %s %s: %d %s, want %d", c.method, c.path, c.body, rec.Code, rec.Body, c.want)
+		}
+	}
+	rec := oh.do(t, req{method: "GET", path: "/api/admin/users", cookie: oh.root})
+	list := decodeInto[struct{ Users []adminUserJSON }](t, rec.Body.Bytes())
+	var ops adminUserJSON
+	for _, u := range list.Users {
+		if u.ID == "u-ops" {
+			ops = u
+		}
+	}
+	if !ops.Disabled || ops.Identity == nil || *ops.Identity != (identityJSON{Provider: "corp",
+		Issuer: "https://login.example.com/realms/ops", Subject: "s-ops"}) {
+		t.Fatalf("listed %+v", ops)
+	}
+	rec = oh.do(t, req{method: "GET", path: "/api/admin/password-login", cookie: oh.root})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"mode":"all"`) {
+		t.Fatalf("password login: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Without a configured provider, nothing can be linked.
+func TestLinkWithoutProviders(t *testing.T) {
+	t.Parallel()
+	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
+	})
+	rec := oh.do(t, req{method: "PUT", path: "/api/admin/users/u-ops/identity", cookie: oh.root,
+		body: `{"provider":"corp","subject":"s"}`})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Disabling a user over the API ends their real session before their next
+// request, and their password login gets the wrong-password answer
+// (T10.3 decision 5, T14).
+func TestDisableRefusesNextRequest(t *testing.T) {
+	t.Parallel()
+	var users *auth.Service
+	oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
+		users = auth.New(db.DB, nil, log)
+		cfg.Auth, cfg.Users, cfg.Members = users, users, authz
+	})
+	ctx := t.Context()
+	pw := []byte("a long enough password")
+	if _, err := users.CreateUser(ctx, auth.NewUser{Username: "boss", Password: pw, InstanceAdmin: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.CreateUser(ctx, auth.NewUser{Username: "eve", Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	boss, _, err := users.Login(ctx, "boss", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eve, eveSess, err := users.Login(ctx, "eve", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := oh.do(t, req{method: "GET", path: "/api/session", cookie: eve}); rec.Code != http.StatusOK {
+		t.Fatalf("eve before: %d", rec.Code)
+	}
+	rec := oh.do(t, req{method: "PUT", path: "/api/admin/users/" + eveSess.User.ID + "/disabled", cookie: boss, body: `{"disabled":true}`})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("disable: %d %s", rec.Code, rec.Body)
+	}
+	if rec := oh.do(t, req{method: "GET", path: "/api/session", cookie: eve}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("eve after: %d", rec.Code)
+	}
+	rec = oh.do(t, req{method: "POST", path: "/api/login", body: `{"username":"eve","password":"a long enough password"}`})
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "username or password is wrong") {
+		t.Fatalf("login while disabled: %d %s", rec.Code, rec.Body)
 	}
 }
 

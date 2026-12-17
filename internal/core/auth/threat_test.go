@@ -41,7 +41,13 @@ func TestSessionTokensAre256Bits(t *testing.T) {
 func TestUnknownUserRunsDummyHash(t *testing.T) {
 	// Not parallel: it measures the process's allocations.
 	e := newEnv(t)
-	mustUser(t, e, "alice", false)
+	root := mustUser(t, e, "alice", true)
+	// An SSO-only account has an empty hash: its login costs the same as a
+	// wrong password (T10.3a).
+	sso := mustUser(t, e, "sso", false)
+	if err := e.s.LinkIdentity(t.Context(), root.ID, sso.ID, corp, true); err != nil {
+		t.Fatal(err)
+	}
 	allocated := func(user string) uint64 {
 		t.Helper()
 		var before, after runtime.MemStats
@@ -53,7 +59,7 @@ func TestUnknownUserRunsDummyHash(t *testing.T) {
 		return after.TotalAlloc - before.TotalAlloc
 	}
 	want := uint64(defaultCost.MemoryKiB) * 1024
-	for _, user := range []string{"mallory", "bad name"} {
+	for _, user := range []string{"mallory", "bad name", "sso"} {
 		got := allocated(user)
 		if got < want {
 			t.Errorf("%s: login allocated %d bytes, want at least %d (no dummy Argon2id run)", user, got, want)
