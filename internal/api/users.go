@@ -16,6 +16,19 @@ type Users interface {
 	AdminCreateUser(ctx context.Context, actorID, username string) (string, auth.User, error)
 	AdminResetPassword(ctx context.Context, actorID, userID string) (string, auth.User, error)
 	SetInstanceAdmin(ctx context.Context, actorID, userID string, admin bool) error
+	// SetDisabled, LinkIdentity and UnlinkIdentity are the user lifecycle
+	// (T10.3a).
+	SetDisabled(ctx context.Context, actorID, userID string, disabled bool) error
+	LinkIdentity(ctx context.Context, actorID, userID string, identity auth.Identity, ssoOnly bool) error
+	UnlinkIdentity(ctx context.Context, actorID, userID string) error
+	PasswordLogin(ctx context.Context) (auth.PasswordLoginPolicy, error)
+	SetPasswordLogin(ctx context.Context, actorID string, p auth.PasswordLoginPolicy) error
+}
+
+// SSOProviders resolves a configured single sign-on provider ID to its
+// issuer, from operator config only (T10.3 decision 2).
+type SSOProviders interface {
+	Issuer(provider string) (string, bool)
 }
 
 // Members is what the HTTP layer needs to manage workspace memberships.
@@ -37,13 +50,14 @@ type Members interface {
 
 // userHandlers serves user management and workspace memberships.
 type userHandlers struct {
-	users   Users
-	members Members
-	logger  *slog.Logger
+	users     Users
+	members   Members
+	providers SSOProviders
+	logger    *slog.Logger
 }
 
-func newUserHandlers(u Users, m Members, logger *slog.Logger) *userHandlers {
-	return &userHandlers{users: u, members: m, logger: logger}
+func newUserHandlers(u Users, m Members, p SSOProviders, logger *slog.Logger) *userHandlers {
+	return &userHandlers{users: u, members: m, providers: p, logger: logger}
 }
 
 func (h *userHandlers) register(rt *router) {
@@ -52,6 +66,12 @@ func (h *userHandlers) register(rt *router) {
 	rt.handle("POST /api/admin/users", users, h.withUsers(h.create))
 	rt.handle("POST /api/admin/users/{id}/reset-password", users, h.withUsers(h.resetPassword))
 	rt.handle("PUT /api/admin/users/{id}/instance-admin", users, h.withUsers(h.setInstanceAdmin))
+	rt.handle("PUT /api/admin/users/{id}/disabled", users, h.withUsers(h.setDisabled))
+	rt.handle("PUT /api/admin/users/{id}/identity", users, h.withUsers(h.linkIdentity))
+	rt.handle("DELETE /api/admin/users/{id}/identity", users, h.withUsers(h.unlinkIdentity))
+	settings := instance(rbac.PermManageSettings)
+	rt.handle("GET /api/admin/password-login", settings, h.withUsers(h.getPasswordLogin))
+	rt.handle("PUT /api/admin/password-login", settings, h.withUsers(h.putPasswordLogin))
 
 	// Two route sets, one declaration each: workspace admins in their own
 	// workspace, and instance admins in any, without a membership (T1.3).
@@ -95,15 +115,30 @@ func (h *userHandlers) withMembers(fn http.HandlerFunc) http.HandlerFunc {
 }
 
 type adminUserJSON struct {
-	ID                     string `json:"id"`
-	Username               string `json:"username"`
-	InstanceAdmin          bool   `json:"instanceAdmin"`
-	PasswordChangeRequired bool   `json:"passwordChangeRequired"`
+	ID                     string        `json:"id"`
+	Username               string        `json:"username"`
+	InstanceAdmin          bool          `json:"instanceAdmin"`
+	PasswordChangeRequired bool          `json:"passwordChangeRequired"`
+	Disabled               bool          `json:"disabled"`
+	HasPassword            bool          `json:"hasPassword"`
+	Identity               *identityJSON `json:"identity"`
+}
+
+// identityJSON shows a linked or provisioned account's provider and
+// subject, so that an IdP account is visibly one (T10.3 review L3).
+type identityJSON struct {
+	Provider string `json:"provider"`
+	Issuer   string `json:"issuer"`
+	Subject  string `json:"subject"`
 }
 
 func toAdminUserJSON(u auth.User) adminUserJSON {
-	return adminUserJSON{ID: u.ID, Username: u.Username, InstanceAdmin: u.InstanceAdmin,
-		PasswordChangeRequired: u.PasswordChangeRequired}
+	out := adminUserJSON{ID: u.ID, Username: u.Username, InstanceAdmin: u.InstanceAdmin,
+		PasswordChangeRequired: u.PasswordChangeRequired, Disabled: u.Disabled, HasPassword: u.HasPassword}
+	if u.External != nil {
+		out.Identity = &identityJSON{Provider: u.External.Provider, Issuer: u.External.Issuer, Subject: u.External.Subject}
+	}
+	return out
 }
 
 // oneTimeJSON carries a one-time password, shown once.
@@ -182,6 +217,95 @@ func (h *userHandlers) setInstanceAdmin(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *userHandlers) setDisabled(w http.ResponseWriter, r *http.Request) {
+	id, ok := userPathID(w, r, "id")
+	if !ok {
+		return
+	}
+	// Required, as for instance-admin: an empty body changes nothing.
+	var body struct {
+		Disabled *bool `json:"disabled"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Disabled == nil {
+		writeError(w, http.StatusBadRequest, "Give disabled: true or false.")
+		return
+	}
+	if err := h.users.SetDisabled(r.Context(), actor(r), id, *body.Disabled); err != nil {
+		h.userError(w, "disabling user", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// linkIdentity links a user to an account at a configured provider. The
+// issuer comes from the provider's configuration, never from the request.
+func (h *userHandlers) linkIdentity(w http.ResponseWriter, r *http.Request) {
+	id, ok := userPathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var body struct {
+		Provider string `json:"provider"`
+		Subject  string `json:"subject"`
+		SSOOnly  bool   `json:"ssoOnly"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	// An unknown provider gets no issuer, which the service refuses and
+	// audits as an invalid identity (T10.3a review L2).
+	var issuer string
+	if h.providers != nil {
+		issuer, _ = h.providers.Issuer(body.Provider)
+	}
+	identity := auth.Identity{Provider: body.Provider, Issuer: issuer, Subject: body.Subject}
+	if err := h.users.LinkIdentity(r.Context(), actor(r), id, identity, body.SSOOnly); err != nil {
+		h.userError(w, "linking identity", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *userHandlers) unlinkIdentity(w http.ResponseWriter, r *http.Request) {
+	id, ok := userPathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := h.users.UnlinkIdentity(r.Context(), actor(r), id); err != nil {
+		h.userError(w, "unlinking identity", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type passwordLoginJSON struct {
+	Mode auth.PasswordLoginPolicy `json:"mode"`
+}
+
+func (h *userHandlers) getPasswordLogin(w http.ResponseWriter, r *http.Request) {
+	mode, err := h.users.PasswordLogin(r.Context())
+	if err != nil {
+		h.internalError(w, "reading password login policy", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, passwordLoginJSON{Mode: mode})
+}
+
+func (h *userHandlers) putPasswordLogin(w http.ResponseWriter, r *http.Request) {
+	var body passwordLoginJSON
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := h.users.SetPasswordLogin(r.Context(), actor(r), body.Mode); err != nil {
+		h.userError(w, "storing password login policy", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
 // userPathID returns the path value name, or answers 404 if it is too long
 // to be an ID or username.
 func userPathID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
@@ -204,10 +328,27 @@ func (h *userHandlers) userError(w http.ResponseWriter, doing string, err error)
 		writeError(w, http.StatusBadRequest, "Usernames are 1 to 64 letters, digits, '.', '_' or '-'.")
 	case errors.Is(err, auth.ErrUsernameTaken):
 		writeError(w, http.StatusConflict, "That username is taken.")
+	case errors.Is(err, auth.ErrSelf) && doing == "disabling user":
+		writeError(w, http.StatusConflict, "You cannot disable your own account.")
+	case errors.Is(err, auth.ErrSelf) && doing == "linking identity":
+		writeError(w, http.StatusConflict, "You cannot remove your own password.")
 	case errors.Is(err, auth.ErrSelf):
 		writeError(w, http.StatusConflict, "Change your own password under your account instead.")
 	case errors.Is(err, auth.ErrLastAdmin):
-		writeError(w, http.StatusConflict, "The last instance admin cannot be demoted.")
+		writeError(w, http.StatusConflict, "The last enabled instance admin cannot be demoted or disabled.")
+	case errors.Is(err, auth.ErrLastPasswordAdmin):
+		writeError(w, http.StatusConflict, "While password login is for admins only, "+
+			"at least one enabled instance admin must keep a password.")
+	case errors.Is(err, auth.ErrIdentityTaken):
+		writeError(w, http.StatusConflict, "That identity is linked to another user.")
+	case errors.Is(err, auth.ErrInvalidIdentity):
+		writeError(w, http.StatusBadRequest, "Choose a configured sign-in provider and a subject of 1 to 255 bytes of printable text.")
+	case errors.Is(err, auth.ErrNotLinked):
+		writeError(w, http.StatusConflict, "The user has no linked identity.")
+	case errors.Is(err, auth.ErrSSOOnly):
+		writeError(w, http.StatusConflict, "The user signs in only through single sign-on. Remove the link first.")
+	case errors.Is(err, auth.ErrInvalidPasswordLogin):
+		writeError(w, http.StatusBadRequest, "Give mode: all or admins_only.")
 	default:
 		h.internalError(w, doing, err)
 	}

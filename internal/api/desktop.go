@@ -38,12 +38,14 @@ type Desktop interface {
 
 // refusedOnDesktop reports whether pattern is left out in desktop mode:
 // password login and web setup (the Windows logon and desktop setup
-// replace them), and user, membership and session-policy management (one
-// local user, no RBAC UI). The router then answers 404 for them.
+// replace them), user, membership, session-policy and password-login
+// management (one local user, no RBAC UI). The router then answers 404 for
+// them.
 func refusedOnDesktop(pattern string) bool {
 	switch pattern {
 	case "GET /api/setup", "POST /api/setup", "POST /api/login", "POST /api/logout", "POST /api/password",
-		"GET /api/admin/session-policy", "PUT /api/admin/session-policy":
+		"GET /api/admin/session-policy", "PUT /api/admin/session-policy",
+		"GET /api/admin/password-login", "PUT /api/admin/password-login":
 		return true
 	}
 	_, path, _ := strings.Cut(pattern, " ")

@@ -50,7 +50,7 @@ func (s *Service) ResetPassword(ctx context.Context, username string) (string, U
 	}
 	ev := audit.Event{Target: "user", Action: ActionPasswordReset, Result: "success",
 		Details: map[string]any{"actor": "cli"}}
-	user, err := s.applyReset(ctx, `username = ?`, username, hash, ev)
+	user, err := s.applyReset(ctx, `username = ?`, username, hash, ev, false)
 	if errors.Is(err, ErrNotFound) {
 		return "", User{}, s.resetFailed(ctx, "not_found", err)
 	}
@@ -63,26 +63,29 @@ func (s *Service) ResetPassword(ctx context.Context, username string) (string, U
 // applyReset runs the reset transaction for the user matching cond (a
 // constant) and arg, writing ev with the user as target. It returns
 // ErrNotFound, after rolling back, for an unknown user.
-func (s *Service) applyReset(ctx context.Context, cond, arg, hash string, ev audit.Event) (User, error) {
+func (s *Service) applyReset(ctx context.Context, cond, arg, hash string, ev audit.Event, refuseSSOOnly bool) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, fmt.Errorf("resetting password: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var (
-		u     User
-		admin int
-	)
-	err = tx.QueryRowContext(ctx,
-		`UPDATE users SET password_hash = ?, password_change_required = 1 WHERE `+cond+ // #nosec G202 -- cond is a constant from this package
-			` RETURNING id, username, instance_admin`, hash, arg).Scan(&u.ID, &u.Username, &admin)
+	u, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users u WHERE u.`+cond, arg).Scan) // #nosec G202 -- cond is a constant from this package
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("resetting password: %w", err)
 	}
-	u.InstanceAdmin, u.PasswordChangeRequired = admin == 1, true
+	// An admin cannot give an SSO-only user a password while the link
+	// stands: they clear it first (T10.3 decision 4). The CLI can (B6).
+	if refuseSSOOnly && u.External != nil && !u.HasPassword {
+		return User{}, ErrSSOOnly
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, password_change_required = 1 WHERE id = ?`, hash, u.ID); err != nil {
+		return User{}, fmt.Errorf("resetting password: %w", err)
+	}
+	u.PasswordChangeRequired, u.HasPassword = true, true
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, u.ID); err != nil {
 		return User{}, fmt.Errorf("ending sessions: %w", err)
 	}

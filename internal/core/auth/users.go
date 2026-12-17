@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -26,7 +25,7 @@ var (
 	ErrSelf = errors.New("use the password change for your own account")
 	// ErrLastAdmin is returned for demoting the only instance admin, which
 	// would lock the instance out of its own administration.
-	ErrLastAdmin = errors.New("the last instance admin cannot be demoted")
+	ErrLastAdmin = errors.New("the last enabled instance admin cannot be demoted or disabled")
 )
 
 // failureAuditTimeout bounds writing a failure event after the request is
@@ -43,22 +42,17 @@ func newOneTimePassword() string {
 
 // Users returns every account, ordered by username.
 func (s *Service) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, instance_admin, password_change_required FROM users ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users u ORDER BY u.username`)
 	if err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []User
 	for rows.Next() {
-		var (
-			u             User
-			admin, change int
-		)
-		if err := rows.Scan(&u.ID, &u.Username, &admin, &change); err != nil {
+		u, err := scanUser(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("listing users: %w", err)
 		}
-		u.InstanceAdmin, u.PasswordChangeRequired = admin == 1, change == 1
 		out = append(out, u)
 	}
 	if err := rows.Err(); err != nil {
@@ -101,7 +95,7 @@ func (s *Service) adminCreateUser(ctx context.Context, ev *audit.Event, username
 		_ = tx.Rollback()
 		return "", User{}, s.failed(ctx, *ev, "username_taken", ErrUsernameTaken)
 	}
-	u := User{ID: id.New(), Username: username, PasswordChangeRequired: true}
+	u := User{ID: id.New(), Username: username, PasswordChangeRequired: true, HasPassword: true}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, instance_admin,
 		password_change_required) VALUES (?, ?, ?, 0, 1)`, u.ID, u.Username, hash); err != nil {
 		return "", User{}, fmt.Errorf("creating user: %w", err)
@@ -130,9 +124,12 @@ func (s *Service) AdminResetPassword(ctx context.Context, actorID, userID string
 	if err != nil {
 		return "", User{}, s.internal(ctx, ev, err)
 	}
-	user, err := s.applyReset(ctx, `id = ?`, userID, hash, ev)
+	user, err := s.applyReset(ctx, `id = ?`, userID, hash, ev, true)
 	if errors.Is(err, ErrNotFound) {
 		return "", User{}, s.failed(ctx, ev, "not_found", err)
+	}
+	if errors.Is(err, ErrSSOOnly) {
+		return "", User{}, s.failed(ctx, ev, "sso_only", err)
 	}
 	if err != nil {
 		return "", User{}, s.internal(ctx, ev, err)
@@ -156,42 +153,35 @@ func (s *Service) setInstanceAdmin(ctx context.Context, ev *audit.Event, userID 
 		return fmt.Errorf("setting instance admin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var was int
-	err = tx.QueryRowContext(ctx, `SELECT instance_admin FROM users WHERE id = ?`, userID).Scan(&was)
-	if errors.Is(err, sql.ErrNoRows) {
+	t, err := readTarget(ctx, tx, userID)
+	if errors.Is(err, ErrNotFound) {
 		_ = tx.Rollback()
 		return s.failed(ctx, *ev, "not_found", ErrNotFound)
 	}
 	if err != nil {
 		return fmt.Errorf("setting instance admin: %w", err)
 	}
-	ev.Details["previous"] = was == 1
-	demote := !admin && was == 1
+	ev.Details["previous"] = t.admin
+	demote := !admin && t.admin
 	if demote {
-		// The transaction holds the write lock (_txlock=immediate), so
-		// two demotions cannot both see two admins.
-		var admins int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE instance_admin = 1`).Scan(&admins); err != nil {
-			return fmt.Errorf("setting instance admin: %w", err)
-		}
-		if admins <= 1 {
+		// Neither the last enabled admin nor, under admins_only, the last
+		// one with a password (T10.3a).
+		reason, err := guardAdmins(ctx, tx, userID, t, true, false)
+		if reason != "" {
 			_ = tx.Rollback()
-			return s.failed(ctx, *ev, "last_admin", ErrLastAdmin)
+			return s.failed(ctx, *ev, reason, err)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET instance_admin = ? WHERE id = ?`, boolInt(admin), userID); err != nil {
 		return fmt.Errorf("setting instance admin: %w", err)
 	}
 	if demote {
-		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
-		if err != nil {
-			return fmt.Errorf("ending sessions: %w", err)
+		if err := endSessions(ctx, tx, ev, userID); err != nil {
+			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("ending sessions: %w", err)
-		}
-		ev.Details["sessions_ended"] = n
 	}
 	if err := s.audit.AppendTx(ctx, tx, *ev); err != nil {
 		return err
@@ -224,7 +214,9 @@ func auditID(v string) string {
 // internal audits err, unless it is nil or a refusal that failed already
 // audited, as a failure with reason "internal", never with the error text.
 func (s *Service) internal(ctx context.Context, ev audit.Event, err error) error {
-	for _, refusal := range []error{nil, ErrInvalidUsername, ErrUsernameTaken, ErrSelf, ErrNotFound, ErrLastAdmin, ErrNotAudited} {
+	for _, refusal := range []error{nil, ErrInvalidUsername, ErrUsernameTaken, ErrSelf, ErrNotFound, ErrLastAdmin,
+		ErrLastPasswordAdmin, ErrIdentityTaken, ErrInvalidIdentity, ErrNotLinked, ErrSSOOnly, ErrInvalidPasswordLogin,
+		ErrNotAudited} {
 		if errors.Is(err, refusal) {
 			return err
 		}

@@ -128,6 +128,9 @@ type Config struct {
 	// Members manages workspace memberships; nil answers 500 on its
 	// routes (tests).
 	Members Members
+	// SSOProviders resolves the configured single sign-on providers for
+	// linking identities; nil means none is configured (T10.3a).
+	SSOProviders SSOProviders
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -328,7 +331,7 @@ func (s *Server) routes() http.Handler {
 	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
-	newUserHandlers(s.cfg.Users, s.cfg.Members, s.logger).register(rt)
+	newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger).register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)

@@ -27,6 +27,45 @@ type User struct {
 	// PasswordChangeRequired is set after an admin reset: the user's
 	// sessions may only change the password until it is changed.
 	PasswordChangeRequired bool
+	// Disabled accounts cannot log in and have no sessions (T10.3a).
+	Disabled bool
+	// HasPassword is false for an account that can only sign in through
+	// its external identity (or not at all, as the desktop's local user).
+	HasPassword bool
+	// External is the linked identity provider account, or nil.
+	External *Identity
+}
+
+// Identity is an account at an OpenID Connect provider: the configured
+// provider ID, its issuer when linked, and the subject (T10.3). Users are
+// matched by these, never by email or username.
+type Identity struct {
+	Provider string
+	Issuer   string
+	Subject  string
+}
+
+// userColumns are the users columns scanUser reads, in order, with the
+// table alias u.
+const userColumns = `u.id, u.username, u.instance_admin, u.password_change_required, u.disabled,
+	u.password_hash <> '', u.external_provider, u.external_issuer, u.external_subject`
+
+// scanUser scans userColumns into a User, followed by extra destinations.
+func scanUser(scan func(dest ...any) error, extra ...any) (User, error) {
+	var (
+		u                         User
+		admin, change, off, pass  int
+		provider, issuer, subject sql.NullString
+	)
+	dest := append([]any{&u.ID, &u.Username, &admin, &change, &off, &pass, &provider, &issuer, &subject}, extra...)
+	if err := scan(dest...); err != nil {
+		return User{}, err
+	}
+	u.InstanceAdmin, u.PasswordChangeRequired, u.Disabled, u.HasPassword = admin == 1, change == 1, off == 1, pass == 1
+	if provider.Valid {
+		u.External = &Identity{Provider: provider.String, Issuer: issuer.String, Subject: subject.String}
+	}
+	return u, nil
 }
 
 // Session is an authenticated login, as seen by callers. The token itself is
@@ -71,6 +110,9 @@ type Service struct {
 	// afterVerify, if set, runs in ChangePassword between checking the
 	// current password and storing the new one. Tests use it to race a reset.
 	afterVerify func()
+	// afterLoginVerify, if set, runs in Login between checking the password
+	// and starting the session. Tests use it to race a change of the user.
+	afterLoginVerify func()
 
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
@@ -212,7 +254,7 @@ func (s *Service) createUser(ctx context.Context, u NewUser, onlyFirst bool, act
 		return User{}, ErrUsernameTaken
 	}
 
-	user := User{ID: id.New(), Username: u.Username, InstanceAdmin: u.InstanceAdmin}
+	user := User{ID: id.New(), Username: u.Username, InstanceAdmin: u.InstanceAdmin, HasPassword: hash != ""}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO users (id, username, password_hash, instance_admin) VALUES (?, ?, ?, ?)`,
 		user.ID, user.Username, hash, boolInt(user.InstanceAdmin)); err != nil {
@@ -287,23 +329,16 @@ func (s *Service) User(ctx context.Context, userID string) (User, error) {
 
 // userWhere loads a user and its password hash.
 func (s *Service) userWhere(ctx context.Context, cond string, arg any) (User, string, error) {
-	var (
-		u      User
-		hash   string
-		admin  int
-		change int
-	)
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, instance_admin, password_change_required FROM users WHERE `+cond, arg, // #nosec G202 -- cond is a constant from this file
-	).Scan(&u.ID, &u.Username, &hash, &admin, &change)
+	var hash string
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+userColumns+`, u.password_hash FROM users u WHERE u.`+cond, arg) // #nosec G202 -- cond is a constant from this file
+	u, err := scanUser(row.Scan, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
 	if err != nil {
 		return User{}, "", fmt.Errorf("reading user: %w", err)
 	}
-	u.InstanceAdmin = admin == 1
-	u.PasswordChangeRequired = change == 1
 	return u, hash, nil
 }
 
@@ -329,20 +364,81 @@ func (s *Service) Login(ctx context.Context, username string, password []byte, i
 		}
 		return "", Session{}, ErrInvalidCredentials
 	}
+	// Read for every attempt, so that the policy costs the same whatever
+	// the account (T10.3 review L3).
+	mode, err := s.PasswordLogin(ctx)
+	if err != nil {
+		return "", Session{}, err
+	}
 	user, hash, err := s.userWhere(ctx, `username = ?`, username)
 	if errors.Is(err, ErrNotFound) {
 		hash = "" // verifyPassword runs the dummy for an empty hash
 	} else if err != nil {
 		return "", Session{}, err
 	}
+	// An account without a password (external or desktop) has an empty
+	// hash, which never parses: the dummy runs and the answer is the same
+	// as for a wrong password (T2).
 	ok, err := s.verifyPassword(ctx, hash, password)
 	if err != nil {
 		return "", Session{}, err
 	}
-	if !ok || user.ID == "" {
+	// Refusals after the hash: a disabled account and a non-admin under
+	// admins_only get the answer and timing of a wrong password, so
+	// neither state leaks (T10.3 decision 4, 5).
+	if !ok || user.ID == "" || user.Disabled || (mode == PasswordLoginAdminsOnly && !user.InstanceAdmin) {
 		return "", Session{}, ErrInvalidCredentials
 	}
-	return s.startSession(ctx, user, ip)
+	if s.afterLoginVerify != nil {
+		s.afterLoginVerify()
+	}
+	return s.startPasswordSession(ctx, user, hash, ip)
+}
+
+// startPasswordSession starts the session of a password login only if,
+// inside the transaction, the user still has the verified hash, is still
+// enabled and still passes the policy: a reset, an SSO-only switch, a
+// disable or a policy change that committed during Argon2id wins (T4,
+// T10.3a review M1).
+func (s *Service) startPasswordSession(ctx context.Context, user User, hash, ip string) (string, Session, error) {
+	policy, err := s.SessionPolicy(ctx)
+	if err != nil {
+		return "", Session{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", Session{}, fmt.Errorf("starting session: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	mode, err := passwordLogin(ctx, tx)
+	if err != nil {
+		return "", Session{}, err
+	}
+	var (
+		current    string
+		off, admin int
+	)
+	err = tx.QueryRowContext(ctx, `SELECT password_hash, disabled, instance_admin FROM users WHERE id = ?`, user.ID).
+		Scan(&current, &off, &admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", Session{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return "", Session{}, fmt.Errorf("starting session: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(current), []byte(hash)) != 1 || off == 1 ||
+		(mode == PasswordLoginAdminsOnly && admin != 1) {
+		return "", Session{}, ErrInvalidCredentials
+	}
+	user.InstanceAdmin = admin == 1
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", Session{}, fmt.Errorf("starting session: %w", err)
+	}
+	return token, sess, nil
 }
 
 func (s *Service) startSession(ctx context.Context, user User, ip string) (string, Session, error) {
@@ -395,21 +491,25 @@ func (s *Service) authenticate(ctx context.Context, token string, active bool) (
 	key := tokenHash(token)
 	var (
 		created, lastSeen, expires string
-		admin, change              int
 		sess                       Session
+		err                        error
 	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.username, u.instance_admin, u.password_change_required, s.created_at, s.last_seen, s.expires_at
-		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`, key,
-	).Scan(&sess.User.ID, &sess.User.Username, &admin, &change, &created, &lastSeen, &expires)
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+userColumns+`, s.created_at, s.last_seen, s.expires_at
+		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`, key)
+	sess.User, err = scanUser(row.Scan, &created, &lastSeen, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrSessionInvalid
 	}
 	if err != nil {
 		return Session{}, fmt.Errorf("reading session: %w", err)
 	}
-	sess.User.InstanceAdmin = admin == 1
-	sess.User.PasswordChangeRequired = change == 1
+	// Disabling ends the sessions in the same transaction; this refuses one
+	// that survived anyway, at once (T14, T10.3 decision 5).
+	if sess.User.Disabled {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, key)
+		return Session{}, ErrSessionInvalid
+	}
 
 	policy, err := s.SessionPolicy(ctx)
 	if err != nil {
