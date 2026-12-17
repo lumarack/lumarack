@@ -1,10 +1,11 @@
-//go:build windows && desktop && production
+//go:build (windows || (linux && cgo && gtk3)) && desktop && production
 
-// Command lumarack-desktop is the Lumarack desktop app for Windows (T8.D1):
-// a Wails v3 window whose WebView2 is served the API and frontend in
-// process, with no network listener. It needs the production tag: without
-// it Wails turns devtools and the context menu on whatever the options say,
-// so such a build gets the stub instead.
+// Command lumarack-desktop is the Lumarack desktop app (T8.D1, T10.4b1): a
+// Wails v3 window (WebView2 on Windows, WebKitGTK on Linux) served the API
+// and frontend in process. It needs the production tag: without it Wails
+// turns devtools and the context menu on whatever the options say, so such
+// a build gets the stub instead. What differs per platform is in
+// platform_windows.go and platform_linux.go.
 package main
 
 import (
@@ -24,7 +25,6 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
-	syswin "golang.org/x/sys/windows"
 
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/desktopapp"
@@ -33,18 +33,15 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		// A GUI binary has no console: show the error in a message box.
-		title, _ := syswin.UTF16PtrFromString("Lumarack")
-		text, _ := syswin.UTF16PtrFromString(err.Error())
-		_, _ = syswin.MessageBox(0, text, title, syswin.MB_OK|syswin.MB_ICONERROR)
+		showError(err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
 	fs := flag.NewFlagSet("lumarack-desktop", flag.ContinueOnError)
-	dataDir := fs.String("data-dir", "", `data directory, which must be private to you (default %LOCALAPPDATA%\Lumarack)`)
-	removeData := fs.Bool("remove-data", false, "delete the default data directory and its Credential Manager key, then exit (the uninstaller's opt-in)")
+	dataDir := fs.String("data-dir", "", dataDirHelp)
+	removeData := fs.Bool("remove-data", false, removeDataHelp)
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return err
 	}
@@ -60,6 +57,10 @@ func run() error {
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
+		return err
+	}
+	// Per-platform environment, before the toolkit starts (application.New).
+	if err := prepareEnvironment(dir); err != nil {
 		return err
 	}
 
@@ -100,6 +101,9 @@ func run() error {
 		return err
 	}
 	defer lock.Release()
+	if err := prepareWebViewDir(dir); err != nil {
+		return err
+	}
 	logFile, err := desktopapp.OpenLog(dir)
 	if err != nil {
 		return err
@@ -108,9 +112,16 @@ func run() error {
 	logOut.set(logFile)
 	log.Info("starting lumarack desktop", "version", appVersion(), "data_dir", dir, "loopback_port", ln.Port())
 
-	core, err := desktopapp.Open(ctx, desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
+	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser,
-		OpenRelease: desktop.OpenReleasePage, Windows: windows})
+		OpenRelease: desktop.OpenReleasePage, Windows: windows}
+	platformCore(app, &opts)
+	// The WebView's isolation beyond the window options (T59, T91); the app
+	// does not run without it.
+	if err := guardWebView(app, dir, ln.Port(), log); err != nil {
+		return err
+	}
+	core, err := desktopapp.Open(ctx, opts)
 	if err != nil {
 		log.Error("starting", "err", err)
 		return err
@@ -177,19 +188,15 @@ func (l *lateWriter) Write(p []byte) (int, error) {
 // 1). The returned tracker opens the secondary windows (T9.2c).
 func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*application.App, *desktop.Windows) {
 	var main *application.WebviewWindow
-	app := application.New(application.Options{
+	opts := application.Options{
 		Name:     "Lumarack",
 		Logger:   log,
 		LogLevel: slog.LevelWarn,
 		// The API, in process: no socket (Decision 2). No Wails services
 		// are bound and the runtime routes are refused (Decision 3).
-		Assets: application.AssetOptions{Handler: handler, Middleware: noWailsRuntime},
-		Windows: application.WindowsOptions{
-			WebviewUserDataPath: filepath.Join(dir, desktopapp.WebViewDirName),
-			// No remote or local content, navigation or popup (T59). The
-			// arguments are the application's, so every window has them.
-			AdditionalBrowserArgs: desktopapp.BrowserArgs(port),
-		},
+		Assets: application.AssetOptions{Handler: handler, Middleware: func(next http.Handler) http.Handler {
+			return platformMiddleware(noWailsRuntime(next))
+		}},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "lumarack-desktop-" + filepath.Base(desktop.KeychainTarget(dir)),
 			// Anything a second launch sends is ignored: it only brings
@@ -201,7 +208,9 @@ func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*appl
 				}
 			},
 		},
-	})
+	}
+	platformAppOptions(&opts, dir, port)
+	app := application.New(opts)
 	windows := desktop.NewWindows(func(id, url string, place *desktop.Placement, closed func()) (desktop.Window, error) {
 		o := windowOptions(id, url, nextScreen(app, main))
 		if place != nil {
@@ -228,16 +237,17 @@ func newWindow(app *application.App, o application.WebviewWindowOptions) *applic
 // differs from the main one only in its name, its URL (built by
 // desktop.WindowURL) and the screen it opens on (TestWindowOptions).
 // Devtools, the context menu, file drop, swipe navigation and autofill
-// are off, and every permission is denied (T59).
+// are off, and every permission is denied (T59); the per-platform fields
+// are set by platformWindowOptions.
 func windowOptions(name, url string, screen *application.Screen) application.WebviewWindowOptions {
-	return application.WebviewWindowOptions{
+	o := application.WebviewWindowOptions{
 		Name:                       name,
 		Title:                      "Lumarack",
 		Width:                      1280,
 		Height:                     800,
 		MinWidth:                   960,
 		MinHeight:                  600,
-		URL:                        url,
+		URL:                        startURL(url),
 		Screen:                     screen,
 		InitialPosition:            application.WindowCentered,
 		DevToolsEnabled:            false,
@@ -250,12 +260,9 @@ func windowOptions(name, url string, screen *application.Screen) application.Web
 			application.PermissionNotifications: application.PermissionDeny,
 			application.PermissionClipboardRead: application.PermissionDeny,
 		},
-		Windows: application.WindowsWindow{
-			EnableSwipeGestures:     false,
-			GeneralAutofillEnabled:  false,
-			PasswordAutosaveEnabled: false,
-		},
 	}
+	platformWindowOptions(&o)
+	return o
 }
 
 // placed is o at a saved layout's placement (T9.2d), clamped to the

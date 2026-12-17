@@ -29,3 +29,10 @@ make desktop        # bin/lumarack-desktop.exe
 The app keeps its data in `%LOCALAPPDATA%\Lumarack` (`--data-dir` overrides it) and needs the WebView2 Evergreen runtime, which ships with Windows 11 and current Windows 10.
 
 Releases (T8.D5, `docs/tasks/T8.D5-installer.md`) ship the app and a per-user NSIS installer, both built by `packaging/windows/build.ps1` in `release.yml` and covered by the release's cosign-signed `checksums.txt` and provenance attestation; they are not Authenticode-signed yet. `--remove-data` deletes the default data directory and its Credential Manager key and exits: only the uninstaller's opt-in "Delete my data" uses it. `make desktop-installer` builds both locally, and `packaging/windows/smoke-test.ps1` installs, starts and uninstalls them.
+
+## Linux (T10.4b1)
+
+The same app on WebKitGTK, built on Linux with cgo, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`: `make desktop-linux` (it builds the frontend with `LUMARACK_DESKTOP_WS=1` for the terminal's direct loopback socket, which replaces `web/build`; run `make web` before `make build` afterwards). The `gtk3` tag is required; without it you get the stub.
+
+Wails v3 has no WebKitGTK hooks for what T59's isolation needs, so `internal/desktop/webkitguard` attaches a navigation policy, a content filter and a dead proxy to every window's web view, and the app's pages are served from `wails://wails`. Data lives in `$XDG_DATA_HOME/lumarack` (default `~/.local/share/lumarack`); WebKit's, GTK's and Mesa's own files go to `webview/` inside it. `go run -tags gtk3 ./internal/desktop/webkitguard/probe` checks the isolation on your desktop. The manual checklist is in `docs/tasks/T10.4-desktop-macos-linux.md`.
+

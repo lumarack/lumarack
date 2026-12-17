@@ -1,4 +1,4 @@
-//go:build windows && desktop && production
+//go:build (windows || (linux && cgo && gtk3)) && desktop && production
 
 package main
 
@@ -18,7 +18,7 @@ func TestWindowOptions(t *testing.T) {
 	t.Parallel()
 	main := windowOptions("", "/", nil)
 	pop := windowOptions("abcdefghij012345", "/popout?w=abcdefghij012345", &application.Screen{ID: "2"})
-	if pop.Name != "abcdefghij012345" || pop.URL != "/popout?w=abcdefghij012345" || pop.Screen == nil {
+	if pop.Name != "abcdefghij012345" || pop.URL != startURL("/popout?w=abcdefghij012345") || pop.Screen == nil {
 		t.Fatalf("secondary window: %+v", pop)
 	}
 	pop.Name, pop.URL, pop.Screen = main.Name, main.URL, main.Screen
@@ -26,9 +26,9 @@ func TestWindowOptions(t *testing.T) {
 		t.Fatalf("a secondary window's options differ from the main window's:\n%+v\n%+v", main, pop)
 	}
 
-	// The protections themselves (T59).
-	if main.DevToolsEnabled || !main.DefaultContextMenuDisabled || main.EnableFileDrop ||
-		main.Windows.EnableSwipeGestures || main.Windows.GeneralAutofillEnabled || main.Windows.PasswordAutosaveEnabled {
+	// The protections themselves (T59), common to every platform; each
+	// platform's own are checked in platform_*_test.go.
+	if main.DevToolsEnabled || !main.DefaultContextMenuDisabled || main.EnableFileDrop {
 		t.Fatalf("a protection is off: %+v", main)
 	}
 	for _, p := range []application.PermissionType{application.PermissionMicrophone, application.PermissionCamera,
@@ -37,6 +37,7 @@ func TestWindowOptions(t *testing.T) {
 			t.Errorf("permission %v is not denied", p)
 		}
 	}
+	checkPlatformOptions(t, main)
 	if main.HTML != "" || main.JS != "" || main.CSS != "" {
 		t.Fatal("a window injects content")
 	}
