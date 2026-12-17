@@ -138,6 +138,13 @@ func newDesktopTerminal(t *testing.T, asRoot bool) desktopTerminal {
 // local session.
 func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string, tweak ...func(*Config)) desktopTerminal {
 	t.Helper()
+	return newDesktopTerminalOn(t, th, token, "tcp4", "127.0.0.1:0", tweak...)
+}
+
+// newDesktopTerminalOn is newDesktopTerminalAs with the loopback listener on
+// network and laddr; it skips the test where the address cannot be bound.
+func newDesktopTerminalOn(t *testing.T, th terminalHarness, token, network, laddr string, tweak ...func(*Config)) desktopTerminal {
+	t.Helper()
 	cfg := *th.cfg
 	for _, f := range tweak {
 		f(&cfg)
@@ -154,9 +161,9 @@ func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string, tweak 
 		return ln, err
 	}
 	s := NewServer(cfg)
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), network, laddr)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot listen on %s %s: %v", network, laddr, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -505,6 +512,34 @@ func TestDesktopDirectTerminal(t *testing.T) {
 	// the in-process chain's guard.
 	if conns, _ := dt.shell.state(); conns != 1 {
 		t.Fatalf("device saw %d connections, want only the first", conns)
+	}
+}
+
+// TestDesktopDirectTerminalIPv6: a connection that arrives on [::1] is
+// refused in direct mode, whatever Host it names: the app side answers only
+// the listener's own 127.0.0.1:<port>, so the page's ticketed upgrade cannot
+// be steered to another loopback address or name (T91; deferred from
+// T10.4a2-linux).
+func TestDesktopDirectTerminalIPv6(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	dt := newDesktopTerminalOn(t, th, th.ops, "tcp6", "[::1]:0", func(c *Config) {
+		c.DesktopOrigin = "wails://wails"
+		c.DesktopDirectSockets = true
+	})
+	path := dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)
+	hdr := http.Header{}
+	hdr.Set("Origin", "wails://wails")
+	hdr.Set("Sec-Fetch-Site", "cross-site")
+	port := portOf(dt.addr)
+	for _, host := range []string{"[::1]:" + port, "127.0.0.1:" + port, "localhost:" + port, DesktopHost} {
+		ticket := dt.ticket(t, path)
+		if c, status := dt.dialWith(t, host, hdr, path, dt.protocols(ticket)...); c != nil || status != http.StatusMisdirectedRequest {
+			t.Errorf("Host %s over [::1]: connected %v, status %d, want %d", host, c != nil, status, http.StatusMisdirectedRequest)
+		}
+	}
+	if conns, _ := dt.shell.state(); conns != 0 {
+		t.Fatalf("device saw %d connections over [::1]", conns)
 	}
 }
 

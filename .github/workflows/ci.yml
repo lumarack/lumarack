@@ -75,6 +75,41 @@ jobs:
             ! grep -q -- "--- SKIP: TestSecretServiceRoundTrip" /tmp/ss.log
             go test -race ./internal/desktop/... ./internal/desktopapp/...'
 
+  # The Linux shell (T10.4b1): WebKitGTK and GTK 3 dev libraries, cgo, the
+  # gtk3 tag. Tests and lint run here; the isolation itself is checked by
+  # hand on a desktop (docs/tasks/T10.4-desktop-macos-linux.md).
+  desktop-linux-shell:
+    name: desktop shell (linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install GTK 3 and WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+
+      - name: Shell and guard tests
+        run: go test -race -count=1 -tags desktop,production,gtk3 ./cmd/desktop/... ./internal/desktop/webkitguard/...
+
+      - name: Lint the Linux desktop code
+        run: golangci-lint run --build-tags desktop,production,gtk3 ./internal/desktop/... ./cmd/desktop/...
+
+      - name: Build the desktop app
+        run: make desktop-linux
+
   desktop-macos:
     name: desktop core (macos)
     runs-on: macos-15
