@@ -216,12 +216,14 @@ type Service struct {
 
 	mu       sync.Mutex
 	previews map[[32]byte]*preview
-	running  map[string]*run
-	started  map[string][]time.Time // run starts per user, last hour
-	refusals map[string]*refusal
-	closing  bool
-	wg       sync.WaitGroup
-	reads    chan struct{}
+	// previewSeq numbers stored previews so eviction of the oldest is exact.
+	previewSeq uint64
+	running    map[string]*run
+	started    map[string][]time.Time // run starts per user, last hour
+	refusals   map[string]*refusal
+	closing    bool
+	wg         sync.WaitGroup
+	reads      chan struct{}
 }
 
 // New returns the service and creates its directory.
