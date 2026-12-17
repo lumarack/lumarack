@@ -172,7 +172,12 @@ func (h *desktopHandlers) socketTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	out := socketTicketJSON{Ticket: v}
 	if h.direct != nil {
-		out.Base = h.direct()
+		// Empty only before Serve has run: there is nowhere to connect yet.
+		if out.Base = h.direct(); out.Base == "" {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "Lumarack is starting. Try again.")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -161,6 +161,9 @@ func newDesktopTerminalAs(t *testing.T, th terminalHarness, token string, tweak 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx, ln) }()
+	for s.loopback.Load() == nil { // Serve records the address first
+		time.Sleep(time.Millisecond)
+	}
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
