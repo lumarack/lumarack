@@ -56,6 +56,18 @@ func RemoveData(dir string, kc Keychain) error {
 		return fmt.Errorf("%s is not a directory", abs)
 	}
 
+	// Where files can be removed while open (macOS, Linux) the rename above
+	// would not notice a running app, so take its lock first (T10.4
+	// Decision 8). The lock stays held through the removal.
+	lock, err := LockDataDir(abs)
+	switch {
+	case errors.Is(err, ErrDataInUse):
+		return err
+	case err != nil:
+		return fmt.Errorf("%w (%w)", ErrDataInUse, err)
+	}
+	defer lock.Release()
+
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return fmt.Errorf("data directory: %w", err)

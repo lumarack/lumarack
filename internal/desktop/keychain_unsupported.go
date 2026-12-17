@@ -1,9 +1,9 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package desktop
 
-// SystemKeychain returns a keychain that is never available: the desktop
-// is Windows only in v1.1 (macOS and Linux in v1.3).
+// SystemKeychain returns a keychain that is never available: only the
+// passphrase unlock is offered (the macOS Keychain needs cgo, T10.4c).
 func SystemKeychain() Keychain { return noKeychain{} }
 
 type noKeychain struct{}
