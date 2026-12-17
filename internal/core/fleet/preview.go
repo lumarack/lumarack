@@ -107,6 +107,8 @@ type preview struct {
 	opts                            Options
 	prod, destructive               bool
 	created, expires                time.Time
+	// seq orders previews by creation; created can tie at clock resolution.
+	seq uint64
 	// rb is set for the preview of a runbook (T10.2b); command then holds
 	// its one-line description.
 	rb *runbookPreview
@@ -222,6 +224,8 @@ func cloneTargets(t Targets) Targets {
 func (s *Service) storePreview(key [32]byte, p *preview, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.previewSeq++
+	p.seq = s.previewSeq
 	var mine [][32]byte
 	for k, q := range s.previews {
 		if !now.Before(q.expires) {
@@ -235,7 +239,7 @@ func (s *Service) storePreview(key [32]byte, p *preview, now time.Time) {
 	for len(mine) >= MaxPreviewsPerUser {
 		oldest := 0
 		for i, k := range mine {
-			if s.previews[k].created.Before(s.previews[mine[oldest]].created) {
+			if s.previews[k].seq < s.previews[mine[oldest]].seq {
 				oldest = i
 			}
 		}
