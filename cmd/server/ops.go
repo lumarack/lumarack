@@ -349,6 +349,7 @@ func recordOpsConfig(ctx context.Context, cfg config, log *audit.Log, logger *sl
 	if err := cfg.vmDetails(details); err != nil {
 		return err
 	}
+	cfg.oidcDetails(details)
 	changed, err := log.RecordSettings(ctx, "ops_config", "server.ops_config", details)
 	if err != nil {
 		return fmt.Errorf("recording operations settings: %w", err)

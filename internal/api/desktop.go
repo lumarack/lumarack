@@ -49,7 +49,8 @@ func refusedOnDesktop(pattern string) bool {
 		return true
 	}
 	_, path, _ := strings.Cut(pattern, " ")
-	return strings.HasPrefix(path, "/api/admin/users") || strings.HasSuffix(path, "/members") ||
+	return strings.HasPrefix(path, "/api/admin/users") || strings.HasPrefix(path, navigationPrefix) ||
+		strings.HasPrefix(path, "/api/auth/oidc/") || strings.HasSuffix(path, "/members") ||
 		strings.Contains(path, "/members/")
 }
 

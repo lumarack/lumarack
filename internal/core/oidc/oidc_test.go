@@ -1,0 +1,696 @@
+package oidc_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/oidc"
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// accounts is the real auth service with a fake password check: Argon2id at
+// production cost is not what these tests are about.
+type accounts struct{ *auth.Service }
+
+func (accounts) VerifyPassword(_ context.Context, _ string, pw []byte) error {
+	if string(pw) == "right" {
+		return nil
+	}
+	return auth.ErrInvalidCredentials
+}
+
+type fixture struct {
+	t     *testing.T
+	idp   *idp
+	svc   *oidc.Service
+	db    *store.DB
+	users *auth.Service
+	audit *audit.Log
+	clock *clock
+	logs  *bytes.Buffer
+}
+
+func newFixture(t *testing.T, mods ...func(*oidc.ProviderConfig)) *fixture {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clk := &clock{t: time.Now().UTC().Truncate(time.Second)}
+	p := newIDP(t, clk.now)
+	log := audit.New(db.DB)
+	users := auth.New(db.DB, nil, log)
+	pc := oidc.ProviderConfig{ID: "corp", Name: "Corp SSO", Issuer: p.srv.URL, ClientID: testClientID,
+		ClientSecret: testClientSecret, Scopes: []string{"email", "profile"}, RootCAs: p.roots()}
+	for _, m := range mods {
+		m(&pc)
+	}
+	logs := &bytes.Buffer{}
+	svc, err := oidc.New(oidc.Config{RedirectBase: "https://lumarack.example.com", Providers: []oidc.ProviderConfig{pc}},
+		accounts{users}, log, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		oidc.WithClock(clk.now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{t: t, idp: p, svc: svc, db: db, users: users, audit: log, clock: clk, logs: logs}
+}
+
+// addUser inserts a user, linked to sub at the IdP when sub is not empty.
+func (f *fixture) addUser(name, sub string) string {
+	f.t.Helper()
+	id := "u-" + name
+	if sub == "" {
+		_, err := f.db.ExecContext(f.t.Context(), `INSERT INTO users (id, username, password_hash, instance_admin) VALUES (?, ?, '', 0)`, id, name)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return id
+	}
+	_, err := f.db.ExecContext(f.t.Context(), `INSERT INTO users (id, username, password_hash, instance_admin,
+		external_provider, external_issuer, external_subject) VALUES (?, ?, '', 0, 'corp', ?, ?)`, id, name, f.idp.srv.URL, sub)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// begin starts a login and returns the authorization URL, its state and the
+// browser handle.
+func (f *fixture) begin() (authURL, state, handle string) {
+	f.t.Helper()
+	u, h, err := f.svc.Start(f.t.Context(), "corp")
+	if err != nil {
+		f.t.Fatalf("start: %v", err)
+	}
+	pu, _ := url.Parse(u)
+	return u, pu.Query().Get("state"), h
+}
+
+// login runs a whole sign-in as sub with the token shaped by spec.
+func (f *fixture) login(spec tokenSpec) (oidc.Outcome, error) {
+	f.t.Helper()
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, spec)
+	return f.svc.Callback(f.t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+}
+
+func (f *fixture) wantRefusal(err error, reason string) {
+	f.t.Helper()
+	var r *oidc.Refusal
+	if !errors.As(err, &r) || r.Reason != reason {
+		f.t.Fatalf("error = %v, want refusal %q", err, reason)
+	}
+	ok, aerr := f.audit.HasEvent(f.t.Context(), oidc.ActionLogin, map[string]string{"reason": reason})
+	if aerr != nil || !ok {
+		f.t.Fatalf("no %s event with reason %q (%v)", oidc.ActionLogin, reason, aerr)
+	}
+}
+
+func (f *fixture) sessions() int {
+	f.t.Helper()
+	var n int
+	if err := f.db.QueryRowContext(f.t.Context(), `SELECT count(*) FROM sessions`).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func TestLoginLinkedUser(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	id := f.addUser("alice", "sub-alice")
+	out, err := f.login(tokenSpec{sub: "sub-alice"})
+	if err != nil || out.Token == "" || out.Session.User.ID != id || out.Session.User.InstanceAdmin {
+		t.Fatalf("login = %+v, %v\nLOGS %s", out, err, f.logs.String())
+	}
+	if _, err := f.users.Authenticate(t.Context(), out.Token); err != nil {
+		t.Fatalf("session does not authenticate: %v", err)
+	}
+	if ok, _ := f.audit.HasEvent(t.Context(), oidc.ActionLogin, map[string]string{"provider": "corp", "subject": "sub-alice"}); !ok {
+		t.Fatal("no success event")
+	}
+}
+
+func TestES256Token(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	if _, err := f.login(tokenSpec{sub: "sub-alice", signer: "ec"}); err != nil {
+		t.Fatalf("ES256 login: %v", err)
+	}
+}
+
+// TestHostileTokens: every token the IdP could be tricked or forged into
+// issuing is refused as token_invalid and leaves no session.
+func TestHostileTokens(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	cases := map[string]tokenSpec{
+		"wrong iss":           {mut: func(c map[string]any) { c["iss"] = "https://evil.example.com" }},
+		"wrong aud":           {mut: func(c map[string]any) { c["aud"] = "someone-else" }},
+		"two aud wrong azp":   {mut: func(c map[string]any) { c["aud"] = []string{testClientID, "other"}; c["azp"] = "other" }},
+		"two aud no azp":      {mut: func(c map[string]any) { c["aud"] = []string{testClientID, "other"} }},
+		"azp other, one aud":  {mut: func(c map[string]any) { c["azp"] = "other" }},
+		"wrong nonce":         {mut: func(c map[string]any) { c["nonce"] = "not-the-nonce" }},
+		"no nonce":            {mut: func(c map[string]any) { delete(c, "nonce") }},
+		"expired":             {mut: func(c map[string]any) { c["exp"] = now.Add(-time.Minute).Unix() }},
+		"no exp":              {mut: func(c map[string]any) { delete(c, "exp") }},
+		"future iat":          {mut: func(c map[string]any) { c["iat"] = now.Add(5 * time.Minute).Unix() }},
+		"old iat":             {mut: func(c map[string]any) { c["iat"] = now.Add(-11 * time.Minute).Unix() }},
+		"no iat":              {mut: func(c map[string]any) { delete(c, "iat") }},
+		"future nbf":          {mut: func(c map[string]any) { c["nbf"] = now.Add(5 * time.Minute).Unix() }},
+		"alg none":            {signer: "none"},
+		"HS256 public key":    {signer: "hmac"},
+		"RS256 header EC key": {signer: "rsa-header-ec-key"},
+		"unknown kid":         {kid: "nope"},
+		"no kid":              {kid: "-"},
+		"foreign signing key": {signer: "wrong-rsa"},
+		"tampered payload":    {tamper: true},
+		"no sub":              {mut: func(c map[string]any) { delete(c, "sub") }},
+		"overlong sub":        {mut: func(c map[string]any) { c["sub"] = strings.Repeat("a", 256) }},
+		"oversized token":     {mut: func(c map[string]any) { c["pad"] = strings.Repeat("a", 20<<10) }},
+		"empty id_token":      {raw: " "},
+		"garbage id_token":    {raw: "a.b.c"},
+		"unprintable subject": {mut: func(c map[string]any) { c["sub"] = "a\x00b" }},
+	}
+	for name, spec := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.addUser("alice", "sub-alice")
+			if spec.sub == "" {
+				spec.sub = "sub-alice" // a mut may replace or delete it
+			}
+			_, err := f.login(spec)
+			f.wantRefusal(err, oidc.ReasonTokenInvalid)
+			if f.sessions() != 0 {
+				t.Fatal("a refused token left a session")
+			}
+		})
+	}
+}
+
+func TestRequiredACRAndAMR(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) { p.RequiredACR, p.RequiredAMR = "mfa", "otp" })
+	f.addUser("alice", "sub-alice")
+	_, err := f.login(tokenSpec{sub: "sub-alice"})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	_, err = f.login(tokenSpec{sub: "sub-alice", mut: func(c map[string]any) { c["acr"] = "mfa" }})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid) // amr missing
+	if _, err := f.login(tokenSpec{sub: "sub-alice", mut: func(c map[string]any) { c["acr"] = "mfa"; c["amr"] = []string{"pwd", "otp"} }}); err != nil {
+		t.Fatalf("login with MFA: %v", err)
+	}
+}
+
+func TestKeyRotation(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	f.idp.rotate("rsa2")
+	// A new kid refreshes the key set, but at most once a minute.
+	_, err := f.login(tokenSpec{sub: "sub-alice"})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	f.clock.advance(61 * time.Second)
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatalf("login after rotation: %v", err)
+	}
+}
+
+func TestDiscoveryIsPinned(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*idp){
+		"other issuer":   func(p *idp) { p.issuer = "https://evil.example.com" },
+		"http endpoints": func(p *idp) { p.httpOnly = true },
+		"oversized":      func(p *idp) { p.bigDisc = true },
+		"redirect off host": func(p *idp) {
+			p.redirect = "https://other.example.invalid/.well-known/openid-configuration"
+		},
+		"redirect to http": func(p *idp) { p.redirect = "http://127.0.0.1:1/x" },
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.idp.set(set)
+			_, _, err := f.svc.Start(t.Context(), "corp")
+			if !oidc.IsUnavailable(err) {
+				t.Fatalf("start = %v, want unavailable", err)
+			}
+		})
+	}
+}
+
+func TestSlowDiscoveryEnds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.idp.set(func(p *idp) { p.hang = true })
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, _, err := f.svc.Start(ctx, "corp"); !oidc.IsUnavailable(err) {
+		t.Fatalf("start = %v, want unavailable", err)
+	}
+}
+
+func TestTokenEndpointRedirectRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	f.idp.set(func(p *idp) { p.redirect = "https://other.example.invalid/token" })
+	_, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonIDPError)
+}
+
+func TestWrongClientSecret(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) { p.ClientSecret = "wrong-secret" })
+	f.addUser("alice", "sub-alice")
+	_, err := f.login(tokenSpec{sub: "sub-alice"})
+	f.wantRefusal(err, oidc.ReasonIDPError)
+	if strings.Contains(f.logs.String(), "SECRET-ECHO") || strings.Contains(err.Error(), "SECRET-ECHO") {
+		t.Fatal("the provider's error text was echoed")
+	}
+}
+
+func TestStateBinding(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+
+	// Replay: the attempt is consumed by its first use.
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	if _, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+
+	// Swap between two browsers: A's handle with B's state and code.
+	_, _, handleA := f.begin()
+	uB, stateB, handleB := f.begin()
+	codeB := f.idp.issue(uB, tokenSpec{sub: "sub-alice"})
+	_, err = f.svc.Callback(t.Context(), "corp", handleA, stateB, codeB, "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+	// A's attempt was consumed by the failure; B's is untouched.
+	if _, err := f.svc.Callback(t.Context(), "corp", handleB, stateB, codeB, "", "192.0.2.1"); err != nil {
+		t.Fatalf("B's own sign-in: %v", err)
+	}
+
+	// No cookie, an unknown one, and an oversized one.
+	for _, h := range []string{"", "unknown", strings.Repeat("a", 500)} {
+		_, err = f.svc.Callback(t.Context(), "corp", h, "s", "c", "", "192.0.2.1")
+		f.wantRefusal(err, oidc.ReasonStateMismatch)
+	}
+	// A wrong provider in the path.
+	_, state2, handle2 := f.begin()
+	_, err = f.svc.Callback(t.Context(), "other", handle2, state2, "c", "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+	// An empty state never matches.
+	_, _, handle3 := f.begin()
+	_, err = f.svc.Callback(t.Context(), "corp", handle3, "", "c", "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+}
+
+func TestAttemptExpires(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	f.clock.advance(11 * time.Minute)
+	_, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonExpired)
+}
+
+func TestIdPErrorNotEchoed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, state, handle := f.begin()
+	_, err := f.svc.Callback(t.Context(), "corp", handle, state, "", `<script>alert(1)</script>`, "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonIDPError)
+	if strings.Contains(err.Error(), "script") || strings.Contains(f.logs.String(), "script") {
+		t.Fatal("the error parameter was echoed")
+	}
+}
+
+func TestAttemptBounds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for range 250 {
+		if _, _, err := f.svc.Start(t.Context(), "corp"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := f.svc.Start(t.Context(), "corp"); !errors.Is(err, oidc.ErrBusy) {
+		t.Fatalf("251st start = %v, want ErrBusy", err)
+	}
+	f.clock.advance(11 * time.Minute)
+	if _, _, err := f.svc.Start(t.Context(), "corp"); err != nil {
+		t.Fatalf("start after expiry: %v", err)
+	}
+	if _, _, err := f.svc.Start(t.Context(), "nope"); !errors.Is(err, oidc.ErrUnknownProvider) {
+		t.Fatalf("unknown provider = %v", err)
+	}
+}
+
+func TestUnknownIdentityAndEmailNeverMatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// A user whose username equals the token's email claim, and one that
+	// has the token's preferred_username: neither is linked by a login.
+	f.addUser("someone@example.com", "")
+	f.addUser("carol", "")
+	_, err := f.login(tokenSpec{sub: "sub-attacker", mut: func(c map[string]any) {
+		c["email"], c["email_verified"], c["preferred_username"] = "someone@example.com", true, "carol"
+	}})
+	f.wantRefusal(err, oidc.ReasonUnknownIdentity)
+	var linked int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM users WHERE external_subject IS NOT NULL`).Scan(&linked); err != nil || linked != 0 {
+		t.Fatalf("linked users = %d, %v", linked, err)
+	}
+	if f.sessions() != 0 {
+		t.Fatal("a session was started")
+	}
+}
+
+func TestUnknownIdentityThrottled(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for range 5 {
+		_, err := f.login(tokenSpec{sub: "sub-nobody"})
+		f.wantRefusal(err, oidc.ReasonUnknownIdentity)
+	}
+	_, err := f.login(tokenSpec{sub: "sub-nobody"})
+	f.wantRefusal(err, oidc.ReasonThrottled)
+}
+
+func TestIssuerChangedAndDisabled(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	id := f.addUser("alice", "sub-alice")
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE users SET external_issuer = 'https://old.example.com' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.login(tokenSpec{sub: "sub-alice"})
+	f.wantRefusal(err, oidc.ReasonIssuerChanged)
+
+	f2 := newFixture(t)
+	id2 := f2.addUser("bob", "sub-bob")
+	if _, err := f2.db.ExecContext(t.Context(), `UPDATE users SET disabled = 1 WHERE id = ?`, id2); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f2.login(tokenSpec{sub: "sub-bob"})
+	f2.wantRefusal(err, oidc.ReasonDisabled)
+	if f.sessions() != 0 || f2.sessions() != 0 {
+		t.Fatal("a refused login left a session")
+	}
+}
+
+func TestProvisioning(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	out, err := f.login(tokenSpec{sub: "sub-new", mut: func(c map[string]any) { c["preferred_username"] = "newuser" }})
+	if err != nil || out.Session.User.Username != "newuser" || out.Session.User.InstanceAdmin || out.Session.User.HasPassword {
+		t.Fatalf("provisioned login = %+v, %v", out, err)
+	}
+	var memberships int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM memberships WHERE user_id = ?`, out.Session.User.ID).Scan(&memberships); err != nil || memberships != 0 {
+		t.Fatalf("memberships = %d, %v", memberships, err)
+	}
+	if ok, _ := f.audit.HasEvent(t.Context(), auth.ActionUserProvision, map[string]string{"provider": "corp", "subject": "sub-new"}); !ok {
+		t.Fatal("no user.provision event")
+	}
+	// The same identity signs in again as the same user.
+	again, err := f.login(tokenSpec{sub: "sub-new"})
+	if err != nil || again.Session.User.ID != out.Session.User.ID {
+		t.Fatalf("second login = %+v, %v", again, err)
+	}
+}
+
+func TestProvisioningCollision(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	f.addUser("alice", "")
+	_, err := f.login(tokenSpec{sub: "sub-squatter", mut: func(c map[string]any) { c["preferred_username"] = "ALICE" }})
+	f.wantRefusal(err, oidc.ReasonUsernameTaken)
+	var linked int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM users WHERE external_subject IS NOT NULL`).Scan(&linked); err != nil || linked != 0 {
+		t.Fatalf("linked users = %d, %v", linked, err)
+	}
+	// A username claim that is missing or not a valid username provisions nobody.
+	for _, name := range []any{nil, "bad name!", strings.Repeat("a", 65), 42} {
+		_, err = f.login(tokenSpec{sub: "sub-x", mut: func(c map[string]any) { c["preferred_username"] = name }})
+		f.wantRefusal(err, oidc.ReasonUnknownIdentity)
+	}
+}
+
+func TestLinkMode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	uid := f.addUser("alice", "")
+	ctx := t.Context()
+
+	if _, _, err := f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("wrong")); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("right"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(authURL)
+	if pu.Query().Get("prompt") != "login" || pu.Query().Get("max_age") != "0" {
+		t.Fatalf("link URL lacks prompt=login and max_age=0: %s", authURL)
+	}
+	code := f.idp.issue(authURL, tokenSpec{sub: "sub-alice", mut: func(c map[string]any) { c["name"] = "Alice A."; c["auth_time"] = f.clock.now().Unix() }})
+	out, err := f.svc.Callback(ctx, "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1")
+	if err != nil || !out.Link || out.Token != "" {
+		t.Fatalf("link callback = %+v, %v", out, err)
+	}
+	// The callback wrote nothing: no session, no link.
+	var linked int
+	_ = f.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE external_subject IS NOT NULL`).Scan(&linked)
+	if linked != 0 || f.sessions() != 0 {
+		t.Fatalf("callback wrote: linked=%d sessions=%d", linked, f.sessions())
+	}
+	// Only the session that began it sees and confirms it.
+	if _, err := f.svc.PendingLink(handle, "session-b"); !errors.Is(err, oidc.ErrNoPendingLink) {
+		t.Fatalf("pending for another session: %v", err)
+	}
+	p, err := f.svc.PendingLink(handle, "session-a")
+	if err != nil || p.Subject != "sub-alice" || p.Name != "Alice A." || p.ProviderName != "Corp SSO" {
+		t.Fatalf("pending = %+v, %v", p, err)
+	}
+	if err := f.svc.ConfirmLink(ctx, handle, "session-a", "u-someone-else"); !errors.Is(err, oidc.ErrNoPendingLink) {
+		t.Fatalf("confirm for another user: %v", err)
+	}
+	// ... which consumed it; start again and confirm properly.
+	authURL, handle, _ = f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("right"))
+	pu, _ = url.Parse(authURL)
+	code = f.idp.issue(authURL, tokenSpec{sub: "sub-alice", mut: authNow(f)})
+	if _, err := f.svc.Callback(ctx, "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.ConfirmLink(ctx, handle, "session-a", uid); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if err := f.svc.ConfirmLink(ctx, handle, "session-a", uid); !errors.Is(err, oidc.ErrNoPendingLink) {
+		t.Fatalf("second confirm: %v", err)
+	}
+	if ok, _ := f.audit.HasEvent(ctx, auth.ActionUserLink, map[string]string{"subject": "sub-alice"}); !ok {
+		t.Fatal("no user.link event")
+	}
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatalf("login after link: %v", err)
+	}
+}
+
+func TestLinkRefusals(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	bob := f.addUser("bob", "")
+	carol := f.addUser("carol", "sub-carol")
+	ctx := t.Context()
+	link := func(uid, sub string) error {
+		authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, "s", []byte("right"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pu, _ := url.Parse(authURL)
+		code := f.idp.issue(authURL, tokenSpec{sub: sub, mut: authNow(f)})
+		if _, err := f.svc.Callback(ctx, "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1"); err != nil {
+			t.Fatal(err)
+		}
+		return f.svc.ConfirmLink(ctx, handle, "s", uid)
+	}
+	if err := link(bob, "sub-alice"); !errors.Is(err, auth.ErrIdentityTaken) {
+		t.Fatalf("identity linked elsewhere: %v", err)
+	}
+	if err := link(carol, "sub-other"); !errors.Is(err, auth.ErrAlreadyLinked) {
+		t.Fatalf("already linked: %v", err)
+	}
+}
+
+// TestOIDCNoSecretsLogged: no code, token, state, nonce or secret reaches
+// the log or an audit event, on success or failure.
+func TestOIDCNoSecretsLogged(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	f.addUser("alice", "sub-alice")
+	u, state, handle := f.begin()
+	pu, _ := url.Parse(u)
+	nonce := pu.Query().Get("nonce")
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	f.idp.mu.Lock()
+	idToken := f.idp.codes[code].token
+	f.idp.mu.Unlock()
+	out, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.login(tokenSpec{sub: "sub-x", signer: "none"})
+	_, _ = f.login(tokenSpec{sub: "sub-y"})
+	f.svc2fail(t)
+
+	var records []audit.Record
+	records, err = f.audit.Records(t.Context(), 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	all.WriteString(f.logs.String())
+	for _, r := range records {
+		all.WriteString(r.Details + r.Target + r.Action + r.Result)
+	}
+	for _, secret := range []string{code, idToken, state, nonce, testClientSecret, out.Token, handle, "ACCESS-TOKEN-VALUE", "REFRESH-TOKEN-VALUE", "SECRET-ECHO"} {
+		if secret != "" && strings.Contains(all.String(), secret) {
+			t.Fatalf("a secret reached the logs or the audit log: %.12s...", secret)
+		}
+	}
+}
+
+// svc2fail provokes the failure paths whose logging matters.
+func (f *fixture) svc2fail(t *testing.T) {
+	t.Helper()
+	f.idp.set(func(p *idp) { p.tokenErr = true })
+	_, _ = f.login(tokenSpec{sub: "sub-alice"})
+	f.idp.set(func(p *idp) { p.tokenErr = false; p.issuer = "https://evil.example.com" })
+	f.clock.advance(2 * time.Hour) // discovery expires and is fetched again
+	_, _, _ = f.svc.Start(t.Context(), "corp")
+}
+
+func TestConfigValidate(t *testing.T) {
+	t.Parallel()
+	ok := oidc.ProviderConfig{ID: "corp", Name: "Corp", Issuer: "https://idp.example.com/realms/x", ClientID: "c", ClientSecret: "s"}
+	with := func(mod func(*oidc.ProviderConfig)) oidc.Config {
+		p := ok
+		mod(&p)
+		return oidc.Config{RedirectBase: "https://lumarack.example.com", Providers: []oidc.ProviderConfig{p}}
+	}
+	five := oidc.Config{RedirectBase: "https://lumarack.example.com"}
+	for i := range 5 {
+		p := ok
+		p.ID = string(rune('a' + i))
+		five.Providers = append(five.Providers, p)
+	}
+	bad := map[string]oidc.Config{
+		"http issuer":          with(func(p *oidc.ProviderConfig) { p.Issuer = "http://idp.example.com" }),
+		"issuer with query":    with(func(p *oidc.ProviderConfig) { p.Issuer = "https://idp.example.com/?a=b" }),
+		"issuer with userinfo": with(func(p *oidc.ProviderConfig) { p.Issuer = "https://u:p@idp.example.com" }),
+		"bad id":               with(func(p *oidc.ProviderConfig) { p.ID = "Corp_1" }),
+		"no secret":            with(func(p *oidc.ProviderConfig) { p.ClientSecret = "" }),
+		"no client id":         with(func(p *oidc.ProviderConfig) { p.ClientID = "" }),
+		"bad scope":            with(func(p *oidc.ProviderConfig) { p.Scopes = []string{"a b"} }),
+		"five providers":       five,
+		"no providers":         {RedirectBase: "https://lumarack.example.com"},
+		"http redirect base":   {RedirectBase: "http://lumarack.example.com", Providers: []oidc.ProviderConfig{ok}},
+		"redirect with path":   {RedirectBase: "https://lumarack.example.com/x", Providers: []oidc.ProviderConfig{ok}},
+		"duplicate ids":        {RedirectBase: "https://lumarack.example.com", Providers: []oidc.ProviderConfig{ok, ok}},
+	}
+	for name, cfg := range bad {
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := with(func(*oidc.ProviderConfig) {}).Validate(); err != nil {
+		t.Errorf("valid config refused: %v", err)
+	}
+}
+
+func authNow(f *fixture) func(map[string]any) {
+	return func(c map[string]any) { c["auth_time"] = f.clock.now().Unix() }
+}
+
+// TestLinkModeNeedsFreshAuthTime: link mode refuses a token that does not
+// prove the user authenticated at the provider after the attempt began, as
+// when the provider ignored prompt=login and max_age=0 (review M1).
+func TestLinkModeNeedsFreshAuthTime(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	uid := f.addUser("alice", "")
+	for _, mut := range []func(map[string]any){
+		nil,
+		func(c map[string]any) { c["auth_time"] = f.clock.now().Add(-time.Hour).Unix() },
+	} {
+		authURL, handle, err := f.svc.StartLink(t.Context(), "corp", uid, "s", []byte("right"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pu, _ := url.Parse(authURL)
+		code := f.idp.issue(authURL, tokenSpec{sub: "sub-x", mut: mut})
+		_, err = f.svc.Callback(t.Context(), "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1")
+		f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	}
+}
+
+// TestCrossSiteCallbackCannotCancel: a callback with the cookie but the
+// wrong state leaves the attempt in place (review L2).
+func TestCrossSiteCallbackCannotCancel(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	_, err := f.svc.Callback(t.Context(), "corp", handle, "forged", "x", "", "192.0.2.9")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+	if _, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1"); err != nil {
+		t.Fatalf("the victim's sign-in was cancelled: %v", err)
+	}
+}
