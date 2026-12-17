@@ -112,6 +112,8 @@ describe('backups', () => {
     const server = fakeServer({
       'GET /api/session': { status: 200, body: admin },
       'GET /api/admin/backups': [list(), list(entry(lrbk, 'encrypted'))],
+      'GET /api/admin/users': { status: 200, body: { users: [] } },
+      'GET /api/admin/password-login': { status: 200, body: { mode: 'all' } },
       'POST /api/admin/backups': [
         { status: 423, body: { error: 'Unseal the vault before creating an encrypted backup.', code: 'sealed' } },
         { status: 201, body: entry(lrbk, 'encrypted') },
