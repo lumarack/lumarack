@@ -3,7 +3,7 @@
 // checked field by field, every string it carries is cleaned and cut again
 // here, and codes map to the app's own words from a fixed table. Nothing
 // from a file is ever rendered as markup, a link, a class or a style.
-import type { Api, ApiError } from '../api';
+import type { Api, ApiError, ApiResult } from '../api';
 import { clean } from '../redfish/api';
 import { enc } from '../workspace/api';
 
@@ -39,6 +39,28 @@ export function exportFileName(workspace: string, format: ExportFormat, now = ne
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const name = workspace.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+|\.+$/g, '').slice(0, 64) || 'workspace';
   return `${name}-inventory-${stamp}.${format}`;
+}
+
+/** What the native Save panel's call answers: the file's base name, or nothing saved when cancelled. */
+export interface ExportDialogResult {
+  saved: boolean;
+  name: string;
+}
+
+function isDialogResult(v: unknown): v is { saved: boolean; name?: string } {
+  return isObj(v) && typeof v.saved === 'boolean' && (v.name === undefined || typeof v.name === 'string');
+}
+
+/**
+ * Exports through the native Save panel Go opens (macOS and Linux, T10.4):
+ * the WebView there has no showSaveFilePicker. The page sends the format
+ * only and learns the chosen file's base name, never a path.
+ */
+export async function exportWithDialog(api: Api, ws: string, format: ExportFormat): Promise<ApiResult<ExportDialogResult>> {
+  const res = await api.send('POST', `${base(ws)}/export/dialog`, { format }, isDialogResult);
+  if (!res.ok) return res;
+  // The name is shown, so it is cleaned and cut like every other file-derived string.
+  return { ok: true, status: res.status, data: { saved: res.data.saved, name: clean(res.data.name ?? '', 128) } };
 }
 
 /** The part of the File System Access API that Save As uses (WebView2 has it, T8.D4). */

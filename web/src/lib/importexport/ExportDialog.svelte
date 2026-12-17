@@ -15,7 +15,7 @@
   import Dialog from '../components/Dialog.svelte';
   import Button from '../components/Button.svelte';
   import { getShell } from '../shell';
-  import { exportFileName, exportHref, saveFilePicker, type ExportFormat } from './api';
+  import { exportFileName, exportHref, exportWithDialog, saveFilePicker, type ExportFormat } from './api';
 
   interface Props {
     workspace: { id: string; name: string };
@@ -27,6 +27,9 @@
   const api = getApi();
   const shell = getShell();
   const picker = shell?.desktop?.() ? saveFilePicker() : null;
+  // macOS and Linux (T10.4): the WebView has no picker, so Go opens the
+  // native Save panel and writes the file; the page sees only its name.
+  const native = !!shell?.desktop?.() && !picker;
 
   let format = $state<ExportFormat>('json');
   let busy = $state(false);
@@ -43,6 +46,17 @@
     json: { description: 'Lumarack inventory (JSON)', accept: { 'application/json': ['.json'] } },
     csv: { description: 'Lumarack inventory (CSV)', accept: { 'text/csv': ['.csv'] } },
   };
+
+  async function saveNative() {
+    if (!native || busy) return;
+    error = '';
+    saved = '';
+    busy = true;
+    const res = await exportWithDialog(api, workspace.id, format);
+    busy = false;
+    if (!res.ok) error = errorText(res);
+    else if (res.data.saved) saved = res.data.name || 'the file';
+  }
 
   async function saveAs() {
     if (!picker || busy) return;
@@ -78,7 +92,7 @@
   <div class="lr-dialog__form">
     <p class="lr-dialog__body">
       The file holds folders, hosts, notes, tags, settings and endpoints. It holds no credentials, credential profiles,
-      pins or host keys. The export is recorded in the audit log.{picker
+      pins or host keys. The export is recorded in the audit log.{picker || native
         ? ''
         : ' If the download is a small file holding an error message instead, sign in again and retry.'}
     </p>
@@ -105,8 +119,8 @@
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <div class="lr-dialog__actions">
       <Button onclick={onClose} disabled={busy}>Close</Button>
-      {#if picker}
-        <Button variant="primary" onclick={saveAs} disabled={busy}>Save {format.toUpperCase()}…</Button>
+      {#if picker || native}
+        <Button variant="primary" onclick={picker ? saveAs : saveNative} disabled={busy}>Save {format.toUpperCase()}…</Button>
       {:else}
         <a class="lr-btn lr-btn--primary" href={exportHref(workspace.id, format)} download="">Download {format.toUpperCase()}</a>
       {/if}

@@ -18,7 +18,7 @@
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
-  import { getApi } from '../api';
+  import { getApi, type SocketTicket } from '../api';
   import { getShell } from '../shell';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
@@ -226,9 +226,10 @@
       // Taken before any wait, so a remount never offers it twice. A Telnet
       // terminal is never detached, so it never has one.
       const reattach = telnet ? undefined : takeTicket?.();
-      let ticket: string | undefined;
+      let ticket: SocketTicket | undefined;
       if (desktop) {
-        const res = await api.socketTicket();
+        // Bound to the exact path the upgrade will use (the query is not part of it).
+        const res = await api.socketTicket(reattach ? `${path}/attach` : path);
         if (gone) return;
         if (!res.ok) {
           failure = 'The terminal could not be opened. Reconnect to try again.';

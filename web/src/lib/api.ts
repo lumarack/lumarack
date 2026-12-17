@@ -196,9 +196,21 @@ function isDesktopSetup(data: unknown): data is DesktopSetup {
   return !('warning' in data) || typeof data.warning === 'string';
 }
 
-function isSocketTicket(data: unknown): data is { ticket: string } {
+/**
+ * A socket ticket for the desktop's loopback listener. On macOS and Linux
+ * it also names where to open the socket (ws://127.0.0.1:<port>), because
+ * WebKit cannot map a host name to the listener; on Windows base is absent.
+ */
+export interface SocketTicket {
+  ticket: string;
+  base?: string;
+}
+
+function isSocketTicket(data: unknown): data is SocketTicket {
   if (!data || typeof data !== 'object' || !('ticket' in data) || typeof data.ticket !== 'string') return false;
-  return /^[A-Za-z0-9_-]{43}$/.test(data.ticket);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(data.ticket)) return false;
+  if (!('base' in data) || data.base === undefined) return true;
+  return typeof data.base === 'string' && /^ws:\/\/127\.0\.0\.1:\d{1,5}$/.test(data.base);
 }
 
 export class Api {
@@ -428,15 +440,15 @@ export class Api {
    * (never in the URL); the server answers with the terminal protocol only.
    * Null without a session token.
    */
-  terminalSocket(path: string, cols: number, rows: number, ticket?: string): WebSocket | null {
+  terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
     if (this.#csrfToken === null) return null;
-    const url = new URL(path, location.href);
+    const url = new URL(path, ticket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ cols: String(cols), rows: String(rows) }).toString();
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
     // Desktop (T8.D2): the single-use ticket the loopback listener wants.
-    if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket}`);
+    if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);
     const socket = new WebSocket(url, protocols);
     socket.binaryType = 'arraybuffer';
     return socket;
@@ -447,15 +459,15 @@ export class Api {
    * reattach ticket goes as a third subprotocol, never in the URL, which
    * carries no query at all: the server refuses one.
    */
-  terminalAttachSocket(path: string, ticket: string, desktopTicket?: string): WebSocket | null {
+  terminalAttachSocket(path: string, ticket: string, desktopTicket?: SocketTicket): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalAttachSocket: not an API path');
     if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new Error('terminalAttachSocket: not a ticket');
     if (this.#csrfToken === null) return null;
-    const url = new URL(`${path}/attach`, location.href);
+    const url = new URL(`${path}/attach`, desktopTicket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = '';
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`, `lumarack.reattach.${ticket}`];
-    if (desktopTicket !== undefined) protocols.push(`lumarack.desktop.${desktopTicket}`);
+    if (desktopTicket !== undefined) protocols.push(`lumarack.desktop.${desktopTicket.ticket}`);
     const socket = new WebSocket(url, protocols);
     socket.binaryType = 'arraybuffer';
     return socket;
@@ -572,14 +584,15 @@ export class Api {
   }
 
   /**
-   * A single-use ticket for one WebSocket upgrade on the desktop's
-   * loopback listener (T8.D2). It is sent as a subprotocol, never in a URL.
+   * A single-use ticket for one WebSocket upgrade of path on the desktop's
+   * loopback listener (T8.D2, T91). It is sent as a subprotocol, never in a URL.
    */
-  async socketTicket(): Promise<ApiResult<string>> {
-    const res = await this.#request<unknown>('POST', '/api/desktop/socket-ticket', {}, true);
+  async socketTicket(path: string): Promise<ApiResult<SocketTicket>> {
+    // Bound to this session, this exact path (no query) and this page's origin.
+    const res = await this.#request<unknown>('POST', '/api/desktop/socket-ticket', { path }, true);
     if (!res.ok) return res;
     if (!isSocketTicket(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
-    return { ok: true, status: res.status, data: res.data.ticket };
+    return { ok: true, status: res.status, data: { ticket: res.data.ticket, base: res.data.base } };
   }
 
   /**

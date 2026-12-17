@@ -2,6 +2,7 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
+import { connectSrc } from './csp.ts';
 
 // The Go server, started by `make dev`.
 const api = 'http://127.0.0.1:8443';
@@ -25,7 +26,7 @@ export default defineConfig({
           'style-src': ['self'],
           'img-src': ['self'],
           'font-src': ['self'],
-          'connect-src': ['self'],
+          'connect-src': connectSrc(process.env),
           'object-src': ['none'],
           'base-uri': ['self'],
           'form-action': ['self'],
@@ -49,7 +50,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'csp.test.ts'],
     setupFiles: ['./vitest-setup.ts'],
   },
 });

@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -162,6 +164,21 @@ type Config struct {
 	// (desktop mode, T8.D2 Decision 3); nil answers 503 on the ticket
 	// route in desktop mode.
 	DesktopOpen func(url string) error
+	// DesktopOrigin is the origin the desktop's WebView loads the app
+	// from, scheme and host only: "http://wails.localhost" (the default,
+	// Windows) or what Wails reports on WebKit, for instance
+	// "wails://wails". The server accepts exactly this Origin and Host.
+	DesktopOrigin string
+	// DesktopDirectSockets is set on macOS and Linux, where WebKit cannot
+	// map a host name to the loopback listener: the page opens terminal
+	// sockets on ws://127.0.0.1:<port>, a cross-site upgrade accepted only
+	// with a socket ticket bound to the session, the path and DesktopOrigin
+	// (T91).
+	DesktopDirectSockets bool
+	// DesktopSaveDialog opens the native Save panel for exports on macOS
+	// and Linux, where the WebView has no showSaveFilePicker (T10.4); nil
+	// answers 503 on the route.
+	DesktopSaveDialog SaveDialog
 	// DesktopWindows opens the desktop's secondary windows (desktop mode,
 	// T9.2c); nil answers 503 on the window route.
 	DesktopWindows DesktopWindows
@@ -210,6 +227,8 @@ type Server struct {
 	// handoffs hold reattach tickets moving between desktop windows
 	// (T9.2c).
 	handoffs *handoffs
+	// loopback is the loopback listener's address once Serve runs.
+	loopback atomic.Pointer[string]
 }
 
 // NewServer returns a server for cfg.
@@ -236,7 +255,14 @@ func NewServer(cfg Config) *Server {
 		cfg.TLSCertificate, cfg.BMCCertificate, cfg.TrustedProxies = nil, nil, nil
 		cfg.AllowedHosts = []string{DesktopHost}
 	}
-	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg), cfg.AllowedHosts), logger: cfg.Logger,
+	scheme := "http"
+	if cfg.Desktop != nil && cfg.DesktopOrigin != "" {
+		// A malformed origin accepts nothing (empty scheme and host).
+		var host string
+		scheme, host = parseDesktopOrigin(cfg.DesktopOrigin)
+		cfg.AllowedHosts = []string{host}
+	}
+	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg, scheme), cfg.AllowedHosts), logger: cfg.Logger,
 		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now),
 		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
@@ -256,9 +282,9 @@ func NewServer(cfg Config) *Server {
 // originScheme is the one scheme the server accepts in an Origin: https
 // with TLS or a trusted proxy, http only on a loopback listen address
 // without either, and none otherwise (T1.7b).
-func originScheme(cfg Config) string {
+func originScheme(cfg Config, desktopScheme string) string {
 	if cfg.Desktop != nil {
-		return "http" // http://wails.localhost, answered in process
+		return desktopScheme // answered in process
 	}
 	if cfg.TLSCertificate != nil || len(cfg.TrustedProxies) > 0 {
 		return "https"
@@ -271,6 +297,40 @@ func originScheme(cfg Config) string {
 		return "http"
 	}
 	return ""
+}
+
+// parseDesktopOrigin splits "scheme://host" (nothing else) into its parts,
+// or returns empty ones.
+func parseDesktopOrigin(o string) (scheme, host string) {
+	u, err := url.Parse(o)
+	if err != nil || u.Scheme == "" || !validDesktopHost(u.Host) || u.Opaque != "" || u.User != nil || u.Path != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(o, "?") || strings.Contains(o, "#") {
+		return "", ""
+	}
+	return u.Scheme, u.Host
+}
+
+// validDesktopHost accepts a DNS-style name without a port: never an IP
+// literal or a loopback name (the default browser can produce those; T91),
+// except Windows' wails.localhost.
+func validDesktopHost(h string) bool {
+	if h == DesktopHost {
+		return true
+	}
+	if h == "" || len(h) > 253 || net.ParseIP(h) != nil || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		edge := i == 0 || i == len(h)-1
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case (c == '-' || c == '.') && !edge:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // serverTLSConfig is the application's own HTTPS configuration: modern
@@ -340,7 +400,7 @@ func (s *Server) routes() http.Handler {
 	newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger).register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
-	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
+	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.rec = s.cfg.Recordings
@@ -386,7 +446,17 @@ func (s *Server) routes() http.Handler {
 	}
 	bh.register(rt)
 	if s.cfg.Desktop != nil {
-		(&desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal}).register(rt)
+		dh := &desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal,
+			isWebSocketRoute: rt.isWebSocketRoute}
+		if s.cfg.DesktopDirectSockets {
+			dh.direct = func() string {
+				if a := s.loopback.Load(); a != nil {
+					return "ws://" + *a
+				}
+				return ""
+			}
+		}
+		dh.register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
@@ -441,7 +511,7 @@ func (s *Server) routes() http.Handler {
 		// In process: the app only; BMC hosts never reach Wails' handler.
 		// The loopback listener: ticketed upgrades and the BMC proxy.
 		s.handler = desktopRecover(s.logger, forwardedClient(nil, hostDispatch(s.origins, nil, app, nil)))
-		return forwardedClient(nil, loopbackHandler(app, rt.isWebSocketRoute, s.tickets, s.cfg.BMC, bmc))
+		return forwardedClient(nil, loopbackHandler(app, rt.isWebSocketRoute, s.tickets, s.cfg.BMC, bmc, s.cfg.DesktopDirectSockets))
 	}
 	h := forwardedClient(s.cfg.TrustedProxies, hostDispatch(s.origins, s.cfg.BMC, app, bmc))
 	if s.cfg.TLSCertificate == nil && len(s.cfg.TrustedProxies) > 0 {
@@ -592,6 +662,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	// (and its TLS config) inside Serve, so reading those fields afterwards
 	// would race.
 	useTLS := s.cfg.TLSCertificate != nil
+	if s.cfg.Desktop != nil {
+		a := ln.Addr().String()
+		s.loopback.Store(&a)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		if useTLS {

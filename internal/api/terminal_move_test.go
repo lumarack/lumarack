@@ -436,7 +436,7 @@ func TestDesktopTerminalMove(t *testing.T) {
 	t.Parallel()
 	dt := newDesktopTerminal(t, false)
 	origin := "http://" + DesktopHost
-	c1, _ := dt.dial(t, DesktopHost, origin, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID), dt.protocols(dt.ticket(t))...)
+	c1, _ := dt.dial(t, DesktopHost, origin, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID), dt.protocols(dt.ticket(t, dt.path(dt.a.ID, dt.host.ID, dt.ep.ID)))...)
 	if c1 == nil {
 		t.Fatal("open refused")
 	}
@@ -449,7 +449,7 @@ func TestDesktopTerminalMove(t *testing.T) {
 		status != http.StatusForbidden {
 		t.Fatalf("attach without a socket ticket: connected %v, status %d", c != nil, status)
 	}
-	c2, _ := dt.dial(t, DesktopHost, origin, attachPath, append(dt.protocols(dt.ticket(t)), reattachProtocol+v)...)
+	c2, _ := dt.dial(t, DesktopHost, origin, attachPath, append(dt.protocols(dt.ticket(t, attachPath)), reattachProtocol+v)...)
 	if c2 == nil {
 		t.Fatal("attach refused")
 	}
