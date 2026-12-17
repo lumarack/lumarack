@@ -170,11 +170,12 @@ func TestSameUser(t *testing.T) {
 		c := dialHost(t, host, ln.Port())
 		err = <-got
 		_ = c.Close()
-		if runtime.GOOS == "windows" && err != nil {
+		// Windows and Linux look the peer up; elsewhere SameUser fails
+		// closed until the macOS lookup exists.
+		if lookup := runtime.GOOS == "windows" || runtime.GOOS == "linux"; lookup && err != nil {
 			t.Fatalf("own connection over %s refused: %v", host, err)
-		}
-		if runtime.GOOS != "windows" && !errors.Is(err, ErrForeignPeer) {
-			t.Fatalf("off Windows over %s: %v", host, err)
+		} else if !lookup && !errors.Is(err, ErrForeignPeer) {
+			t.Fatalf("on %s over %s: %v", runtime.GOOS, host, err)
 		}
 	}
 }

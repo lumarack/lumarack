@@ -93,6 +93,13 @@ func run() error {
 	if dir, err = desktop.PrepareDataDir(dir); err != nil {
 		return err
 	}
+	// Held for the app's lifetime so --remove-data refuses while it runs
+	// (a no-op on Windows, which refuses the rename itself).
+	lock, err := desktop.LockDataDir(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	logFile, err := desktopapp.OpenLog(dir)
 	if err != nil {
 		return err

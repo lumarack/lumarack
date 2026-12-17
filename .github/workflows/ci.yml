@@ -45,6 +45,51 @@ jobs:
       - name: make desktop
         run: make desktop
 
+  # The portable desktop core (T10.4a): data directory, lock, peer check and
+  # openers run for real on Linux, with a Secret Service for the keychain
+  # round trip; macOS compiles and vets it and runs the tests that need no
+  # cgo. The macOS Keychain and libproc peer check arrive with T10.4c.
+  desktop-linux:
+    name: desktop core (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install a Secret Service
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus-x11 libsecret-tools
+
+      - name: Desktop core tests with a keyring
+        run: |
+          dbus-run-session -- bash -ec '
+            set -o pipefail
+            echo -n "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            go test -race -count=1 -v -run "SecretService" ./internal/desktop/ | tee /tmp/ss.log
+            ! grep -q -- "--- SKIP: TestSecretServiceRoundTrip" /tmp/ss.log
+            go test -race ./internal/desktop/... ./internal/desktopapp/...'
+
+  desktop-macos:
+    name: desktop core (macos)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Desktop core tests
+        run: go test -race ./internal/desktop/... ./internal/desktopapp/...
+
   desktop:
     name: desktop (windows)
     runs-on: windows-latest

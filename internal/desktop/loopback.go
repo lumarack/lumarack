@@ -12,7 +12,7 @@ import (
 )
 
 // ErrForeignPeer is returned by a peer check for a connection whose
-// process does not run as this Windows user.
+// process does not run as this OS user.
 var ErrForeignPeer = errors.New("the connection comes from another user's process")
 
 // ErrPortInUse is returned by ListenLoopback when the port is taken.

@@ -1,11 +1,11 @@
-//go:build !windows
+//go:build !windows && !linux && !darwin
 
 package desktop
 
 import "errors"
 
-// OpenBrowser is not available: the desktop is Windows only in v1.1.
+// OpenBrowser is not available on this system.
 func OpenBrowser(string) error { return errors.New("opening a browser is not supported here") }
 
-// OpenReleasePage is not available: the desktop is Windows only in v1.1.
+// OpenReleasePage is not available on this system.
 func OpenReleasePage(string) error { return errors.New("opening a browser is not supported here") }
