@@ -51,7 +51,10 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/$name"
 mkdir "$stage"
 
-CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -tags desktop,production,gtk3 -trimpath \
+# -buildvcs=false: Go stamps "modified" into the binary when the tree has
+# untracked files (the first build's output is one), so a rebuild of the same
+# commit would differ.
+CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildvcs=false -tags desktop,production,gtk3 -trimpath \
   -ldflags "-s -w -buildid= -X main.version=$version" -o "$stage/lumarack-desktop" ./cmd/desktop
 install -m 0644 LICENSE "$stage/LICENSE"
 install -m 0644 "$here/io.github.lumarack.Desktop.desktop" "$stage/io.github.lumarack.Desktop.desktop"
