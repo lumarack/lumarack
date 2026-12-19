@@ -339,6 +339,7 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | `<archive>.sbom.json` | an SPDX software bill of materials for each archive |
 | `lumarack-desktop_<version>_windows_amd64_setup.exe` | the desktop app's installer ([Desktop app](#desktop-app-windows)) |
 | `lumarack-desktop_<version>_windows_amd64.exe`, `….exe.sbom.json` | the desktop app itself, to run without installing, and its SPDX SBOM |
+| `lumarack-desktop_<version>_linux_amd64.deb`, `….rpm`, `….tar.gz`, `….tar.gz.sbom.json` | the Linux desktop app for Ubuntu and Debian, for Fedora, and as a tarball for other distributions, with the SPDX SBOM of its binary ([Desktop app](#desktop-app-linux)) |
 | `checksums.txt` | SHA-256 of every archive, desktop file and SBOM |
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
@@ -467,3 +468,64 @@ Close Lumarack, then uninstall it from **Settings → Apps → Installed apps**.
 To delete your data as well, tick **Delete my data** in the uninstaller and confirm. That deletes `%LOCALAPPDATA%\Lumarack` (vault, hosts, backups and recordings on this computer) and the Lumarack key in Credential Manager, for good. Encrypted backups you copied elsewhere are not touched. A silent uninstall (`"%LOCALAPPDATA%\Programs\Lumarack\Uninstall Lumarack.exe" /S`) never deletes data.
 
 If the data could not be deleted (the uninstaller says so, usually because Lumarack or its WebView was still running), delete it by hand: close Lumarack, delete the `%LOCALAPPDATA%\Lumarack` folder and any `%LOCALAPPDATA%\Lumarack.removing-…` folder (what a stopped removal left behind), and in **Credential Manager → Windows Credentials** remove the generic credentials whose names start with `Lumarack/vault-key/`.
+
+## Desktop app (Linux)
+
+The Lumarack desktop app runs Lumarack for one person on one Linux computer (x86-64, a GNOME or KDE class desktop), with no server. It listens only on `127.0.0.1`, on a random port, and serves that port only to programs of your own account (it checks the owner of each connection). The window is WebKitGTK, the browser engine your distribution already ships, so it gets the distribution's security updates; no remote page ever loads in it. The design is in [T10.4](tasks/T10.4-desktop-macos-linux.md) and [cmd/desktop/README.md](../cmd/desktop/README.md).
+
+| Your system | File |
+| --- | --- |
+| Ubuntu 22.04 or later, Debian 12 or later | `lumarack-desktop_<version>_linux_amd64.deb` |
+| Fedora 40 or later | `lumarack-desktop_<version>_linux_amd64.rpm` |
+| anything else with GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1`) | `lumarack-desktop_<version>_linux_amd64.tar.gz` |
+
+Only x86-64 is built. There is no AppImage, Flatpak or Snap (they would bundle a WebKitGTK that no longer gets security fixes), and no apt or yum repository: you download a file from the release and verify it first.
+
+### Verifying the desktop app (Linux)
+
+**The packages are not GPG-signed.** `apt` and `dnf` will say the file is not from a repository, which is true. What ties the file to this project is the release's cosign signature over `checksums.txt`, checked below; do it before you install anything as root. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `sha256sum`:
+
+```sh
+VERSION=1.3.0
+FILE="lumarack-desktop_${VERSION}_linux_amd64.deb"   # or .rpm, or .tar.gz
+IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
+ISSUER="https://token.actions.githubusercontent.com"
+BASE="https://github.com/lumarack/lumarack/releases/download/v$VERSION"
+curl -fsSLO "$BASE/checksums.txt" -O "$BASE/checksums.txt.sigstore.json" -O "$BASE/$FILE"
+```
+
+```sh
+cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" checksums.txt
+```
+
+```sh
+grep "  $FILE\$" checksums.txt | sha256sum -c -
+```
+
+`cosign verify-blob` must print `Verified OK`, and the last command must print `<file>: OK`. With the [GitHub CLI](https://cli.github.com/) you can also check the build-provenance attestation:
+
+```sh
+gh attestation verify "$FILE" --repo lumarack/lumarack --signer-workflow lumarack/lumarack/.github/workflows/release.yml --source-ref "refs/tags/v$VERSION" --deny-self-hosted-runners
+```
+
+### Installing (Linux)
+
+- **Ubuntu, Debian:** `sudo apt install ./lumarack-desktop_<version>_linux_amd64.deb` (the `./` matters; it pulls `libwebkit2gtk-4.1-0` and `libgtk-3-0`).
+- **Fedora:** `sudo dnf install ./lumarack-desktop_<version>_linux_amd64.rpm` (dnf says it skipped OpenPGP checks for a local file; that is expected, and it is why the cosign and checksum steps above come first. Never add `--nogpgcheck` to get past an error: there is no signature for dnf to check, so a failure is something else.)
+- **Other distributions:** install GTK 3 and WebKitGTK 4.1 from your package manager, unpack the tarball and run `lumarack-desktop` from it. To get a menu entry, copy `io.github.lumarack.Desktop.desktop` to `~/.local/share/applications/` (change `Exec=` to the full path of the binary) and `io.github.lumarack.Desktop.svg` to `~/.local/share/icons/hicolor/scalable/apps/`.
+- **From source:** `make desktop-linux` (Go, Node, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `pkg-config`) writes `bin/lumarack-desktop`; `make desktop-linux-packages` builds the three files (see the [Makefile](../Makefile)). Both replace `web/build` with the desktop's frontend, so run `make web` before `make build` afterwards.
+
+The packages install `/usr/bin/lumarack-desktop`, a menu entry and an icon, and nothing else: no service, no autostart entry, no udev rule, no setuid file, and no install or removal script. Check the version with `lumarack-desktop --version`.
+
+### Using it (Linux)
+
+- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If your desktop has a Secret Service (GNOME Keyring, KWallet), the keychain unlock option keeps an unseal key there; without one only the passphrase is offered.
+- **Data:** everything is in `$XDG_DATA_HOME/lumarack` (`~/.local/share/lumarack`), mode `0700`, checked at every start: the database, `backups/`, `recordings/`, the WebView's files in `webview/` and `desktop.log`. Back it up like any folder and use encrypted backups (Admin → Backups) for copies that leave the computer. The keychain item is not in the folder, so a restored copy needs the passphrase. Other users of the computer cannot open the folder or the app's port.
+- **Export:** **Save…** opens your desktop's file dialog. The file is written beside the one you pick under a hidden temporary name and renamed when complete, so a cancelled or failed export leaves your file alone. If the app is killed or the computer loses power in the middle, a hidden `.lumarack-export-*` file can stay in the folder you chose; it holds an unfinished export, which can include credentials if you exported them, so find it with `ls -a` and delete it. SFTP and other downloads may not work in this window yet.
+- **Browser panels and release notes** open in your default browser through `/usr/bin/xdg-open` (from `xdg-utils`); without it, Lumarack shows the address to copy.
+- **Updates:** as on Windows (see [above](#using-it)): one question after setup, then a daily check of GitHub's API when on, and **Open release page** to open the release; Lumarack installs nothing itself. Update with the same `apt` or `dnf` command on the next release's verified file.
+- **Two launches:** a second launch focuses the first. Wayland and X11 sessions both work.
+
+### Uninstalling (Linux)
+
+`sudo apt remove lumarack-desktop` or `sudo dnf remove lumarack-desktop` removes the program and **keeps your data**, because it lives in each user's home, not in the package. To delete it as well, quit Lumarack and run `lumarack-desktop --remove-data` **before** removing the package (it deletes the data directory and the keychain item, and refuses while the app runs), or delete `~/.local/share/lumarack` and Lumarack's entry in your keyring by hand.

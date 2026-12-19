@@ -1,0 +1,79 @@
+# nfpm configuration for the Linux desktop's .deb and .rpm (T10.4b2,
+# docs/tasks/T10.4-desktop-macos-linux.md Decision 9). Run by build.sh, which
+# sets VERSION and runs from the staged files (src paths are relative to it).
+#
+# The packages only place files. There are no maintainer scripts, no service,
+# no autostart entry, no udev rule, no group change and no setuid file; the
+# smoke test checks each of those. User data (per user, under
+# $XDG_DATA_HOME/lumarack) is never touched by install, upgrade or removal.
+name: lumarack-desktop
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+section: net
+priority: optional
+maintainer: Lumarack project <noreply@github.com>
+description: |-
+  Lumarack desktop app: BMC and SSH access in one window.
+  Runs Lumarack for one person on one computer, with no server. It listens
+  only on 127.0.0.1 and keeps its data under ~/.local/share/lumarack.
+vendor: Lumarack
+homepage: https://github.com/lumarack/lumarack
+license: AGPL-3.0-only
+
+contents:
+  - src: lumarack-desktop
+    dst: /usr/bin/lumarack-desktop
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: io.github.lumarack.Desktop.desktop
+    dst: /usr/share/applications/io.github.lumarack.Desktop.desktop
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: io.github.lumarack.Desktop.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.lumarack.Desktop.svg
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  # Debian's copyright file and Fedora's licence file (nfpm leaves `doc`
+  # entries out of a .deb).
+  - src: LICENSE
+    dst: /usr/share/doc/lumarack-desktop/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: LICENSE
+    dst: /usr/share/licenses/lumarack-desktop/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+# The WebView and toolkit are the distribution's, so they get its security
+# updates (AppImage and a bundled WebKitGTK are out of scope for that
+# reason). The binary is linked on Ubuntu 22.04, hence glibc 2.35.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgtk-3-0
+      - libwebkit2gtk-4.1-0
+    recommends:
+      - xdg-utils
+      - gnome-keyring | kwalletmanager
+  rpm:
+    depends:
+      - gtk3
+      - webkit2gtk4.1
+    recommends:
+      - xdg-utils

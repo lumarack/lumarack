@@ -42,7 +42,14 @@ func run() error {
 	fs := flag.NewFlagSet("lumarack-desktop", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", dataDirHelp)
 	removeData := fs.Bool("remove-data", false, removeDataHelp)
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(os.Args[1:]); err != nil {
+		return err
+	}
+	// Before anything touches the data directory or the toolkit, so the
+	// package smoke test can run it with no display (T10.4b2).
+	if *showVersion {
+		_, err := fmt.Fprintln(os.Stdout, appVersion())
 		return err
 	}
 	if *removeData {

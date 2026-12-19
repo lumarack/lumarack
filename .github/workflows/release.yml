@@ -13,6 +13,14 @@
 # `desktop-signed`, a call to desktop-sign.yml (the signing slot; the brief
 # says what it needs).
 #
+# The Linux desktop app (T10.4b2, docs/tasks/T10.4-desktop-macos-linux.md) is
+# built on ubuntu-22.04 against GTK 3 and WebKitGTK 4.1, from a frontend
+# built in its own job with LUMARACK_DESKTOP_WS=1 (the wider connect-src the
+# terminal's direct WebSocket needs), which no other binary gets. Its
+# .tar.gz, .deb and .rpm are checked in clean containers, handed to the
+# release job and covered by the same checksums, signature and attestation.
+# They are not GPG-signed and no apt or yum repository is published.
+#
 # Users verify with the commands in docs/INSTALL.md, "Verifying a release";
 # they pin the signing identity to this file at a refs/tags/v ref, so keep
 # the file's path and name.
@@ -70,10 +78,112 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
 
+      # The server and the Windows app embed this build and must keep the
+      # narrow connect-src; only the Linux desktop's build may name the
+      # loopback socket (T91, deferred L1 of T10.4a2-linux).
+      - name: No loopback socket in the CSP
+        run: |
+          if grep -rIl 'ws://127\.0\.0\.1' web/build; then
+            echo "::error::web/build allows ws://127.0.0.1: LUMARACK_DESKTOP_WS must not reach the server build"
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-build
           path: web/build
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Linux desktop's frontend: the same source built with
+  # LUMARACK_DESKTOP_WS=1, in a job of its own like `web` (read-only token, no
+  # OIDC). Its output goes only to desktop-linux; the server and the Windows
+  # app never see it.
+  web-desktop-linux:
+    name: web (linux desktop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+          package-manager-cache: false
+
+      - name: Build the frontend for the Linux desktop
+        working-directory: web
+        env:
+          LUMARACK_DESKTOP_WS: "1"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+
+      - name: The loopback socket is in the CSP
+        run: grep -q "connect-src 'self' ws://127\.0\.0\.1:\*" web/build/index.html
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-build-desktop-linux
+          path: web/build
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Linux desktop packages. Read-only token, no OIDC: the Go compiler, the
+  # C toolchain and nfpm never run where a signing identity is reachable.
+  # ubuntu-22.04, so the binary needs glibc 2.35 only (the .deb says so).
+  # Its only output is dist-desktop-linux/.
+  desktop-linux:
+    name: desktop (linux)
+    needs: web-desktop-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build-desktop-linux
+          path: web/build
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install GTK 3 and WebKitGTK headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      # nfpm from a download checked against a pinned SHA-256.
+      - name: Install nfpm
+        run: |
+          nfpm=$(./packaging/linux/install-nfpm.sh "$RUNNER_TEMP/nfpm")
+          echo "NFPM=$nfpm" >> "$GITHUB_ENV"
+
+      - name: Build the app and the packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./packaging/linux/build.sh "${TAG#v}" dist-desktop-linux
+
+      - name: Install the packages in clean containers
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./packaging/linux/smoke-test.sh "${TAG#v}" dist-desktop-linux
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux
+          path: dist-desktop-linux
           if-no-files-found: error
           retention-days: 1
 
@@ -149,10 +259,11 @@ jobs:
 
   release:
     name: release
-    needs: [web, desktop, desktop-signed]
+    needs: [web, desktop, desktop-signed, desktop-linux]
     # Exactly one of desktop and desktop-signed runs; the other is skipped.
     if: >-
       !cancelled() && needs.web.result == 'success' &&
+      needs.desktop-linux.result == 'success' &&
       (needs.desktop.result == 'success' || needs.desktop-signed.result == 'success')
     runs-on: ubuntu-latest
     # Add a deployment rule (tags v* only) and required reviewers to this
@@ -180,6 +291,13 @@ jobs:
           name: desktop
           path: dist-desktop
 
+      # The Linux files arrive in a directory of their own and are merged into
+      # dist-desktop after each platform's names are checked (Desktop SBOMs).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux
+          path: dist-desktop-linux
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -199,19 +317,35 @@ jobs:
         with:
           syft-version: v1.57.2
 
-      # Exactly the two desktop files for this tag, and an SPDX SBOM of the
-      # app (the installer holds the same exe, as the smoke test checks).
-      # GoReleaser adds all three to checksums.txt and the release.
-      - name: Desktop SBOM
+      # Exactly the desktop files for this tag (Windows: the app and its
+      # installer; Linux: the tarball, .deb and .rpm), and an SPDX SBOM of
+      # each platform's app (the installer and the packages hold the same
+      # binary, as the smoke tests check). GoReleaser adds all of them to
+      # checksums.txt and the release.
+      - name: Desktop SBOMs
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
           v="${TAG#v}"
           cd dist-desktop
-          test "$(ls | sort | tr '\n' ' ')" = "lumarack-desktop_${v}_windows_amd64.exe lumarack-desktop_${v}_windows_amd64_setup.exe "
-          syft scan "file:lumarack-desktop_${v}_windows_amd64.exe" \
-            --output "spdx-json=lumarack-desktop_${v}_windows_amd64.exe.sbom.json" --enrich none
+          w="lumarack-desktop_${v}_windows_amd64"
+          l="lumarack-desktop_${v}_linux_amd64"
+          # Each platform's job may supply only its own names (a compromised
+          # Linux build must not replace the Windows installer): check each
+          # directory on its own, then merge without overwriting.
+          test "$(ls | sort | tr '\n' ' ')" = "${w}.exe ${w}_setup.exe "
+          test "$(ls ../dist-desktop-linux | sort | tr '\n' ' ')" = "$l.deb $l.rpm $l.tar.gz "
+          for f in ../dist-desktop-linux/*; do test ! -L "$f"; mv -n "$f" .; test ! -e "$f"; done
+          test "$(ls | sort | tr '\n' ' ')" = "$l.deb $l.rpm $l.tar.gz ${w}.exe ${w}_setup.exe "
+          syft scan "file:${w}.exe" --output "spdx-json=${w}.exe.sbom.json" --enrich none
+          # The Linux app's SBOM is of the binary the tarball holds.
+          # Only the binary is unpacked from the tarball of the unprivileged job.
+          sbom_dir=$(mktemp -d)
+          tar -xzf "$l.tar.gz" -C "$sbom_dir" "$l/lumarack-desktop"
+          test -f "$sbom_dir/$l/lumarack-desktop" && test ! -L "$sbom_dir/$l/lumarack-desktop"
+          syft scan "file:$sbom_dir/$l/lumarack-desktop" --output "spdx-json=$l.tar.gz.sbom.json" --enrich none
+          jq -e '[.packages[].name] | index("github.com/wailsapp/wails/v3")' "$l.tar.gz.sbom.json" > /dev/null
 
       - name: Log in to ghcr.io
         env:
