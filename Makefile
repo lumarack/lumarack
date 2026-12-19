@@ -2,7 +2,7 @@ BIN := bin/lumarack$(shell go env GOEXE)
 DESKTOP_BIN := bin/lumarack-desktop.exe
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build desktop desktop-linux test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer
+.PHONY: build desktop desktop-linux test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -25,6 +25,18 @@ desktop: web
 desktop-linux: $(WEB_DEPS)
 	cd web && LUMARACK_DESKTOP_WS=1 npm run build
 	CGO_ENABLED=1 go build -tags desktop,production,gtk3 -trimpath -o bin/lumarack-desktop ./cmd/desktop
+
+# Build the Linux desktop's .tar.gz, .deb and .rpm (T10.4b2) into
+# dist-desktop-linux/, as the release does. Needs what desktop-linux needs
+# plus nfpm 2.49.2: run packaging/linux/install-nfpm.sh <dir> (it checks the
+# pinned SHA-256) and set NFPM to the path it prints. The frontend is built
+# with LUMARACK_DESKTOP_WS=1, so run `make web` before `make build`
+# afterwards. Then `packaging/linux/smoke-test.sh <version> dist-desktop-linux`
+# installs them in containers (Docker).
+LINUX_DESKTOP_VERSION ?= 0.0.0-dev
+desktop-linux-packages: $(WEB_DEPS)
+	cd web && LUMARACK_DESKTOP_WS=1 npm run build
+	packaging/linux/build.sh $(LINUX_DESKTOP_VERSION) dist-desktop-linux
 
 # Build the desktop app and its per-user installer (T8.D5) into
 # dist-desktop/, on Windows, as the release does. Needs NSIS 3.13: run

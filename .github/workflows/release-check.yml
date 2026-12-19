@@ -1,7 +1,9 @@
 # Dry run of the release (T6.4, T8.D5): `goreleaser check` and a snapshot
 # build of the archives, checksums, SBOMs and both platform images, and the
 # Windows desktop app and installer built, installed, started and
-# uninstalled on windows-latest, with no tag, no upload, no push and no
+# uninstalled on windows-latest, and the Linux desktop's tarball, .deb and
+# .rpm built on ubuntu-22.04 and installed in clean containers, with no
+# tag, no upload, no push and no
 # signature (the Authenticode slot is never used here). Runs when the release configuration or
 # what it builds from changes, and weekly, so a broken release is found
 # before a tag is pushed. Read-only token, no secret.
@@ -20,6 +22,10 @@ on:
       - web/package-lock.json
       - Makefile
       - packaging/windows/**
+      - packaging/linux/**
+      - assets/logo/favicon.svg
+      - web/csp.ts
+      - web/vite.config.ts
       - cmd/desktop/**
   push:
     branches: [main]
@@ -34,6 +40,10 @@ on:
       - web/package-lock.json
       - Makefile
       - packaging/windows/**
+      - packaging/linux/**
+      - assets/logo/favicon.svg
+      - web/csp.ts
+      - web/vite.config.ts
       - cmd/desktop/**
   schedule:
     - cron: "41 5 * * 1"
@@ -63,10 +73,108 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
 
+      # The server and the Windows app embed this build (T91, deferred L1 of
+      # T10.4a2-linux): it must not name the loopback socket.
+      - name: No loopback socket in the CSP
+        run: |
+          if grep -rIl 'ws://127\.0\.0\.1' web/build; then
+            echo "::error::web/build allows ws://127.0.0.1: LUMARACK_DESKTOP_WS must not reach the server build"
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-build
           path: web/build
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Linux desktop's frontend, as in release.yml: LUMARACK_DESKTOP_WS=1,
+  # handed to desktop-linux only.
+  web-desktop-linux:
+    name: web (linux desktop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+          package-manager-cache: false
+
+      - name: Build the frontend for the Linux desktop
+        working-directory: web
+        env:
+          LUMARACK_DESKTOP_WS: "1"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+
+      - name: The loopback socket is in the CSP
+        run: grep -q "connect-src 'self' ws://127\.0\.0\.1:\*" web/build/index.html
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-build-desktop-linux
+          path: web/build
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Linux desktop job of release.yml, with a check version, and a rebuild
+  # that must give the same bytes (cgo with -trimpath on one runner image
+  # does; a difference fails the check rather than being hidden).
+  desktop-linux:
+    name: desktop (linux)
+    needs: web-desktop-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build-desktop-linux
+          path: web/build
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install GTK 3 and WebKitGTK headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Install nfpm
+        run: |
+          nfpm=$(./packaging/linux/install-nfpm.sh "$RUNNER_TEMP/nfpm")
+          echo "NFPM=$nfpm" >> "$GITHUB_ENV"
+
+      - name: Build the app and the packages
+        run: ./packaging/linux/build.sh "0.0.0-check.${GITHUB_SHA::7}" dist-desktop-linux
+
+      - name: Install the packages in clean containers
+        run: ./packaging/linux/smoke-test.sh "0.0.0-check.${GITHUB_SHA::7}" dist-desktop-linux
+
+      - name: Rebuild and compare
+        run: |
+          set -eu
+          ./packaging/linux/build.sh "0.0.0-check.${GITHUB_SHA::7}" "$RUNNER_TEMP/rebuild" > /dev/null
+          for f in dist-desktop-linux/*; do
+            a=$(sha256sum < "$f"); b=$(sha256sum < "$RUNNER_TEMP/rebuild/${f#dist-desktop-linux/}")
+            test "$a" = "$b" || { echo "::error::${f#dist-desktop-linux/} is not reproducible"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux
+          path: dist-desktop-linux
           if-no-files-found: error
           retention-days: 1
 
@@ -131,7 +239,7 @@ jobs:
 
   snapshot:
     name: snapshot
-    needs: [web, desktop]
+    needs: [web, desktop, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -155,6 +263,11 @@ jobs:
           name: desktop
           path: dist-desktop
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-linux
+          path: dist-desktop-linux
+
       # Same pinned BuildKit as release.yml.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -164,17 +277,30 @@ jobs:
         with:
           syft-version: v1.57.2
 
-      - name: Desktop SBOM
+      - name: Desktop SBOMs
         run: |
           set -eu
           v="0.0.0-check.${GITHUB_SHA::7}"
           cd dist-desktop
-          test "$(ls | sort | tr '\n' ' ')" = "lumarack-desktop_${v}_windows_amd64.exe lumarack-desktop_${v}_windows_amd64_setup.exe "
-          syft scan "file:lumarack-desktop_${v}_windows_amd64.exe" \
-            --output "spdx-json=lumarack-desktop_${v}_windows_amd64.exe.sbom.json" --enrich none
+          w="lumarack-desktop_${v}_windows_amd64"
+          l="lumarack-desktop_${v}_linux_amd64"
+          # Each platform's job may supply only its own names (a compromised
+          # Linux build must not replace the Windows installer): check each
+          # directory on its own, then merge without overwriting.
+          test "$(ls | sort | tr '\n' ' ')" = "${w}.exe ${w}_setup.exe "
+          test "$(ls ../dist-desktop-linux | sort | tr '\n' ' ')" = "$l.deb $l.rpm $l.tar.gz "
+          for f in ../dist-desktop-linux/*; do test ! -L "$f"; mv -n "$f" .; test ! -e "$f"; done
+          test "$(ls | sort | tr '\n' ' ')" = "$l.deb $l.rpm $l.tar.gz ${w}.exe ${w}_setup.exe "
+          syft scan "file:${w}.exe" --output "spdx-json=${w}.exe.sbom.json" --enrich none
           # The app's Go modules are in it.
           jq -e '[.packages[].name] | index("github.com/wailsapp/wails/v3")' \
-            "lumarack-desktop_${v}_windows_amd64.exe.sbom.json" > /dev/null
+            "${w}.exe.sbom.json" > /dev/null
+          # Only the binary is unpacked from the tarball of the unprivileged job.
+          sbom_dir=$(mktemp -d)
+          tar -xzf "$l.tar.gz" -C "$sbom_dir" "$l/lumarack-desktop"
+          test -f "$sbom_dir/$l/lumarack-desktop" && test ! -L "$sbom_dir/$l/lumarack-desktop"
+          syft scan "file:$sbom_dir/$l/lumarack-desktop" --output "spdx-json=$l.tar.gz.sbom.json" --enrich none
+          jq -e '[.packages[].name] | index("github.com/wailsapp/wails/v3")' "$l.tar.gz.sbom.json" > /dev/null
 
       - name: goreleaser check
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -205,3 +331,21 @@ jobs:
           test "$(./lumarack version)" = "$v"
           test "$(docker run --rm "ghcr.io/lumarack/lumarack:${v}-amd64" version)" = "$v"
           test "$(docker image inspect "ghcr.io/lumarack/lumarack:${v}-amd64" --format '{{.Config.User}}')" = "65532:65532"
+
+      # The server binary and the Windows app embed the plain frontend (T91,
+      # deferred L1 of T10.4a2-linux): the widened connect-src exists only
+      # in the Linux desktop's package, and there in its binary's page.
+      - name: Only the Linux desktop carries the loopback socket CSP
+        run: |
+          set -eu
+          v=$(jq -r .version dist/metadata.json)
+          tar -xzf "dist/lumarack_${v}_linux_amd64.tar.gz" -C "$RUNNER_TEMP" lumarack
+          if grep -q "connect-src 'self' ws://127\\.0\\.0\\.1:\\*" "$RUNNER_TEMP/lumarack"; then
+            echo "::error::the server binary embeds the desktop CSP"; exit 1
+          fi
+          v="0.0.0-check.${GITHUB_SHA::7}"
+          if grep -qa "connect-src 'self' ws://127\\.0\\.0\\.1:\\*" "dist-desktop/lumarack-desktop_${v}_windows_amd64.exe"; then
+            echo "::error::the Windows app embeds the desktop CSP"; exit 1
+          fi
+          tar -xzf "dist-desktop/lumarack-desktop_${v}_linux_amd64.tar.gz" -C "$RUNNER_TEMP"
+          grep -qa "connect-src 'self' ws://127\\.0\\.0\\.1:\\*" "$RUNNER_TEMP/lumarack-desktop_${v}_linux_amd64/lumarack-desktop"

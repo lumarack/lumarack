@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lumarack
+GenericName=BMC and SSH access
+Comment=Reach servers through their BMC and SSH from one window
+Exec=/usr/bin/lumarack-desktop
+Icon=io.github.lumarack.Desktop
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=BMC;iDRAC;iLO;IPMI;Redfish;SSH;server;
+StartupWMClass=io.github.lumarack.Desktop

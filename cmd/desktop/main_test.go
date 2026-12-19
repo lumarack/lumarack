@@ -3,6 +3,9 @@
 package main
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -63,5 +66,34 @@ func TestPlacedOptions(t *testing.T) {
 	}
 	if got := placed(o, nil, desktop.Placement{Screen: 0, Width: 10, Height: 10}); !reflect.DeepEqual(o, got) {
 		t.Fatal("placed without screens changed the options")
+	}
+}
+
+// --version prints the version and returns before the data directory or the
+// toolkit is touched, so the Linux package smoke test can run it in a
+// container with no display (T10.4b2). Not parallel: it swaps os.Args and
+// os.Stdout.
+func TestVersionFlag(t *testing.T) {
+	oldArgs, oldStdout, oldVersion := os.Args, os.Stdout, version
+	t.Cleanup(func() { os.Args, os.Stdout, version = oldArgs, oldStdout, oldVersion })
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing else may happen, whatever else is on the command line.
+	data := filepath.Join(t.TempDir(), "must-not-exist")
+	os.Args, os.Stdout, version = []string{"lumarack-desktop", "--version", "--data-dir", data}, w, "9.8.7-test"
+	runErr := run()
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Errorf("--version touched the data directory: %v", err)
+	}
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	if runErr != nil {
+		t.Fatalf("run --version: %v", runErr)
+	}
+	if string(out) != "9.8.7-test\n" {
+		t.Fatalf("--version printed %q, want %q", out, "9.8.7-test\n")
 	}
 }
