@@ -344,3 +344,22 @@ func TestAppendTxSeqAndEventAt(t *testing.T) {
 		t.Errorf("rehashed event = %v, want ErrEventBroken", err)
 	}
 }
+
+// An Append queued behind a busy slot ends with its context and writes
+// nothing; the slot is free again afterwards.
+func TestAppendQueueEndsWithContext(t *testing.T) {
+	t.Parallel()
+	l, _ := newLog(t)
+	l.slot <- struct{}{} // another Append holds the slot
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := l.Append(ctx, Event{Target: "instance", Action: "test.event", Result: "success"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued append: %v", err)
+	}
+	<-l.slot
+	appendN(t, l, 1)
+	if rep := verifyOK(t, l); rep.Events != 1 {
+		t.Fatalf("events = %d, want 1", rep.Events)
+	}
+}

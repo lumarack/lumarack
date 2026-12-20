@@ -49,7 +49,7 @@ type runView struct {
 // waitRunDone polls the run until it ended, as the results grid does.
 func (th terminalHarness) waitRunDone(t *testing.T, cookie, id string) runView {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for {
 		r := th.do(t, req{method: "GET", path: th.runsPath(th.a.ID) + "/" + id, cookie: cookie})
 		if r.Code != http.StatusOK {

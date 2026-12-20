@@ -119,7 +119,7 @@ func TestDiscoveryRoutes(t *testing.T) {
 		t.Fatalf("started %+v", run)
 	}
 	one := a + "/runs/" + run.ID
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for run.Status == dc.StatusRunning {
 		if time.Now().After(deadline) {
 			t.Fatal("run did not finish")

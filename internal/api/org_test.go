@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -23,6 +25,7 @@ import (
 // memberships.
 type orgHarness struct {
 	harness
+	srv                          *Server
 	org                          *org.Service
 	db                           *store.DB
 	logs                         *bytes.Buffer
@@ -42,7 +45,15 @@ func newOrgHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		// A handler whose client already went away may still hold a
+		// connection. Close would not wait for it, and the file stays
+		// locked, which on Windows fails the removal of the temp dir.
+		for end := time.Now().Add(waitBudget(t)); db.Stats().InUse > 0 && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		_ = db.Close()
+	})
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -84,8 +95,26 @@ func newOrgHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *
 	if more != nil {
 		more(&cfg, db, log, authz)
 	}
-	oh.harness = harness{h: NewServer(cfg).Handler(), auth: fa}
+	srv := NewServer(cfg)
+	// Runs before the database closes: the sessions a test leaves open end
+	// on their own goroutines and write their end events, which would
+	// otherwise race the close (and, on Windows, the removal of test.db).
+	t.Cleanup(func() { endSessions(srv) })
+	oh.harness, oh.srv = harness{h: srv.Handler(), auth: fa}, srv
 	return oh
+}
+
+// endSessions ends the terminals, files connections and forwards of s, as
+// Serve does on shutdown, and waits for their end events.
+func endSessions(s *Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+	defer cancel()
+	s.terminals.closeAll()
+	s.files.closeAll()
+	s.forwards.closeAll()
+	s.terminals.wait(ctx)
+	s.files.wait(ctx)
+	s.forwards.wait(ctx)
 }
 
 func decodeInto[T any](t *testing.T, body []byte) T {

@@ -489,7 +489,7 @@ func (th terminalHarness) open(t *testing.T, cookie string) *websocket.Conn {
 
 func read(t *testing.T, c *websocket.Conn) (websocket.MessageType, []byte) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	typ, b, err := c.Read(ctx)
 	if err != nil {
@@ -515,7 +515,7 @@ func typeIn(t *testing.T, c *websocket.Conn, b string) {
 // reason.
 func closed(t *testing.T, c *websocket.Conn) (websocket.StatusCode, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	for {
 		_, _, err := c.Read(ctx)
@@ -544,9 +544,25 @@ func refused(t *testing.T, c *websocket.Conn) terminalError {
 	return e
 }
 
+// waitBudget bounds how long a test waits for something that must happen.
+// It is a failure bound, not a pace: a passing test returns as soon as the
+// event arrives, so the bound can be generous, and it is derived from the
+// test's own deadline so that a loaded machine (a full make check runs
+// every package at once, under -race) does not turn slowness into failure.
+func waitBudget(t *testing.T) time.Duration {
+	t.Helper()
+	const most = 2 * time.Minute
+	if d, ok := t.Deadline(); ok {
+		if left := time.Until(d) / 2; left < most {
+			return max(left, time.Second)
+		}
+	}
+	return most
+}
+
 func waitUntil(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -857,7 +873,12 @@ func TestTerminalLimits(t *testing.T) {
 	for _, c := range open {
 		_ = c.Close(websocket.StatusNormalClosure, "")
 	}
-	waitUntil(t, "terminals closed", func() bool { _, n := th.shell.state(); return n == 0 })
+	// The device's chains end before the registry releases the user's slots,
+	// so wait for the slots, which the next opens count against.
+	waitUntil(t, "terminals closed", func() bool {
+		_, n := th.shell.state()
+		return n == 0 && th.srv.terminals.held("u-ops") == 0
+	})
 	for range terminalOpensPerUser - maxTerminalsPerUser {
 		c := th.open(t, th.ops)
 		_ = c.Close(websocket.StatusNormalClosure, "")
@@ -1066,4 +1087,11 @@ func TestTerminalShutdown(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("%d shutdown end events", n)
 	}
+}
+
+// held is how many terminals the registry counts against user.
+func (g *terminalRegistry) held(user string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.byUser[user]
 }

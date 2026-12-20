@@ -404,7 +404,7 @@ func TestUnsealSharesInFlightCap(t *testing.T) {
 			vh.do(t, req{method: http.MethodPost, path: "/api/login", body: body, remote: fmt.Sprintf("198.51.100.%d:1", i+1)})
 		})
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for {
 		fa.mu.Lock()
 		n := fa.waiting

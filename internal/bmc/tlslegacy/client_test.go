@@ -222,6 +222,21 @@ func TestClientRequestTimeout(t *testing.T) {
 	srv := newBMCServer(t, cert)
 	c := srv.clientWith(t, ClientConfig{Address: "bmc.test", Port: 443, Dial: srv.dial(Fingerprint(cert.Leaf)),
 		RequestTimeout: 300 * time.Millisecond})
+	// Open the connection first, under a deadline of its own: the dial and
+	// the RSA handshake are slow on a loaded machine, and they would
+	// otherwise count against the 300 ms the stalled request is given.
+	warm, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	wreq, err := http.NewRequestWithContext(warm, http.MethodGet, "https://bmc.test/ok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wresp, err := c.Do(wreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, wresp.Body)
+	_ = wresp.Body.Close()
 	// A request without a deadline gets one, which also bounds the body.
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://bmc.test/stall", nil)
 	if err != nil {

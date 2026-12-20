@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
@@ -67,7 +66,7 @@ func TestMultiExecScoped(t *testing.T) {
 // recheck runs first, so either is accepted. Any other frame is an error.
 func awaitRevoked(t *testing.T, c *websocket.Conn) error {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	for {
 		typ, b, err := c.Read(ctx)

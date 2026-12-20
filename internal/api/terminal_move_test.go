@@ -194,7 +194,10 @@ func TestTerminalAttachRefused(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			th := newTerminalHarnessWith(t, func(c *Config) { c.terminalAttachTimeout = 500 * time.Millisecond })
+			// The refused attach must land before the detached terminal
+			// expires, so the window has to outlast a slow machine's
+			// dials: the real one is 30 seconds.
+			th := newTerminalHarnessWith(t, func(c *Config) { c.terminalAttachTimeout = 3 * time.Second })
 			c1 := th.open(t, th.ops)
 			v := detachTerm(t, c1)
 			c, _, err := th.dial(t, tc.opts(t, th, v))

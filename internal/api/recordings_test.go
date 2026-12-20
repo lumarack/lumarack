@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
@@ -242,7 +241,7 @@ func TestTerminalRecordingLimit(t *testing.T) {
 	}
 	const late = "LATE-MARKER-" + "0123456789012345678901234567890123456789012345678901234567890123456789"
 	typeIn(t, c, late+late+late+late+"\n")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	for {
 		_, b, err := c.Read(ctx)

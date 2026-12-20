@@ -70,10 +70,16 @@ func (h Head) String() string { return strconv.FormatInt(h.Seq, 10) + ":" + h.Ha
 type Log struct {
 	db  *sql.DB
 	now func() time.Time
+	// slot admits one Append at a time. SQLite's busy handler polls the
+	// write lock without queueing, so with many Appends at once (every
+	// ending terminal, transfer and fleet run writes events) a waiter can
+	// starve past the busy timeout and fail with SQLITE_BUSY, which would
+	// lose its event. Waiting here instead is a fair queue that ctx can end.
+	slot chan struct{}
 }
 
 // New returns the audit log stored in db.
-func New(db *sql.DB) *Log { return &Log{db: db, now: time.Now} }
+func New(db *sql.DB) *Log { return &Log{db: db, now: time.Now, slot: make(chan struct{}, 1)} }
 
 // timeFormat is fixed-width so that timestamps sort as text.
 const timeFormat = "2006-01-02T15:04:05.000000000Z"
@@ -86,6 +92,12 @@ type row struct {
 
 // Append writes e in its own transaction.
 func (l *Log) Append(ctx context.Context, e Event) error {
+	select {
+	case l.slot <- struct{}{}:
+		defer func() { <-l.slot }()
+	case <-ctx.Done():
+		return fmt.Errorf("writing audit event: %w", ctx.Err())
+	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("writing audit event: %w", err)
