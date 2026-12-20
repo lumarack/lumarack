@@ -25,6 +25,8 @@ export interface Member {
   /** "folders" for a folder-scoped member; absent for a workspace-wide one (T10.1c). */
   scope?: 'folders';
   grants: Grant[];
+  /** The single sign-on provider the account is linked to or was provisioned from; absent for a local account (T10.3 review M3). */
+  provider?: string;
 }
 
 const roles: readonly Role[] = ['admin', 'operator', 'viewer'];
@@ -59,6 +61,7 @@ function memberOf(v: unknown, grants: unknown): Member | null {
     grants: list as Grant[],
   };
   if (scoped) m.scope = 'folders';
+  if (isStr(v.provider) && v.provider !== '') m.provider = clean(v.provider, maxUsername);
   return m;
 }
 
