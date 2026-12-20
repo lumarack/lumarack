@@ -117,6 +117,22 @@ describe('members', () => {
     await waitFor(() => expect(server.bodyOf('PUT', `${base}/new%20user`)).toEqual({ role: 'operator' }));
   });
 
+  it('marks single sign-on members and warns after adding one (review M3)', async () => {
+    const withSso = (extra: object[]): Reply => ({
+      status: 200,
+      body: { members: [{ userId: 'u1', username: 'root-admin', role: 'admin', fleet: false }, ...extra] },
+    });
+    const sso = { userId: 'u9', username: 'alice', role: 'viewer', fleet: false, provider: 'corp' };
+    routes({ [`GET ${base}`]: [withSso([]), withSso([]), withSso([sso])], [`PUT ${base}/alice`]: { status: 204 } });
+    await start();
+    await screen.findByText('root-admin');
+    expect(screen.queryByText(/single sign-on/)).toBeNull();
+    await fireEvent.input(screen.getByLabelText('Username to add'), { target: { value: 'alice' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    expect(await screen.findByText('corp', { selector: 'span.mono-small' })).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('alice is a single sign-on account (provider corp)');
+  });
+
   it('is hidden on desktop and reads nothing', async () => {
     const server = routes();
     await start(true);
