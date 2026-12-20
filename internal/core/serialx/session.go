@@ -19,6 +19,7 @@ type EndReason string
 const (
 	EndClosed        EndReason = "closed"
 	EndLocked        EndReason = "locked"
+	EndSessionEnded  EndReason = "session_ended"
 	EndQuit          EndReason = "quit"
 	EndIdle          EndReason = "idle"
 	EndDevice        EndReason = "device"
@@ -28,7 +29,7 @@ const (
 
 func (r EndReason) valid() bool {
 	switch r {
-	case EndClosed, EndLocked, EndQuit, EndIdle, EndDevice, EndAccessRevoked, EndError:
+	case EndClosed, EndLocked, EndSessionEnded, EndQuit, EndIdle, EndDevice, EndAccessRevoked, EndError:
 		return true
 	}
 	return false

@@ -87,7 +87,7 @@ var codes = []struct {
 // attacker-repeatable; they are audited once a minute per user, workspace
 // and code. Other outcomes are always audited.
 var limitedCodes = map[string]bool{"unknown_port": true, "busy": true, "permission_denied": true, "gone": true,
-	"forbidden": true, "too_many_sessions": true, "break_unconfirmed": true, "unsupported": true, "prod_unconfirmed": true}
+	"forbidden": true, "not_found": true, "too_many_sessions": true, "break_unconfirmed": true, "unsupported": true, "prod_unconfirmed": true}
 
 // Code is the constant reason for err, or "internal".
 func Code(err error) string {

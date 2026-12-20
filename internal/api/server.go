@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -187,6 +188,9 @@ type Config struct {
 	// the forward routes.
 	Forwards      Forwards
 	DesktopListen ListenFunc
+	// Serial serves the serial console of this computer (desktop mode only,
+	// T10.5, T94); the server never sets it, and its routes are then absent.
+	Serial Serial
 	// Updates, when set, serves the desktop's update notice (T8.D6); the
 	// server never sets it, and its routes are then absent.
 	Updates Updates
@@ -460,6 +464,9 @@ func (s *Server) routes() http.Handler {
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
+		if s.cfg.Serial != nil {
+			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, logger: s.logger}).register(rt)
+		}
 	}
 	if s.cfg.Updates != nil {
 		(&updateHandlers{u: s.cfg.Updates, logger: s.logger}).register(rt)
@@ -531,9 +538,16 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
-	s.terminals.closeSession(ref)
 	s.files.closeSession(ref)
 	s.forwards.closeSession(ref)
+	if s.cfg.Serial != nil {
+		// Lock releases every port at once, before the terminals end by themselves,
+		// so the sessions end as locked.
+		if err := s.cfg.Serial.CloseAll(serialx.EndLocked); err != nil {
+			s.logger.Error("closing serial ports", "err", err)
+		}
+	}
+	s.terminals.closeSession(ref)
 	if s.cfg.BMC != nil {
 		s.cfg.BMC.EndAppSession(context.Background(), ref)
 	}

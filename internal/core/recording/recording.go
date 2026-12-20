@@ -312,6 +312,29 @@ func (s *Service) Plan(ctx context.Context, actorID, username, workspaceID, host
 	return p, nil
 }
 
+// PlanSerial is Plan for a serial console (T10.5b). With a host it is
+// Plan's decision (the host's environment under the prod policy). Without
+// one, only the policy all records: a port alone has no environment, so the
+// prod policy does not apply. The recording's host name is the port's
+// label, which the caller has already cleaned.
+func (s *Service) PlanSerial(ctx context.Context, actorID, username, workspaceID, hostID, portLabel string) (Plan, error) {
+	if hostID != "" {
+		return s.Plan(ctx, actorID, username, workspaceID, hostID)
+	}
+	pol, err := s.Policy(ctx, workspaceID)
+	if err != nil || pol.Mode != ModeAll {
+		return Plan{}, err
+	}
+	p := Plan{record: true, mode: pol.Mode, workspaceID: workspaceID, actorID: actorID, username: username,
+		hostName: "serial: " + portLabel}
+	if reason := s.spaceProblem(ctx); reason != "" {
+		ev := newEvent(ActionRecording, actorID, workspaceID, "serial:"+auditID(portLabel))
+		ev.Details["phase"], ev.Details["mode"] = "start", string(pol.Mode)
+		return Plan{}, s.failure(ctx, ev, reason, ErrUnavailable)
+	}
+	return p, nil
+}
+
 // spaceProblem returns why no recording may start now, or "".
 func (s *Service) spaceProblem(ctx context.Context) string {
 	var total int64
