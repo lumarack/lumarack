@@ -36,6 +36,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/desktop"
@@ -273,6 +274,17 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	// its interface addresses are refused as the server's are.
 	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
 		Vault: vlt})
+	serial, err := compose.Serial(compose.SerialConfig{Audit: auditLog, Authz: authz, Backend: desktop.NewSerialBackend()})
+	if err != nil {
+		return nil, fmt.Errorf("building serial service: %w", err)
+	}
+	// Quit releases every port after the server ended its terminals; the
+	// closers run in reverse, before the audit log closes.
+	a.closers = append(a.closers, func() {
+		if err := serial.CloseAll(serialx.EndQuit); err != nil {
+			logger.Error("closing serial ports", "err", err)
+		}
+	})
 	srv := api.NewServer(api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
@@ -308,6 +320,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
 		BMC:      bmc,
 		Forwards: ssh,
+		Serial:   serial,
 		Updates:  updates,
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)

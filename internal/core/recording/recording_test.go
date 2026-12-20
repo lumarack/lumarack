@@ -805,3 +805,30 @@ func TestQuotaReservesRunning(t *testing.T) {
 		_ = r.Close("client_closed")
 	}
 }
+
+// TestPlanSerial: a port without a host records only under the policy all
+// (it has no environment for prod); with a host it is Plan's decision.
+func TestPlanSerial(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	check := func(host string, want bool) {
+		t.Helper()
+		p, err := e.s.PlanSerial(ctx, e.oper, "op", e.ws, host, "usb-console")
+		if err != nil || p.Record() != want {
+			t.Errorf("PlanSerial(%q) = %v, %v, want %v", host, p.Record(), err, want)
+		}
+	}
+	check("", false) // off
+	e.setMode(t, ModeProd)
+	check("", false)
+	check(e.prod, true)
+	check(e.lab, false)
+	e.setMode(t, ModeAll)
+	check("", true)
+	check(e.lab, true)
+	p, _ := e.s.PlanSerial(ctx, e.oper, "op", e.ws, "", "usb-console")
+	if p.hostName != "serial: usb-console" || p.hostID != "" {
+		t.Errorf("plan %+v", p)
+	}
+}
