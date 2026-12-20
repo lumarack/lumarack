@@ -24,6 +24,9 @@ oidc:
       scopes: [email, profile]
       provision: true
       required_acr: mfa
+      required_claim: hd
+      required_claim_values: [example.com]
+      max_provisions_per_hour: 20
 `
 
 func parseOIDC(t *testing.T, yaml string) (config, error) {
@@ -46,7 +49,8 @@ func TestOIDCConfig(t *testing.T) {
 	}
 	oc, err := cfg.oidc.build()
 	if err != nil || len(oc.Providers) != 1 || oc.Providers[0].ClientSecret != "a-client-secret" ||
-		!oc.Providers[0].Provision || oc.Providers[0].RequiredACR != "mfa" {
+		!oc.Providers[0].Provision || oc.Providers[0].RequiredACR != "mfa" || oc.Providers[0].RequiredClaim != "hd" ||
+		len(oc.Providers[0].RequiredClaimValues) != 1 || oc.Providers[0].MaxProvisionsPerHour != 20 {
 		t.Fatalf("built = %+v, %v", oc, err)
 	}
 	// The audited settings carry provider IDs and issuers, never the secret
@@ -87,6 +91,26 @@ func TestOIDCConfigRefusals(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+}
+
+// Provisioning without a claim restriction would let anyone with an account at
+// the provider create a user (T10.3 review M2): the config is refused.
+func TestOIDCProvisionNeedsClaim(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "oidc.secret")
+	if err := os.WriteFile(secret, []byte("a-client-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	y := strings.Replace(oidcYAML, "%s", secret, 1)
+	y = strings.Replace(y, "      required_claim: hd\n      required_claim_values: [example.com]\n", "", 1)
+	cfg, err := parseOIDC(t, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.oidc.build(); err == nil || !strings.Contains(err.Error(), "required_claim") {
+		t.Fatalf("provision without required_claim = %v", err)
 	}
 }
 

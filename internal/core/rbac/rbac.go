@@ -197,6 +197,11 @@ type Membership struct {
 	// the base role, none or viewer (T10.1). It is false for every
 	// workspace-wide membership.
 	Scoped bool
+	// ExternalProvider is the single sign-on provider the user is linked to
+	// or was provisioned from, empty for a local account. A provisioned
+	// username comes from a claim the user may be able to edit, so a member
+	// list shows it (T10.3 review M3).
+	ExternalProvider string
 }
 
 // Audit actions for membership changes.
@@ -428,7 +433,7 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 
 // Memberships returns the user's memberships, ordered by workspace ID.
 func (s *Service) Memberships(ctx context.Context, userID string) ([]Membership, error) {
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope, COALESCE(u.external_provider, '') FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.workspace_id`, userID)
 }
 
@@ -443,7 +448,7 @@ func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope FROM memberships m
+	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope, COALESCE(u.external_provider, '') FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.username`, workspaceID)
 }
 
@@ -529,7 +534,7 @@ func (s *Service) list(ctx context.Context, query, arg string) ([]Membership, er
 		var m Membership
 		var fleet int
 		var scope Scope
-		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role, &fleet, &scope); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Username, &m.WorkspaceID, &m.Role, &fleet, &scope, &m.ExternalProvider); err != nil {
 			return nil, fmt.Errorf("listing memberships: %w", err)
 		}
 		m.Fleet = fleet == 1

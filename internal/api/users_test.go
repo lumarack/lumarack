@@ -541,3 +541,35 @@ func TestAdminMemberFleetGrant(t *testing.T) {
 		t.Fatalf("event: %s", last)
 	}
 }
+
+// The member list marks single sign-on accounts with their provider
+// (T10.3 review M3).
+func TestMembersCarryProvider(t *testing.T) {
+	t.Parallel()
+	oh := newUserHarness(t)
+	if _, err := oh.db.ExecContext(t.Context(), `UPDATE users SET external_provider = 'corp',
+		external_issuer = 'https://login.example.com', external_subject = 's1' WHERE id = 'u-ops'`); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/workspaces/" + oh.b.ID + "/members"
+	if rec := oh.do(t, req{method: "PUT", path: base + "/u-ops", body: `{"role":"viewer"}`, cookie: oh.otherTeam}); rec.Code != 204 {
+		t.Fatalf("add: %d %s", rec.Code, rec.Body)
+	}
+	rec := oh.do(t, req{method: "GET", path: base, cookie: oh.otherTeam})
+	got := decodeInto[struct{ Members []memberJSON }](t, rec.Body.Bytes())
+	for _, m := range got.Members {
+		switch m.Username {
+		case "u-ops":
+			if m.Provider != "corp" {
+				t.Errorf("u-ops = %+v", m)
+			}
+		default:
+			if m.Provider != "" {
+				t.Errorf("%s = %+v", m.Username, m)
+			}
+		}
+	}
+	if !strings.Contains(rec.Body.String(), `"provider":"corp"`) {
+		t.Fatalf("body = %s", rec.Body)
+	}
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -369,5 +370,111 @@ func TestOIDCRoutesRefusedOnDesktop(t *testing.T) {
 		if !refusedOnDesktop(p) {
 			t.Errorf("%s is served on the desktop", p)
 		}
+	}
+}
+
+// A refusal that did not use up the attempt leaves the attempt cookie alone,
+// so a cross-site navigation cannot end a sign-in in progress (review L1).
+func TestOIDCCallbackRefusalKeepsCookieUnlessConsumed(t *testing.T) {
+	t.Parallel()
+	fo := &fakeOIDC{callbackErr: &oidc.Refusal{Reason: oidc.ReasonStateMismatch}}
+	h := oidcHarness(t, fo)
+	rec := h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=bogus"})
+	if rec.Code != http.StatusForbidden || cookieNamed(rec, OIDCCookie) != nil {
+		t.Fatalf("unconsumed refusal = %d, cookie %+v", rec.Code, cookieNamed(rec, OIDCCookie))
+	}
+	fo.callbackErr = &oidc.Refusal{Reason: oidc.ReasonIDPError, Consumed: true}
+	rec = h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s"})
+	if c := cookieNamed(rec, OIDCCookie); c == nil || c.MaxAge >= 0 {
+		t.Fatalf("consumed refusal did not clear the cookie: %+v", c)
+	}
+}
+
+// Another site cannot replace the attempt cookie of a sign-in or pending link
+// in progress (review L1).
+func TestOIDCStartCrossSiteKeepsPendingAttempt(t *testing.T) {
+	t.Parallel()
+	h := oidcHarness(t, &fakeOIDC{})
+	withCookie := func(site string) *httptest.ResponseRecorder {
+		hr := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/oidc/corp/start", nil)
+		hr.AddCookie(&http.Cookie{Name: OIDCCookie, Value: "pending-link"}) // #nosec G124 -- request side
+		if site != "" {
+			hr.Header.Set("Sec-Fetch-Site", site)
+		}
+		out := httptest.NewRecorder()
+		h.h.ServeHTTP(out, hr)
+		return out
+	}
+	rec := withCookie("cross-site")
+	if rec.Code != http.StatusConflict || cookieNamed(rec, OIDCCookie) != nil {
+		t.Fatalf("cross-site start over a pending attempt = %d, cookie %+v", rec.Code, cookieNamed(rec, OIDCCookie))
+	}
+	if rec := withCookie("same-site"); rec.Code != http.StatusConflict {
+		t.Fatalf("same-site start over a pending attempt = %d", rec.Code)
+	}
+	for _, site := range []string{"same-origin", "none", ""} {
+		if rec := withCookie(site); rec.Code != http.StatusSeeOther {
+			t.Errorf("start with Sec-Fetch-Site %q = %d", site, rec.Code)
+		}
+	}
+}
+
+// Starts are limited per IPv6 /48 and overall as well as per client (M1).
+func TestOIDCStartCoarseLimits(t *testing.T) {
+	t.Parallel()
+	start := func(h harness, remote string) int {
+		return h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/start", remote: remote}).Code
+	}
+	// Many /64s of one /48: the 31st start in a minute is refused.
+	h := oidcHarness(t, &fakeOIDC{})
+	for i := range oidcStartPerNet {
+		if got := start(h, fmt.Sprintf("[2001:db8:1:%x::1]:4000", i)); got != http.StatusSeeOther {
+			t.Fatalf("start %d = %d", i, got)
+		}
+	}
+	if got := start(h, "[2001:db8:1:ffff::1]:4000"); got != http.StatusTooManyRequests {
+		t.Fatalf("start over the /48 limit = %d", got)
+	}
+	if got := start(h, "[2001:db8:2::1]:4000"); got != http.StatusSeeOther {
+		t.Fatalf("another /48 = %d", got)
+	}
+	// Many addresses: the overall limit holds.
+	h = oidcHarness(t, &fakeOIDC{})
+	for i := range oidcStartTotal {
+		if got := start(h, fmt.Sprintf("10.%d.%d.1:4000", i/250, i%250)); got != http.StatusSeeOther {
+			t.Fatalf("start %d = %d", i, got)
+		}
+	}
+	if got := start(h, "192.0.2.77:4000"); got != http.StatusTooManyRequests {
+		t.Fatalf("start over the overall limit = %d", got)
+	}
+}
+
+// A successful OIDC login, like a password login, ends the session the
+// browser already held (review L5).
+func TestOIDCLoginEndsHeldSession(t *testing.T) {
+	t.Parallel()
+	h := oidcHarness(t, &fakeOIDC{outcome: oidc.Outcome{Token: "session-token"}})
+	old, _ := h.auth.newSession("alice", false)
+	rec := h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c", cookie: old})
+	if rec.Code != http.StatusOK || h.auth.revoked != 1 {
+		t.Fatalf("callback = %d, revoked %d", rec.Code, h.auth.revoked)
+	}
+	if _, err := h.auth.Authenticate(t.Context(), old); err == nil {
+		t.Fatal("the held session survived the sign-in")
+	}
+}
+
+// Starting link mode is audited (review L5).
+func TestOIDCLinkStartAudited(t *testing.T) {
+	t.Parallel()
+	h := oidcHarness(t, &fakeOIDC{})
+	token, _ := h.auth.newSession("alice", false)
+	rec := h.do(t, req{method: http.MethodPost, path: "/api/auth/oidc/corp/link", body: `{"password":"right"}`, cookie: token})
+	if rec.Code != 200 {
+		t.Fatalf("link = %d %s", rec.Code, rec.Body)
+	}
+	if got := h.events.results(ActionOIDCLink); len(got) != 1 || got[0] != ResultSuccess {
+		t.Fatalf("link start events = %v", got)
 	}
 }

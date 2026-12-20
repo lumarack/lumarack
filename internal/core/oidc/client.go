@@ -14,11 +14,14 @@ import (
 // Outbound bounds for every request to an identity provider (T10.3
 // decision 2).
 const (
-	requestTimeout  = 10 * time.Second
-	maxBodyBytes    = 1 << 20
-	maxHeaderBytes  = 64 << 10
-	maxRedirects    = 3
-	jwksRefreshGap  = time.Minute
+	requestTimeout = 10 * time.Second
+	maxBodyBytes   = 1 << 20
+	maxHeaderBytes = 64 << 10
+	maxRedirects   = 3
+	jwksRefreshGap = time.Minute
+	// jwksFailureGap is the wait after a JWKS fetch that failed: a failure
+	// must not use up the minute that a good fetch earns (review L2).
+	jwksFailureGap  = 5 * time.Second
 	discoveryMaxAge = time.Hour
 )
 
@@ -76,10 +79,19 @@ func (t *boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			t.mu.Unlock()
 			return nil, errors.New("oidc: key set refreshed too recently")
 		}
-		t.last = now
 		t.mu.Unlock()
 	}
 	resp, err := t.base.RoundTrip(req)
+	if t.minGap > 0 && req.Response == nil {
+		// The gap runs from the end of a successful fetch, not its start.
+		t.mu.Lock()
+		if err == nil && resp.StatusCode == http.StatusOK {
+			t.last = t.now()
+		} else if soft := t.now().Add(jwksFailureGap - t.minGap); t.last.Before(soft) {
+			t.last = soft
+		}
+		t.mu.Unlock()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("oidc request: %w", err)
 	}

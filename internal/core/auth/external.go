@@ -129,7 +129,12 @@ func (s *Service) ProvisionExternal(ctx context.Context, identity Identity, user
 // caller throttles it like a login.
 func (s *Service) VerifyPassword(ctx context.Context, userID string, password []byte) error {
 	if len(password) > MaxPasswordLen {
-		password = password[:MaxPasswordLen]
+		// Refused like Login and ChangePassword do, never truncated, at the
+		// cost of an attempt.
+		if _, err := s.verifyPassword(ctx, "", password[:MaxPasswordLen]); err != nil {
+			return err
+		}
+		return ErrInvalidCredentials
 	}
 	_, hash, err := s.userWhere(ctx, `id = ?`, userID)
 	if errors.Is(err, ErrNotFound) {

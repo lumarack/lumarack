@@ -379,6 +379,11 @@ type memberJSON struct {
 	// base role (none or viewer) and whose grants are in the listing's
 	// "grants" by user ID; omitted for a workspace-wide member (T10.1).
 	Scope string `json:"scope,omitempty"`
+	// Provider is the single sign-on provider the user is linked to or was
+	// provisioned from; omitted for a local account. A provisioned username
+	// may have been chosen by the user at the provider, so the member list
+	// marks these accounts (T10.3 review M3).
+	Provider string `json:"provider,omitempty"`
 }
 
 type grantJSON struct {
@@ -406,7 +411,7 @@ func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
 		out := make([]memberJSON, 0, len(list))
 		byUser := map[string][]grantJSON{}
 		for _, m := range list {
-			j := memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet}
+			j := memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet, Provider: m.ExternalProvider}
 			if m.Scoped {
 				j.Scope = string(rbac.ScopeFolders)
 				gs := []grantJSON{}

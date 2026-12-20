@@ -35,7 +35,11 @@ const (
 
 	oidcStartPerIP = 5
 	oidcStartEvery = time.Minute
-	oidcCookieAge  = 600
+	// A start needs no session and parks server-side state, so it is also
+	// limited per IPv6 /48 and overall (review M1).
+	oidcStartPerNet = 30
+	oidcStartTotal  = 600
+	oidcCookieAge   = 600
 )
 
 // oidcHandlers serves the OIDC navigation routes and link mode.
@@ -44,12 +48,16 @@ type oidcHandlers struct {
 	auth     *authHandlers
 	logger   *slog.Logger
 	startIP  *limiter // sign-in starts per client
+	startNet *limiter // per IPv6 /48
+	startAll *limiter // overall
 	callback *limiter // callbacks per client, refunded on success
 }
 
 func newOIDCHandlers(svc OIDC, ah *authHandlers, logger *slog.Logger, now func() time.Time) *oidcHandlers {
 	return &oidcHandlers{svc: svc, auth: ah, logger: logger,
 		startIP:  newLimiter(oidcStartPerIP, oidcStartEvery, limiterKeys, now),
+		startNet: newLimiter(oidcStartPerNet, oidcStartEvery, limiterKeys, now),
+		startAll: newLimiter(oidcStartTotal, oidcStartEvery, 1, now),
 		callback: newLimiter(loginPerIP, loginWindow, limiterKeys, now)}
 }
 
@@ -97,10 +105,38 @@ func navError(w http.ResponseWriter, status int, message string) {
 // start begins a sign-in: it parks the attempt server-side, sets the attempt
 // cookie and redirects to the provider.
 func (h *oidcHandlers) start(w http.ResponseWriter, r *http.Request) {
-	if ok, wait := h.startIP.take(clientIP(r)); !ok {
-		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-		navError(w, http.StatusTooManyRequests, "Too many sign-in attempts. Wait a minute and try again.")
-		return
+	// Another site cannot replace the attempt cookie of a sign-in or a pending
+	// link in progress in this browser (review L1).
+	// Only a same-origin or typed navigation may replace it: a same-site one
+	// (a BMC panel served from a proxy host) is not trusted either.
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		if _, err := r.Cookie(OIDCCookie); err == nil {
+			navError(w, http.StatusConflict, "A sign-in is already in progress in this browser. Finish it, or wait a few minutes, and try again.")
+			return
+		}
+	}
+	// Per client first, so that a refused client does not use up the
+	// shared buckets.
+	buckets := []struct {
+		l   *limiter
+		key string
+	}{{h.startIP, clientIP(r)}}
+	if net48 := clientNet(r); net48 != "" {
+		buckets = append(buckets, struct {
+			l   *limiter
+			key string
+		}{h.startNet, net48})
+	}
+	buckets = append(buckets, struct {
+		l   *limiter
+		key string
+	}{h.startAll, "all"})
+	for _, t := range buckets {
+		if ok, wait := t.l.take(t.key); !ok {
+			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+			navError(w, http.StatusTooManyRequests, "Too many sign-in attempts. Wait a minute and try again.")
+			return
+		}
 	}
 	authURL, handle, err := h.svc.Start(r.Context(), r.PathValue("provider"))
 	switch {
@@ -165,7 +201,12 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 	var refusal *oidc.Refusal
 	switch {
 	case errors.As(err, &refusal):
-		clearOIDCCookie(w)
+		// Only a refusal that used up the attempt clears the cookie: a
+		// cross-site navigation with a bogus state must not end a sign-in
+		// or a pending link in progress.
+		if refusal.Consumed {
+			clearOIDCCookie(w)
+		}
 		status := http.StatusForbidden
 		if refusal.Reason == oidc.ReasonThrottled {
 			status = http.StatusTooManyRequests
@@ -181,6 +222,7 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.callback.refund(ip)
 		clearOIDCCookie(w)
+		h.auth.endHeldSession(r, out.Token)
 		setSessionCookie(w, out.Token)
 		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, "/", "/"))
 	}
@@ -225,6 +267,13 @@ func (h *oidcHandlers) link(w http.ResponseWriter, r *http.Request) {
 		ah.byIP.refund(ip)
 		ah.byPair.reset(ip + "\x00" + uh)
 		ah.byUser.refund(userTry)
+		ev.Result = ResultSuccess
+		if err := ah.events.AuthEvent(ctx, ev); err != nil {
+			// A link start nobody can see must not begin: nothing was created
+			// that the user could use, so the attempt is simply abandoned.
+			ah.internalError(w, "recording oidc link start", err)
+			return
+		}
 		setOIDCCookie(w, handle)
 		writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -241,10 +290,14 @@ func (h *oidcHandlers) link(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, oidc.ErrBusy):
 		ah.giveBack(pairTry, userTry)
 		ah.byIP.refund(ip)
+		ev.Result = ResultBusy
+		ah.emit(ctx, ev)
 		writeError(w, http.StatusServiceUnavailable, "Too many sign-ins are pending. Try again in a minute.")
 	case oidc.IsUnavailable(err):
 		ah.giveBack(pairTry, userTry)
 		ah.byIP.refund(ip)
+		ev.Result = ResultError
+		ah.emit(ctx, ev)
 		writeError(w, http.StatusBadGateway, "The sign-in provider cannot be reached.")
 	default:
 		ah.giveBack(pairTry, userTry)

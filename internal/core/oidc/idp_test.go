@@ -53,6 +53,7 @@ type idp struct {
 	hang     bool   // discovery never answers
 	redirect string // discovery and token answer with a redirect to this URL
 	tokenErr bool   // the token endpoint refuses
+	jwksFail bool   // the JWKS endpoint answers 500
 	jwksHits int
 	tokenHit int
 }
@@ -117,6 +118,10 @@ func (p *idp) jwks(w http.ResponseWriter, _ *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.jwksHits++
+	if p.jwksFail {
+		http.Error(w, "down", http.StatusInternalServerError)
+		return
+	}
 	pub := &p.rsaKey.PublicKey
 	ecPub, _ := p.ecKey.PublicKey.Bytes() // 0x04 || X || Y
 	keys := []map[string]any{
@@ -186,7 +191,7 @@ func (p *idp) issue(authURL string, spec tokenSpec) string {
 	now := p.now()
 	claims := map[string]any{"iss": p.issuer, "aud": testClientID, "sub": spec.sub, "nonce": q.Get("nonce"),
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "email": "someone@example.com",
-		"preferred_username": spec.sub}
+		"preferred_username": spec.sub, "hd": "example.com"}
 	if spec.mut != nil {
 		spec.mut(claims)
 	}
