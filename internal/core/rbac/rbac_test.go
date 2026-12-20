@@ -627,3 +627,25 @@ func TestRunFleetGrant(t *testing.T) {
 		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestMembersShowExternalProvider: the member list tells which accounts are
+// single sign-on ones, whose provisioned usernames the user may have chosen
+// (T10.3 review M3).
+func TestMembersShowExternalProvider(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.workspace(t, "w1")
+	e.user(t, "local", false)
+	e.user(t, "sso", false)
+	e.exec(t, `UPDATE users SET external_provider = 'corp', external_issuer = 'https://idp.example.com',
+		external_subject = 's1' WHERE id = 'sso'`)
+	e.member(t, "local", "w1", RoleViewer)
+	e.member(t, "sso", "w1", RoleViewer)
+	got, err := e.s.Members(t.Context(), "w1")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("members = %+v, %v", got, err)
+	}
+	if got[0].Username != "local" || got[0].ExternalProvider != "" || got[1].Username != "sso" || got[1].ExternalProvider != "corp" {
+		t.Fatalf("members = %+v", got)
+	}
+}

@@ -407,6 +407,7 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 			h.revoke(ctx, w, token, "logging in", err)
 			return
 		}
+		h.endHeldSession(r, token)
 		setSessionCookie(w, token)
 		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -606,6 +607,36 @@ func clientIP(r *http.Request) string {
 		return v4.String()
 	}
 	return (&net.IPNet{IP: ip.Mask(net.CIDRMask(64, 128)), Mask: net.CIDRMask(64, 128)}).String()
+}
+
+// clientNet is the coarser throttling key of an IPv6 client, its /48 (a site's
+// allocation, so many /64s), or "" for an IPv4 client, whose address is the
+// key already.
+func clientNet(r *http.Request) string {
+	ip := net.ParseIP(requestClient(r).addr)
+	if ip == nil || ip.To4() != nil {
+		return ""
+	}
+	return (&net.IPNet{IP: ip.Mask(net.CIDRMask(48, 128)), Mask: net.CIDRMask(48, 128)}).String()
+}
+
+// endHeldSession ends the session the browser already holds when a new one
+// starts, so that signing in as someone else leaves no live session of the
+// previous one behind. A session that is the new one is kept.
+func (h *authHandlers) endHeldSession(r *http.Request, newToken string) {
+	c, err := r.Cookie(SessionCookie)
+	if err != nil || c.Value == newToken {
+		return
+	}
+	ctx, cancel := detach(r.Context())
+	defer cancel()
+	if err := h.auth.Revoke(ctx, c.Value); err != nil {
+		h.logger.Error("ending the session held at sign-in", "err", err)
+		return
+	}
+	if h.onLogout != nil {
+		h.onLogout(sessionRef(c.Value))
+	}
 }
 
 // decodeJSON reads one JSON object of at most maxBodyBytes into dst. It

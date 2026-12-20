@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -144,6 +145,12 @@ func (f *fixture) sessions() int {
 		f.t.Fatal(err)
 	}
 	return n
+}
+
+// provisionOn turns on provisioning, restricted to the example.com domain as
+// the test IdP's tokens carry it in hd.
+func provisionOn(p *oidc.ProviderConfig) {
+	p.Provision, p.RequiredClaim, p.RequiredClaimValues = true, "hd", []string{"example.com"}
 }
 
 func TestLoginLinkedUser(t *testing.T) {
@@ -370,23 +377,242 @@ func TestIdPErrorNotEchoed(t *testing.T) {
 	}
 }
 
+// TestAttemptBounds: at the bounds the oldest login attempts give way to new
+// ones instead of the store refusing (review M1), and a login attempt lives
+// five minutes.
 func TestAttemptBounds(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	for range 250 {
+	f.addUser("alice", "sub-alice")
+	u0, state0, handle0 := f.begin()
+	code0 := f.idp.issue(u0, tokenSpec{sub: "sub-alice"})
+	for range 4999 {
+		f.clock.advance(time.Second)
 		if _, _, err := f.svc.Start(t.Context(), "corp"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := f.svc.Start(t.Context(), "corp"); !errors.Is(err, oidc.ErrBusy) {
-		t.Fatalf("251st start = %v, want ErrBusy", err)
+	// The 251st evicts the oldest, which is the first.
+	f.clock.advance(time.Second)
+	u, state, handle := f.begin()
+	if _, err := f.svc.Callback(t.Context(), "corp", handle0, state0, code0, "", "192.0.2.1"); err == nil {
+		t.Fatal("the evicted attempt still completes")
 	}
-	f.clock.advance(11 * time.Minute)
-	if _, _, err := f.svc.Start(t.Context(), "corp"); err != nil {
-		t.Fatalf("start after expiry: %v", err)
+	// The newest is intact.
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	if _, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1"); err != nil {
+		t.Fatalf("newest attempt after eviction: %v", err)
 	}
 	if _, _, err := f.svc.Start(t.Context(), "nope"); !errors.Is(err, oidc.ErrUnknownProvider) {
 		t.Fatalf("unknown provider = %v", err)
+	}
+}
+
+func TestLoginAttemptTTL(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	u, state, handle := f.begin()
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	f.clock.advance(5*time.Minute + time.Second)
+	_, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonExpired)
+}
+
+// TestLinkAttemptsNotEvicted: a flood of starts evicts only login attempts;
+// link attempts, begun by signed-in users, stay, and a user holds one.
+func TestLinkAttemptsNotEvicted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	firstURL, firstHandle, err := f.svc.StartLink(t.Context(), "corp", "u0", "s", []byte("right"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 5000; i++ {
+		if _, _, err := f.svc.StartLink(t.Context(), "corp", "u"+strconv.Itoa(i), "s", []byte("right")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := f.svc.Start(t.Context(), "corp"); !errors.Is(err, oidc.ErrBusy) {
+		t.Fatalf("login start with every slot a link = %v, want ErrBusy", err)
+	}
+	// The same user starting again replaces their attempt and is not refused.
+	if _, _, err := f.svc.StartLink(t.Context(), "corp", "u0", "s", []byte("right")); err != nil {
+		t.Fatalf("second link start by the same user: %v", err)
+	}
+	pu, _ := url.Parse(firstURL)
+	_, err = f.svc.Callback(t.Context(), "corp", firstHandle, pu.Query().Get("state"), "c", "", "192.0.2.1")
+	f.wantRefusal(err, oidc.ReasonStateMismatch)
+}
+
+// TestRefusalConsumed: only a refusal that used up the attempt says so, so
+// that the cookie of a sign-in in progress survives a forged callback (L1).
+func TestRefusalConsumed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, state, handle := f.begin()
+	_, err := f.svc.Callback(t.Context(), "corp", handle, "forged", "c", "", "192.0.2.9")
+	var r *oidc.Refusal
+	if !errors.As(err, &r) || r.Reason != oidc.ReasonStateMismatch || r.Consumed {
+		t.Fatalf("forged state = %v, consumed %v", err, r != nil && r.Consumed)
+	}
+	_, err = f.svc.Callback(t.Context(), "corp", "unknown-handle", state, "c", "", "192.0.2.9")
+	if !errors.As(err, &r) || !r.Consumed { // stale: nothing in progress to protect
+		t.Fatalf("unknown handle = %v", err)
+	}
+	// The right state with an IdP error uses the attempt up.
+	_, err = f.svc.Callback(t.Context(), "corp", handle, state, "", "access_denied", "192.0.2.1")
+	if !errors.As(err, &r) || r.Reason != oidc.ReasonIDPError || !r.Consumed {
+		t.Fatalf("idp error = %v", err)
+	}
+	// An expired attempt is dropped, so it is consumed too.
+	_, state2, handle2 := f.begin()
+	f.clock.advance(11 * time.Minute)
+	_, err = f.svc.Callback(t.Context(), "corp", handle2, state2, "c", "", "192.0.2.1")
+	if !errors.As(err, &r) || r.Reason != oidc.ReasonExpired || !r.Consumed {
+		t.Fatalf("expired = %v", err)
+	}
+}
+
+func TestRequiredClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(p *oidc.ProviderConfig) {
+		p.RequiredClaim, p.RequiredClaimValues = "groups", []string{"lumarack", "ops"}
+	})
+	f.addUser("alice", "sub-alice")
+	bad := map[string]func(map[string]any){
+		"missing":       func(map[string]any) {},
+		"wrong string":  func(c map[string]any) { c["groups"] = "other" },
+		"wrong array":   func(c map[string]any) { c["groups"] = []string{"a", "b"} },
+		"wrong type":    func(c map[string]any) { c["groups"] = 7 },
+		"empty array":   func(c map[string]any) { c["groups"] = []string{} },
+		"nested object": func(c map[string]any) { c["groups"] = map[string]any{"ops": true} },
+	}
+	for name, mut := range bad {
+		_, err := f.login(tokenSpec{sub: "sub-alice", mut: mut})
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for name, v := range map[string]any{"string": "ops", "array": []string{"x", "lumarack"}} {
+		if _, err := f.login(tokenSpec{sub: "sub-alice", mut: func(c map[string]any) { c["groups"] = v }}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestProvisionNeedsRestriction: provisioning without a claim restriction
+// would let anyone with an account at the provider create a user (review M2).
+func TestProvisionNeedsRestriction(t *testing.T) {
+	t.Parallel()
+	ok := oidc.ProviderConfig{ID: "corp", Name: "Corp", Issuer: "https://idp.example.com", ClientID: "c", ClientSecret: "s"}
+	with := func(mod func(*oidc.ProviderConfig)) oidc.Config {
+		p := ok
+		mod(&p)
+		return oidc.Config{RedirectBase: "https://lumarack.example.com", Providers: []oidc.ProviderConfig{p}}
+	}
+	bad := map[string]oidc.Config{
+		"provision alone":      with(func(p *oidc.ProviderConfig) { p.Provision = true }),
+		"provision with ACR":   with(func(p *oidc.ProviderConfig) { p.Provision, p.RequiredACR, p.RequiredAMR = true, "mfa", "otp" }),
+		"claim without values": with(func(p *oidc.ProviderConfig) { p.Provision, p.RequiredClaim = true, "hd" }),
+		"values without claim": with(func(p *oidc.ProviderConfig) { p.RequiredClaimValues = []string{"x"} }),
+		"empty value":          with(func(p *oidc.ProviderConfig) { p.RequiredClaim, p.RequiredClaimValues = "hd", []string{""} }),
+		"protocol claim": with(func(p *oidc.ProviderConfig) {
+			p.Provision, p.RequiredClaim, p.RequiredClaimValues = true, "aud", []string{"c"}
+		}),
+		"negative cap": with(func(p *oidc.ProviderConfig) { p.MaxProvisionsPerHour = -1 }),
+	}
+	for name, cfg := range bad {
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	good := with(func(p *oidc.ProviderConfig) {
+		p.Provision, p.RequiredClaim, p.RequiredClaimValues = true, "hd", []string{"example.com"}
+	})
+	if err := good.Validate(); err != nil {
+		t.Errorf("restricted provisioning refused: %v", err)
+	}
+}
+
+// TestProvisionCap: a provider creates at most its limit of users an hour,
+// and the window moves on (review M2).
+func TestProvisionCap(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, provisionOn, func(p *oidc.ProviderConfig) { p.MaxProvisionsPerHour = 2 })
+	for _, n := range []string{"u1", "u2"} {
+		if _, err := f.login(tokenSpec{sub: "sub-" + n}); err != nil {
+			t.Fatalf("provision %s: %v", n, err)
+		}
+	}
+	_, err := f.login(tokenSpec{sub: "sub-u3"})
+	f.wantRefusal(err, oidc.ReasonThrottled)
+	var n int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM users`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("users = %d, %v", n, err)
+	}
+	// Signing in again as a provisioned user is not a provision.
+	if _, err := f.login(tokenSpec{sub: "sub-u1"}); err != nil {
+		t.Fatalf("existing user at the cap: %v", err)
+	}
+	f.clock.advance(61 * time.Minute)
+	if _, err := f.login(tokenSpec{sub: "sub-u3"}); err != nil {
+		t.Fatalf("provision after the window: %v", err)
+	}
+}
+
+// TestProvisionRefusedOutsideClaim: a token outside the required claim never
+// provisions.
+func TestProvisionRefusedOutsideClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, provisionOn)
+	_, err := f.login(tokenSpec{sub: "sub-outsider", mut: func(c map[string]any) { c["hd"] = "evil.example.net" }})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	_, err = f.login(tokenSpec{sub: "sub-outsider", mut: func(c map[string]any) { delete(c, "hd") }})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	var n int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM users`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("users = %d, %v", n, err)
+	}
+}
+
+// TestKeySetSurvivesRediscovery: the hourly rediscovery keeps the cached keys,
+// so it does not need a JWKS fetch that the one-minute gap may refuse (L2).
+func TestKeySetSurvivesRediscovery(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(59*time.Minute + 30*time.Second)
+	f.idp.rotate("rsa2")
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil { // refetches: a new kid
+		t.Fatalf("login after rotation: %v", err)
+	}
+	f.clock.advance(40 * time.Second) // discovery is now stale, the JWKS fetch 40 s old
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatalf("login after rediscovery: %v", err)
+	}
+}
+
+// TestFailedKeyFetchDoesNotBlockRetry: a JWKS fetch that failed does not use
+// up the minute of a good one (L2).
+func TestFailedKeyFetchDoesNotBlockRetry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	f.idp.mu.Lock()
+	f.idp.jwksFail = true
+	f.idp.mu.Unlock()
+	_, err := f.login(tokenSpec{sub: "sub-alice"})
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	f.idp.mu.Lock()
+	f.idp.jwksFail = false
+	f.idp.mu.Unlock()
+	f.clock.advance(6 * time.Second)
+	if _, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil {
+		t.Fatalf("login after a failed fetch: %v", err)
 	}
 }
 
@@ -445,7 +671,7 @@ func TestIssuerChangedAndDisabled(t *testing.T) {
 
 func TestProvisioning(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	f := newFixture(t, provisionOn)
 	out, err := f.login(tokenSpec{sub: "sub-new", mut: func(c map[string]any) { c["preferred_username"] = "newuser" }})
 	if err != nil || out.Session.User.Username != "newuser" || out.Session.User.InstanceAdmin || out.Session.User.HasPassword {
 		t.Fatalf("provisioned login = %+v, %v", out, err)
@@ -466,7 +692,7 @@ func TestProvisioning(t *testing.T) {
 
 func TestProvisioningCollision(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	f := newFixture(t, provisionOn)
 	f.addUser("alice", "")
 	_, err := f.login(tokenSpec{sub: "sub-squatter", mut: func(c map[string]any) { c["preferred_username"] = "ALICE" }})
 	f.wantRefusal(err, oidc.ReasonUsernameTaken)
@@ -572,7 +798,7 @@ func TestLinkRefusals(t *testing.T) {
 // the log or an audit event, on success or failure.
 func TestOIDCNoSecretsLogged(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, func(p *oidc.ProviderConfig) { p.Provision = true })
+	f := newFixture(t, provisionOn)
 	f.addUser("alice", "sub-alice")
 	u, state, handle := f.begin()
 	pu, _ := url.Parse(u)

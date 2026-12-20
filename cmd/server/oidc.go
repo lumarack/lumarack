@@ -27,7 +27,12 @@ type oidcFile struct {
 		Provision        bool     `yaml:"provision"`
 		RequiredACR      string   `yaml:"required_acr"`
 		RequiredAMR      string   `yaml:"required_amr"`
-		CAFile           string   `yaml:"ca_file"`
+		// RequiredClaim limits who may sign in to tokens whose claim of that
+		// name is one of RequiredClaimValues; provision needs it.
+		RequiredClaim        string   `yaml:"required_claim"`
+		RequiredClaimValues  []string `yaml:"required_claim_values"`
+		MaxProvisionsPerHour int      `yaml:"max_provisions_per_hour"`
+		CAFile               string   `yaml:"ca_file"`
 	} `yaml:"providers"`
 }
 
@@ -73,7 +78,9 @@ func (o oidcFile) build() (oidc.Config, error) {
 		}
 		pc := oidc.ProviderConfig{ID: p.ID, Name: p.Name, Issuer: p.Issuer, ClientID: p.ClientID,
 			ClientSecret: strings.TrimSpace(string(secret)), Scopes: p.Scopes, UsernameClaim: p.UsernameClaim,
-			Provision: p.Provision, RequiredACR: p.RequiredACR, RequiredAMR: p.RequiredAMR}
+			Provision: p.Provision, RequiredACR: p.RequiredACR, RequiredAMR: p.RequiredAMR,
+			RequiredClaim: p.RequiredClaim, RequiredClaimValues: p.RequiredClaimValues,
+			MaxProvisionsPerHour: p.MaxProvisionsPerHour}
 		clear(secret)
 		if p.CAFile != "" {
 			pem, err := readFile(p.CAFile, maxPEMBytes, false)
@@ -104,8 +111,9 @@ func (c config) oidcDetails(details map[string]any) {
 	details["oidc_redirect_base"] = c.oidc.RedirectBase
 	var parts []string
 	for _, p := range c.oidc.Providers {
-		parts = append(parts, fmt.Sprintf("%s=%s provision=%t acr=%q amr=%q", p.ID, p.Issuer, p.Provision,
-			p.RequiredACR, p.RequiredAMR))
+		parts = append(parts, fmt.Sprintf("%s=%s provision=%t acr=%q amr=%q claim=%q claim_values=%q max_provisions_per_hour=%d",
+			p.ID, p.Issuer, p.Provision, p.RequiredACR, p.RequiredAMR, p.RequiredClaim,
+			strings.Join(p.RequiredClaimValues, ","), p.MaxProvisionsPerHour))
 	}
 	details["oidc_providers"] = strings.Join(parts, "; ")
 }

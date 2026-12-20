@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,8 +51,15 @@ const (
 	ReasonIdentityTaken   = "identity_taken"
 )
 
-// Refusal is a sign-in refused for a constant reason.
-type Refusal struct{ Reason string }
+// Refusal is a sign-in refused for a constant reason. Consumed reports whether
+// the refusal used up the browser's pending attempt: only then may the caller
+// clear the attempt cookie, since a refusal that did not (a state mismatch, say)
+// can be provoked by a cross-site navigation and must not cancel a sign-in or
+// a pending link that is in progress (review L1).
+type Refusal struct {
+	Reason   string
+	Consumed bool
+}
 
 func (r *Refusal) Error() string { return "sign-in refused: " + r.Reason }
 
@@ -74,7 +82,18 @@ const (
 	maxSecretLen  = 1024
 	maxScopes     = 16
 	maxStringConf = 2048
+
+	// DefaultMaxProvisionsPerHour is the cap on users a provider may create
+	// in an hour when the config sets none.
+	DefaultMaxProvisionsPerHour = 50
+	maxProvisionsPerHour        = 10000
+	maxClaimValues              = 32
+	provisionWindow             = time.Hour
 )
+
+// protocolClaims are present in every valid ID token, so as required_claim
+// they would restrict nobody.
+var protocolClaims = []string{"iss", "aud", "azp", "nonce", "iat", "exp", "nbf", "at_hash", "c_hash", "auth_time", "jti", "sid"}
 
 var providerID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
@@ -95,6 +114,15 @@ type ProviderConfig struct {
 	// set, must be one of its amr values.
 	RequiredACR string
 	RequiredAMR string
+	// RequiredClaim, with RequiredClaimValues, limits who may sign in at all:
+	// the ID token's claim of that name (a string, or an array of strings)
+	// must be one of the values, as with Google's hd, Entra's tid or a
+	// groups claim. Provision requires it (review M2).
+	RequiredClaim       string
+	RequiredClaimValues []string
+	// MaxProvisionsPerHour caps the users this provider may create in an
+	// hour; zero means DefaultMaxProvisionsPerHour.
+	MaxProvisionsPerHour int
 	// RootCAs verifies the provider's certificate; nil means system roots.
 	RootCAs *x509.CertPool
 }
@@ -129,15 +157,16 @@ func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = 
 
 // Service runs the sign-in flow.
 type Service struct {
-	cfg       Config
-	accounts  Accounts
-	audit     Auditor
-	log       *slog.Logger
-	now       func() time.Time
-	providers map[string]*provider
-	order     []string
-	attempts  *attempts
-	unknown   *failures
+	cfg         Config
+	accounts    Accounts
+	audit       Auditor
+	log         *slog.Logger
+	now         func() time.Time
+	providers   map[string]*provider
+	order       []string
+	attempts    *attempts
+	unknown     *failures
+	provisioned *provisionCap
 }
 
 // New validates cfg and returns the service. No network is touched: each
@@ -147,7 +176,7 @@ func New(cfg Config, accounts Accounts, aud Auditor, log *slog.Logger, opts ...O
 	for _, o := range opts {
 		o(s)
 	}
-	s.attempts, s.unknown = newAttempts(s.now), newFailures(s.now)
+	s.attempts, s.unknown, s.provisioned = newAttempts(s.now), newFailures(s.now), newProvisionCap(s.now)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -194,6 +223,25 @@ func (c Config) Validate() error {
 				return fmt.Errorf("oidc provider %s: invalid scope", p.ID)
 			}
 		}
+		if len(p.RequiredClaim) > 64 || len(p.RequiredClaimValues) > maxClaimValues ||
+			(p.RequiredClaim == "") != (len(p.RequiredClaimValues) == 0) ||
+			p.MaxProvisionsPerHour < 0 || p.MaxProvisionsPerHour > maxProvisionsPerHour {
+			return fmt.Errorf("oidc provider %s: required_claim needs required_claim_values (at most %d, and the reverse); max_provisions_per_hour is out of bounds", p.ID, maxClaimValues)
+		}
+		for _, v := range p.RequiredClaimValues {
+			if v == "" || len(v) > maxClaimLen {
+				return fmt.Errorf("oidc provider %s: invalid required_claim_values entry", p.ID)
+			}
+		}
+		// Anyone with an account at the provider could otherwise create a
+		// user here (review M2): ACR and AMR ask how they signed in, not who
+		// they are.
+		if slices.Contains(protocolClaims, p.RequiredClaim) {
+			return fmt.Errorf("oidc provider %s: required_claim cannot be a protocol claim such as iss or aud, which every token carries", p.ID)
+		}
+		if p.Provision && p.RequiredClaim == "" {
+			return fmt.Errorf("oidc provider %s: provision needs required_claim and required_claim_values, to limit who may create an account (such as hd for a Google Workspace domain, tid for an Entra tenant or groups)", p.ID)
+		}
 	}
 	return nil
 }
@@ -228,9 +276,17 @@ type provider struct {
 	// JWKS, at most once a minute.
 	discClient, keyClient *http.Client
 
-	mu   sync.Mutex
-	disc *discovery
-	at   time.Time
+	// fetchMu serializes discovery fetches; mu guards the cache and is never
+	// held during network I/O, so a slow provider does not block sign-ins
+	// that the cache can serve.
+	fetchMu sync.Mutex
+	mu      sync.Mutex
+	disc    *discovery
+	at      time.Time
+	// keys is the key set of jwksURI, kept across rediscoveries so its
+	// cached keys survive them (review L2).
+	keys    *gooidc.RemoteKeySet
+	jwksURI string
 }
 
 type discovery struct {
@@ -248,10 +304,13 @@ func newProvider(pc ProviderConfig, base string, now func() time.Time) *provider
 // document must name exactly the configured issuer and https endpoints; the
 // signing keys come from its jwks_uri only (T10.3 decision 2).
 func (p *provider) discover(ctx context.Context) (*discovery, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.disc != nil && p.now().Sub(p.at) < discoveryMaxAge && !p.now().Before(p.at) {
-		return p.disc, nil
+	if d := p.cached(); d != nil {
+		return d, nil
+	}
+	p.fetchMu.Lock()
+	defer p.fetchMu.Unlock()
+	if d := p.cached(); d != nil { // refreshed while this call waited
+		return d, nil
 	}
 	op, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.discClient), p.cfg.Issuer)
 	if err != nil {
@@ -270,16 +329,33 @@ func (p *provider) discover(ctx context.Context) (*discovery, error) {
 		}
 	}
 	ep.AuthStyle = oauth2.AuthStyleInHeader // client_secret_basic
-	// The key set outlives this request: its own long-lived context.
-	keys := gooidc.NewRemoteKeySet(gooidc.ClientContext(context.Background(), p.keyClient), meta.JWKS)
+	p.mu.Lock()
+	keys := p.keys
+	if keys == nil || p.jwksURI != meta.JWKS {
+		// The key set outlives this request: its own long-lived context.
+		keys = gooidc.NewRemoteKeySet(gooidc.ClientContext(context.Background(), p.keyClient), meta.JWKS)
+	}
+	p.mu.Unlock()
 	d := &discovery{
 		oauth: oauth2.Config{ClientID: p.cfg.ClientID, ClientSecret: p.cfg.ClientSecret, Endpoint: ep,
 			RedirectURL: p.redirect, Scopes: append([]string{gooidc.ScopeOpenID}, p.cfg.Scopes...)},
 		verifier: gooidc.NewVerifier(p.cfg.Issuer, keys, &gooidc.Config{ClientID: p.cfg.ClientID,
 			SupportedSigningAlgs: []string{"RS256", "ES256"}, Now: p.now}),
 	}
-	p.disc, p.at = d, p.now()
+	p.mu.Lock()
+	p.disc, p.at, p.keys, p.jwksURI = d, p.now(), keys, meta.JWKS
+	p.mu.Unlock()
 	return d, nil
+}
+
+// cached returns the discovery if it is under an hour old.
+func (p *provider) cached() *discovery {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disc != nil && p.now().Sub(p.at) < discoveryMaxAge && !p.now().Before(p.at) {
+		return p.disc
+	}
+	return nil
 }
 
 // Start begins a sign-in at provider id from ip. It returns the provider's
@@ -345,7 +421,7 @@ type Outcome struct {
 // consumes the attempt whatever the outcome and returns a *Refusal for every
 // refused sign-in; each outcome is audited with a constant reason.
 func (s *Service) Callback(ctx context.Context, id, handle, state, code, idpError, ip string) (Outcome, error) {
-	out, reason, userID, subject, err := s.callback(ctx, id, handle, state, code, idpError, ip)
+	out, reason, userID, subject, consumed, err := s.callback(ctx, id, handle, state, code, idpError, ip)
 	switch {
 	case err != nil && reason == "":
 		// An internal error: audited as such, never with its text.
@@ -353,7 +429,7 @@ func (s *Service) Callback(ctx context.Context, id, handle, state, code, idpErro
 		return Outcome{}, err
 	case err != nil:
 		_ = s.record(ctx, id, "failure", reason, userID, subject, ip)
-		return Outcome{}, refuse(reason)
+		return Outcome{}, &Refusal{Reason: reason, Consumed: consumed}
 	case out.Link:
 		return out, nil // the user.link event is written at confirmation
 	}
@@ -370,10 +446,11 @@ func (s *Service) Callback(ctx context.Context, id, handle, state, code, idpErro
 }
 
 // callback runs the flow; reason is the constant refusal reason, empty for
-// success and for internal errors.
-func (s *Service) callback(ctx context.Context, id, handle, state, code, idpError, ip string) (out Outcome, reason, userID, subject string, err error) {
-	fail := func(r string) (Outcome, string, string, string, error) {
-		return Outcome{}, r, userID, subject, refuse(r)
+// success and for internal errors. consumed reports whether the browser's
+// attempt was used up.
+func (s *Service) callback(ctx context.Context, id, handle, state, code, idpError, ip string) (out Outcome, reason, userID, subject string, consumed bool, err error) {
+	fail := func(r string) (Outcome, string, string, string, bool, error) {
+		return Outcome{}, r, userID, subject, consumed, refuse(r)
 	}
 	p, ok := s.providers[id]
 	if !ok {
@@ -384,7 +461,11 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	// cancel a sign-in or a pending link (T10.3b review L2).
 	a, live := s.attempts.peek(handle)
 	if a == nil && handle != "" {
-		if gone, fresh := s.attempts.take(handle); gone != nil && !fresh { // an expired one is dropped
+		gone, fresh := s.attempts.take(handle) // an expired one is dropped
+		// An unknown handle is stale: nothing in progress to protect, so the
+		// cookie may go.
+		consumed = true
+		if gone != nil && !fresh {
 			return fail(ReasonExpired)
 		}
 	}
@@ -396,7 +477,9 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		subtle.ConstantTimeCompare([]byte(a.state), []byte(state)) != 1 {
 		return fail(ReasonStateMismatch)
 	}
-	if taken, _ := s.attempts.take(handle); taken != a {
+	taken, _ := s.attempts.take(handle)
+	consumed = taken != nil
+	if taken != a {
 		return fail(ReasonStateMismatch)
 	}
 	switch {
@@ -433,7 +516,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	if a.mode == modeLink {
 		a.pending, a.pendingName = &identity, claims.Name
 		s.attempts.putPending(handle, a)
-		return Outcome{Link: true}, "", a.userID, subject, nil
+		return Outcome{Link: true}, "", a.userID, subject, true, nil
 	}
 	token, sess, err := s.accounts.LoginExternal(ctx, identity, ip)
 	if errors.Is(err, auth.ErrUnknownIdentity) {
@@ -443,20 +526,30 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		if !p.cfg.Provision {
 			return fail(ReasonUnknownIdentity)
 		}
+		limit := p.cfg.MaxProvisionsPerHour
+		if limit == 0 {
+			limit = DefaultMaxProvisionsPerHour
+		}
+		if !s.provisioned.reserve(id, limit) {
+			return fail(ReasonThrottled)
+		}
 		user, perr := s.provision(ctx, p, identity, claims)
+		if perr != nil || user.ID == "" {
+			s.provisioned.release(id) // nothing was created
+		}
 		if perr != nil {
 			var r *Refusal
 			if errors.As(perr, &r) {
 				return fail(r.Reason)
 			}
-			return Outcome{}, "", "", subject, perr
+			return Outcome{}, "", "", subject, true, perr
 		}
 		userID = user.ID
 		token, sess, err = s.accounts.LoginExternal(ctx, identity, ip)
 	}
 	switch {
 	case err == nil:
-		return Outcome{Token: token, Session: sess}, "", sess.User.ID, subject, nil
+		return Outcome{Token: token, Session: sess}, "", sess.User.ID, subject, true, nil
 	case errors.Is(err, auth.ErrIssuerChanged):
 		return fail(ReasonIssuerChanged)
 	case errors.Is(err, auth.ErrDisabled):
@@ -464,7 +557,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	case errors.Is(err, auth.ErrUnknownIdentity):
 		return fail(ReasonUnknownIdentity)
 	}
-	return Outcome{}, "", userID, subject, fmt.Errorf("signing in: %w", err)
+	return Outcome{}, "", userID, subject, true, fmt.Errorf("signing in: %w", err)
 }
 
 func (s *Service) provision(ctx context.Context, p *provider, identity auth.Identity, c *claims) (auth.User, error) {
@@ -561,4 +654,46 @@ func (s *Service) ConfirmLink(ctx context.Context, handle, sessionRef, userID st
 		return ErrNoPendingLink
 	}
 	return s.accounts.LinkOwnIdentity(ctx, userID, *a.pending)
+}
+
+// provisionCap bounds the users each provider may create per hour, so that a
+// provider whose accounts anyone can obtain cannot grow the user table
+// without limit (review M2). Reserved slots of a provision that did not
+// create a user are given back.
+type provisionCap struct {
+	now func() time.Time
+	mu  sync.Mutex
+	m   map[string][]time.Time
+}
+
+func newProvisionCap(now func() time.Time) *provisionCap {
+	return &provisionCap{now: now, m: map[string][]time.Time{}}
+}
+
+// reserve takes one slot of provider's limit per hour, if one is free.
+func (c *provisionCap) reserve(provider string, limit int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	keep := c.m[provider][:0:0]
+	for _, t := range c.m[provider] {
+		if now.Sub(t) < provisionWindow && !t.After(now) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= limit {
+		c.m[provider] = keep
+		return false
+	}
+	c.m[provider] = append(keep, now)
+	return true
+}
+
+// release gives back the newest slot of provider.
+func (c *provisionCap) release(provider string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ts := c.m[provider]; len(ts) > 0 {
+		c.m[provider] = ts[:len(ts)-1]
+	}
 }

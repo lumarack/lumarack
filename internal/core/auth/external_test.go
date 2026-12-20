@@ -99,3 +99,24 @@ func TestLinkOwnIdentity(t *testing.T) {
 		t.Fatalf("password login after link: %v", err)
 	}
 }
+
+// TestVerifyPasswordRefusesOverlong: a password over the bound is refused,
+// never cut to it, so its first MaxPasswordLen bytes cannot match (review L5).
+func TestVerifyPasswordRefusesOverlong(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := mustUser(t, e, "alice", false)
+	long := append(append([]byte{}, pw...), make([]byte, MaxPasswordLen)...)
+	for i := len(pw); i < len(long); i++ {
+		long[i] = 'x'
+	}
+	if err := e.s.VerifyPassword(t.Context(), u.ID, long); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("overlong password = %v", err)
+	}
+	// Same when the first MaxPasswordLen bytes are the password, padded.
+	pad := make([]byte, MaxPasswordLen+1)
+	copy(pad, pw)
+	if err := e.s.VerifyPassword(t.Context(), u.ID, pad); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("padded password = %v", err)
+	}
+}

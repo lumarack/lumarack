@@ -280,9 +280,12 @@ oidc:
       client_secret_file: /etc/lumarack/oidc-corp.secret   # a private file (mode 0600), the secret only
       scopes: [email, profile]                  # "openid" is always sent
       username_claim: preferred_username        # used only when provision is true
-      provision: false                          # create unknown users on first sign-in
+      provision: false                          # create unknown users on first sign-in; needs required_claim
       required_acr: ""                          # optional: the token must carry this acr
       required_amr: ""                          # optional: the token's amr must contain this
+      required_claim: ""                        # optional (required with provision): an ID token claim that limits who may sign in
+      required_claim_values: []                 # the values it may have, for example [example.com]
+      max_provisions_per_hour: 50               # optional: users this provider may create an hour (default 50)
       ca_file: ""                               # optional PEM bundle for a private IdP (replaces the system roots for it)
 ```
 
@@ -290,7 +293,10 @@ oidc:
 - **Client type:** confidential (a client secret), authorization code flow with PKCE (S256). Only the ID token is used; access and refresh tokens are discarded.
 - **Issuer:** exactly the `issuer` string in the IdP's `/.well-known/openid-configuration`, with no trailing slash unless the IdP has one. A different value makes the provider unavailable.
 - **Signing algorithms:** `RS256` and `ES256`. Set the IdP's ID token signature algorithm to one of them.
-- The server logs the redirect base and each provider's ID, issuer, `provision`, `required_acr` and `required_amr` at start. It never logs a secret or its path.
+- **`required_claim`** limits who may sign in at all, not only who may be created: the ID token must carry a claim of that name whose value (a string, or an array of strings with at least one match) is one of `required_claim_values`. Examples: `hd` with your Google Workspace domain, `tid` with your Entra tenant ID, `groups` with a group that holds the people who may use Lumarack. Only claims in the ID token count (not the userinfo endpoint), so make sure the IdP puts the claim there. A token without the claim, or with another value, is refused as `token_invalid`.
+- **`provision: true` needs `required_claim`.** Without it, anyone with an account at a public IdP could create a user here; the server refuses to start with `provision` and no `required_claim` (`required_acr` and `required_amr` say how someone signed in, not who they are). Provisioning is also capped at `max_provisions_per_hour` new users per provider (default 50); above it, new sign-ins are refused as `throttled` until the hour moves on. Raise it before onboarding a large group at once.
+- The server logs the redirect base and each provider's ID, issuer, `provision`, `required_acr`, `required_amr`, `required_claim`, its values and the provisioning cap at start. It never logs a secret or its path.
+- **Sign-in start limits.** `GET /auth/oidc/<id>/start` needs no session, so it is limited to 5 starts a minute per client (IPv4 address or IPv6 /64), 30 per IPv6 /48 and 600 overall; above that it answers 429. At most 10,000 sign-ins (5,000 per provider) wait at once: when the store is full, the oldest *login* attempts, which live 5 minutes, give way to new ones, so a flood of starts can at worst make people begin their sign-in again. Link-mode attempts (a signed-in user linking their account, 10 minutes) are never evicted. A start from another site (or a same-site host such as a BMC proxy) is refused with 409 while this browser has a sign-in or link in progress.
 
 ### How accounts are matched
 
@@ -298,7 +304,9 @@ An identity is the pair *(issuer, `sub`)*. Email addresses, usernames and names 
 
 1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Single sign-on only* also removes the password.
 2. The user links it: Account, *Linked sign-in*. Lumarack asks for the password, sends the user to the IdP (which must sign them in again), shows the verified identifier, and links only after the user confirms. A user whose account is already linked cannot replace the link; ask an admin.
-3. With `provision: true`, an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace.
+3. With `provision: true` (and `required_claim`), an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace.
+
+**Provisioned usernames are chosen at the IdP.** Many IdPs let users edit `preferred_username`, so someone could create the account `alice` before the real Alice signs in, and a workspace admin who then types `alice` would add the wrong person. Pick a `username_claim` that users cannot edit, and check the provider before adding a member: the admin users list shows each SSO account's provider and subject, and the workspace member list carries a `provider` field for linked and provisioned users.
 
 Users who sign in with the IdP are shown with their provider and subject in the admin users list, so a username that someone claimed at the IdP is visibly an SSO account. **Disable** a user there to end their sessions at once: Lumarack learns of a leaver at the IdP only when they next sign in, and a live session lasts up to 12 hours.
 
@@ -315,14 +323,14 @@ When a sign-in is refused, the page names a constant reason (`state_mismatch`, `
 
 1. App registrations, *New registration*, platform *Web*, with the redirect URI above. Under *Certificates & secrets* create a client secret and write its **value** (not its ID) to the secret file; it expires, so note the date.
 2. Use the v2.0 endpoint: `issuer: https://login.microsoftonline.com/<tenant-id>/v2.0`. Under the app's manifest, set `requestedAccessTokenVersion` to `2`.
-3. Use a single-tenant registration. The `sub` in an Entra ID token is specific to the application (pairwise), so use link mode (the user links their own account and sees the exact identifier) rather than copying an object ID from the portal; the `oid` claim is not what Lumarack matches.
+3. Use a single-tenant registration. The `sub` in an Entra ID token is specific to the application (pairwise), so use link mode (the user links their own account and sees the exact identifier) rather than copying an object ID from the portal; the `oid` claim is not what Lumarack matches. To limit who may sign in or be provisioned, set `required_claim: tid` with your tenant ID (or `groups` with a group's object ID; Entra omits `groups` from tokens of users in too many groups).
 4. `preferred_username` is the user principal name and may not be a valid Lumarack username (it contains `@`); with `provision: true` that user is refused as `unknown_identity`. Set `username_claim` to a claim that matches `[A-Za-z0-9._-]{1,64}`, or create users first and link them.
 
 ### Google Workspace
 
 1. In the Google Cloud console, *APIs & Services*, *Credentials*, create an *OAuth client ID* of type *Web application* with the redirect URI above. Put the client secret in the secret file.
 2. `issuer: https://accounts.google.com`. Google's `sub` is a stable numeric ID; copy it from link mode or the admin console's user ID.
-3. Restrict who can sign in by making the OAuth consent screen *Internal* to your Workspace. Lumarack does not match or filter on email or the `hd` claim, so a consent screen open to any Google account would let any Google user *start* a sign-in (they are still refused as `unknown_identity` unless `provision` is on: leave it off for Google).
+3. Restrict who can sign in by making the OAuth consent screen *Internal* to your Workspace. For provisioning, also set `required_claim: hd` and `required_claim_values: [your-domain.com]`: Lumarack never matches on email, and without that claim a consent screen open to any Google account would let any Google user create a user. Without `provision` they are only refused as `unknown_identity`.
 4. Google does not offer `required_acr` or `required_amr`.
 
 ### Authentik
@@ -339,7 +347,7 @@ After configuring a provider, check these; a failure in any is a configuration e
 2. Replace the client secret file with a wrong value and restart: sign-in fails with `token_invalid` or `idp_error`, and nothing but that reason is logged.
 3. Disable the user in Lumarack: their sessions end and every sign-in is refused as `disabled`.
 4. With `required_acr` or `required_amr` set, a sign-in without the second factor is refused as `token_invalid`.
-5. With `provision: true`, a new IdP user lands with no memberships, and one whose username is taken is refused as `username_taken`.
+5. With `provision: true`, a new IdP user lands with no memberships, one whose username is taken is refused as `username_taken`, and one outside `required_claim` is refused as `token_invalid`.
 6. With *Password sign-in* set to *Instance admins only*, a password login by a non-admin is refused and a break-glass admin can still sign in.
 
 ## Windows crash dumps

@@ -14,12 +14,21 @@ import (
 
 // Attempt bounds (T10.3 decision 1).
 const (
-	attemptTTL         = 10 * time.Minute
-	maxAttempts        = 1000
-	maxAttemptsPerProv = 250
+	// attemptTTL is the life of a link-mode attempt, which a signed-in user
+	// began with their password, and of a pending link awaiting confirmation.
+	attemptTTL = 10 * time.Minute
+	// loginAttemptTTL is the shorter life of a login attempt: it is created
+	// without a session, so it is the cheap one to hold and to evict.
+	loginAttemptTTL = 5 * time.Minute
+	// Sized so that the start rate limit times loginAttemptTTL (600 a minute
+	// for 5 minutes) fits a provider's share: eviction then only ever drops
+	// attempts older than their TTL's worth of traffic, never a recent one.
+	maxAttempts        = 10000
+	maxAttemptsPerProv = 5000
 )
 
-// ErrBusy means too many sign-ins are pending.
+// ErrBusy means too many sign-ins are pending and none can be evicted: every
+// slot holds a link-mode attempt.
 var ErrBusy = errors.New("too many pending sign-ins")
 
 type mode int
@@ -75,25 +84,68 @@ func handleKey(handle string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// add stores a and returns the browser handle, or ErrBusy at the bounds.
+// add stores a and returns the browser handle. At the bounds it first drops
+// expired attempts, then evicts the oldest login-mode attempts, which anyone
+// can create without a session, so that a flood of starts cannot keep a real
+// sign-in out (review M1). Link-mode attempts are never evicted: a signed-in
+// user began them with their password. A user holds one link-mode attempt;
+// a new one replaces the old. ErrBusy only when every slot is link mode.
 func (s *attempts) add(a *attempt) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	if a.mode == modeLink {
+		for k, v := range s.m {
+			if v.mode == modeLink && v.userID == a.userID {
+				delete(s.m, k)
+			}
+		}
+	}
 	if len(s.m) >= maxAttempts || s.countLocked(a.provider) >= maxAttemptsPerProv {
 		for k, v := range s.m {
 			if !now.Before(v.expires) {
 				delete(s.m, k)
 			}
 		}
-		if len(s.m) >= maxAttempts || s.countLocked(a.provider) >= maxAttemptsPerProv {
-			return "", ErrBusy
+		for len(s.m) >= maxAttempts {
+			if !s.evictOldestLoginLocked("") {
+				return "", ErrBusy
+			}
+		}
+		for s.countLocked(a.provider) >= maxAttemptsPerProv {
+			if !s.evictOldestLoginLocked(a.provider) {
+				return "", ErrBusy
+			}
 		}
 	}
-	a.expires, a.started = now.Add(attemptTTL), now
+	ttl := loginAttemptTTL
+	if a.mode == modeLink {
+		ttl = attemptTTL
+	}
+	a.expires, a.started = now.Add(ttl), now
 	handle := randomToken(32)
 	s.m[handleKey(handle)] = a
 	return handle, nil
+}
+
+// evictOldestLoginLocked drops the oldest login-mode attempt, of provider
+// when it is not empty, and reports whether there was one.
+func (s *attempts) evictOldestLoginLocked(provider string) bool {
+	var oldestKey string
+	var oldest time.Time
+	for k, v := range s.m {
+		if v.mode != modeLogin || (provider != "" && v.provider != provider) {
+			continue
+		}
+		if oldestKey == "" || v.started.Before(oldest) {
+			oldestKey, oldest = k, v.started
+		}
+	}
+	if oldestKey == "" {
+		return false
+	}
+	delete(s.m, oldestKey)
+	return true
 }
 
 func (s *attempts) countLocked(provider string) int {

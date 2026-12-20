@@ -802,3 +802,19 @@ func TestSlowBodyIsCutOff(t *testing.T) {
 		t.Fatalf("stalled request held the connection for %v", elapsed)
 	}
 }
+
+// A password login ends the session the browser already held, so signing in
+// as someone else leaves nothing of the previous session (review L5).
+func TestLoginEndsHeldSession(t *testing.T) {
+	t.Parallel()
+	fa := &fakeAuth{password: "right"}
+	h := newHarness(fa)
+	old, _ := fa.newSession("alice", false)
+	rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: `{"username":"admin","password":"right"}`, cookie: old, csrf: "-"})
+	if rec.Code != http.StatusOK || fa.revoked != 1 {
+		t.Fatalf("login = %d %s, revoked %d", rec.Code, rec.Body, fa.revoked)
+	}
+	if _, err := fa.Authenticate(t.Context(), old); err == nil {
+		t.Fatal("the held session survived the login")
+	}
+}

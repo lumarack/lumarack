@@ -68,10 +68,33 @@ func (s *Service) verify(ctx context.Context, p *provider, d *discovery, raw, no
 		tok.Nonce == "" || subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(nonce)) != 1,
 		tok.Subject == "" || len(tok.Subject) > maxClaimLen,
 		p.cfg.RequiredACR != "" && subtle.ConstantTimeCompare([]byte(c.ACR), []byte(p.cfg.RequiredACR)) != 1,
-		p.cfg.RequiredAMR != "" && !slices.Contains(c.AMR, p.cfg.RequiredAMR):
+		p.cfg.RequiredAMR != "" && !slices.Contains(c.AMR, p.cfg.RequiredAMR),
+		p.cfg.RequiredClaim != "" && !claimAllows(all[p.cfg.RequiredClaim], p.cfg.RequiredClaimValues):
 		return nil, errBadToken
 	}
 	return &claims{Subject: tok.Subject, Name: display(c.Nam), all: all}, nil
+}
+
+// claimAllows reports whether v, a claim's value, is one of allowed: a string
+// equal to one of them, or an array of strings holding one. Any other type, and
+// a missing claim, is refused.
+func claimAllows(v any, allowed []string) bool {
+	match := func(x any) bool {
+		str, ok := x.(string)
+		if !ok {
+			return false
+		}
+		for _, a := range allowed {
+			if subtle.ConstantTimeCompare([]byte(str), []byte(a)) == 1 {
+				return true
+			}
+		}
+		return false
+	}
+	if list, ok := v.([]any); ok {
+		return slices.ContainsFunc(list, match)
+	}
+	return match(v)
 }
 
 // hasKid reports whether the JWS header names a key: Decision 2 requires the
