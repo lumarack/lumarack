@@ -155,7 +155,7 @@ func newRedfishHarnessWith(t *testing.T, more func(svc *rf.Service, f *fakeBMCs,
 		cfg.Redfish = svc
 	})
 	h := redfishHarness{orgHarness: oh, bmcs: f}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for {
 		rec := h.do(t, req{method: "GET", path: "/api/workspaces/" + oh.a.ID + "/hosts/h1/endpoints/e1/redfish",
 			cookie: oh.viewer})
@@ -386,7 +386,7 @@ func TestRedfishPowerRoute(t *testing.T) {
 	}()
 	select {
 	case <-in:
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitBudget(t)):
 		t.Fatal("the first action did not reach the BMC")
 	}
 	if rec := h.do(t, req{method: http.MethodPost, path: path, cookie: h.ops, body: ok}); rec.Code != http.StatusConflict ||

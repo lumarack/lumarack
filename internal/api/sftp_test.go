@@ -400,7 +400,7 @@ func TestSFTPEnds(t *testing.T) {
 			})
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-time.After(waitBudget(t)):
 				t.Fatal("upload still running")
 			}
 			evs := fh.events(t, sshx.ActionUpload)
@@ -427,7 +427,7 @@ func TestSFTPStallAndIdle(t *testing.T) {
 	defer close(release)
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitBudget(t)):
 		t.Fatal("stalled upload still running")
 	}
 	waitUntil(t, "upload event", func() bool { return len(fh.events(t, sshx.ActionUpload)) == 1 })
@@ -506,7 +506,7 @@ func stalledReadCause(t *testing.T, stall, leave time.Duration) error {
 	select {
 	case cause := <-causes:
 		return cause
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitBudget(t)):
 		t.Fatal("stalled read still running")
 		return nil
 	}

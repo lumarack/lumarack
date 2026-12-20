@@ -87,7 +87,7 @@ func (bh bmcHarness) openConsole(t *testing.T, srv *httptest.Server, cookie stri
 	h.Set("Origin", "http://"+bh.bmcHost())
 	h.Set("Sec-Fetch-Site", "same-origin")
 	h.Set("Cookie", proxy.CookieName+"="+pc.Value)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/console/ws",
 		&websocket.DialOptions{Host: bh.bmcHost(), HTTPHeader: h})

@@ -278,7 +278,7 @@ func TestMediaRoutes(t *testing.T) {
 // waitGap retries try until the endpoint's 10 s gap has passed.
 func (h redfishHarness) waitGap(t *testing.T, try func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitBudget(t))
 	for !try() {
 		if time.Now().After(deadline) {
 			t.Fatal("the endpoint gap did not pass")

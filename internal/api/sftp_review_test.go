@@ -69,7 +69,7 @@ func TestSFTPLogoutCancelsDownload(t *testing.T) {
 	go func() { done <- fh.download(t, fh.ops, "/hostile/hang", nil) }()
 	select {
 	case <-fh.shell.hangs:
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitBudget(t)):
 		t.Fatal("download did not reach the device")
 	}
 	if rec := fh.do(t, req{method: "POST", path: "/api/logout", cookie: fh.ops}); rec.Code != http.StatusNoContent {
@@ -80,7 +80,7 @@ func TestSFTPLogoutCancelsDownload(t *testing.T) {
 		if resp.status == http.StatusOK {
 			t.Fatalf("download finished after logout: %s", resp.body)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitBudget(t)):
 		t.Fatal("download still running after logout")
 	}
 	waitUntil(t, "download event", func() bool {

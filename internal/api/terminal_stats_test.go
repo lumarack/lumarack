@@ -30,7 +30,7 @@ func (th terminalHarness) setHostStats(t *testing.T, on *bool) {
 // nextStats reads until a stats message arrives and returns it decoded.
 func nextStats(t *testing.T, c *websocket.Conn) map[string]any {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget(t))
 	defer cancel()
 	for {
 		typ, b, err := c.Read(ctx)
