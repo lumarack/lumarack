@@ -33,6 +33,8 @@
   let busy = $state<string | null>(null);
   let removing = $state<Member | null>(null);
   let newName = $state('');
+  /** Shown after an add whose account is a single sign-on one, so a squatted name is seen at grant time. */
+  let ssoNotice = $state('');
   let newRole = $state<MemberRole>('viewer');
   let newScope = $state<'workspace' | 'folders'>('workspace');
   /** The member whose access dialog is open, and its pending choice. */
@@ -177,7 +179,14 @@
     event.preventDefault();
     const name = newName.trim();
     if (!name) return;
-    if (await change(name, newRole, undefined, null, newScope === 'folders' ? 'folders' : undefined)) newName = '';
+    ssoNotice = '';
+    if (await change(name, newRole, undefined, null, newScope === 'folders' ? 'folders' : undefined)) {
+      newName = '';
+      const added = members?.find((m) => m.username === name);
+      if (added?.provider) {
+        ssoNotice = `${name} is a single sign-on account (provider ${added.provider}), not a local one. Check that it is the person you meant; remove it if not.`;
+      }
+    }
   }
 
   async function remove() {
@@ -239,7 +248,10 @@
         <tbody>
           {#each members as m (m.username)}
             <tr>
-              <td class="mono-small">{m.username}</td>
+              <td>
+                <span class="mono-small">{m.username}</span>
+                {#if m.provider}{' '}<span class="small sso">(single sign-on: <span class="mono-small">{m.provider}</span>)</span>{/if}
+              </td>
               <td>
                 {#if m.scope === 'folders'}
                   Folders only: {m.role === 'none' ? 'no base access' : 'viewer of all folders'}
@@ -289,6 +301,7 @@
         Run Command opens SSH sessions to many hosts at once as the member. Operators get it only from this checkbox; changing an
         operator's role clears it.
       </p>
+      {#if ssoNotice}<p class="small sso" role="status">{ssoNotice}</p>{/if}
       <form class="inline" onsubmit={add}>
         <Input label="Username to add" bind:value={newName} autocomplete="off" spellcheck={false} />
         <ScopeFields id="members-new" bind:scope={newScope} bind:role={newRole} />
@@ -367,7 +380,8 @@
     flex: 1;
   }
 
-  .muted {
+  .muted,
+  .sso {
     color: var(--ink-200);
   }
 
