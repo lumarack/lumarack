@@ -31,6 +31,9 @@ type Auth interface {
 	// Revoke ends a session without an audit event. It undoes a login or
 	// setup whose audit event could not be written.
 	Revoke(ctx context.Context, token string) error
+	// RevokeRef is Revoke by the session reference (the token's hash), for an
+	// OIDC sign-in that captured it at its start.
+	RevokeRef(ctx context.Context, ref string) error
 	// ChangePassword checks current and sets next for userID, ends the
 	// user's sessions and returns a new one.
 	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
@@ -636,6 +639,24 @@ func (h *authHandlers) endHeldSession(r *http.Request, newToken string) {
 	}
 	if h.onLogout != nil {
 		h.onLogout(sessionRef(c.Value))
+	}
+}
+
+// endHeldRef ends the session whose reference an OIDC sign-in captured at its
+// start (the callback cannot read the Strict session cookie). A reference
+// equal to the new session's is kept.
+func (h *authHandlers) endHeldRef(r *http.Request, ref, newToken string) {
+	if ref == "" || ref == sessionRef(newToken) {
+		return
+	}
+	ctx, cancel := detach(r.Context())
+	defer cancel()
+	if err := h.auth.RevokeRef(ctx, ref); err != nil {
+		h.logger.Error("ending the session held at oidc sign-in", "err", err)
+		return
+	}
+	if h.onLogout != nil {
+		h.onLogout(ref)
 	}
 }
 

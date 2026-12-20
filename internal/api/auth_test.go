@@ -170,6 +170,18 @@ func (f *fakeAuth) Revoke(_ context.Context, token string) error {
 	return nil
 }
 
+func (f *fakeAuth) RevokeRef(_ context.Context, ref string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for tok := range f.sessions {
+		if sessionRef(tok) == ref {
+			delete(f.sessions, tok)
+		}
+	}
+	f.revoked++
+	return nil
+}
+
 type harness struct {
 	h      http.Handler
 	auth   *fakeAuth
