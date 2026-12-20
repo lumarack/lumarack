@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -585,6 +586,28 @@ func (s *Service) Revoke(ctx context.Context, token string) error {
 		return fmt.Errorf("revoking session: %w", err)
 	}
 	return nil
+}
+
+// RevokeRef ends the session whose token hashes to ref (the hex SHA-256 the
+// API calls a session reference) without an audit event. Unknown or malformed
+// references are ignored. It is how an OIDC sign-in ends the session the
+// browser held at its start: the callback is cross-site, so the Strict session
+// cookie is not there to revoke by token. A reference is only ever one a
+// browser's own cookie produced (see oidc.Service.Start).
+func (s *Service) RevokeRef(ctx context.Context, ref string) error {
+	if !validSessionRef(ref) {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, ref); err != nil {
+		return fmt.Errorf("revoking session: %w", err)
+	}
+	return nil
+}
+
+// validSessionRef reports whether ref has the form tokenHash returns.
+func validSessionRef(ref string) bool {
+	raw, err := hex.DecodeString(ref)
+	return err == nil && len(raw) == sha256.Size && ref == strings.ToLower(ref)
 }
 
 // LogoutAll ends every session of a user.

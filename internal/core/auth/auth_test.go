@@ -767,3 +767,32 @@ func TestLogoutEndsSessionWithoutAudit(t *testing.T) {
 		t.Fatalf("session survived a logout: %v", err)
 	}
 }
+
+func TestRevokeRef(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mustUser(t, e, "alice", false)
+	a1, _, _ := e.s.Login(ctx, "alice", pw, "")
+	a2, _, _ := e.s.Login(ctx, "alice", pw, "")
+	for _, bad := range []string{"", "x", tokenHash(a1)[:63], strings.ToUpper(tokenHash(a1)), a1, "%"} {
+		if err := e.s.RevokeRef(ctx, bad); err != nil {
+			t.Fatalf("RevokeRef(%q): %v", bad, err)
+		}
+	}
+	if _, err := e.s.Authenticate(ctx, a1); err != nil {
+		t.Fatalf("a malformed reference ended a session: %v", err)
+	}
+	if err := e.s.RevokeRef(ctx, tokenHash(a1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Authenticate(ctx, a1); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("revoked session: %v", err)
+	}
+	if _, err := e.s.Authenticate(ctx, a2); err != nil {
+		t.Fatalf("another session: %v", err)
+	}
+	if err := e.s.RevokeRef(ctx, tokenHash(a1)); err != nil { // unknown now
+		t.Fatal(err)
+	}
+}

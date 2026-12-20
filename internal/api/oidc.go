@@ -17,7 +17,7 @@ import (
 // OIDC is what the HTTP layer needs from the OpenID Connect sign-in (T10.3b).
 type OIDC interface {
 	Providers() []oidc.Public
-	Start(ctx context.Context, provider string) (authURL, handle string, err error)
+	Start(ctx context.Context, provider, heldRef string) (authURL, handle string, err error)
 	StartLink(ctx context.Context, provider, userID, sessionRef string, password []byte) (authURL, handle string, err error)
 	Callback(ctx context.Context, provider, handle, state, code, idpError, ip string) (oidc.Outcome, error)
 	PendingLink(handle, sessionRef string) (oidc.Pending, error)
@@ -138,7 +138,18 @@ func (h *oidcHandlers) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	authURL, handle, err := h.svc.Start(r.Context(), r.PathValue("provider"))
+	// The session this browser holds, by reference: the callback is
+	// cross-site and will not carry the Strict cookie. Read only when the
+	// navigation is same-origin (the login page's button). "none" (a link
+	// opened from a mail or chat) and a missing header (no fetch metadata)
+	// are not trusted: a crafted link must not end a live session.
+	heldRef := ""
+	if site := r.Header.Get("Sec-Fetch-Site"); site == "same-origin" {
+		if c, err := r.Cookie(SessionCookie); err == nil && c.Value != "" {
+			heldRef = sessionRef(c.Value)
+		}
+	}
+	authURL, handle, err := h.svc.Start(r.Context(), r.PathValue("provider"), heldRef)
 	switch {
 	case err == nil:
 		setOIDCCookie(w, handle)
@@ -223,6 +234,7 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 		h.callback.refund(ip)
 		clearOIDCCookie(w)
 		h.auth.endHeldSession(r, out.Token)
+		h.auth.endHeldRef(r, out.HeldSession, out.Token)
 		setSessionCookie(w, out.Token)
 		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, "/", "/"))
 	}

@@ -361,8 +361,14 @@ func (p *provider) cached() *discovery {
 // Start begins a sign-in at provider id from ip. It returns the provider's
 // authorization URL and the browser handle, which the caller sets as the
 // attempt cookie.
-func (s *Service) Start(ctx context.Context, id string) (authURL, handle string, err error) {
-	return s.start(ctx, id, modeLogin, "", "")
+//
+// heldRef is the hash of the session token the browser holds, or "". The
+// callback is a cross-site navigation, so the Strict session cookie is not
+// sent there: the handler reads it here, at the same-origin start, and the
+// successful callback hands the reference back in Outcome.HeldSession to be
+// revoked. Only the hash is kept, never the token.
+func (s *Service) Start(ctx context.Context, id, heldRef string) (authURL, handle string, err error) {
+	return s.start(ctx, id, modeLogin, "", heldRef)
 }
 
 // StartLink begins link mode for the signed-in user userID, whose session
@@ -414,6 +420,9 @@ type Outcome struct {
 	Token   string
 	Session auth.Session
 	Link    bool
+	// HeldSession is the reference (token hash) of the session the browser
+	// held when the sign-in began, for a login only; the caller revokes it.
+	HeldSession string
 }
 
 // Callback completes the sign-in the browser holding handle began at
@@ -549,7 +558,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	}
 	switch {
 	case err == nil:
-		return Outcome{Token: token, Session: sess}, "", sess.User.ID, subject, true, nil
+		return Outcome{Token: token, Session: sess, HeldSession: a.sessionRef}, "", sess.User.ID, subject, true, nil
 	case errors.Is(err, auth.ErrIssuerChanged):
 		return fail(ReasonIssuerChanged)
 	case errors.Is(err, auth.ErrDisabled):

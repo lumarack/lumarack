@@ -110,7 +110,7 @@ func (f *fixture) addUser(name, sub string) string {
 // browser handle.
 func (f *fixture) begin() (authURL, state, handle string) {
 	f.t.Helper()
-	u, h, err := f.svc.Start(f.t.Context(), "corp")
+	u, h, err := f.svc.Start(f.t.Context(), "corp", "")
 	if err != nil {
 		f.t.Fatalf("start: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestDiscoveryIsPinned(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			f.idp.set(set)
-			_, _, err := f.svc.Start(t.Context(), "corp")
+			_, _, err := f.svc.Start(t.Context(), "corp", "")
 			if !oidc.IsUnavailable(err) {
 				t.Fatalf("start = %v, want unavailable", err)
 			}
@@ -288,7 +288,7 @@ func TestSlowDiscoveryEnds(t *testing.T) {
 	f.idp.set(func(p *idp) { p.hang = true })
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
-	if _, _, err := f.svc.Start(ctx, "corp"); !oidc.IsUnavailable(err) {
+	if _, _, err := f.svc.Start(ctx, "corp", ""); !oidc.IsUnavailable(err) {
 		t.Fatalf("start = %v, want unavailable", err)
 	}
 }
@@ -388,7 +388,7 @@ func TestAttemptBounds(t *testing.T) {
 	code0 := f.idp.issue(u0, tokenSpec{sub: "sub-alice"})
 	for range 4999 {
 		f.clock.advance(time.Second)
-		if _, _, err := f.svc.Start(t.Context(), "corp"); err != nil {
+		if _, _, err := f.svc.Start(t.Context(), "corp", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -403,7 +403,7 @@ func TestAttemptBounds(t *testing.T) {
 	if _, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1"); err != nil {
 		t.Fatalf("newest attempt after eviction: %v", err)
 	}
-	if _, _, err := f.svc.Start(t.Context(), "nope"); !errors.Is(err, oidc.ErrUnknownProvider) {
+	if _, _, err := f.svc.Start(t.Context(), "nope", ""); !errors.Is(err, oidc.ErrUnknownProvider) {
 		t.Fatalf("unknown provider = %v", err)
 	}
 }
@@ -433,7 +433,7 @@ func TestLinkAttemptsNotEvicted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := f.svc.Start(t.Context(), "corp"); !errors.Is(err, oidc.ErrBusy) {
+	if _, _, err := f.svc.Start(t.Context(), "corp", ""); !errors.Is(err, oidc.ErrBusy) {
 		t.Fatalf("login start with every slot a link = %v, want ErrBusy", err)
 	}
 	// The same user starting again replaces their attempt and is not refused.
@@ -839,7 +839,7 @@ func (f *fixture) svc2fail(t *testing.T) {
 	_, _ = f.login(tokenSpec{sub: "sub-alice"})
 	f.idp.set(func(p *idp) { p.tokenErr = false; p.issuer = "https://evil.example.com" })
 	f.clock.advance(2 * time.Hour) // discovery expires and is fetched again
-	_, _, _ = f.svc.Start(t.Context(), "corp")
+	_, _, _ = f.svc.Start(t.Context(), "corp", "")
 }
 
 func TestConfigValidate(t *testing.T) {
@@ -918,5 +918,38 @@ func TestCrossSiteCallbackCannotCancel(t *testing.T) {
 	f.wantRefusal(err, oidc.ReasonStateMismatch)
 	if _, err := f.svc.Callback(t.Context(), "corp", handle, state, code, "", "192.0.2.1"); err != nil {
 		t.Fatalf("the victim's sign-in was cancelled: %v", err)
+	}
+}
+
+// TestHeldSessionReference: a login attempt keeps the reference given at the
+// start and returns it in the outcome; a failed sign-in returns none.
+func TestHeldSessionReference(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.addUser("alice", "sub-alice")
+	ref := strings.Repeat("ab", 32)
+	u, h, err := f.svc.Start(t.Context(), "corp", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(u)
+	code := f.idp.issue(u, tokenSpec{sub: "sub-alice"})
+	out, err := f.svc.Callback(t.Context(), "corp", h, pu.Query().Get("state"), code, "", "192.0.2.1")
+	if err != nil || out.HeldSession != ref {
+		t.Fatalf("held = %q, err = %v", out.HeldSession, err)
+	}
+	if strings.Contains(f.logs.String(), ref) {
+		t.Fatal("the reference was logged")
+	}
+	// No held session: none returned.
+	if out, err := f.login(tokenSpec{sub: "sub-alice"}); err != nil || out.HeldSession != "" {
+		t.Fatalf("held = %q, err = %v", out.HeldSession, err)
+	}
+	// A refusal returns no outcome.
+	u, h, _ = f.svc.Start(t.Context(), "corp", ref)
+	pu, _ = url.Parse(u)
+	code = f.idp.issue(u, tokenSpec{sub: "sub-unknown"})
+	if out, err := f.svc.Callback(t.Context(), "corp", h, pu.Query().Get("state"), code, "", "192.0.2.1"); err == nil || out.HeldSession != "" {
+		t.Fatalf("refused: held = %q, err = %v", out.HeldSession, err)
 	}
 }

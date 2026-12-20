@@ -24,12 +24,13 @@ type fakeOIDC struct {
 	confirmErr  error
 	pendingErr  error
 
-	gotHandle, gotState, gotCode, gotIDPError, gotSession string
+	gotHandle, gotState, gotCode, gotIDPError, gotSession, gotHeld string
 }
 
 func (f *fakeOIDC) Providers() []oidc.Public { return []oidc.Public{{ID: "corp", Name: "Corp SSO"}} }
 
-func (f *fakeOIDC) Start(context.Context, string) (string, string, error) {
+func (f *fakeOIDC) Start(_ context.Context, _, heldRef string) (string, string, error) {
+	f.gotHeld = heldRef
 	if f.startErr != nil {
 		return "", "", f.startErr
 	}
@@ -476,5 +477,76 @@ func TestOIDCLinkStartAudited(t *testing.T) {
 	}
 	if got := h.events.results(ActionOIDCLink); len(got) != 1 || got[0] != ResultSuccess {
 		t.Fatalf("link start events = %v", got)
+	}
+}
+
+// TestOIDCHeldSession: the start captures the hash of the session the browser
+// holds, only from a same-origin or typed navigation; the successful callback,
+// which cannot see the Strict cookie, revokes it by that reference.
+func TestOIDCHeldSession(t *testing.T) {
+	t.Parallel()
+	start := func(fo *fakeOIDC, token, site string) {
+		h := oidcHarness(t, fo)
+		old, _ := h.auth.newSession("old", false)
+		if token == "" {
+			token = old
+		}
+		hdr := http.Header{}
+		if site != "" {
+			hdr.Set("Sec-Fetch-Site", site)
+		}
+		h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/start", cookie: token, header: hdr})
+	}
+	for site, want := range map[string]bool{"": false, "same-origin": true, "none": false, "same-site": false, "cross-site": false} {
+		fo := &fakeOIDC{}
+		start(fo, "", site)
+		if got := fo.gotHeld != ""; got != want {
+			t.Errorf("Sec-Fetch-Site %q: captured = %v, want %v", site, got, want)
+		}
+		if fo.gotHeld != "" && fo.gotHeld != sessionRef("token-1") {
+			t.Errorf("captured %q, not the session's hash", fo.gotHeld)
+		}
+	}
+	fo := &fakeOIDC{}
+	start(fo, "no-such-cookie-value", "same-origin")
+	if fo.gotHeld != sessionRef("no-such-cookie-value") {
+		t.Errorf("held ref = %q", fo.gotHeld)
+	}
+
+	// The callback carries no session cookie but revokes the held session.
+	fo = &fakeOIDC{}
+	h := oidcHarness(t, fo)
+	old, _ := h.auth.newSession("old", false)
+	other, _ := h.auth.newSession("other", false)
+	fo.outcome = oidc.Outcome{Token: "session-token", HeldSession: sessionRef(old)}
+	rec := h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c", header: http.Header{"Sec-Fetch-Site": {"cross-site"}}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("callback = %d", rec.Code)
+	}
+	if _, err := h.auth.Authenticate(t.Context(), old); err == nil {
+		t.Fatal("the held session survived the sign-in")
+	}
+	if _, err := h.auth.Authenticate(t.Context(), other); err != nil {
+		t.Fatalf("another session was revoked: %v", err)
+	}
+
+	// An internal error (an unaudited login) revokes nothing either.
+	fo = &fakeOIDC{callbackErr: errors.New("x")}
+	h = oidcHarness(t, fo)
+	old, _ = h.auth.newSession("old", false)
+	fo.outcome = oidc.Outcome{HeldSession: sessionRef(old)}
+	h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c"})
+	if _, err := h.auth.Authenticate(t.Context(), old); err != nil {
+		t.Fatalf("an internal error revoked the held session: %v", err)
+	}
+
+	// A refused sign-in revokes nothing.
+	fo = &fakeOIDC{callbackErr: &oidc.Refusal{Reason: oidc.ReasonStateMismatch}}
+	h = oidcHarness(t, fo)
+	old, _ = h.auth.newSession("old", false)
+	fo.outcome = oidc.Outcome{HeldSession: sessionRef(old)}
+	h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c"})
+	if _, err := h.auth.Authenticate(t.Context(), old); err != nil {
+		t.Fatalf("a refused sign-in revoked the held session: %v", err)
 	}
 }
