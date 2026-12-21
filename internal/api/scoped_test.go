@@ -12,6 +12,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -307,6 +308,13 @@ func (o onlyAuthorize) Authorize(ctx context.Context, userID string, perm rbac.P
 func TestScopedRoutesReviewed(t *testing.T) {
 	t.Parallel()
 	s := NewServer(testConfig(fstest.MapFS{}))
+	// No desktop-only route is scoped: the desktop has no folder-scoped
+	// members.
+	for _, rt := range desktopOnlyRoutes(t) {
+		if rt.access.scoped {
+			t.Errorf("desktop-only route %s is scoped", rt.pattern)
+		}
+	}
 	seen := 0
 	for _, rt := range s.apiRoutes {
 		if !rt.access.scoped {
@@ -437,6 +445,85 @@ func TestScopedMemberRoutes(t *testing.T) {
 		// Every refusal was the router's scoped refusal, not an earlier check.
 		if n, want := strings.Count(oh.logs.String(), "reason=scoped"), workspaceRoutes(s)-len(scopedRoutes); n != want {
 			t.Errorf("granted %v: %d scoped refusals logged, want %d", granted, n, want)
+		}
+	}
+}
+
+// desktopOnlyRoutes are the workspace routes the desktop serves and the web
+// server does not.
+func desktopOnlyRoutes(t *testing.T) []route {
+	t.Helper()
+	web := map[string]bool{}
+	for _, rt := range NewServer(testConfig(fstest.MapFS{})).apiRoutes {
+		web[rt.pattern] = true
+	}
+	cfg := testConfig(fstest.MapFS{})
+	cfg.Desktop = &fakeDesktop{setUp: true}
+	cfg.Serial = &serialx.Service{} // registration only: never called
+	var out []route
+	for _, rt := range NewServer(cfg).apiRoutes {
+		if rt.access.kind == accessWorkspace && !web[rt.pattern] {
+			out = append(out, rt)
+		}
+	}
+	return out
+}
+
+// TestScopedMemberDesktopRoutes extends the sweep to the routes only the
+// desktop serves (serial, port forwards, the save dialog): the router
+// refuses a folder-scoped member on every one of them.
+func TestScopedMemberDesktopRoutes(t *testing.T) {
+	t.Parallel()
+	routes := desktopOnlyRoutes(t)
+	var patterns []string
+	for _, rt := range routes {
+		patterns = append(patterns, rt.pattern)
+	}
+	for _, want := range []string{"/serial/ports", "/serial/{port}/terminal", "/serial/prefs", "/forwards"} {
+		if !strings.Contains(strings.Join(patterns, "\n"), want) {
+			t.Fatalf("the sweep lost %s: %q", want, patterns)
+		}
+	}
+	for _, granted := range []bool{false, true} {
+		desk := &fakeDesktop{setUp: true}
+		oh := newOrgHarnessWith(t, func(cfg *Config, _ *store.DB, log *audit.Log, authz *rbac.Service) {
+			svc, err := serialx.New(serialx.Config{Backend: &fakeSerialBackend{}, Audit: log, Authz: authz})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Members, cfg.Desktop, cfg.Serial = authz, desk, svc
+			desk.auth = cfg.Auth.(*fakeAuth)
+		})
+		a := oh.a.ID
+		for _, q := range []string{
+			`INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`,
+			`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + a + `', 'FA')`,
+		} {
+			if _, err := oh.db.ExecContext(t.Context(), q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		oh.setScoped(t, a, granted)
+		token, _ := oh.auth.newSession("scoped", false)
+		desk.token = token
+		for _, rt := range routes {
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			path = wildcard.ReplaceAllStringFunc(path, func(w string) string {
+				if strings.Trim(w, "{}.") == "workspace" {
+					return a
+				}
+				return "x"
+			})
+			hdr := upgradeHeader()
+			hdr.Set("Sec-WebSocket-Protocol", terminalProtocol+", "+csrfProtocolPrefix+csrfToken(token))
+			rec := oh.do(t, req{method: method, path: "http://" + DesktopHost + path, cookie: token,
+				origin: "http://" + DesktopHost, header: hdr})
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("granted %v: %s: %d %s, want 403", granted, rt.pattern, rec.Code, rec.Body)
+			}
+		}
+		if n := strings.Count(oh.logs.String(), "reason=scoped"); n != len(routes) {
+			t.Errorf("granted %v: %d scoped refusals logged, want %d", granted, n, len(routes))
 		}
 	}
 }
