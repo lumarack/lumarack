@@ -46,12 +46,10 @@ func NewService(c *Collector, authz Authorizer) *Service {
 // workspace that vis shows (T5.1 item 12, T10.1b2b): all of them for a
 // workspace-wide member, and for a folder-scoped one those of the hosts the
 // inventory lists for vis, so the status table and the host list share one
-// rule. A workspace-wide set of another workspace shows nothing, and a
-// scoped set lists only its own workspace's hosts, whose IDs match only
-// those rows. The router checks view. Rows carry no snapshot, so no reset
-// types.
+// rule. A set of another workspace shows nothing. The router checks view.
+// Rows carry no snapshot, so no reset types.
 func (s *Service) Statuses(ctx context.Context, workspaceID string, vis rbac.VisibleSet) ([]Row, error) {
-	if vis.All() && vis.WorkspaceID() != workspaceID {
+	if (vis.All() || vis.Scoped()) && vis.WorkspaceID() != workspaceID {
 		return []Row{}, nil
 	}
 	rows := s.c.rows(workspaceID)
