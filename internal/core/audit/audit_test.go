@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/store"
 )
@@ -359,6 +360,34 @@ func TestAppendQueueEndsWithContext(t *testing.T) {
 	}
 	<-l.slot
 	appendN(t, l, 1)
+	if rep := verifyOK(t, l); rep.Events != 1 {
+		t.Fatalf("events = %d, want 1", rep.Events)
+	}
+}
+
+// A caller's deadline that ends while the write lock is busy must not lose
+// the event: once an Append holds the slot its transaction outlives ctx.
+func TestAppendOutlivesCallerDeadline(t *testing.T) {
+	t.Parallel()
+	l, db := newLog(t)
+	hold, err := db.BeginTx(t.Context(), nil) // takes the write lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- l.Append(ctx, Event{Target: "instance", Action: "test.event", Result: "success"})
+	}()
+	<-ctx.Done()                       // the caller's deadline has passed, Append still waits on the lock
+	time.Sleep(100 * time.Millisecond) // let it be blocked well past the deadline
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("append after the caller's deadline: %v", err)
+	}
 	if rep := verifyOK(t, l); rep.Events != 1 {
 		t.Fatalf("events = %d, want 1", rep.Events)
 	}

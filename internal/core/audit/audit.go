@@ -90,14 +90,29 @@ type row struct {
 	target, action, result, details, prv string
 }
 
-// Append writes e in its own transaction.
+// writeTimeout bounds an Append's transaction once it holds the slot.
+const writeTimeout = 30 * time.Second
+
+// Append writes e in its own transaction. ctx bounds only the wait for the
+// slot. Once admitted, the transaction runs on a context that ignores ctx's
+// end and has its own bound: a caller's deadline that expires while the
+// write lock is busy, or mid-transaction, would make database/sql roll the
+// transaction back and lose an event for an action that already happened.
 func (l *Log) Append(ctx context.Context, e Event) error {
+	// A free slot is always taken, so an already-ended ctx does not make
+	// the outcome depend on which ready case select picks.
 	select {
 	case l.slot <- struct{}{}:
-		defer func() { <-l.slot }()
-	case <-ctx.Done():
-		return fmt.Errorf("writing audit event: %w", ctx.Err())
+	default:
+		select {
+		case l.slot <- struct{}{}:
+		case <-ctx.Done():
+			return fmt.Errorf("writing audit event: %w", ctx.Err())
+		}
 	}
+	defer func() { <-l.slot }()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("writing audit event: %w", err)
