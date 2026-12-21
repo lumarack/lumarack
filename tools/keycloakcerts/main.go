@@ -36,7 +36,8 @@ func main() {
 }
 
 func run(dir string, now time.Time) error {
-	if err := os.MkdirAll(dir, 0o750); err != nil { // #nosec G703 -- the operator names the directory
+	// The container runs as another user and must traverse the directory too.
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 G703 -- the operator names the directory
 		return fmt.Errorf("creating %s: %w", dir, err)
 	}
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

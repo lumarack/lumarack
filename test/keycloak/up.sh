@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 [ -f .certs/keycloak.key ] || (cd ../.. && go run ./tools/keycloakcerts test/keycloak/.certs)
+chmod 755 .certs
 docker compose up -d
 url=https://127.0.0.1:18444/realms/lumarack-test/.well-known/openid-configuration
 i=0
