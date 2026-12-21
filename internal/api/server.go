@@ -191,6 +191,9 @@ type Config struct {
 	// Serial serves the serial console of this computer (desktop mode only,
 	// T10.5, T94); the server never sets it, and its routes are then absent.
 	Serial Serial
+	// SerialPrefs keeps each user's remembered serial ports (T10.5b2); nil
+	// answers 500 on its routes (tests).
+	SerialPrefs SerialPrefs
 	// Updates, when set, serves the desktop's update notice (T8.D6); the
 	// server never sets it, and its routes are then absent.
 	Updates Updates
@@ -465,7 +468,7 @@ func (s *Server) routes() http.Handler {
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
 		if s.cfg.Serial != nil {
-			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, logger: s.logger}).register(rt)
+			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, prefs: s.cfg.SerialPrefs, logger: s.logger}).register(rt)
 		}
 	}
 	if s.cfg.Updates != nil {

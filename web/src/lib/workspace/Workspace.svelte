@@ -14,6 +14,7 @@
   import Trash from '@lucide/svelte/icons/trash-2';
   import Download from '@lucide/svelte/icons/download';
   import Upload from '@lucide/svelte/icons/upload';
+  import Cable from '@lucide/svelte/icons/cable';
   import ListChecks from '@lucide/svelte/icons/list-checks';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
@@ -29,6 +30,9 @@
     deleteFolder,
     getHost,
     getTelnetPolicy,
+    fleetLimit,
+    listHosts,
+    subtreeHosts,
     deleteHost,
     listWorkspaces,
     moveFolder,
@@ -54,6 +58,9 @@
   import { openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
   import TelnetConfirm from './TelnetConfirm.svelte';
+  import SerialConfirm from '../serial/SerialConfirm.svelte';
+  import SerialPicker from '../serial/SerialPicker.svelte';
+  import { getSerialPrefs, listPorts, tieState, type PickHost, type SerialChoice } from '../serial/serial';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import Activity from '@lucide/svelte/icons/activity';
@@ -285,6 +292,134 @@
     });
   }
 
+  /** The serial console picker (T10.5b2, desktop only) is open. */
+  let serialPicker = $state(false);
+  /** A serial pane waiting for the prod confirmation on Reconnect. */
+  let serialConfirm = $state<{ pane: Pane; port: string; run: () => void } | null>(null);
+
+  /** The workspace's hosts a serial port can be tied to: each root folder's subtree and the unfiled ones. */
+  async function loadSerialHosts(): Promise<{ hosts: PickHost[]; complete: boolean }> {
+    const ws = current;
+    if (!ws || !model) return { hosts: [], complete: false };
+    try {
+      const pages = await Promise.all([
+        listHosts(api, ws.id, { unfiled: true }, null),
+        ...model.childFolders(null).map((f) => subtreeHosts(api, ws.id, f.id)),
+      ]);
+      const out = new Map<string, PickHost>();
+      let complete = true;
+      for (const page of pages) {
+        if (!page.ok) complete = false;
+        else {
+          // More than one page (or the subtree limit) is not the whole list.
+          if (page.data.next !== null || page.data.hosts.length >= fleetLimit) complete = false;
+          for (const h of page.data.hosts) out.set(h.id, { id: h.id, name: h.name, environment: h.environment });
+        }
+      }
+      return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+    } catch {
+      return { hosts: [], complete: false };
+    }
+  }
+
+  /**
+   * Opens the port the picker chose. The tied host's environment is read
+   * again: prod without the typed name never opens, and confirm=prod goes
+   * only with a host that is prod now.
+   */
+  async function openSerial(c: SerialChoice, saveError: string) {
+    serialPicker = false;
+    if (!current || !canConnect) return;
+    const ws = current.id;
+    tabs.notice = saveError;
+    let environment: Environment | null = null;
+    if (c.host) {
+      let res;
+      try {
+        res = await resolvedSettings(api, ws, { host: c.host.id });
+      } catch {
+        return;
+      }
+      if (!res.ok) {
+        tabs.notice = errorText(res);
+        return;
+      }
+      environment = (res.data.environment.value as Environment | null) ?? null;
+      if (environment === 'prod' && !c.confirmProd) {
+        tabs.notice = `${c.host.name} is a prod host now. Open the serial console again and type its name.`;
+        return;
+      }
+    }
+    fleet = null;
+    tabs.open(
+      { workspace: ws, hostId: c.host?.id ?? '', hostName: c.host?.name ?? 'Serial', environment, endpointId: c.port.id, endpoint: c.port.label },
+      'serial',
+      {
+        serial: {
+          portId: c.port.id,
+          label: c.port.label,
+          settings: c.settings,
+          hostTied: !!c.host,
+          confirmProd: environment === 'prod' && c.confirmProd,
+          target: c.port.detail,
+        },
+      },
+    );
+  }
+
+  /**
+   * Reconnect on a serial pane (T10.5b2): port IDs change at every listing,
+   * so the ports are listed again and the port found by its label (gone: a
+   * notice). A tied host's link is compared with what was saved (or what
+   * the pane opened with), the host's environment is read again, and prod
+   * asks for the host name again.
+   */
+  async function reconnectSerial(p: Pane) {
+    const sp = p.serial;
+    tabs.notice = '';
+    if (!sp) return;
+    const listed = await listPorts(api, p.workspace);
+    if (!listed.ok) {
+      tabs.notice = listed.message;
+      return;
+    }
+    const port = listed.ports.find((x) => x.label === sp.label);
+    if (!port) {
+      tabs.notice = `The serial port ${sp.label} is gone. Check the cable and open it again.`;
+      return;
+    }
+    const settings = tabs.sessions.get(p.id)?.settings ?? sp.settings;
+    let environment: Environment | null = null;
+    if (sp.hostTied) {
+      const prefs = await getSerialPrefs(api, p.workspace);
+      const entry = prefs.ok ? prefs.data.get(sp.label) : undefined;
+      const known = entry && entry.host === p.hostId ? entry : { settings: sp.settings, host: p.hostId, target: sp.target };
+      if (tieState(known, port) === 'changed') {
+        tabs.notice = `The cable link of ${sp.label} now points somewhere else. Open it again from Serial console and check the host.`;
+        return;
+      }
+      let res;
+      try {
+        res = await resolvedSettings(api, p.workspace, { host: p.hostId });
+      } catch {
+        return;
+      }
+      if (!res.ok) {
+        tabs.notice = errorText(res);
+        return;
+      }
+      environment = (res.data.environment.value as Environment | null) ?? null;
+      for (const q of tabs.panes) if (q.workspace === p.workspace && q.hostId === p.hostId) q.environment = environment;
+    }
+    if (!tabs.pane(p.id)) return;
+    const next = { ...sp, portId: port.id, settings, target: port.detail, confirmProd: environment === 'prod' };
+    const run = () => {
+      if (tabs.pane(p.id)) tabs.reconnectSerial(p.id, next, environment);
+    };
+    if (environment === 'prod') serialConfirm = { pane: { ...p, environment }, port: sp.label, run };
+    else run();
+  }
+
   /** The selected host's only SSH endpoint opens at once; with several, the palette lists them. */
   function terminalFromSelection() {
     const h = selected?.kind === 'host' ? selected.host : null;
@@ -340,6 +475,8 @@
   async function splitPane(p: Pane, edge: Edge) {
     if (!tabs.canSplit(tabs.tabOf(p.id))) return;
     tabs.notice = '';
+    // A serial pane is not split: its port is opened from the picker (T10.5b2).
+    if (p.kind === 'serial') return;
     let res;
     try {
       res = await resolvedSettings(api, p.workspace, { host: p.hostId });
@@ -818,7 +955,8 @@
     const p = focusedPane;
     let pane: SendTargets['pane'] = null;
     // A Telnet pane takes a macro's text as typed input too (T9.7).
-    if (ws && p && p.kind !== 'sftp' && p.workspace === ws.id && !fleet && tabs.sessions.get(p.id)?.phase === 'connected') {
+    // A serial pane gets no macros: a port without a host has no prod check.
+    if (ws && p && p.kind !== 'sftp' && p.kind !== 'serial' && p.workspace === ws.id && !fleet && tabs.sessions.get(p.id)?.phase === 'connected') {
       const ins = tabs.inserters.get(p.id);
       if (ins)
         pane = {
@@ -868,11 +1006,11 @@
       return;
     }
     if (isTabShortcut(event)) {
-      if (!edit && !moving && !paletteOpen && !transfer && !telnetConfirm) tabKey(event);
+      if (!edit && !moving && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || transfer || macroPanel || sendingMacro || telnetConfirm) return;
+    if (!model || edit || moving || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -919,6 +1057,7 @@
         }
       }
     }
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', run: () => (serialPicker = true) });
     if (editable) {
       out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
       out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
@@ -1036,6 +1175,9 @@
         <Button variant="ghost" onclick={() => (transfer = 'export')}>{#snippet icon()}<Download />{/snippet}Export</Button>
         {#if editable}
           <Button variant="ghost" disabled={!model} onclick={() => (transfer = 'import')}>{#snippet icon()}<Upload />{/snippet}Import</Button>
+        {/if}
+        {#if desktop && canConnect}
+          <Button variant="ghost" onclick={() => (serialPicker = true)}>{#snippet icon()}<Cable />{/snippet}Serial console…</Button>
         {/if}
         {#if canRunFleet}
           <Button variant="ghost" onclick={() => runCommand()}>{#snippet icon()}<SquareTerminal />{/snippet}Run command</Button>
@@ -1159,6 +1301,7 @@
         onMoved={paneMoved}
         canBroadcast={canRunFleet}
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
+        onReconnectSerial={(p) => void reconnectSerial(p)}
       />
     {:else}
       <div class="empty-state">
@@ -1284,6 +1427,26 @@
       run();
     }}
     onClose={() => (telnetConfirm = null)}
+  />
+{/if}
+
+{#if serialPicker && current}
+  <SerialPicker {api} workspace={current.id} loadHosts={loadSerialHosts} onOpen={(c, e) => void openSerial(c, e)} onClose={() => (serialPicker = false)} />
+{/if}
+
+{#if serialConfirm}
+  {@const c = serialConfirm}
+  <SerialConfirm
+    hostName={c.pane.hostName}
+    environment={c.pane.environment}
+    port={c.port}
+    onConfirm={() => {
+      // Read before clearing: c follows serialConfirm.
+      const run = c.run;
+      serialConfirm = null;
+      run();
+    }}
+    onClose={() => (serialConfirm = null)}
   />
 {/if}
 

@@ -18,6 +18,7 @@ export const activeEveryMs = 15_000;
 
 import { isGroupId, groupStates, liveReasons, leaveReasons, joinCodes, type GroupState } from './multiexec';
 import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
+import { settingsOf, type SerialSettings } from '../serial/serial';
 import { isTicket } from './windows';
 
 /** moving: the terminal was given up to another window (T9.2b); nothing is sent. */
@@ -53,6 +54,14 @@ const endTexts: Record<string, string> = {
   target_changed: 'The Telnet target was changed or removed.',
   idle: 'The Telnet connection was closed after 15 minutes without traffic.',
   remote_closed: 'The device closed the connection.',
+  // Serial (T10.5b2). busy, gone, permission_denied, unsupported and
+  // too_many_sessions refuse the upgrade, so they never reach a close reason.
+  locked: 'The app was locked.',
+  quit: 'The app was closed.',
+  closed: 'The serial port was closed.',
+  device: 'The serial port is gone. Check the cable.',
+  device_lost: 'The serial port is gone. Check the cable.',
+  gone: 'The serial port is gone. Check the cable.',
 };
 
 /** How a Telnet terminal reached its device (T9.7 Decision 4), as the server said. */
@@ -128,6 +137,15 @@ export class TerminalSession {
    * statistics, and the server closes it on those messages, so none is sent.
    */
   readonly telnet: boolean;
+  /**
+   * A serial terminal (T10.5b2): like Telnet it has no window moves,
+   * MultiExec or statistics (the server closes the socket on those), and
+   * it takes a confirmed BREAK and live line settings.
+   */
+  readonly serial: boolean;
+  /** A serial terminal's port label and line settings once connected, as the server said (checked again). */
+  port = $state('');
+  settings = $state<SerialSettings | null>(null);
   /** The output's last characters, for prompt detection only; never state or a log. */
   #tail = '';
   #decoder = new TextDecoder();
@@ -156,10 +174,11 @@ export class TerminalSession {
     write: (data: Uint8Array) => void,
     now: () => number = () => Date.now(),
     resizeTo: [number, number] | null = null,
-    { telnet = false }: { telnet?: boolean } = {},
+    { telnet = false, serial = false }: { telnet?: boolean; serial?: boolean } = {},
   ) {
-    // telnet marks a Telnet terminal (T9.7).
+    // telnet marks a Telnet terminal (T9.7), serial a serial one (T10.5b2).
     this.telnet = telnet;
+    this.serial = serial;
     this.#socket = socket;
     this.#write = write;
     this.#now = now;
@@ -188,6 +207,10 @@ export class TerminalSession {
     if (m?.type === 'connected' && this.phase === 'connecting') {
       this.recording = m.recording === true;
       if (this.telnet && (m.path === 'direct' || m.path === 'jump')) this.path = m.path;
+      if (this.serial) {
+        if (typeof m.port === 'string') this.port = m.port.slice(0, 128);
+        this.settings = settingsOf(m.settings);
+      }
       this.phase = 'connected';
       const size = this.#resizeTo;
       this.#resizeTo = null;
@@ -268,6 +291,11 @@ export class TerminalSession {
     }
   }
 
+  /** Telnet and serial sockets take no stats, group, live or detach messages. */
+  get #plain(): boolean {
+    return this.telnet || this.serial;
+  }
+
   #send(data: Uint8Array<ArrayBuffer> | string) {
     if (this.phase === 'connected' && this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(data);
   }
@@ -289,7 +317,7 @@ export class TerminalSession {
    * joined or refused.
    */
   joinGroup(id: string, confirmProd: boolean) {
-    if (this.telnet || !isGroupId(id) || this.phase !== 'connected') return;
+    if (this.#plain || !isGroupId(id) || this.phase !== 'connected') return;
     this.group = { id, state: 'pending', live: false, code: '', reason: '', liveReason: '' };
     this.#send(JSON.stringify(confirmProd ? { type: 'group', group: id, confirm: 'prod' } : { type: 'group', group: id }));
   }
@@ -305,7 +333,7 @@ export class TerminalSession {
 
   /** Turns the group's live mode on or off; the server tells every member. */
   setLive(on: boolean) {
-    if (!this.telnet && this.group?.state === 'joined') this.#send(JSON.stringify({ type: 'live', on }));
+    if (!this.#plain && this.group?.state === 'joined') this.#send(JSON.stringify({ type: 'live', on }));
   }
 
   resize(cols: number, rows: number) {
@@ -337,7 +365,7 @@ export class TerminalSession {
 
   #syncStats() {
     const on = this.#statsWanted;
-    if (this.telnet || on === this.#statsSent || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return;
+    if (this.#plain || on === this.#statsSent || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return;
     this.#statsSent = on;
     // A state that only lasts until the bar is on again is cleared; the
     // server answers again.
@@ -354,7 +382,7 @@ export class TerminalSession {
    * as moved) or the server's deadline ends the terminal.
    */
   detach(): Promise<string | null> {
-    if (this.telnet || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    if (this.#plain || this.phase !== 'connected' || this.#socket?.readyState !== WebSocket.OPEN) return Promise.resolve(null);
     this.phase = 'moving';
     // A group lives in one window: the server takes the terminal out of it.
     if (this.group) this.group = { ...this.group, state: 'left', live: false, reason: 'moved' };
@@ -364,6 +392,19 @@ export class TerminalSession {
     this.statsState = null;
     this.#socket.send('{"type":"detach"}');
     return new Promise((resolve) => (this.#detached = resolve));
+  }
+
+  /** A serial terminal's confirmed BREAK (the pane asked first); only while connected. */
+  sendBreak() {
+    if (this.serial) this.#send('{"type":"break","confirmed":true}');
+  }
+
+  /** Changes a serial terminal's line settings live; anything off the fixed lists is not sent. */
+  applySettings(settings: SerialSettings) {
+    const checked = settingsOf(settings);
+    if (!this.serial || !checked || this.phase !== 'connected') return;
+    this.#send(JSON.stringify({ type: 'settings', settings: checked }));
+    this.settings = checked;
   }
 
   /** Closes the socket; the server ends the SSH chain as client_closed. */

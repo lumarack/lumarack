@@ -16,5 +16,7 @@
 // endpoints by ID and hold no secret, ticket or terminal ID (T72). The
 // "macros" key holds the user's macro state in one workspace (T9.5), and
 // the global "highlight_rules" key their keyword highlighting rules
-// (T9.6, T76): literal terms and colours from a fixed list.
+// (T9.6, T76): literal terms and colours from a fixed list. The
+// "serial_ports" key holds the user's remembered serial ports in one
+// workspace (T10.5): line settings and an optional host tie per port label.
 package prefs

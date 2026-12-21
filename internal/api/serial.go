@@ -14,6 +14,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/serialx"
@@ -38,6 +39,16 @@ type serialHosts interface {
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
 }
 
+// SerialPrefs keeps each user's remembered serial ports in a workspace
+// (T10.5 Decision 4). The user comes from the session.
+type SerialPrefs interface {
+	SerialPrefs(ctx context.Context, userID, workspaceID string) (prefs.SerialPrefs, error)
+	SetSerialPrefs(ctx context.Context, userID, workspaceID string, p prefs.SerialPrefs) error
+}
+
+// maxSerialPrefsBody bounds a preferences request: the stored value's cap.
+const maxSerialPrefsBody = 64 << 10
+
 // serialHandlers serves the port list and the serial terminal (desktop
 // only). The terminal shares the SSH terminals' registry (the 16 per user
 // and 256 in all), opens limit, recording plan and Origin and CSRF checks;
@@ -48,6 +59,7 @@ type serialHandlers struct {
 	th     *terminalHandlers
 	hosts  serialHosts
 	authz  Authorizer
+	prefs  SerialPrefs
 	logger *slog.Logger
 }
 
@@ -55,6 +67,11 @@ func (h *serialHandlers) register(rt *router) {
 	// Whole-workspace members only: a port alone has no folder, so the
 	// router's workspace check refuses folder-scoped members (ErrScoped).
 	rt.handle("GET /api/workspaces/{workspace}/serial/ports", workspace(rbac.PermConnect), h.ports)
+	// The caller's remembered settings and host ties: personal view state,
+	// not audited (as layouts). A saved target is the port's by-id link target
+	// as the page saw it, only ever compared, never opened.
+	rt.handle("GET /api/workspaces/{workspace}/serial/prefs", workspace(rbac.PermConnect), h.getPrefs)
+	rt.handle("PUT /api/workspaces/{workspace}/serial/prefs", workspace(rbac.PermConnect), h.putPrefs)
 	rt.websocket("GET /api/workspaces/{workspace}/serial/{port}/terminal", workspace(rbac.PermConnect), h.serve)
 }
 
@@ -124,6 +141,54 @@ func (h *serialHandlers) ports(w http.ResponseWriter, r *http.Request) {
 		out = append(out, serialPortJSON{ID: p.ID, Label: p.Label, Detail: p.Detail})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *serialHandlers) getPrefs(w http.ResponseWriter, r *http.Request) {
+	if h.prefs == nil {
+		writeError(w, http.StatusInternalServerError, "Serial preferences are not available.")
+		return
+	}
+	ws, _ := workspaceFrom(r.Context())
+	p, err := h.prefs.SerialPrefs(r.Context(), actor(r), ws)
+	if err != nil {
+		h.failPrefs(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h *serialHandlers) putPrefs(w http.ResponseWriter, r *http.Request) {
+	if h.prefs == nil {
+		writeError(w, http.StatusInternalServerError, "Serial preferences are not available.")
+		return
+	}
+	var raw json.RawMessage
+	if !decodeJSONMax(w, r, &raw, maxSerialPrefsBody) {
+		return
+	}
+	p, err := prefs.ParseSerialPrefs(raw)
+	if err != nil {
+		h.failPrefs(w, err)
+		return
+	}
+	ws, _ := workspaceFrom(r.Context())
+	if err := h.prefs.SetSerialPrefs(r.Context(), actor(r), ws, p); err != nil {
+		h.failPrefs(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// failPrefs answers with constant texts; the log line names a field,
+// never a value.
+func (h *serialHandlers) failPrefs(w http.ResponseWriter, err error) {
+	if errors.Is(err, prefs.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, "The serial preferences are not valid.")
+		return
+	}
+	h.logger.Error("serving serial preferences", "err", err)
+	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
 }
 
 // serialQuery reads the line settings, the optional host and the prod

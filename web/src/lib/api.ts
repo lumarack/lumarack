@@ -58,6 +58,9 @@ export interface DesktopSetup {
   warning?: string;
 }
 
+/** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b). */
+export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm'] as const;
+
 /** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =
   | { kind: 'unauthorized'; status: 401; message: string; code?: string }
@@ -440,12 +443,14 @@ export class Api {
    * (never in the URL); the server answers with the terminal protocol only.
    * Null without a session token.
    */
-  terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket): WebSocket | null {
+  terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket, extra?: Record<string, string>): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
+    // A serial terminal's line settings (T10.5b); the server refuses any other key.
+    for (const key of Object.keys(extra ?? {})) if (!(socketQueryKeys as readonly string[]).includes(key)) throw new Error('terminalSocket: key not allowed');
     if (this.#csrfToken === null) return null;
     const url = new URL(path, ticket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.search = new URLSearchParams({ cols: String(cols), rows: String(rows) }).toString();
+    url.search = new URLSearchParams({ cols: String(cols), rows: String(rows), ...extra }).toString();
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
     // Desktop (T8.D2): the single-use ticket the loopback listener wants.
     if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);

@@ -136,7 +136,8 @@ export function snapshot(tabs: TerminalTabs, workspace: string): SavedTab[] {
       const p = tabs.pane(l.pane);
       // Telnet panes are left out (T9.7): a restore resolves SSH endpoints
       // only, and a saved Telnet pane would need its own prod confirmation.
-      return p && p.workspace === workspace && p.kind !== 'telnet'
+      // Serial panes too (T10.5b2): a port ID is only good until the next listing.
+      return p && p.workspace === workspace && p.kind !== 'telnet' && p.kind !== 'serial'
         ? { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind } }
         : null;
     }

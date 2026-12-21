@@ -15,6 +15,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 )
@@ -136,7 +137,10 @@ func newSerialRigAs(t *testing.T, asRoot bool) serialRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dt := newDesktopTerminalAs(t, th, token, func(cfg *Config) { cfg.Serial = svc })
+	dt := newDesktopTerminalAs(t, th, token, func(cfg *Config) {
+		cfg.Serial = svc
+		cfg.SerialPrefs = prefs.New(th.db.DB)
+	})
 	return serialRig{desktopTerminal: dt, svc: svc, be: be}
 }
 
@@ -500,5 +504,56 @@ func TestSerialHostTieEndsOnDelete(t *testing.T) {
 	waitUntil(t, "end event", func() bool { return len(r.events(t, serialx.ActionSession)) == 2 })
 	if end := r.events(t, serialx.ActionSession)[1]; !strings.Contains(end.details, `"reason":"access_revoked"`) {
 		t.Errorf("end %s", end.details)
+	}
+}
+
+// TestSerialPrefsRoutes: remembered settings and ties are validated, kept per
+// user and workspace, and need connect; the routes are desktop only.
+func TestSerialPrefsRoutes(t *testing.T) {
+	t.Parallel()
+	r := newSerialRig(t)
+	path := r.base() + "/serial/prefs"
+	if rec := r.call(t, http.MethodGet, path, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"ports":{}}` ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unset: %d %q", rec.Code, rec.Body)
+	}
+	body := `{"ports":{"COM3":{"settings":{"baud":115200,"data_bits":8,"parity":"none","stop_bits":1,"flow":"none"},"host":"` +
+		r.host.ID + `","target":""}}}`
+	if rec := r.call(t, http.MethodPut, path, body); rec.Code != http.StatusNoContent {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.call(t, http.MethodGet, path, ""); !strings.Contains(rec.Body.String(), `"COM3"`) || !strings.Contains(rec.Body.String(), r.host.ID) {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body)
+	}
+	for name, bad := range map[string]string{
+		"baud":    strings.Replace(body, "115200", "1234", 1),
+		"host":    strings.Replace(body, r.host.ID, "/dev/mem", 1),
+		"unknown": `{"ports":{},"x":1}`,
+		"path":    strings.Replace(body, `"target":""`, `"target":"a\u0000b"`, 1),
+	} {
+		if rec := r.call(t, http.MethodPut, path, bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	// A body over the cap is refused.
+	big := `{"ports":{},"pad":"` + strings.Repeat("a", maxSerialPrefsBody) + `"}`
+	if rec := r.call(t, http.MethodPut, path, big); rec.Code != http.StatusRequestEntityTooLarge && rec.Code != http.StatusBadRequest {
+		t.Errorf("oversized: %d", rec.Code)
+	}
+	// Another workspace of the same user keeps its own set.
+	if rec := r.call(t, http.MethodGet, "/api/workspaces/"+r.b.ID+"/serial/prefs", ""); rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "COM3") {
+		t.Errorf("prefs leaked across workspaces: %s", rec.Body)
+	}
+	// A viewer has no connect.
+	th := newTerminalHarness(t)
+	dt := newDesktopTerminalAs(t, th, th.viewer, func(cfg *Config) { cfg.SerialPrefs = prefs.New(th.db.DB); cfg.Serial = r.svc })
+	for _, m := range []string{http.MethodGet, http.MethodPut} {
+		if rec := dt.call(t, m, "/api/workspaces/"+dt.a.ID+"/serial/prefs", `{"ports":{}}`); rec.Code != http.StatusForbidden {
+			t.Errorf("viewer %s: %d", m, rec.Code)
+		}
+	}
+	// Not on the web server.
+	if rec := th.do(t, req{method: "GET", path: "/api/workspaces/" + th.a.ID + "/serial/prefs", cookie: th.ops}); rec.Code != http.StatusNotFound {
+		t.Errorf("server: %d", rec.Code)
 	}
 }

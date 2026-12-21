@@ -48,6 +48,16 @@ describe('saved layout shapes (T9.2d)', () => {
     expect(snapshot(tabs, 'w1')).toEqual([{ root: split(p('h1'), p('h2'), 0.7) }, { root: p('h4') }]);
   });
 
+  it('leaves serial panes out of a snapshot (T10.5b2)', () => {
+    const tabs = new TerminalTabs();
+    const t = (hostId: string, endpointId: string) => ({ workspace: 'w1', hostId, hostName: 'x', environment: null, endpointId, endpoint: 'x' });
+    tabs.open(t('h1', 'e1'));
+    const serial = { portId: 'p1', label: 'COM3', settings: { baud: 9600, data_bits: 8, parity: 'none', stop_bits: 1, flow: 'none' } as const, hostTied: false, confirmProd: false, target: '' };
+    tabs.open(t('', 'p1'), 'serial', { serial });
+    tabs.open(t('h2', 'p2'), 'serial', { serial: { ...serial, hostTied: true } });
+    expect(snapshot(tabs, 'w1')).toEqual([{ root: p('h1') }]);
+  });
+
   it('leaves Telnet panes out of a snapshot (T9.7)', () => {
     const tabs = new TerminalTabs();
     const t = (host: string) => ({ workspace: 'w1', hostId: host, hostName: host, environment: null, endpointId: 'e1', endpoint: '10.0.0.1:22' });

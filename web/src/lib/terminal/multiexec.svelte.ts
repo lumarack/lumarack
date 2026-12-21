@@ -75,10 +75,10 @@ export class Broadcast {
     if (!isGroupId(id)) return;
     this.id = id;
     this.workspace = workspace;
-    // SSH terminals only: a Telnet terminal has no MultiExec (T9.7).
+    // SSH terminals only: Telnet (T9.7) and serial (T10.5b2) terminals have no MultiExec.
     this.members = ids.filter((p) => {
       const pane = this.#pane(p);
-      return !!pane && pane.kind !== 'telnet' && pane.workspace === workspace && this.#sessions.has(p);
+      return !!pane && pane.kind !== 'telnet' && pane.kind !== 'serial' && pane.workspace === workspace && this.#sessions.has(p);
     });
     for (const p of this.members) {
       const prod = this.#pane(p)?.environment === 'prod';

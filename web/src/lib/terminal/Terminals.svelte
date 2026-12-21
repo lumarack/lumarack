@@ -3,7 +3,7 @@
   tab shows its hosts, the environment words and the top edge of its most
   critical environment; every pane repeats its own host, word and edge.
   A tab with a Telnet pane says "Telnet, unencrypted" beside its
-  environments (T9.7). Each tab, close control and divider is a real button. Hidden tabs keep
+  environments (T9.7); one with a serial pane says "Serial" (T10.5b2). Each tab, close control and divider is a real button. Hidden tabs keep
   their terminals running. A one-pane tab dragged onto a pane edge moves
   there still connected; a host dragged from the tree opens there.
 -->
@@ -51,15 +51,22 @@
      * (T9.7); without it a Telnet pane offers no reconnect at all.
      */
     onReconnectTelnet?: (pane: Pane) => void;
+    /**
+     * Reconnects a serial pane (T10.5b2): the workspace lists the ports
+     * again (their IDs change), checks the tie and asks on prod; without it
+     * a serial pane offers no reconnect at all.
+     */
+    onReconnectSerial?: (pane: Pane) => void;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet }: Props =
+  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
   function reconnect(p: Pane) {
-    if (p.kind !== 'telnet') tabs.reconnect(p.id);
-    else onReconnectTelnet?.(p);
+    if (p.kind === 'telnet') onReconnectTelnet?.(p);
+    else if (p.kind === 'serial') onReconnectSerial?.(p);
+    else tabs.reconnect(p.id);
   }
 
   const broadcast = $derived(tabs.broadcast);
@@ -272,6 +279,9 @@
           {/each}
           {#if tabs.panesOf(t).some((p) => p.kind === 'telnet')}
             <Badge status="warn" label="Telnet, unencrypted" />
+          {/if}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'serial')}
+            <Badge status="unknown" label="Serial" />
           {/if}
           {#if tabs.panesOf(t).some((p) => recorded.includes(p.id))}
             <span class="rec small">Recording</span>
