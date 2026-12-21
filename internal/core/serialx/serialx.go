@@ -87,7 +87,8 @@ var codes = []struct {
 // attacker-repeatable; they are audited once a minute per user, workspace
 // and code. Other outcomes are always audited.
 var limitedCodes = map[string]bool{"unknown_port": true, "busy": true, "permission_denied": true, "gone": true,
-	"forbidden": true, "not_found": true, "too_many_sessions": true, "break_unconfirmed": true, "unsupported": true, "prod_unconfirmed": true}
+	"forbidden": true, "not_found": true, "too_many_sessions": true, "break_unconfirmed": true, "unsupported": true, "prod_unconfirmed": true,
+	"recording_unavailable": true}
 
 // Code is the constant reason for err, or "internal".
 func Code(err error) string {
@@ -260,6 +261,16 @@ func (s *Service) Ports(ctx context.Context, actorID, workspaceID string) ([]Por
 	s.ports = m
 	s.mu.Unlock()
 	return out, nil
+}
+
+// Label returns the label of an enumerated port, so that a caller can decide
+// what depends on it (the recording) before Open touches the device. An id of
+// an earlier enumeration is unknown, as it is to Open.
+func (s *Service) Label(portID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.ports[portID]
+	return f.Label, ok
 }
 
 // OpenRequest asks to open an enumerated port.

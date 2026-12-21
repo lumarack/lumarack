@@ -632,3 +632,30 @@ func TestCloseAllDuringOpen(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 }
+
+// TestLabel: the label of an enumerated port is readable before it is
+// opened; a made-up or replaced id has none, and reading it touches nothing.
+func TestLabel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := t.Context()
+	first, err := e.s.Ports(ctx, "u", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := e.s.Label(first[0].ID); !ok || l != first[0].Label {
+		t.Fatalf("label %q %v", l, ok)
+	}
+	if _, ok := e.s.Label("deadbeef"); ok {
+		t.Error("a made-up id has a label")
+	}
+	if _, err := e.s.Ports(ctx, "u", "w"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.s.Label(first[0].ID); ok {
+		t.Error("an id of an earlier enumeration has a label")
+	}
+	if len(e.b.opened) != 0 {
+		t.Error("a port was opened")
+	}
+}
