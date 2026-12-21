@@ -1310,3 +1310,52 @@ func TestSpace(t *testing.T) {
 		t.Fatalf("output %q, %v", data, err)
 	}
 }
+
+// A cancelled run of more hosts than one batch ends every host exactly once:
+// one closed row and one fleet.run.host event per seq, and an intact chain.
+func TestCancelBatchesEndEveryHostOnce(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	const n = 3*hostBatch + 7
+	hosts := make([]string, n)
+	for i := range hosts {
+		hosts[i], _ = e.mkHost(t, fmt.Sprintf("host-%03d", i), "lab")
+	}
+	e.setExec(func(ctx context.Context, _ string, _ io.Writer, connected func(string)) (int, error) {
+		connected("c")
+		<-ctx.Done()
+		return 0, sshx.ErrExecTimeout
+	})
+	p, err := e.svc.Preview(ctx, e.caller("u-ops"), e.ws, "uptime", Targets{HostIDs: hosts}, Options{Concurrency: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.svc.Start(ctx, e.caller("u-ops"), e.ws, p.ID, Confirm{Environment: "lab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Cancel(ctx, "u-ops", e.ws, id); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, id)
+	var open, rows int
+	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(ended_at IS NULL OR ended_at = ''), 0)
+		FROM fleet_run_hosts WHERE run_id = ?`, id).Scan(&rows, &open); err != nil {
+		t.Fatal(err)
+	}
+	if rows != n || open != 0 {
+		t.Fatalf("%d host rows, %d not ended; want %d, 0", rows, open, n)
+	}
+	var events, distinct int
+	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(DISTINCT json_extract(details, '$.seq'))
+		FROM audit_events WHERE action = ? AND target = ?`, ActionRunHost, "run:"+id).Scan(&events, &distinct); err != nil {
+		t.Fatal(err)
+	}
+	if events != n || distinct != n {
+		t.Fatalf("%d host events, %d distinct seqs; want %d", events, distinct, n)
+	}
+	if rep, err := e.log.Verify(ctx); err != nil || !rep.OK() {
+		t.Fatalf("chain: %+v, %v", rep, err)
+	}
+}

@@ -698,13 +698,58 @@ func (s *Service) finishRest(r *run, next int) {
 	s.finishHosts(r, rest)
 }
 
-// finishHosts writes the results' rows and fleet.run.host events in one
-// transaction. Output never goes into an event.
+// finishHosts writes the results' rows and fleet.run.host events in
+// transactions of at most hostBatch hosts: each host's row and event commit
+// together. Output never goes into an event.
 func (s *Service) finishHosts(r *run, results map[int]hostResult) {
+	// In batches: one transaction for 500 hosts holds the write lock for
+	// seconds under load, long enough to starve every other audit write
+	// past SQLite's busy timeout.
+	seqs := make([]int, 0, len(results))
+	for i := range results {
+		seqs = append(seqs, i)
+	}
+	slices.Sort(seqs)
+	// A database that stays locked must not hold the run for minutes: past
+	// this bound the rest are closed without events, as when both tries fail.
+	giveUp := time.Now().Add(4 * auditTimeout)
+	for first := true; len(seqs) > 0; first = false {
+		if !first {
+			// Let other writers in: SQLite's busy handler polls, so
+			// back-to-back batches would look like one long lock hold.
+			time.Sleep(batchPause)
+		}
+		n := min(len(seqs), hostBatch)
+		late := time.Now().After(giveUp)
+		if late {
+			n = len(seqs)
+			s.cfg.Logger.Error("recording run hosts took too long; closing the rest without events", "run", r.id)
+		}
+		batch := make(map[int]hostResult, n)
+		for _, i := range seqs[:n] {
+			batch[i] = results[i]
+		}
+		seqs = seqs[n:]
+		s.finishBatch(r, batch, late)
+	}
+}
+
+// hostBatch is how many hosts finishHosts ends in one transaction.
+const hostBatch = 25
+
+// batchPause separates finishHosts' batches, longer than SQLite's busy
+// handler's longest poll interval.
+const batchPause = 120 * time.Millisecond
+
+// finishBatch writes one batch of finishHosts.
+func (s *Service) finishBatch(r *run, results map[int]hostResult, direct bool) {
 	// Tried twice: a busy database must not leave a host without its
 	// event. If both fail, the rows are still closed, without events.
-	err := s.writeHosts(r, results)
-	if err != nil {
+	err := errors.New("not tried")
+	if !direct {
+		err = s.writeHosts(r, results)
+	}
+	if err != nil && !direct {
 		s.cfg.Logger.Error("recording run hosts; trying again", "run", r.id, "err", err)
 		err = s.writeHosts(r, results)
 	}
