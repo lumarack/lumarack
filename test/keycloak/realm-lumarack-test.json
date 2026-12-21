@@ -1,0 +1,209 @@
+{
+  "realm": "lumarack-test",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "displayName": "Lumarack test realm (test only, no real accounts)",
+  "groups": [
+    {
+      "name": "ops"
+    },
+    {
+      "name": "sales"
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "lumarack",
+      "name": "Lumarack (test)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "test-only-client-secret",
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "https://localhost:18443/auth/oidc/kc/callback",
+        "https://localhost:18443/auth/oidc/kcprov/callback",
+        "https://localhost:18443/auth/oidc/kcsecret/callback",
+        "https://localhost:18443/auth/oidc/kcacr/callback",
+        "https://localhost:18443/auth/oidc/kcissuer/callback"
+      ],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "claim.name": "groups"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "username": "alice",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "alice@example.test",
+      "firstName": "Alice",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000b2",
+      "username": "bob",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "bob@example.test",
+      "firstName": "Bob",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000c3",
+      "username": "carol",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "carol@example.test",
+      "firstName": "Carol",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000d4",
+      "username": "dave",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dave@example.test",
+      "firstName": "Dave",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000e5",
+      "username": "eve",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "eve@example.test",
+      "firstName": "Eve",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000f6",
+      "username": "frank",
+      "enabled": false,
+      "emailVerified": true,
+      "email": "frank@example.test",
+      "firstName": "Frank",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "username": "grace",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "grace@example.test",
+      "firstName": "Grace",
+      "lastName": "Test",
+      "groups": [
+        "/ops"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "username": "mallory",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "mallory@example.test",
+      "firstName": "Mallory",
+      "lastName": "Test",
+      "groups": [
+        "/sales"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-only-password",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+# Keycloak for the OIDC acceptance harness (T10.3c). TEST ONLY: throwaway
+# credentials, a throwaway certificate, loopback only, no persistence.
+#
+#   make keycloak-up      # certificates, then this file; waits until ready
+#   make test-keycloak    # the end-to-end test
+#   make keycloak-down
+#
+# Keycloak answers https://127.0.0.1:18444 (the issuer is
+# https://127.0.0.1:18444/realms/lumarack-test). The realm in
+# realm-lumarack-test.json registers the redirect URIs of a Lumarack on
+# https://localhost:18443. The only outbound traffic is pulling the image.
+name: lumarack-keycloak
+
+services:
+  keycloak:
+    # Pinned tag; change it deliberately and re-run the test.
+    image: quay.io/keycloak/keycloak:26.0.7
+    command: ["start-dev", "--import-realm"]
+    environment:
+      # Test values, not secrets.
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: test-only-admin-password
+      KC_HOSTNAME: https://127.0.0.1:18444
+      KC_HTTP_ENABLED: "false"
+      KC_HTTPS_CERTIFICATE_FILE: /certs/keycloak.pem
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /certs/keycloak.key
+      KC_HEALTH_ENABLED: "false"
+      KC_METRICS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:18444:8443"
+    volumes:
+      - ./.certs:/certs:ro
+      - ./realm-lumarack-test.json:/opt/keycloak/data/import/realm-lumarack-test.json:ro

@@ -2,7 +2,7 @@ BIN := bin/lumarack$(shell go env GOEXE)
 DESKTOP_BIN := bin/lumarack-desktop.exe
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: build desktop desktop-linux test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
+.PHONY: keycloak-up keycloak-down test-keycloak build desktop desktop-linux test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -59,6 +59,20 @@ vuln:
 	go tool govulncheck ./...
 
 check: lint lint-web vuln test test-web
+
+# OIDC acceptance against a real Keycloak in a container (T10.3c,
+# test/keycloak/README.md). Not part of check: it needs Docker and pulls the
+# pinned image. keycloak-up makes throwaway certificates and waits until
+# Keycloak answers; test-keycloak runs the end-to-end test (build tag
+# keycloak); keycloak-down removes the container and the certificates.
+keycloak-up:
+	sh test/keycloak/up.sh
+
+keycloak-down:
+	sh test/keycloak/down.sh
+
+test-keycloak:
+	go test -tags keycloak -race -count=1 -v -run Keycloak ./cmd/server
 
 clean:
 	rm -rf bin dist
