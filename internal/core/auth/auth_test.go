@@ -768,31 +768,91 @@ func TestLogoutEndsSessionWithoutAudit(t *testing.T) {
 	}
 }
 
-func TestRevokeRef(t *testing.T) {
+// TestLogoutReplacedExpired: a session that had already expired is removed
+// without an event, since nothing replaced it.
+func TestLogoutReplacedExpired(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	mustUser(t, e, "alice", false)
+	a1, _, _ := e.s.Login(ctx, "alice", pw, "")
+	if _, err := e.db.ExecContext(ctx, `UPDATE sessions SET last_seen = ?`, formatTime(time.Unix(0, 0))); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.LogoutReplaced(ctx, a1, ""); err != nil {
+		t.Fatal(err)
+	}
+	var sessions, events int
+	if err := e.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM sessions),
+		(SELECT COUNT(*) FROM audit_events WHERE action = ?)`, ActionLogout).Scan(&sessions, &events); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 || events != 0 {
+		t.Fatalf("sessions %d, events %d; want 0 and 0", sessions, events)
+	}
+}
+
+// TestLogoutReplaced: a session ended by a new login is audited as a logout
+// with the reason, once, and neither token nor hash is in the event.
+func TestLogoutReplaced(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
 	mustUser(t, e, "alice", false)
 	a1, _, _ := e.s.Login(ctx, "alice", pw, "")
 	a2, _, _ := e.s.Login(ctx, "alice", pw, "")
+	a3, _, _ := e.s.Login(ctx, "alice", pw, "")
 	for _, bad := range []string{"", "x", tokenHash(a1)[:63], strings.ToUpper(tokenHash(a1)), a1, "%"} {
-		if err := e.s.RevokeRef(ctx, bad); err != nil {
-			t.Fatalf("RevokeRef(%q): %v", bad, err)
+		if err := e.s.LogoutReplacedRef(ctx, bad, ""); err != nil {
+			t.Fatalf("LogoutReplacedRef(%q): %v", bad, err)
 		}
 	}
 	if _, err := e.s.Authenticate(ctx, a1); err != nil {
 		t.Fatalf("a malformed reference ended a session: %v", err)
 	}
-	if err := e.s.RevokeRef(ctx, tokenHash(a1)); err != nil {
+	if err := e.s.LogoutReplacedRef(ctx, tokenHash(a1), "192.0.2.7"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.Authenticate(ctx, a1); !errors.Is(err, ErrSessionInvalid) {
-		t.Fatalf("revoked session: %v", err)
+	if err := e.s.LogoutReplaced(ctx, a2, "192.0.2.7"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := e.s.Authenticate(ctx, a2); err != nil {
+	for _, token := range []string{a1, a2} {
+		if _, err := e.s.Authenticate(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+			t.Fatalf("replaced session: %v", err)
+		}
+	}
+	if _, err := e.s.Authenticate(ctx, a3); err != nil {
 		t.Fatalf("another session: %v", err)
 	}
-	if err := e.s.RevokeRef(ctx, tokenHash(a1)); err != nil { // unknown now
+	// Unknown now: no second event.
+	if err := e.s.LogoutReplacedRef(ctx, tokenHash(a1), ""); err != nil {
 		t.Fatal(err)
+	}
+	if err := e.s.LogoutReplaced(ctx, a2, ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT result, details FROM audit_events WHERE action = ?`, ActionLogout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		var result, details string
+		if err := rows.Scan(&result, &details); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if result != "success" || !strings.Contains(details, `"reason":"replaced_by_login"`) {
+			t.Errorf("event %s %s", result, details)
+		}
+		for _, secret := range []string{a1, a2, tokenHash(a1), tokenHash(a2)} {
+			if strings.Contains(details, secret) {
+				t.Error("the event holds a session token or its hash")
+			}
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d logout events, want 2", n)
 	}
 }

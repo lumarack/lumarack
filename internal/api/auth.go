@@ -31,9 +31,11 @@ type Auth interface {
 	// Revoke ends a session without an audit event. It undoes a login or
 	// setup whose audit event could not be written.
 	Revoke(ctx context.Context, token string) error
-	// RevokeRef is Revoke by the session reference (the token's hash), for an
-	// OIDC sign-in that captured it at its start.
-	RevokeRef(ctx context.Context, ref string) error
+	// LogoutReplaced and LogoutReplacedRef end the session a browser held
+	// when it signed in again, audited with reason replaced_by_login; the
+	// ref form is the session reference an OIDC sign-in captured at its start.
+	LogoutReplaced(ctx context.Context, token, ip string) error
+	LogoutReplacedRef(ctx context.Context, ref, ip string) error
 	// ChangePassword checks current and sets next for userID, ends the
 	// user's sessions and returns a new one.
 	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
@@ -625,7 +627,8 @@ func clientNet(r *http.Request) string {
 
 // endHeldSession ends the session the browser already holds when a new one
 // starts, so that signing in as someone else leaves no live session of the
-// previous one behind. A session that is the new one is kept.
+// previous one behind. It is audited as a logout replaced by the login. A
+// session that is the new one is kept.
 func (h *authHandlers) endHeldSession(r *http.Request, newToken string) {
 	c, err := r.Cookie(SessionCookie)
 	if err != nil || c.Value == newToken {
@@ -633,13 +636,7 @@ func (h *authHandlers) endHeldSession(r *http.Request, newToken string) {
 	}
 	ctx, cancel := detach(r.Context())
 	defer cancel()
-	if err := h.auth.Revoke(ctx, c.Value); err != nil {
-		h.logger.Error("ending the session held at sign-in", "err", err)
-		return
-	}
-	if h.onLogout != nil {
-		h.onLogout(sessionRef(c.Value))
-	}
+	h.heldEnded(sessionRef(c.Value), h.auth.LogoutReplaced(ctx, c.Value, clientIP(r)))
 }
 
 // endHeldRef ends the session whose reference an OIDC sign-in captured at its
@@ -651,9 +648,17 @@ func (h *authHandlers) endHeldRef(r *http.Request, ref, newToken string) {
 	}
 	ctx, cancel := detach(r.Context())
 	defer cancel()
-	if err := h.auth.RevokeRef(ctx, ref); err != nil {
-		h.logger.Error("ending the session held at oidc sign-in", "err", err)
-		return
+	h.heldEnded(ref, h.auth.LogoutReplacedRef(ctx, ref, clientIP(r)))
+}
+
+// heldEnded ends what belonged to a replaced session. Only its event missing
+// (ErrNotAudited) means the session has ended.
+func (h *authHandlers) heldEnded(ref string, err error) {
+	if err != nil {
+		h.logger.Error("ending the session held at sign-in", "err", err)
+		if !errors.Is(err, auth.ErrNotAudited) {
+			return
+		}
 	}
 	if h.onLogout != nil {
 		h.onLogout(ref)

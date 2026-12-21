@@ -458,8 +458,8 @@ func TestOIDCLoginEndsHeldSession(t *testing.T) {
 	h := oidcHarness(t, &fakeOIDC{outcome: oidc.Outcome{Token: "session-token"}})
 	old, _ := h.auth.newSession("alice", false)
 	rec := h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c", cookie: old})
-	if rec.Code != http.StatusOK || h.auth.revoked != 1 {
-		t.Fatalf("callback = %d, revoked %d", rec.Code, h.auth.revoked)
+	if rec.Code != http.StatusOK || h.auth.replaced != 1 {
+		t.Fatalf("callback = %d, replaced %d", rec.Code, h.auth.replaced)
 	}
 	if _, err := h.auth.Authenticate(t.Context(), old); err == nil {
 		t.Fatal("the held session survived the sign-in")
