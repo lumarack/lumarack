@@ -318,10 +318,11 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopOpen:    opts.OpenURL,
 		DesktopWindows: opts.Windows,
 		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
-		BMC:      bmc,
-		Forwards: ssh,
-		Serial:   serial,
-		Updates:  updates,
+		BMC:         bmc,
+		Forwards:    ssh,
+		Serial:      serial,
+		SerialPrefs: userPrefs,
+		Updates:     updates,
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},

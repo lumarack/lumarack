@@ -12,8 +12,8 @@
   let { tabs }: { tabs: TerminalTabs } = $props();
 
   let asking = $state(false);
-  // Telnet panes connect one by one, through their own prod confirmation (T9.7).
-  const waiting = $derived(tabs.panes.filter((p) => p.disconnected && p.kind !== 'telnet'));
+  // Telnet (T9.7) and serial (T10.5b2) panes connect one by one, through their own prod confirmation.
+  const waiting = $derived(tabs.panes.filter((p) => p.disconnected && p.kind !== 'telnet' && p.kind !== 'serial'));
   /** Each host once, prod first. */
   const hosts = $derived.by(() => {
     const seen = new Map<string, (typeof waiting)[number]>();

@@ -359,3 +359,80 @@ func TestMacroPrefs(t *testing.T) {
 		t.Fatalf("after clearing %+v %v", p, err)
 	}
 }
+
+func TestSerialPrefs(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestService(t)
+	ctx := t.Context()
+	const host = "0190c0de-0000-7000-8000-000000000001"
+	set := SerialSettings{Baud: 115200, DataBits: 8, Parity: "none", StopBits: 1, Flow: "rtscts"}
+	good := func(h string) SerialPort { return SerialPort{Settings: set, Host: h, Target: "../../ttyUSB0"} }
+	p, err := s.SerialPrefs(ctx, "u-1", "ws-a")
+	if err != nil || p.Ports == nil || len(p.Ports) != 0 {
+		t.Fatalf("empty %+v %v", p, err)
+	}
+	want := SerialPrefs{Ports: map[string]SerialPort{"usb-FTDI_0001-if00-port0": good(host), "COM3": good("")}}
+	if err := s.SetSerialPrefs(ctx, "u-1", "ws-a", want); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = s.SerialPrefs(ctx, "u-1", "ws-a"); err != nil || p.Ports["COM3"] != good("") || p.Ports["usb-FTDI_0001-if00-port0"].Host != host {
+		t.Fatalf("read %+v %v", p, err)
+	}
+	// Another user and another workspace have their own.
+	for _, k := range [][2]string{{"u-2", "ws-a"}, {"u-1", "ws-b"}} {
+		if p, err := s.SerialPrefs(ctx, k[0], k[1]); err != nil || len(p.Ports) != 0 {
+			t.Fatalf("%v: %+v %v", k, p, err)
+		}
+	}
+	tooMany := map[string]SerialPort{}
+	for i := range MaxSerialPorts + 1 {
+		tooMany[fmt.Sprintf("COM%d", i)] = good("")
+	}
+	with := func(f func(*SerialPort)) SerialPrefs {
+		v := good(host)
+		f(&v)
+		return SerialPrefs{Ports: map[string]SerialPort{"COM3": v}}
+	}
+	for name, bad := range map[string]SerialPrefs{
+		"nil map":        {},
+		"too many":       {Ports: tooMany},
+		"empty label":    {Ports: map[string]SerialPort{"": good("")}},
+		"long label":     {Ports: map[string]SerialPort{strings.Repeat("a", MaxSerialLabelRunes+1): good("")}},
+		"control label":  {Ports: map[string]SerialPort{"COM\x003": good("")}},
+		"bad host":       with(func(p *SerialPort) { p.Host = "../h" }),
+		"long target":    with(func(p *SerialPort) { p.Target = strings.Repeat("a", MaxSerialTargetRunes+1) }),
+		"control target": with(func(p *SerialPort) { p.Target = "a\nb" }),
+		"baud":           with(func(p *SerialPort) { p.Settings.Baud = 1234 }),
+		"data bits":      with(func(p *SerialPort) { p.Settings.DataBits = 5 }),
+		"parity":         with(func(p *SerialPort) { p.Settings.Parity = "mark" }),
+		"stop bits":      with(func(p *SerialPort) { p.Settings.StopBits = 3 }),
+		"flow":           with(func(p *SerialPort) { p.Settings.Flow = "dtr" }),
+	} {
+		if err := s.SetSerialPrefs(ctx, "u-1", "ws-a", bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, raw := range map[string]string{
+		"unknown field": `{"ports":{},"x":1}`,
+		"nested field":  `{"ports":{"COM3":{"settings":{"baud":9600,"data_bits":8,"parity":"none","stop_bits":1,"flow":"none","x":1},"host":"","target":""}}}`,
+		"trailing":      `{"ports":{}} {}`,
+		"not json":      `[`,
+	} {
+		if _, err := ParseSerialPrefs([]byte(raw)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ParseSerialPrefs(make([]byte, maxSerialValue+1)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("oversized: %v", err)
+	}
+	// The workspace key needs a workspace, and an empty set deletes the row.
+	if _, err := s.SerialPrefs(ctx, "u-1", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no workspace: %v", err)
+	}
+	if err := s.SetSerialPrefs(ctx, "u-1", "ws-a", SerialPrefs{Ports: map[string]SerialPort{}}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.SerialPrefs(ctx, "u-1", "ws-a"); err != nil || len(p.Ports) != 0 {
+		t.Fatalf("after clearing %+v %v", p, err)
+	}
+}

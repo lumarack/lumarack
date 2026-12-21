@@ -7,6 +7,7 @@
 // a pane into another tab never remounts a terminal (and never reconnects
 // it). Each tab's layout only says where its panes go.
 import { SvelteMap } from 'svelte/reactivity';
+import type { SerialPane } from '../serial/serial';
 import type { Environment } from '../types';
 import { Broadcast } from './multiexec.svelte';
 import type { TerminalSession } from './session.svelte';
@@ -40,9 +41,11 @@ export interface TerminalTarget {
 /**
  * What a pane shows: an SSH terminal, the host's files over SFTP, or a
  * Telnet terminal (T9.7). A Telnet pane is a terminal on screen, but its
- * socket has no window moves, MultiExec or host statistics.
+ * socket has no window moves, MultiExec or host statistics. A serial pane
+ * (T10.5b2) is the same on a local port: hostId is the tied host or '', and
+ * endpointId is the port's ID (valid only until the ports are listed again).
  */
-export type PaneKind = 'terminal' | 'sftp' | 'telnet';
+export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -53,6 +56,8 @@ export interface Pane extends TerminalTarget {
   disconnected: boolean;
   /** Opened from a saved layout (T9.2d), so its placeholder says so. */
   restored?: boolean;
+  /** A serial pane's port and line settings. */
+  serial?: SerialPane;
 }
 
 /** How a pane opens: on a new terminal, attached to a detached one, or not at all. */
@@ -60,6 +65,8 @@ export interface OpenAs {
   /** A reattach ticket (T9.2a), used once by the pane's first terminal. */
   ticket?: string;
   disconnected?: boolean;
+  /** A serial pane's data (kind 'serial'). */
+  serial?: SerialPane;
 }
 
 /** A leaf, or two parts side by side ('row') or one above the other ('column'). */
@@ -155,7 +162,7 @@ export class TerminalTabs {
   #pane(target: TerminalTarget, kind: PaneKind, as: OpenAs = {}): Pane {
     const id = this.#next++;
     if (as.ticket) this.#tickets.set(id, as.ticket);
-    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected });
+    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected, ...(as.serial ? { serial: as.serial } : {}) });
     // The state's own (proxied) object, which later changes go through.
     return this.panes[this.panes.length - 1];
   }
@@ -351,5 +358,18 @@ export class TerminalTabs {
     this.#tickets.delete(id);
     pane.disconnected = false;
     pane.generation++;
+  }
+
+  /**
+   * Opens a serial pane's port again (T10.5b2): port IDs change at every
+   * listing, so the pane takes the new one with the checked settings.
+   */
+  reconnectSerial(id: number, serial: SerialPane, environment: Environment | null) {
+    const pane = this.pane(id);
+    if (!pane || pane.kind !== 'serial') return;
+    pane.serial = serial;
+    pane.endpointId = serial.portId;
+    pane.environment = environment;
+    this.reconnect(id);
   }
 }

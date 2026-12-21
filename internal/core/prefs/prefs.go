@@ -22,6 +22,9 @@ const (
 	// KeyHighlightRules is the user's keyword highlighting rules (T9.6),
 	// global to all their workspaces.
 	KeyHighlightRules Key = "highlight_rules"
+	// KeySerialPorts is the user's remembered serial ports in one
+	// workspace (T10.5): line settings and an optional host tie per port.
+	KeySerialPorts Key = "serial_ports"
 )
 
 // keySpec says where a key lives, how large its value may be and how it
@@ -42,6 +45,8 @@ func spec(k Key) (keySpec, bool) {
 		return keySpec{workspace: true, maxBytes: maxMacrosValue, validate: validMacrosValue}, true
 	case KeyHighlightRules:
 		return keySpec{maxBytes: maxHighlightValue, validate: validHighlightValue}, true
+	case KeySerialPorts:
+		return keySpec{workspace: true, maxBytes: maxSerialValue, validate: validSerialValue}, true
 	default:
 		return keySpec{}, false
 	}
