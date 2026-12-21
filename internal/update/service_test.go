@@ -259,7 +259,7 @@ func TestUnreadableSettingIsOff(t *testing.T) {
 func TestScheduleAndBackoff(t *testing.T) {
 	t.Parallel()
 	s, c, _ := newTestService(t, "1.1.0", twoReleases)
-	s.interval, s.retryMin, s.minGap = 300*time.Millisecond, 40*time.Millisecond, 0
+	s.interval, s.retryMin, s.minGap = time.Second, 40*time.Millisecond, 0
 	c.fail.Store(true)
 	if err := s.Set(t.Context(), "u1", Settings{Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -268,10 +268,20 @@ func TestScheduleAndBackoff(t *testing.T) {
 	// Failures retry after 40, 80, 160 ms: four attempts within half a second.
 	waitFor(t, "retries", func() bool { return c.n.Load() >= 4 })
 	c.fail.Store(false)
-	waitFor(t, "a success", func() bool { st, _ := s.Status(t.Context()); return st.Latest != nil })
+	var checkedAt time.Time
+	waitFor(t, "a success", func() bool {
+		st, _ := s.Status(t.Context())
+		checkedAt = st.CheckedAt
+		return st.Latest != nil
+	})
 	n := c.n.Load()
 	time.Sleep(150 * time.Millisecond)
-	if got := c.n.Load(); got != n {
+	// The next check is due an interval after the success. A loaded machine
+	// can stall this goroutine past that, and then a check is correct, so the
+	// "no check yet" assertion holds only while we are still well inside it.
+	now := time.Now()
+	got := c.n.Load()
+	if now.Sub(checkedAt) < s.interval/2 && got != n {
 		t.Fatalf("checked again %d times within half the interval after a success", got-n)
 	}
 	waitFor(t, "the daily check", func() bool { return c.n.Load() > n })

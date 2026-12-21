@@ -5,6 +5,7 @@ import {
   builtinRules,
   maxDecorations,
   maxLineChars,
+  maxMatchesPerLine,
   Matcher,
   termProblem,
   type HighlightPalette,
@@ -217,18 +218,38 @@ describe('attachHighlighter', () => {
   });
 
   it('does not block on a hostile 1 MiB line, and carries work over to later frames', async () => {
+    // No wall clock: the frame budget runs on a fake clock that moves 3 ms
+    // per reading, so the check cannot depend on the speed of the machine.
+    // What it proves is structural: the line is cut to maxLineChars before
+    // any rule runs (so a rule cannot backtrack over a megabyte), a frame
+    // stops at its budget, and the rest is carried to later frames.
     const terms = Array.from({ length: 64 }, (_, i) => rule('a'.repeat(i + 1), { wholeWord: false }));
-    const t = setup(terms, 200, 50, 5000);
-    await t.write('a'.repeat(1 << 20) + '\r\n' + 'b\r\n'.repeat(3000));
-    let worst = 0;
-    for (let i = 0; i < 50 && t.frames.length; i++) {
-      const t0 = performance.now();
-      t.frames.shift()!();
-      worst = Math.max(worst, performance.now() - t0);
+    let clock = 0;
+    const term = new Terminal({ allowProposedApi: true, cols: 200, rows: 50, scrollback: 5000 });
+    const frames: (() => void)[] = [];
+    attachHighlighter(term, {
+      palette: () => palette,
+      rules: terms,
+      schedule: (f) => frames.push(f),
+      now: () => (clock += 3),
+    });
+    await new Promise<void>((r) => term.write('a'.repeat(1 << 20) + '\r\n' + 'b\r\n'.repeat(3000), r));
+    let ran = 0;
+    for (; frames.length && ran < 10_000; ran++) {
+      frames.shift()!();
+      if (ran === 0) {
+        // One frame cannot scan the 3000 short lines after the hostile one.
+        expect(frames.length).toBeGreaterThan(0);
+      }
     }
-    expect(t.frames).toHaveLength(0);
-    // A frame stops after its budget (8 ms) plus one line; generous for slow machines.
-    expect(worst).toBeLessThan(50);
+    expect(frames).toHaveLength(0);
+    expect(ran).toBeGreaterThan(1);
+    // Marks sit only inside the first maxLineChars of the hostile line, and
+    // no more than maxMatchesPerLine of them.
+    const decos = [...(term as unknown as { _core: { _decorationService: { decorations: Iterable<Deco> } } })._core._decorationService.decorations];
+    expect(decos.length).toBeGreaterThan(0);
+    expect(decos.length).toBeLessThanOrEqual(maxMatchesPerLine);
+    for (const d of decos) expect((d.options.x ?? 0) + (d.options.width ?? 0)).toBeLessThanOrEqual(maxLineChars);
   });
 
   it('turns off and on per pane, and follows new rules', async () => {
