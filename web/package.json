@@ -14,9 +14,9 @@
     "prepare": "svelte-kit sync || echo \"\""
   },
   "devDependencies": {
-    "@lucide/svelte": "1.89.0",
+    "@lucide/svelte": "1.94.0",
     "@sveltejs/adapter-static": "4.0.1",
-    "@sveltejs/kit": "3.5.2",
+    "@sveltejs/kit": "3.5.3",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/svelte": "5.4.2",
@@ -24,11 +24,11 @@
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-webgl": "0.19.0",
     "@xterm/xterm": "6.0.0",
-    "jsdom": "31.2.0",
-    "svelte": "5.60.2",
-    "svelte-check": "4.7.9",
+    "jsdom": "31.3.0",
+    "svelte": "5.61.1",
+    "svelte-check": "4.8.1",
     "typescript": "6.0.3",
-    "vite": "8.4.2",
+    "vite": "8.4.4",
     "vitest": "5.1.2"
   }
 }
