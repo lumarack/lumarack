@@ -18,6 +18,7 @@
 /certs/
 /secrets/
 /deploy/reverse-proxy/certs/
+/test/keycloak/.certs/
 .env
 .env.*
 !.env.example

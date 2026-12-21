@@ -45,6 +45,32 @@ jobs:
       - name: make desktop
         run: make desktop
 
+  # OIDC acceptance against Keycloak in a container (T10.3c,
+  # test/keycloak/README.md). Not part of the required check: it pulls an
+  # image and needs Docker; `make check` never does.
+  keycloak:
+    name: oidc (keycloak)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Start Keycloak
+        run: make keycloak-up
+
+      - name: OIDC end-to-end test
+        run: make test-keycloak
+
+      - name: Keycloak log
+        if: failure()
+        run: docker compose -f test/keycloak/docker-compose.yml logs --no-color --tail 200
+
   # The portable desktop core (T10.4a): data directory, lock, peer check and
   # openers run for real on Linux, with a Secret Service for the keychain
   # round trip; macOS compiles and vets it and runs the tests that need no
