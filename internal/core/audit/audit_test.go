@@ -392,3 +392,80 @@ func TestAppendOutlivesCallerDeadline(t *testing.T) {
 		t.Fatalf("events = %d, want 1", rep.Events)
 	}
 }
+
+// A writer that holds the lock past the store's busy timeout (5 s) makes
+// SQLite return SQLITE_BUSY; the event must still be written once the lock
+// frees, not lost.
+func TestAppendRetriesBusy(t *testing.T) {
+	t.Parallel()
+	l, db := newLog(t)
+	hold, err := db.BeginTx(t.Context(), nil) // takes the write lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- l.Append(t.Context(), Event{Target: "instance", Action: "test.event", Result: "success"})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("append finished while the lock was held: %v", err)
+	case <-time.After(6 * time.Second): // past the 5 s busy timeout
+	}
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("append after the lock was freed: %v", err)
+	}
+	if rep := verifyOK(t, l); rep.Events != 1 {
+		t.Fatalf("events = %d, want 1", rep.Events)
+	}
+}
+
+// A lock held past the write bound ends Append with an error and no event,
+// and frees the slot for the next one.
+func TestAppendGivesUpAfterWriteBound(t *testing.T) {
+	t.Parallel()
+	l, db := newLog(t)
+	l.wt = 200 * time.Millisecond
+	hold, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := l.Append(t.Context(), Event{Target: "instance", Action: "test.event", Result: "success"}); err == nil {
+		t.Fatal("append succeeded with the lock held past its bound")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("append took %v", d)
+	}
+	if len(l.slot) != 0 {
+		t.Fatal("the slot was not released")
+	}
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	appendN(t, l, 1)
+	if rep := verifyOK(t, l); rep.Events != 1 {
+		t.Fatalf("events = %d, want 1", rep.Events)
+	}
+}
+
+// An Append queued behind a slow one outlives its own short deadline, up to
+// the write bound, instead of losing its event.
+func TestAppendQueuedPastDeadline(t *testing.T) {
+	t.Parallel()
+	l, _ := newLog(t)
+	l.slot <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- l.Append(ctx, Event{Target: "instance", Action: "test.event", Result: "success"}) }()
+	<-ctx.Done()
+	time.Sleep(100 * time.Millisecond)
+	<-l.slot
+	if err := <-done; err != nil {
+		t.Fatalf("queued append: %v", err)
+	}
+}

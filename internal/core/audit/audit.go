@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/id"
+	"github.com/lumarack/lumarack/internal/store"
 )
 
 // Input bounds for an Event.
@@ -76,10 +77,14 @@ type Log struct {
 	// starve past the busy timeout and fail with SQLITE_BUSY, which would
 	// lose its event. Waiting here instead is a fair queue that ctx can end.
 	slot chan struct{}
+	// wt is writeTimeout, shortened in tests.
+	wt time.Duration
 }
 
 // New returns the audit log stored in db.
-func New(db *sql.DB) *Log { return &Log{db: db, now: time.Now, slot: make(chan struct{}, 1)} }
+func New(db *sql.DB) *Log {
+	return &Log{db: db, now: time.Now, slot: make(chan struct{}, 1), wt: writeTimeout}
+}
 
 // timeFormat is fixed-width so that timestamps sort as text.
 const timeFormat = "2006-01-02T15:04:05.000000000Z"
@@ -90,29 +95,67 @@ type row struct {
 	target, action, result, details, prv string
 }
 
-// writeTimeout bounds an Append's transaction once it holds the slot.
+// writeTimeout bounds how long an Append may wait for the slot after its
+// caller's deadline, and then how long its transaction may take.
 const writeTimeout = 30 * time.Second
 
-// Append writes e in its own transaction. ctx bounds only the wait for the
-// slot. Once admitted, the transaction runs on a context that ignores ctx's
-// end and has its own bound: a caller's deadline that expires while the
+// Append writes e in its own transaction. The caller's cancellation ends the
+// wait for the slot, but its deadline does not: the event is for an action
+// that already happened, and while one Append waits out a busy database the
+// ones queued behind it would otherwise run out of their short deadlines
+// without ever trying. Once admitted, the transaction runs on a context that
+// ignores ctx's end and has its own bound: a deadline that expires while the
 // write lock is busy, or mid-transaction, would make database/sql roll the
-// transaction back and lose an event for an action that already happened.
+// transaction back and lose the event.
 func (l *Log) Append(ctx context.Context, e Event) error {
+	start := time.Now()
 	// A free slot is always taken, so an already-ended ctx does not make
 	// the outcome depend on which ready case select picks.
 	select {
 	case l.slot <- struct{}{}:
 	default:
-		select {
-		case l.slot <- struct{}{}:
-		case <-ctx.Done():
-			return fmt.Errorf("writing audit event: %w", ctx.Err())
+		done := ctx.Done()
+		var limit <-chan time.Time
+		for acquired := false; !acquired; {
+			select {
+			case l.slot <- struct{}{}:
+				acquired = true
+			case <-done:
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return fmt.Errorf("writing audit event: %w", ctx.Err())
+				}
+				// A deadline is soft: keep queueing until the write bound.
+				done = nil
+				timer := time.NewTimer(max(l.wt-time.Since(start), 0))
+				defer timer.Stop()
+				limit = timer.C
+			case <-limit:
+				return fmt.Errorf("writing audit event: waiting for the slot: %w", context.DeadlineExceeded)
+			}
 		}
 	}
 	defer func() { <-l.slot }()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.wt)
 	defer cancel()
+	// SQLite's busy handler gives up after the store's busy timeout when a
+	// long writer (a fleet run ending many hosts) holds the lock. The event
+	// is for an action that already happened, so wait for the lock again, with
+	// a short growing pause, until the write bound ends.
+	for attempt := 1; ; attempt++ {
+		err := l.appendOnce(ctx, e)
+		if err == nil || !store.IsBusy(err) || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-time.After(min(time.Duration(attempt)*50*time.Millisecond, 500*time.Millisecond)):
+		case <-ctx.Done():
+			return err
+		}
+	}
+}
+
+// appendOnce writes e in one transaction.
+func (l *Log) appendOnce(ctx context.Context, e Event) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("writing audit event: %w", err)
