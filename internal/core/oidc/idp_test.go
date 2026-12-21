@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,6 +57,7 @@ type idp struct {
 	jwksFail bool   // the JWKS endpoint answers 500
 	jwksHits int
 	tokenHit int
+	discHits atomic.Int64
 }
 
 func newIDP(t *testing.T, now func() time.Time) *idp {
@@ -89,6 +91,7 @@ func (p *idp) roots() *x509.CertPool {
 }
 
 func (p *idp) discovery(w http.ResponseWriter, r *http.Request) {
+	p.discHits.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.hang {
