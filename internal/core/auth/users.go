@@ -216,7 +216,7 @@ func auditID(v string) string {
 func (s *Service) internal(ctx context.Context, ev audit.Event, err error) error {
 	for _, refusal := range []error{nil, ErrInvalidUsername, ErrUsernameTaken, ErrSelf, ErrNotFound, ErrLastAdmin,
 		ErrLastPasswordAdmin, ErrIdentityTaken, ErrInvalidIdentity, ErrNotLinked, ErrSSOOnly, ErrInvalidPasswordLogin,
-		ErrNotAudited, ErrAlreadyLinked, ErrDisabled} {
+		ErrNotAudited, ErrAlreadyLinked, ErrDisabled, ErrSelfLinkSecondFactor, ErrSessionInvalid} {
 		if errors.Is(err, refusal) {
 			return err
 		}

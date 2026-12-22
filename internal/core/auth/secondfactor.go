@@ -120,6 +120,8 @@ type Challenge struct {
 	Token         string
 	UserID        string
 	InstanceAdmin bool
+	// PasswordChangeRequired is as in PendingInfo.
+	PasswordChangeRequired bool
 }
 
 func (c Challenge) String() string {
@@ -166,6 +168,9 @@ func (r LoginResult) MarshalJSON() ([]byte, error) { return json.Marshal(r.Strin
 type PendingInfo struct {
 	UserID, Username string
 	InstanceAdmin    bool
+	// PasswordChangeRequired: the session would be restricted to changing
+	// the password.
+	PasswordChangeRequired bool
 }
 
 // CodeResult says how a second step was satisfied.
@@ -264,7 +269,8 @@ func (s *Service) addPending(ctx context.Context, user User, hash string) (*Chal
 	}
 	f.pending[tokenHash(token)] = &pendingLogin{userID: user.ID, username: user.Username, instanceAdmin: user.InstanceAdmin,
 		passwordHash: hash, secretRef: ref.String, expires: now.Add(PendingLoginLifetime)}
-	return &Challenge{Token: token, UserID: user.ID, InstanceAdmin: user.InstanceAdmin}, nil
+	return &Challenge{Token: token, UserID: user.ID, InstanceAdmin: user.InstanceAdmin,
+		PasswordChangeRequired: user.PasswordChangeRequired}, nil
 }
 
 // pendingFor returns a copy of the live pending login of token.
@@ -332,10 +338,12 @@ func (s *Service) PendingLogin(ctx context.Context, token string) (PendingInfo, 
 	if !ok {
 		return PendingInfo{}, ErrPendingLogin
 	}
-	if _, err := s.pendingState(ctx, s.db, key, p); err != nil {
+	state, err := s.pendingState(ctx, s.db, key, p)
+	if err != nil {
 		return PendingInfo{}, err
 	}
-	return PendingInfo{UserID: p.userID, Username: p.username, InstanceAdmin: p.instanceAdmin}, nil
+	return PendingInfo{UserID: p.userID, Username: p.username, InstanceAdmin: p.instanceAdmin,
+		PasswordChangeRequired: state.user.PasswordChangeRequired}, nil
 }
 
 // CompleteLogin checks the second factor of a pending login and starts its

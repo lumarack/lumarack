@@ -365,6 +365,8 @@ func (h *userHandlers) userError(w http.ResponseWriter, doing string, err error)
 		writeError(w, http.StatusConflict, "That identity is linked to another user.")
 	case errors.Is(err, auth.ErrInvalidIdentity):
 		writeError(w, http.StatusBadRequest, "Choose a configured sign-in provider and a subject of 1 to 255 bytes of printable text.")
+	case errors.Is(err, auth.ErrSelfLinkSecondFactor):
+		writeError(w, http.StatusConflict, "Link your own account under your account settings, which asks for your code.")
 	case errors.Is(err, auth.ErrNotLinked):
 		writeError(w, http.StatusConflict, "The user has no linked identity.")
 	case errors.Is(err, auth.ErrSSOOnly):

@@ -213,7 +213,7 @@ func (h *totpHandlers) challenge(ctx context.Context, w http.ResponseWriter, c *
 	}
 	setPendingCookie(w, c.Token)
 	writeJSON(w, http.StatusAccepted, map[string]secondFactorJSON{"secondFactor": {
-		Method: auth.MethodTOTP, VaultSealed: sealed, CanUnseal: sealed && h.canUnseal(ctx, c.UserID),
+		Method: auth.MethodTOTP, VaultSealed: sealed, CanUnseal: sealed && !c.PasswordChangeRequired && h.canUnseal(ctx, c.UserID),
 	}})
 }
 
@@ -348,7 +348,8 @@ func (h *totpHandlers) unseal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.canUnseal(r.Context(), p.UserID) {
+	// As the session route does, not while a password change is due.
+	if p.PasswordChangeRequired || !h.canUnseal(r.Context(), p.UserID) {
 		h.vault.report(r.Context(), unsealAttempt{userID: p.UserID, ip: clientIP(r), via: viaPendingLogin}, ResultDenied)
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
 		return

@@ -313,6 +313,15 @@ func TestTOTPSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCode(t, "voided", unseal(p, totpPassphrase), 401, codeLoginExpired)
+
+	// Nor one of an account that must change its password first.
+	if _, err := h.db.ExecContext(t.Context(), `UPDATE users SET password_change_required = 1 WHERE id = ?`, h.ids["root"]); err != nil {
+		t.Fatal(err)
+	}
+	rec = h.password(t, "root", totpPassword)
+	if strings.Contains(rec.Body.String(), `"canUnseal":true`) {
+		t.Fatalf("offered: %s", rec.Body)
+	}
 }
 
 func TestTOTPAdminResetAndRequirement(t *testing.T) {
@@ -419,7 +428,7 @@ func TestTOTPErrorEventsAreBounded(t *testing.T) {
 func TestTOTPRequiredToLink(t *testing.T) {
 	t.Parallel()
 	fo := &fakeOIDC{linkPassword: totpPassword}
-	h := newTOTPHarness(t, true, func(cfg *Config) { cfg.OIDC = fo })
+	h := newTOTPHarness(t, true, func(cfg *Config) { cfg.OIDC, cfg.SSOProviders = fo, fakeProviders{"corp": "https://idp.example.com"} })
 	_, recovery, cookie := h.enrol(t, "alice")
 	link := func(cookie, code string) *httptest.ResponseRecorder {
 		return h.do(t, req{method: "POST", path: "/api/auth/oidc/corp/link", cookie: cookie,
@@ -427,11 +436,17 @@ func TestTOTPRequiredToLink(t *testing.T) {
 	}
 	wantCode(t, "no code", link(cookie, ""), 403, codeWrongCode)
 	wantCode(t, "wrong code", link(cookie, "nope"), 403, codeWrongCode)
-	if fo.gotSession != "" {
-		t.Fatal("link mode started without the second factor")
+	rec := link(cookie, "")
+	if strings.Contains(rec.Body.String(), "authorize") || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("link attempt released without the second factor: %s", rec.Body)
 	}
 	wantCode(t, "with a code", link(cookie, recovery[0]), 200, "")
 	wantCode(t, "used code", link(cookie, recovery[0]), 403, codeWrongCode)
 	// Without a second factor the password is enough.
 	wantCode(t, "not enrolled", link(h.session(t, "root"), ""), 200, "")
+
+	// The admin route adds no way in without the factor either.
+	_, _, root := h.enrol(t, "root")
+	wantCode(t, "own account by the admin route", h.do(t, req{method: "PUT", path: "/api/admin/users/" + h.ids["root"] + "/identity",
+		cookie: root, body: `{"provider":"corp","subject":"s1"}`}), 409, "")
 }

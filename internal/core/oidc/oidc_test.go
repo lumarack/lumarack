@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"path/filepath"
@@ -821,10 +822,10 @@ func TestLinkMode(t *testing.T) {
 	uid := f.addUser("alice", "")
 	ctx := t.Context()
 
-	if _, _, err := f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("wrong")); !errors.Is(err, auth.ErrInvalidCredentials) {
+	if _, _, err := f.svc.StartLink(ctx, "corp", uid, sref("a"), []byte("wrong")); !errors.Is(err, auth.ErrInvalidCredentials) {
 		t.Fatalf("wrong password: %v", err)
 	}
-	authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("right"))
+	authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, sref("a"), []byte("right"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,24 +848,26 @@ func TestLinkMode(t *testing.T) {
 	if _, err := f.svc.PendingLink(handle, "session-b"); !errors.Is(err, oidc.ErrNoPendingLink) {
 		t.Fatalf("pending for another session: %v", err)
 	}
-	p, err := f.svc.PendingLink(handle, "session-a")
+	p, err := f.svc.PendingLink(handle, sref("a"))
 	if err != nil || p.Subject != "sub-alice" || p.Name != "Alice A." || p.ProviderName != "Corp SSO" {
 		t.Fatalf("pending = %+v, %v", p, err)
 	}
-	if err := f.svc.ConfirmLink(ctx, handle, "session-a", "u-someone-else"); !errors.Is(err, oidc.ErrNoPendingLink) {
+	if err := f.svc.ConfirmLink(ctx, handle, sref("a"), "u-someone-else"); !errors.Is(err, oidc.ErrNoPendingLink) {
 		t.Fatalf("confirm for another user: %v", err)
 	}
+	// The session that began link mode, which the link requires.
+	f.session(t, sref("a"), uid)
 	// ... which consumed it; start again and confirm properly.
-	authURL, handle, _ = f.svc.StartLink(ctx, "corp", uid, "session-a", []byte("right"))
+	authURL, handle, _ = f.svc.StartLink(ctx, "corp", uid, sref("a"), []byte("right"))
 	pu, _ = url.Parse(authURL)
 	code = f.idp.issue(authURL, tokenSpec{sub: "sub-alice", mut: authNow(f)})
 	if _, err := f.svc.Callback(ctx, "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.ConfirmLink(ctx, handle, "session-a", uid); err != nil {
+	if err := f.svc.ConfirmLink(ctx, handle, sref("a"), uid); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
-	if err := f.svc.ConfirmLink(ctx, handle, "session-a", uid); !errors.Is(err, oidc.ErrNoPendingLink) {
+	if err := f.svc.ConfirmLink(ctx, handle, sref("a"), uid); !errors.Is(err, oidc.ErrNoPendingLink) {
 		t.Fatalf("second confirm: %v", err)
 	}
 	if ok, _ := f.audit.HasEvent(ctx, auth.ActionUserLink, map[string]string{"subject": "sub-alice"}); !ok {
@@ -883,7 +886,8 @@ func TestLinkRefusals(t *testing.T) {
 	carol := f.addUser("carol", "sub-carol")
 	ctx := t.Context()
 	link := func(uid, sub string) error {
-		authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, "s", []byte("right"))
+		f.session(t, sref(uid), uid)
+		authURL, handle, err := f.svc.StartLink(ctx, "corp", uid, sref(uid), []byte("right"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -892,7 +896,7 @@ func TestLinkRefusals(t *testing.T) {
 		if _, err := f.svc.Callback(ctx, "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1"); err != nil {
 			t.Fatal(err)
 		}
-		return f.svc.ConfirmLink(ctx, handle, "s", uid)
+		return f.svc.ConfirmLink(ctx, handle, sref(uid), uid)
 	}
 	if err := link(bob, "sub-alice"); !errors.Is(err, auth.ErrIdentityTaken) {
 		t.Fatalf("identity linked elsewhere: %v", err)
@@ -1061,3 +1065,15 @@ func TestHeldSessionReference(t *testing.T) {
 		t.Fatalf("refused: held = %q, err = %v", out.HeldSession, err)
 	}
 }
+
+// session stores a session of userID under the reference ref.
+func (f *fixture) session(t *testing.T, ref, userID string) {
+	t.Helper()
+	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO sessions (id, user_id, created_at, last_seen, expires_at)
+		VALUES (?, ?, 't', 't', 't')`, ref, userID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sref is a session reference: 64 characters, as a token hash is.
+func sref(name string) string { return fmt.Sprintf("%064s", name) }

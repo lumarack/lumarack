@@ -554,3 +554,38 @@ func TestSecondFactorWithoutVault(t *testing.T) {
 }
 
 func noVaultInit(context.Context, []byte) error { return nil }
+
+// Single sign-on skips the second factor, so nothing adds it to an enrolled
+// account without that factor, and an enrolment ends what was under way.
+func TestEnrolmentBeatsLinkAndPasswordChange(t *testing.T) {
+	t.Parallel()
+	e := newTOTPEnv(t)
+	ctx := t.Context()
+	admin := mustUser(t, e.env, "root", true)
+	id := Identity{Provider: "corp", Issuer: "https://idp.example", Subject: "s1"}
+
+	ref := refOf(t, e.env, "root")
+	e.enrol(t, admin)
+	if err := e.s.LinkOwnIdentity(ctx, admin.ID, ref, id); !errors.Is(err, ErrSessionInvalid) {
+		t.Errorf("link from a session the enrolment ended: %v", err)
+	}
+	if err := e.s.LinkIdentity(ctx, admin.ID, admin.ID, id, false); !errors.Is(err, ErrSelfLinkSecondFactor) {
+		t.Errorf("enrolled admin linking themself: %v", err)
+	}
+	if u, err := e.s.User(ctx, admin.ID); err != nil || u.External != nil {
+		t.Fatalf("linked: %v", err)
+	}
+
+	u := mustUser(t, e.env, "alice", false)
+	e.s.afterVerify = func() {
+		e.s.afterVerify = nil
+		e.enrol(t, u)
+	}
+	token, _, err := e.s.ChangePassword(ctx, u.ID, pw, []byte("another long password"), "ip")
+	if !errors.Is(err, ErrPasswordChanged) || token != "" {
+		t.Fatalf("password change around an enrolment: %v", err)
+	}
+	if e.count(t, `SELECT count(*) FROM sessions WHERE user_id = ?`, u.ID) != 1 {
+		t.Error("a session without the second factor")
+	}
+}

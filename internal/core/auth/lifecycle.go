@@ -41,6 +41,9 @@ var (
 	ErrSSOOnly = errors.New("the user signs in only through their identity provider")
 	// ErrInvalidPasswordLogin is returned for an unknown policy value.
 	ErrInvalidPasswordLogin = errors.New("invalid password login policy")
+	// ErrSelfLinkSecondFactor is returned for an enrolled admin linking
+	// their own account on the admin route, which asks for no code (T99).
+	ErrSelfLinkSecondFactor = errors.New("link your own account under your account settings, with your code")
 )
 
 // PasswordLoginPolicy says who may log in with a password.
@@ -365,6 +368,19 @@ func (s *Service) linkIdentity(ctx context.Context, ev *audit.Event, userID stri
 	}
 	if err != nil {
 		return err
+	}
+	// Single sign-on skips the second factor, so adding it to one's own
+	// account needs that factor: link mode asks for it (T99).
+	if ev.UserID == userID {
+		var enrolled int
+		if err := tx.QueryRowContext(ctx, `SELECT totp_secret_ref IS NOT NULL FROM users WHERE id = ?`, userID).
+			Scan(&enrolled); err != nil {
+			return fmt.Errorf("linking identity: %w", err)
+		}
+		if enrolled == 1 {
+			_ = tx.Rollback()
+			return s.failed(ctx, *ev, "self_second_factor", ErrSelfLinkSecondFactor)
+		}
 	}
 	var other int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users
