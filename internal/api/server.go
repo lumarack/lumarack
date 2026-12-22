@@ -131,6 +131,16 @@ type Config struct {
 	// Members manages workspace memberships; nil answers 500 on its
 	// routes (tests).
 	Members Members
+	// TwoFactor is the second factor of password logins (T1.8); nil
+	// answers 500 on its routes (tests).
+	TwoFactor TwoFactor
+	// TOTPPolicy keeps the workspaces' two-factor requirement; nil answers
+	// 500 on its routes (tests).
+	TOTPPolicy TOTPPolicy
+	// TOTPEnrolment allows users to enrol and admins to require TOTP. It
+	// stays false until the web UI can complete a two-factor login (T1.8b);
+	// it is not an operator setting.
+	TOTPEnrolment bool
 	// SSOProviders resolves the configured single sign-on providers for
 	// linking identities; nil means none is configured (T10.3a).
 	SSOProviders SSOProviders
@@ -383,10 +393,16 @@ func (s *Server) routes() http.Handler {
 		}
 	}
 	ah.register(rt)
+	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
+	vh.register(rt)
+	tf := newTOTPHandlers(s.cfg.TwoFactor, s.cfg.TOTPPolicy, s.cfg.TOTPEnrolment, ah, vh, s.cfg.RBAC, s.logger, s.cfg.Now)
+	ah.secondFactor = tf.challenge
+	tf.register(rt)
 	if s.cfg.OIDC != nil && s.cfg.Desktop == nil {
-		newOIDCHandlers(s.cfg.OIDC, ah, s.logger, s.cfg.Now).register(rt)
+		oidcH := newOIDCHandlers(s.cfg.OIDC, ah, s.logger, s.cfg.Now)
+		oidcH.totp = tf
+		oidcH.register(rt)
 	}
-	newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	objects, _ := s.cfg.RBAC.(objectAuthorizer)
 	oh := newOrgHandlers(s.cfg.Org, s.logger)

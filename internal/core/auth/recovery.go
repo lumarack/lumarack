@@ -130,6 +130,12 @@ func (s *Service) ChangePassword(ctx context.Context, userID string, current, ne
 	if err != nil {
 		return "", Session{}, err
 	}
+	// Read before the slow hashing: an enrolment or TOTP reset meanwhile
+	// ends the caller's session, so no new one may follow (T95).
+	var factor sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT totp_secret_ref FROM users WHERE id = ?`, userID).Scan(&factor); err != nil {
+		return "", Session{}, fmt.Errorf("changing password: %w", err)
+	}
 	ok, err := s.verifyPassword(ctx, oldHash, current)
 	if err != nil {
 		return "", Session{}, err
@@ -160,8 +166,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID string, current, ne
 	// Only if the hash is still the one verified above: a reset or another
 	// change in between wins, and this attempt fails.
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, password_change_required = 0 WHERE id = ? AND password_hash = ?`,
-		newHash, userID, oldHash)
+		`UPDATE users SET password_hash = ?, password_change_required = 0
+		WHERE id = ? AND password_hash = ? AND totp_secret_ref IS ?`,
+		newHash, userID, oldHash, factor)
 	if err != nil {
 		return "", Session{}, fmt.Errorf("changing password: %w", err)
 	}

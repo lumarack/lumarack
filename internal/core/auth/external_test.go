@@ -79,19 +79,19 @@ func TestLinkOwnIdentity(t *testing.T) {
 	bob := mustUser(t, e, "bob", false)
 	id := Identity{Provider: "corp", Issuer: "https://idp.example.com", Subject: "s1"}
 
-	if err := e.s.LinkOwnIdentity(ctx, alice.ID, id); err != nil {
+	if err := e.s.LinkOwnIdentity(ctx, alice.ID, refOf(t, e, "alice"), id); err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	if err := e.s.LinkOwnIdentity(ctx, alice.ID, Identity{Provider: "corp", Issuer: id.Issuer, Subject: "s2"}); !errors.Is(err, ErrAlreadyLinked) {
+	if err := e.s.LinkOwnIdentity(ctx, alice.ID, refOf(t, e, "alice"), Identity{Provider: "corp", Issuer: id.Issuer, Subject: "s2"}); !errors.Is(err, ErrAlreadyLinked) {
 		t.Fatalf("relink: %v", err)
 	}
-	if err := e.s.LinkOwnIdentity(ctx, bob.ID, id); !errors.Is(err, ErrIdentityTaken) {
+	if err := e.s.LinkOwnIdentity(ctx, bob.ID, refOf(t, e, "bob"), id); !errors.Is(err, ErrIdentityTaken) {
 		t.Fatalf("identity of another user: %v", err)
 	}
-	if err := e.s.LinkOwnIdentity(ctx, bob.ID, Identity{Provider: "corp", Subject: "s9"}); !errors.Is(err, ErrInvalidIdentity) {
+	if err := e.s.LinkOwnIdentity(ctx, bob.ID, refOf(t, e, "bob"), Identity{Provider: "corp", Subject: "s9"}); !errors.Is(err, ErrInvalidIdentity) {
 		t.Fatalf("invalid identity: %v", err)
 	}
-	if err := e.s.LinkOwnIdentity(ctx, "nobody", Identity{Provider: "corp", Issuer: id.Issuer, Subject: "s8"}); !errors.Is(err, ErrNotFound) {
+	if err := e.s.LinkOwnIdentity(ctx, "nobody", "ref", Identity{Provider: "corp", Issuer: id.Issuer, Subject: "s8"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
 	}
 	// The password keeps working: linking adds a way in.
@@ -119,4 +119,14 @@ func TestVerifyPasswordRefusesOverlong(t *testing.T) {
 	if err := e.s.VerifyPassword(t.Context(), u.ID, pad); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("padded password = %v", err)
 	}
+}
+
+// refOf signs name in and returns the session reference.
+func refOf(t *testing.T, e env, name string) string {
+	t.Helper()
+	token, _, err := e.s.Login(t.Context(), name, pw, "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokenHash(token)
 }

@@ -134,16 +134,26 @@ func (b unsealBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.Str
 func (b unsealBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
 
 // unsealAttempt identifies one attempt in audit events.
-type unsealAttempt struct{ userID, ip string }
+type unsealAttempt struct {
+	userID, ip string
+	// via is set when the caller has no session (see viaPendingLogin).
+	via string
+}
 
 func (h *vaultHandlers) unseal(w http.ResponseWriter, r *http.Request) {
 	var body unsealBody
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	sess, _ := sessionFrom(r.Context())
+	h.unsealAs(w, r, unsealAttempt{userID: sess.User.ID, ip: clientIP(r)}, body.Passphrase)
+}
+
+// unsealAs runs one unseal attempt by at, whom the caller has
+// authenticated and authorized: the session route, or an instance admin's
+// pending login (T1.8).
+func (h *vaultHandlers) unsealAs(w http.ResponseWriter, r *http.Request, at unsealAttempt, passphrase string) {
 	ctx := r.Context()
-	sess, _ := sessionFrom(ctx)
-	at := unsealAttempt{userID: sess.User.ID, ip: clientIP(r)}
 
 	// Both backoffs are checked before the KDF runs. The client's key is
 	// checked first, so a client whose own key is locked never touches the
@@ -176,7 +186,7 @@ func (h *vaultHandlers) unseal(w http.ResponseWriter, r *http.Request) {
 
 	// Wiping the passphrase is not attempted: the request body buffer and
 	// the decoded string keep their own copies (as with login, T1.2b).
-	pending, err := h.vault.PrepareUnseal(ctx, []byte(body.Passphrase))
+	pending, err := h.vault.PrepareUnseal(ctx, []byte(passphrase))
 	switch {
 	case err == nil:
 		// A success clears this client's failures, but not the shared
@@ -262,6 +272,10 @@ func (h *vaultHandlers) record(ctx context.Context, at unsealAttempt, result str
 	}
 	attrs := []slog.Attr{slog.String("result", result), slog.String("ip", at.ip), slog.String("user_id", at.userID)}
 	details := map[string]any{"ip": at.ip}
+	if at.via != "" {
+		attrs = append(attrs, slog.String("via", at.via))
+		details["via"] = at.via
+	}
 	if suppressed > 0 {
 		attrs = append(attrs, slog.Int("suppressed", suppressed))
 		details["suppressed"] = suppressed

@@ -33,6 +33,8 @@ type User struct {
 	// HasPassword is false for an account that can only sign in through
 	// its external identity (or not at all, as the desktop's local user).
 	HasPassword bool
+	// TOTPEnabled: a password login needs a second factor (T1.8).
+	TOTPEnabled bool
 	// External is the linked identity provider account, or nil.
 	External *Identity
 }
@@ -49,20 +51,22 @@ type Identity struct {
 // userColumns are the users columns scanUser reads, in order, with the
 // table alias u.
 const userColumns = `u.id, u.username, u.instance_admin, u.password_change_required, u.disabled,
-	u.password_hash <> '', u.external_provider, u.external_issuer, u.external_subject`
+	u.password_hash <> '', u.totp_secret_ref IS NOT NULL, u.external_provider, u.external_issuer, u.external_subject`
 
 // scanUser scans userColumns into a User, followed by extra destinations.
 func scanUser(scan func(dest ...any) error, extra ...any) (User, error) {
 	var (
 		u                         User
 		admin, change, off, pass  int
+		totp                      int
 		provider, issuer, subject sql.NullString
 	)
-	dest := append([]any{&u.ID, &u.Username, &admin, &change, &off, &pass, &provider, &issuer, &subject}, extra...)
+	dest := append([]any{&u.ID, &u.Username, &admin, &change, &off, &pass, &totp, &provider, &issuer, &subject}, extra...)
 	if err := scan(dest...); err != nil {
 		return User{}, err
 	}
 	u.InstanceAdmin, u.PasswordChangeRequired, u.Disabled, u.HasPassword = admin == 1, change == 1, off == 1, pass == 1
+	u.TOTPEnabled = totp == 1
 	if provider.Valid {
 		u.External = &Identity{Provider: provider.String, Issuer: issuer.String, Subject: subject.String}
 	}
@@ -115,6 +119,9 @@ type Service struct {
 	// and starting the session. Tests use it to race a change of the user.
 	afterLoginVerify func()
 
+	vault  SecretVault // holds TOTP secrets; nil refuses codes
+	factor secondFactor
+
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
 	setupRun     sync.Mutex
@@ -127,8 +134,8 @@ type Service struct {
 // New returns the auth service backed by db. It computes one Argon2id hash
 // up front, so the first login for an unknown user costs the same as any
 // other.
-func New(db *sql.DB, vaultSetup VaultSetup, log *audit.Log) *Service {
-	return &Service{
+func New(db *sql.DB, vaultSetup VaultSetup, log *audit.Log, opts ...Option) *Service {
+	s := &Service{
 		db:         db,
 		audit:      log,
 		vaultSetup: vaultSetup,
@@ -138,6 +145,10 @@ func New(db *sql.DB, vaultSetup VaultSetup, log *audit.Log) *Service {
 		hashSem:    make(chan struct{}, hashConcurrency),
 		dummy:      newDummyHash(),
 	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 // String and GoString keep internal state out of formatted output.
@@ -356,44 +367,71 @@ func (s *Service) HasUsers(ctx context.Context) (bool, error) {
 // --- Sessions ---
 
 // Login checks the password and starts a session. It returns the session
-// token, which is shown to the caller once and stored only as a hash.
+// token, which is shown to the caller once and stored only as a hash. For
+// an account with a second factor it starts nothing and returns
+// ErrSecondFactorRequired: use LoginStep.
 func (s *Service) Login(ctx context.Context, username string, password []byte, ip string) (string, Session, error) {
+	res, err := s.LoginStep(ctx, username, password, ip)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if res.Challenge != nil {
+		s.dropPending(tokenHash(res.Challenge.Token))
+		return "", Session{}, ErrSecondFactorRequired
+	}
+	return res.Token, res.Session, nil
+}
+
+// LoginStep is the password step of a login: it starts a session, or for an
+// account with a second factor a pending login for CompleteLogin.
+func (s *Service) LoginStep(ctx context.Context, username string, password []byte, ip string) (LoginResult, error) {
 	if len(password) > MaxPasswordLen || !usernamePattern.MatchString(username) {
 		// Same cost as a real attempt, under the same concurrency limit.
 		if _, err := s.verifyPassword(ctx, "", password[:min(len(password), MaxPasswordLen)]); err != nil {
-			return "", Session{}, err
+			return LoginResult{}, err
 		}
-		return "", Session{}, ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
 	// Read for every attempt, so that the policy costs the same whatever
 	// the account (T10.3 review L3).
 	mode, err := s.PasswordLogin(ctx)
 	if err != nil {
-		return "", Session{}, err
+		return LoginResult{}, err
 	}
 	user, hash, err := s.userWhere(ctx, `username = ?`, username)
 	if errors.Is(err, ErrNotFound) {
 		hash = "" // verifyPassword runs the dummy for an empty hash
 	} else if err != nil {
-		return "", Session{}, err
+		return LoginResult{}, err
 	}
 	// An account without a password (external or desktop) has an empty
 	// hash, which never parses: the dummy runs and the answer is the same
 	// as for a wrong password (T2).
 	ok, err := s.verifyPassword(ctx, hash, password)
 	if err != nil {
-		return "", Session{}, err
+		return LoginResult{}, err
 	}
 	// Refusals after the hash: a disabled account and a non-admin under
 	// admins_only get the answer and timing of a wrong password, so
 	// neither state leaks (T10.3 decision 4, 5).
 	if !ok || user.ID == "" || user.Disabled || (mode == PasswordLoginAdminsOnly && !user.InstanceAdmin) {
-		return "", Session{}, ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
 	if s.afterLoginVerify != nil {
 		s.afterLoginVerify()
 	}
-	return s.startPasswordSession(ctx, user, hash, ip)
+	if user.TOTPEnabled {
+		challenge, err := s.addPending(ctx, user, hash)
+		if err != nil {
+			return LoginResult{}, err
+		}
+		return LoginResult{Challenge: challenge}, nil
+	}
+	token, sess, err := s.startPasswordSession(ctx, user, hash, ip)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	return LoginResult{Token: token, Session: sess}, nil
 }
 
 // startPasswordSession starts the session of a password login only if,
@@ -418,16 +456,19 @@ func (s *Service) startPasswordSession(ctx context.Context, user User, hash, ip 
 	var (
 		current    string
 		off, admin int
+		enrolled   int
 	)
-	err = tx.QueryRowContext(ctx, `SELECT password_hash, disabled, instance_admin FROM users WHERE id = ?`, user.ID).
-		Scan(&current, &off, &admin)
+	err = tx.QueryRowContext(ctx, `SELECT password_hash, disabled, instance_admin, totp_secret_ref IS NOT NULL
+		FROM users WHERE id = ?`, user.ID).Scan(&current, &off, &admin, &enrolled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", Session{}, ErrInvalidCredentials
 	}
 	if err != nil {
 		return "", Session{}, fmt.Errorf("starting session: %w", err)
 	}
-	if subtle.ConstantTimeCompare([]byte(current), []byte(hash)) != 1 || off == 1 ||
+	// An enrolment confirmed during Argon2id wins too: no session without
+	// its second factor (T95).
+	if subtle.ConstantTimeCompare([]byte(current), []byte(hash)) != 1 || off == 1 || enrolled == 1 ||
 		(mode == PasswordLoginAdminsOnly && admin != 1) {
 		return "", Session{}, ErrInvalidCredentials
 	}
@@ -677,6 +718,7 @@ func (s *Service) LogoutAll(ctx context.Context, userID string) error {
 // absolute expiry, idle too long, or older than the current maximum. The
 // server calls it periodically.
 func (s *Service) PurgeExpired(ctx context.Context) error {
+	s.factor.purge(s.now())
 	policy, err := s.SessionPolicy(ctx)
 	if err != nil {
 		return err

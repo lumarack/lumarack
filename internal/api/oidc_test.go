@@ -17,12 +17,14 @@ import (
 
 // fakeOIDC is a scripted OIDC service.
 type fakeOIDC struct {
-	startErr    error
-	callbackErr error
-	outcome     oidc.Outcome
-	linkErr     error
-	confirmErr  error
-	pendingErr  error
+	// linkPassword is accepted by StartLink besides "right".
+	linkPassword string
+	startErr     error
+	callbackErr  error
+	outcome      oidc.Outcome
+	linkErr      error
+	confirmErr   error
+	pendingErr   error
 
 	gotHandle, gotState, gotCode, gotIDPError, gotSession, gotHeld string
 
@@ -45,7 +47,7 @@ func (f *fakeOIDC) Start(_ context.Context, _, heldRef string) (string, string, 
 
 func (f *fakeOIDC) StartLink(_ context.Context, _, _, sessionRef string, pw []byte) (string, string, error) {
 	f.gotSession = sessionRef
-	if string(pw) != "right" {
+	if string(pw) != "right" && (f.linkPassword == "" || string(pw) != f.linkPassword) {
 		return "", "", auth.ErrInvalidCredentials
 	}
 	if f.linkErr != nil {

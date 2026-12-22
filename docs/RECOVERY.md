@@ -45,6 +45,18 @@ Notes:
 - A user locked out by too many wrong passwords is unlocked automatically within 15 minutes. The lockout lives in the server's memory; a reset does not clear it.
 - If the database is busy, the command fails with a message saying so. Run it again.
 
+## A lost authenticator (two-factor login)
+
+A user with two-factor login who lost their device signs in with one of their recovery codes, then turns two-factor login off with another code and sets it up again. Without a recovery code, an instance admin resets it under user management. For the last admin, run on the server, as the server's user:
+
+```
+lumarack admin reset-totp --data-dir /var/lib/lumarack admin
+```
+
+It removes the second factor and the recovery codes and ends the user's sessions; the password stays (use `reset-password` if that is lost too). It works while the vault is sealed and is audited.
+
+While the vault is sealed, authenticator codes cannot be checked. A recovery code still works, and an instance admin can unseal the vault from the second login step with the unseal passphrase.
+
 ## Backing up the database
 
 ```

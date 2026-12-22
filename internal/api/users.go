@@ -21,6 +21,9 @@ type Users interface {
 	SetDisabled(ctx context.Context, actorID, userID string, disabled bool) error
 	LinkIdentity(ctx context.Context, actorID, userID string, identity auth.Identity, ssoOnly bool) error
 	UnlinkIdentity(ctx context.Context, actorID, userID string) error
+	// AdminResetTOTP removes a user's second factor and ends their
+	// sessions (T1.8).
+	AdminResetTOTP(ctx context.Context, actorID, userID string) error
 	PasswordLogin(ctx context.Context) (auth.PasswordLoginPolicy, error)
 	SetPasswordLogin(ctx context.Context, actorID string, p auth.PasswordLoginPolicy) error
 }
@@ -69,6 +72,7 @@ func (h *userHandlers) register(rt *router) {
 	rt.handle("PUT /api/admin/users/{id}/disabled", users, h.withUsers(h.setDisabled))
 	rt.handle("PUT /api/admin/users/{id}/identity", users, h.withUsers(h.linkIdentity))
 	rt.handle("DELETE /api/admin/users/{id}/identity", users, h.withUsers(h.unlinkIdentity))
+	rt.handle("DELETE /api/admin/users/{id}/totp", users, h.withUsers(h.resetTOTP))
 	settings := instance(rbac.PermManageSettings)
 	rt.handle("GET /api/admin/password-login", settings, h.withUsers(h.getPasswordLogin))
 	rt.handle("PUT /api/admin/password-login", settings, h.withUsers(h.putPasswordLogin))
@@ -122,6 +126,7 @@ type adminUserJSON struct {
 	Disabled               bool          `json:"disabled"`
 	HasPassword            bool          `json:"hasPassword"`
 	Identity               *identityJSON `json:"identity"`
+	TOTPEnabled            bool          `json:"totpEnabled"`
 }
 
 // identityJSON shows a linked or provisioned account's provider and
@@ -134,7 +139,8 @@ type identityJSON struct {
 
 func toAdminUserJSON(u auth.User) adminUserJSON {
 	out := adminUserJSON{ID: u.ID, Username: u.Username, InstanceAdmin: u.InstanceAdmin,
-		PasswordChangeRequired: u.PasswordChangeRequired, Disabled: u.Disabled, HasPassword: u.HasPassword}
+		PasswordChangeRequired: u.PasswordChangeRequired, Disabled: u.Disabled, HasPassword: u.HasPassword,
+		TOTPEnabled: u.TOTPEnabled}
 	if u.External != nil {
 		out.Identity = &identityJSON{Provider: u.External.Provider, Issuer: u.External.Issuer, Subject: u.External.Subject}
 	}
@@ -281,6 +287,18 @@ func (h *userHandlers) unlinkIdentity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *userHandlers) resetTOTP(w http.ResponseWriter, r *http.Request) {
+	id, ok := userPathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := h.users.AdminResetTOTP(r.Context(), actor(r), id); err != nil {
+		h.userError(w, "resetting two-factor login", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type passwordLoginJSON struct {
 	Mode auth.PasswordLoginPolicy `json:"mode"`
 }
@@ -332,8 +350,12 @@ func (h *userHandlers) userError(w http.ResponseWriter, doing string, err error)
 		writeError(w, http.StatusConflict, "You cannot disable your own account.")
 	case errors.Is(err, auth.ErrSelf) && doing == "linking identity":
 		writeError(w, http.StatusConflict, "You cannot remove your own password.")
+	case errors.Is(err, auth.ErrSelf) && doing == "resetting two-factor login":
+		writeError(w, http.StatusConflict, "Turn off your own two-factor login under your account instead.")
 	case errors.Is(err, auth.ErrSelf):
 		writeError(w, http.StatusConflict, "Change your own password under your account instead.")
+	case errors.Is(err, auth.ErrTOTPNotEnabled):
+		writeErrorCode(w, http.StatusConflict, codeNotEnabled, "The user has no two-factor login.")
 	case errors.Is(err, auth.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "The last enabled instance admin cannot be demoted or disabled.")
 	case errors.Is(err, auth.ErrLastPasswordAdmin):
@@ -343,6 +365,8 @@ func (h *userHandlers) userError(w http.ResponseWriter, doing string, err error)
 		writeError(w, http.StatusConflict, "That identity is linked to another user.")
 	case errors.Is(err, auth.ErrInvalidIdentity):
 		writeError(w, http.StatusBadRequest, "Choose a configured sign-in provider and a subject of 1 to 255 bytes of printable text.")
+	case errors.Is(err, auth.ErrSelfLinkSecondFactor):
+		writeError(w, http.StatusConflict, "Link your own account under your account settings, which asks for your code.")
 	case errors.Is(err, auth.ErrNotLinked):
 		writeError(w, http.StatusConflict, "The user has no linked identity.")
 	case errors.Is(err, auth.ErrSSOOnly):

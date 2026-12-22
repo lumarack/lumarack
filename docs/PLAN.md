@@ -136,13 +136,13 @@ The vault uses envelope encryption and is fully separate from user login. Users 
 
 - Every secret (password, SSH key, API token) is encrypted with a single data encryption key (DEK, 256-bit) using AES-256-GCM. Each record carries its own nonce and uses its record ID as associated data.
 - The DEK is stored as two separate wrapped copies. **Passphrase mode:** wrapped with a key derived from the unseal passphrase via Argon2id. **Key mode:** wrapped with a 256-bit key read from a file or environment variable. The admin enables one or both.
-- The service starts sealed. If key mode is enabled it unseals automatically; otherwise an admin unseals it from the web UI with the passphrase. While sealed, users can log in but connections and BMC actions are disabled.
+- The service starts sealed. If key mode is enabled it unseals automatically; otherwise an admin unseals it from the web UI with the passphrase. While sealed, users can log in but connections and BMC actions are disabled. A user with TOTP cannot be asked for a code while sealed: they use a recovery code, or an instance admin unseals from the second login step (T1.8).
 - Changing the unseal passphrase only rewraps the DEK; secrets are not re-encrypted. DEK rotation is a separate, explicit admin operation.
 - Vault backups wrap the DEK with a separate export passphrase, so a backup is portable independently of the server's unseal key.
 
 ### User login
 
-User passwords are hashed with Argon2id. TOTP is optional in v1.0; an admin can make it mandatory per workspace. Sessions use HttpOnly, SameSite=Strict cookies. The users table includes external identity fields (provider, subject) from day one; OIDC fills them in v1.3.
+User passwords are hashed with Argon2id. TOTP (RFC 6238, T1.8) is optional; an admin can make it mandatory per workspace for accounts that have a password, and single sign-on leaves the second factor to the identity provider. Sessions use HttpOnly, SameSite=Strict cookies. The users table includes external identity fields (provider, subject) from day one; OIDC fills them in v1.3.
 
 ### Roles
 
@@ -303,6 +303,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.7a Config file and TLS: YAML config with environment overrides, TLS from cert/key files, secure defaults, unseal key file permission check (T9) and key-file unseal at startup
 - [x] T1.7b Trusted proxies and exact origins: plain HTTP behind trusted proxies, forwarded client IP and scheme, exact Origin matching, web setup off loopback with TLS or a proxy, `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22)
 - [x] T1.7c CSRF tokens: per-session tokens on state-changing requests (T19), sent by the web client (T1.7 must be done before T4.2)
+- [ ] T1.8 TOTP two-factor login (`docs/tasks/T1.8-totp.md`): T1.8a server (RFC 6238 secret in the vault, two-step login, recovery codes, admin and CLI reset, per-workspace requirement; enrolment switched off until T1.8b; done); T1.8b UI, which switches enrolment on (G1, G3, G4, T89, T95-T99)
 
 ### 2. Organization
 
@@ -456,7 +457,7 @@ Tasks are numbered T10.x, in dependency and risk order, and each has a brief in 
 - [x] v1.3 (T10.2): runbook `run` steps are the Run Command primitive and run through its engine, permission, slots and audit; runbooks never drive MultiExec, never start another runbook and have no `macro:` step (the plan's choice). Or should a step reference a shared macro by ID and revision? Decided 2026-12-14: the plan's choice (see Decisions).
 - [x] v1.3 (T10.2): no secrets in runbooks in v1.3: `sudo -n` only (hosts need passwordless sudo for the commands used), no vault-backed variables, secret-looking text refused on save (the plan's choice). Or should vault-backed variables be designed now? Decided 2026-12-14: the plan's choice (see Decisions).
 - [x] v1.3 (T10.3): which IdPs to target and test? The plan's choice: Keycloak in a container for the acceptance checklist (no account needed) plus Microsoft Entra ID; docs also for Google Workspace and Authentik; Okta only if a tenant is available. Which tenants exist? Decided 2026-12-14: the plan's choice (see Decisions).
-- [x] v1.3 (T10.3): OIDC-only login? The plan's choice: `password_login` defaults to `all` and can be set to `admins_only`, so instance admins always keep a password break-glass and the CLI reset works; never OIDC-only for everyone. (Those passwords have no second factor while TOTP is unimplemented.) Decided 2026-12-14: the plan's choice (see Decisions).
+- [x] v1.3 (T10.3): OIDC-only login? The plan's choice: `password_login` defaults to `all` and can be set to `admins_only`, so instance admins always keep a password break-glass and the CLI reset works; never OIDC-only for everyone. (Those passwords can have TOTP since T1.8.) Decided 2026-12-14: the plan's choice (see Decisions).
 - [x] v1.3 (T10.3, needs approval): ID token verification needs RS256 and ES256, which are outside the vetted crypto list. The plan's choice: `github.com/coreos/go-oidc/v3` with `golang.org/x/oauth2` (and `github.com/go-jose/go-jose/v4` transitively). Alternative: a hand-written verifier for exactly RS256 and ES256 on the standard library, with no new module but more security-critical code to own. Decided 2026-12-14: approved, the plan's choice (see Decisions).
 - [x] v1.3 (T10.3): just-in-time provisioning off by default and, when on, creating users with no memberships (the plan's choice); mapping IdP groups to workspace roles or folder grants is left for a later release. Is group mapping needed in v1.3? Decided 2026-12-14: the plan's choice (see Decisions).
 - [x] v1.3 (T10.4): signed or unsigned desktop builds? The plan's choice: Linux packages unsigned beyond the cosign-signed `checksums.txt` and provenance (no GPG, no apt or yum repository); macOS ad-hoc signed by default with a Developer ID and notarization slot, and enrolling in the Apple Developer Program before v1.3 ships, because recent macOS makes unsigned downloaded apps hard to open. Enrol, or ship ad-hoc? Decided 2026-12-14: the plan's choice for Linux; macOS ships ad-hoc signed with the notarization slot off, because there is no Apple Developer account yet; enrolling is needed before a public macOS release (see Decisions).

@@ -172,6 +172,10 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 		if err != nil {
 			return fmt.Errorf("reading membership: %w", err)
 		}
+		// Before the scope, so that a scoped route refuses as well.
+		if err := s.secondFactor(ctx, userID, workspaceID); err != nil {
+			return err
+		}
 		if scope != ScopeWorkspace {
 			return ErrScoped
 		}
@@ -410,7 +414,8 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 	ev.Details["error"] = "internal"
 	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) || errors.Is(cause, ErrFleetRole) ||
 		errors.Is(cause, ErrBaseRole) || errors.Is(cause, ErrGrantRole) || errors.Is(cause, ErrNotScoped) ||
-		errors.Is(cause, ErrTooManyGrants) || errors.Is(cause, ErrFolderNotFound) || errors.Is(cause, ErrGrantNotFound) {
+		errors.Is(cause, ErrTooManyGrants) || errors.Is(cause, ErrFolderNotFound) || errors.Is(cause, ErrGrantNotFound) ||
+		errors.Is(cause, ErrEnrolFirst) {
 		ev.Details["error"] = cause.Error()
 	}
 	// Written even if the request is cancelled, so that a client cannot

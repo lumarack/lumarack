@@ -39,8 +39,8 @@ type Desktop interface {
 // refusedOnDesktop reports whether pattern is left out in desktop mode:
 // password login and web setup (the Windows logon and desktop setup
 // replace them), user, membership, session-policy and password-login
-// management (one local user, no RBAC UI). The router then answers 404 for
-// them.
+// management (one local user, no RBAC UI), and two-factor login. The router
+// then answers 404 for them.
 func refusedOnDesktop(pattern string) bool {
 	switch pattern {
 	case "GET /api/setup", "POST /api/setup", "POST /api/login", "POST /api/logout", "POST /api/password",
@@ -51,7 +51,10 @@ func refusedOnDesktop(pattern string) bool {
 	_, path, _ := strings.Cut(pattern, " ")
 	return strings.HasPrefix(path, "/api/admin/users") || strings.HasPrefix(path, navigationPrefix) ||
 		strings.HasPrefix(path, "/api/auth/oidc/") || strings.HasSuffix(path, "/members") ||
-		strings.Contains(path, "/members/")
+		strings.Contains(path, "/members/") ||
+		// The desktop's user has no password, so no second factor (T1.8).
+		strings.HasPrefix(path, "/api/totp") || strings.HasPrefix(path, "/api/login/") ||
+		strings.HasSuffix(path, "/require-totp")
 }
 
 // desktopSession adds the desktop's local session to every API request
