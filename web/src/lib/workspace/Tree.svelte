@@ -5,12 +5,16 @@
   host selects it and opens its connection; Space only selects. A row's
   actions are in its menu: the "…" button, right-click, or Shift+F10 and the
   context menu key.
+  Where hosts can be chosen for editing together (R0.10), Ctrl or Cmd click
+  and Ctrl+Space toggle one, Shift click, Shift+Space and Shift+Up or Down
+  choose a range, and Escape clears the choice.
   Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
   the tree's free space (the top level); hosts also drag onto a terminal
   pane's edge. Every host shows its environment and, when it has a BMC,
   its Redfish status (T5.2a).
 -->
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Clock from '@lucide/svelte/icons/clock';
   import Star from '@lucide/svelte/icons/star';
@@ -26,6 +30,7 @@
   import StatusIndicator from '../components/StatusIndicator.svelte';
   import HostIcon from './HostIcon.svelte';
   import type { HostStatus } from '../redfish/summary';
+  import type { Chosen } from './chosen.svelte';
   import type { Row, TreeModel } from './tree-model.svelte';
 
   interface Props {
@@ -52,9 +57,11 @@
     onDragHost?: (host: { id: string; name: string } | null) => void;
     /** A host's Redfish status, or null when it has no BMC in the status list (T5.2a). */
     status?: (hostId: string) => HostStatus | null;
+    /** The hosts chosen for editing together; absent for a role that cannot edit. */
+    chosen?: Chosen;
   }
 
-  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status }: Props =
+  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status, chosen }: Props =
     $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
@@ -92,8 +99,34 @@
     }
   }
 
+  /** The ID a row stands for when hosts can be chosen. */
+  const hostId = (r: Row | undefined) => (chosen && r?.kind === 'host' ? r.host!.id : null);
+  const hostOrder = () => rows.flatMap((r) => (r.kind === 'host' ? [r.host!.id] : []));
+
+  /** A first choice takes the selected host along, as in a file list. */
+  function withSelected() {
+    const id = hostId(rows.find((r) => r.key === selected));
+    if (id && chosen!.size === 0) chosen!.add(id);
+    return id;
+  }
+
+  /** Toggles a host, or with range chooses up to it. */
+  function choose(r: Row, range: boolean) {
+    const id = hostId(r)!;
+    const from = hostId(rows.find((x) => x.key === selected));
+    if (range) chosen!.range(hostOrder(), id, from);
+    else if (chosen!.size === 0 && from && from !== id) {
+      withSelected();
+      chosen!.toggle(id);
+    } else chosen!.toggle(id);
+  }
+
   function click(event: MouseEvent, r: Row) {
     focusKey = r.key;
+    if (hostId(r) && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+      choose(r, event.shiftKey);
+      return;
+    }
     if (r.expandable) model.setExpanded(r.key, !r.expanded);
     // The second click of a double click opens nothing more; a click with a
     // modifier key only selects.
@@ -206,8 +239,26 @@
       if (el) openMenu(r, under(el));
       return;
     }
+    if (r && hostId(r) && event.key === ' ' && (event.ctrlKey || event.shiftKey) && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      choose(r, event.shiftKey);
+      return;
+    }
     if (!r || event.altKey || event.ctrlKey || event.metaKey) return;
     const i = rows.indexOf(r);
+    if (chosen && event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const next = rows[i + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (hostId(r) && hostId(next)) chosen.range(hostOrder(), hostId(next)!, hostId(r));
+      void focusRow(next);
+      return;
+    }
+    if (chosen && chosen.size > 0 && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      chosen.clear();
+      return;
+    }
     let handled = true;
     switch (event.key) {
       case 'ArrowDown':
@@ -272,6 +323,8 @@
       data-key={r.key}
       class="lr-tree__item"
       class:lr-tree__item--status={r.kind === 'status'}
+      class:lr-tree__item--chosen={!!hostId(r) && chosen!.has(hostId(r)!)}
+      aria-checked={hostId(r) && chosen!.size > 0 ? chosen!.has(hostId(r)!) : undefined}
       class:lr-tree__item--failed={r.failed}
       class:lr-tree__item--more={r.kind === 'more'}
       class:lr-tree__item--deep={r.level >= deepLevel}
@@ -299,7 +352,7 @@
       <span class="lr-tree__twisty" aria-hidden="true">
         {#if r.expandable}
           {#if r.expanded}<ChevronDown />{:else}<ChevronRight />{/if}
-        {/if}
+        {:else if hostId(r) && chosen!.has(hostId(r)!)}<Check />{/if}
       </span>
       {#if r.kind !== 'status' && r.kind !== 'more'}
         <span class="lr-tree__icon" aria-hidden="true">

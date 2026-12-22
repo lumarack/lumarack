@@ -16,6 +16,8 @@
   import Input from '../components/Input.svelte';
   import type { HostSummary } from '../types';
   import { fleetLimit, type Host } from '../workspace/api';
+  import BulkBar from '../workspace/BulkBar.svelte';
+  import type { Chosen } from '../workspace/chosen.svelte';
   import { defaultSort, filterFleet, firstDir, loadFleet, sortFleet, sourceName, type FleetSource, type Sort, type SortKey } from './fleet';
   import type { RedfishStatus } from './status.svelte';
 
@@ -27,9 +29,12 @@
     currentHost?: string | null;
     onSelect: (host: Host) => void;
     onBack: () => void;
+    /** The hosts chosen for editing together; absent for a role that cannot edit. */
+    chosen?: Chosen;
+    onEditChosen?: () => void;
   }
 
-  let { workspace, source, status, currentHost = null, onSelect, onBack }: Props = $props();
+  let { workspace, source, status, currentHost = null, onSelect, onBack, chosen, onEditChosen }: Props = $props();
 
   const api = getApi();
 
@@ -87,6 +92,13 @@
     else sort = { key, dir: firstDir[key] };
   }
 
+  const allShown = $derived(!!chosen && shown.length > 0 && shown.every((r) => chosen.has(r.id)));
+
+  function check(r: HostSummary, range: boolean) {
+    if (range) chosen!.range(shown.map((x) => x.id), r.id);
+    else chosen!.toggle(r.id);
+  }
+
   function select(r: HostSummary) {
     const h = byId.get(r.id);
     if (h) onSelect(h);
@@ -117,9 +129,24 @@
     {#if capped}
       <p class="note">Showing the first {fleetLimit.toLocaleString('en-US')} hosts. Narrow it with a smart folder.</p>
     {/if}
+    {#if chosen && onEditChosen}<BulkBar {chosen} onEdit={onEditChosen} />{/if}
     <table class="lr-hosttable">
       <thead>
         <tr>
+          {#if chosen}
+            <th scope="col">
+              <input
+                type="checkbox"
+                aria-label="Choose all shown hosts"
+                checked={allShown}
+                onchange={(e) => {
+                  const ids = shown.map((r) => r.id);
+                  if (e.currentTarget.checked) chosen.add(...ids);
+                  else chosen.delete(...ids);
+                }}
+              />
+            </th>
+          {/if}
           {#each columns as c (c.key)}
             <th scope="col" aria-sort={sort.key === c.key ? sort.dir : undefined}>
               <button type="button" class="lr-hosttable__sort" onclick={() => sortBy(c.key)}>
@@ -134,7 +161,7 @@
       </thead>
       <tbody>
         {#each shown as r (r.id)}
-          <HostRow host={r} current={r.id === currentHost} onSelect={select} {now} />
+          <HostRow host={r} current={r.id === currentHost} onSelect={select} checked={chosen?.has(r.id)} onCheck={chosen ? check : undefined} {now} />
         {/each}
       </tbody>
     </table>

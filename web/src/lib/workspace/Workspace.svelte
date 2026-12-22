@@ -54,8 +54,11 @@
   import Detail from './Detail.svelte';
   import { inheritedChanges, sameChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
+  import BulkBar from './BulkBar.svelte';
+  import BulkEditDialog from './BulkEditDialog.svelte';
+  import { Chosen } from './chosen.svelte';
   import NewHostDialog from './NewHostDialog.svelte';
-  import type { CreatedHost } from './api';
+  import type { BulkAction, BulkHost, CreatedHost } from './api';
   import Palette from './Palette.svelte';
   import { blankTab, openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
@@ -147,6 +150,25 @@
   let moveError = $state('');
   let moveAlert = $state<HTMLParagraphElement>();
   let duplicating = $state(false);
+
+  /** The hosts chosen for editing together (R0.10), and the dialog with them. */
+  const chosen = new Chosen();
+  let bulk = $state<string[] | null>(null);
+  function editChosen() {
+    if (chosen.size > 0) bulk = [...chosen.ids];
+  }
+
+  /** After a bulk edit: nothing stays chosen, and the tree and detail are read again. */
+  async function bulkApplied(action: BulkAction, results: BulkHost[]) {
+    const m = model;
+    chosen.clear();
+    if (!m) return;
+    if (action === 'delete' && results.some((r) => !r.error && r.id === selected?.host?.id)) choose(null);
+    await refresh(m);
+    if (model !== m) return;
+    if (selected?.kind === 'host') selected = m.rows.find((r) => r.key === selected?.key) ?? selected;
+    visit++;
+  }
 
   // A refused move may come from a drop deep in a long tree; bring its message into view.
   $effect(() => {
@@ -516,6 +538,7 @@
       add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0 });
       if (h) add('duplicate', 'Duplicate', () => void duplicate(h));
       add('move', 'Move to…', () => startMove(r));
+      if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id));
       add('delete', 'Delete…', () => deleteRow(r), { danger: true });
     }
     return out;
@@ -1036,6 +1059,8 @@
     notice = null;
     addEndpointFor = null;
     fleet = null;
+    chosen.clear();
+    bulk = null;
     telnetPolicy = null;
     telnet = null;
     void getTelnetPolicy(api, ws.id).then((res) => {
@@ -1080,6 +1105,7 @@
     serialConfirm = null;
     serialPicker = false;
     transfer = null;
+    bulk = null;
     wanted = '';
     redfish?.stop();
   }
@@ -1475,15 +1501,15 @@
     const m = macroOfKey(event);
     if (m) {
       event.preventDefault();
-      if (!edit && !moving && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
+      if (!edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
       return;
     }
     if (isTabShortcut(event)) {
-      if (!edit && !moving && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
+      if (!edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
+    if (!model || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -1539,6 +1565,7 @@
       out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
       const r = selected;
       if (h) out.push({ id: 'duplicate', label: `Duplicate host ${h.name}`, run: () => void duplicate(h) });
+      if (chosen.size > 0) out.push({ id: 'bulk', label: `Edit ${chosen.size} chosen hosts…`, run: editChosen });
       if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
     const src = selectedFleet;
@@ -1705,6 +1732,7 @@
       {#if !model && !treeError}
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
+        {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
         {#key model}
           <HostFinder {model} onOpen={openFound}>
             <Tree
@@ -1722,6 +1750,7 @@
               onDrop={editable ? dropMove : undefined}
               onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
               status={redfish ? (id) => redfish!.byHost(id) : undefined}
+              chosen={editable ? chosen : undefined}
             />
           </HostFinder>
         {/key}
@@ -1741,6 +1770,8 @@
           currentHost={selected?.kind === 'host' ? (selected.host?.id ?? null) : null}
           onSelect={(h) => void goToHost(h)}
           onBack={backToTabs}
+          chosen={editable ? chosen : undefined}
+          onEditChosen={editChosen}
         />
       {/key}
     </section>
@@ -1976,6 +2007,16 @@
     onPick={(dest) => preview(mv.row, dest)}
     onConfirm={() => mv.step.phase === 'preview' && confirmMove(mv.row, mv.step)}
     onClose={closeMove}
+  />
+{/if}
+
+{#if bulk && current}
+  <BulkEditDialog
+    workspace={current}
+    ids={bulk}
+    folders={folderChoices.filter((f) => !model?.folder(f.id)?.ancestorOnly)}
+    onApplied={(a, r) => void bulkApplied(a, r)}
+    onClose={() => (bulk = null)}
   />
 {/if}
 

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, type Reply } from '../fake-server.test-util';
 import Fleet from './Fleet.svelte';
+import { Chosen } from '../workspace/chosen.svelte';
 import type { FleetSource } from './fleet';
 import { RedfishStatus } from './status.svelte';
 
@@ -193,5 +194,24 @@ describe('Fleet', () => {
     await start({ [subtree]: { status: 200, body: { hosts: [host('h9', '<img src=x onerror=alert(1)>')], next: null } } });
     expect(await screen.findByRole('button', { name: '<img src=x onerror=alert(1)>' })).toBeInTheDocument();
     expect(document.querySelector('table img')).toBeNull();
+  });
+});
+
+describe('choosing hosts in the fleet table', () => {
+  it('has a box per row, a Shift range and one for all shown', async () => {
+    const chosen = new Chosen();
+    const many = ['a', 'b', 'c'].map((n) => host(n, `${n}-01`));
+    fakeServer({ [statusPath]: status, [subtree]: { status: 200, body: { hosts: many, next: null } } });
+    const api = new Api(() => {});
+    const store = new RedfishStatus(api, 'w1');
+    const props = { workspace: 'w1', source: { kind: 'folder' as const, id: 'f1', name: 'F' }, status: store, onSelect: vi.fn(), onBack: vi.fn() };
+    render(Fleet, { context: apiContext(api), props: { ...props, chosen, onEditChosen: vi.fn() } });
+    const box = (name: string) => screen.findByRole('checkbox', { name });
+    await fireEvent.click(await box('Choose a-01'));
+    await fireEvent.click(await box('Choose c-01'), { shiftKey: true });
+    expect([...chosen.ids].sort()).toEqual(['a', 'b', 'c']);
+    expect(screen.getByRole('button', { name: 'Edit 3 hosts…' })).toBeInTheDocument();
+    await fireEvent.click(await box('Choose all shown hosts'));
+    expect(chosen.size).toBe(0);
   });
 });

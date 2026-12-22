@@ -299,6 +299,41 @@ export interface DuplicatedHost extends CreatedHost {
   skippedProfiles: boolean;
 }
 
+export type BulkAction = 'move' | 'tags' | 'environment' | 'sshProfile' | 'bmcProfile' | 'delete';
+
+/** One change to apply to every listed host (R0.10). */
+export interface BulkRequest {
+  hosts: string[];
+  action: BulkAction;
+  /** move: a folder ID, or null for outside any folder. */
+  folderId?: string | null;
+  addTags?: string[];
+  removeTags?: string[];
+  /** environment and profiles: '' inherits. */
+  value?: string;
+  /** "prod" when prod hosts are deleted. */
+  confirm?: string;
+}
+
+/** One host of a preview or a result; name is '' for a host the caller cannot see. */
+export interface BulkHost {
+  id: string;
+  name: string;
+  environment: string;
+  /** Why it is, or would be, left as it is. */
+  error: string;
+}
+
+function bulkHostOf(v: unknown): BulkHost | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.name)) return null;
+  return { id: v.id, name: v.name, environment: isStr(v.environment) ? v.environment : '', error: isStr(v.error) ? v.error : '' };
+}
+
+export async function bulkHosts(api: Api, ws: string, step: 'preview' | 'apply', body: BulkRequest): Promise<ApiResult<BulkHost[]>> {
+  const res = await api.send('POST', `${base(ws)}/hosts/bulk/${step}`, body, listOf('hosts', bulkHostOf));
+  return mapped(res, (d) => (d.hosts as unknown[]).map((v) => bulkHostOf(v)!));
+}
+
 /** The caller's own favourite and recently opened hosts, those still visible. */
 export interface Shortcuts {
   favorites: Host[];

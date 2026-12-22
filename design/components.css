@@ -70,6 +70,7 @@
 .lr-tree__item:hover { background: var(--bg-200); }
 .lr-tree__item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .lr-tree__item[aria-selected="true"] { background: var(--accent-subtle); }
+.lr-tree__item--chosen { background: var(--bg-200); }
 .lr-tree__item--status { cursor: default; color: var(--ink-200); font-size: 12px; line-height: 16px; }
 .lr-tree__item--ancestor { cursor: default; color: var(--ink-200); font-style: italic; }
 .lr-tree__item--failed { color: var(--status-crit); cursor: pointer; }

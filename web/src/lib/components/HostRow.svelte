@@ -17,11 +17,15 @@
     /** Marks the host the detail panel shows. */
     current?: boolean;
     onSelect?: (host: HostSummary) => void;
+    /** Whether the host is chosen for editing; only with onCheck. */
+    checked?: boolean;
+    /** Adds a checkbox cell; range is a Shift click. */
+    onCheck?: (host: HostSummary, range: boolean) => void;
     /** The current time; injectable for tests. */
     now?: Date;
   }
 
-  let { host, current = false, onSelect, now = new Date() }: Props = $props();
+  let { host, current = false, onSelect, checked = false, onCheck, now = new Date() }: Props = $props();
 
   const bmc = $derived(host.bmc);
   const stateLabel = $derived(bmc ? (bmc.state === 'ok' ? 'OK' : stateShort[bmc.state][0].toUpperCase() + stateShort[bmc.state].slice(1)) : '');
@@ -29,6 +33,20 @@
 </script>
 
 <tr class="lr-hostrow" aria-current={current ? 'true' : undefined}>
+  {#if onCheck}
+    <td>
+      <input
+        type="checkbox"
+        aria-label="Choose {host.name}"
+        {checked}
+        onclick={(e) => {
+          const box = e.currentTarget;
+          onCheck(host, e.shiftKey);
+          box.checked = checked;
+        }}
+      />
+    </td>
+  {/if}
   <td>
     <span class="lr-hostrow__host">
       <HostIcon icon={host.icon} detected={host.detectedIcon} />
