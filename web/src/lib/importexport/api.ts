@@ -10,10 +10,10 @@ import { enc } from '../workspace/api';
 export const exportFormats = ['json', 'csv'] as const;
 export type ExportFormat = (typeof exportFormats)[number];
 
-export const importFormats = ['csv', 'json', 'ssh_config'] as const;
+export const importFormats = ['csv', 'json', 'ssh_config', 'putty', 'mobaxterm'] as const;
 export type ImportFormat = (typeof importFormats)[number];
 
-export type OnConflict = 'skip' | 'fail';
+export type OnConflict = 'skip' | 'copy' | 'fail';
 
 /** The server's body bound (T6.1 Decision 4): a larger file is refused before it is sent. */
 export const maxImportBytes = 4 << 20;
@@ -80,6 +80,8 @@ export function saveFilePicker(): SaveFilePicker | null {
 /** The import format a file name suggests; ssh_config files usually have no extension. */
 export function guessFormat(name: string): ImportFormat {
   const n = name.toLowerCase();
+  if (n.endsWith('.reg')) return 'putty';
+  if (n.endsWith('.mxtsessions') || n.endsWith('.ini')) return 'mobaxterm';
   if (n.endsWith('.csv')) return 'csv';
   if (n.endsWith('.json')) return 'json';
   return 'ssh_config';
@@ -104,6 +106,8 @@ export interface Preview {
   foldersCreated: number;
   hostsCreated: number;
   hostsSkipped: number;
+  /** Hosts created under a new name because theirs was taken. */
+  hostsCopied: number;
   endpoints: number;
   errorCount: number;
   warningCount: number;
@@ -144,6 +148,10 @@ const issueText: Record<string, string> = {
   proxy_command_ignored: 'ProxyCommand is ignored: add a jump host if it needs one.',
   address_in_use: 'Another host in the workspace already uses this address.',
   folder_settings_ignored: 'The folder exists already; its own settings are kept.',
+  host_copied: 'A host with this name already exists; this one is imported as',
+  session_skipped: 'The session is skipped: it is not SSH, or has no usable address.',
+  password_omitted: 'The file holds passwords. None was imported.',
+  user_dropped: 'The user name is not one Lumarack accepts, and is left out.',
 };
 
 const hostConflictSkipped = 'A host with this name already exists; it is skipped.';
@@ -190,7 +198,8 @@ export function parsePreview(data: unknown): Preview | null {
   if (n.some((x) => x === null) || !errors || !warnings) return null;
   const hash = typeof data.plan_hash === 'string' && /^[0-9a-f]{64}$/.test(data.plan_hash) ? data.plan_hash : '';
   const [foldersCreated, hostsCreated, hostsSkipped, endpoints, errorCount, warningCount] = n as number[];
-  return { foldersCreated, hostsCreated, hostsSkipped, endpoints, errorCount, warningCount, errors, warnings, planHash: hash };
+  const hostsCopied = count(data.hosts_copied) ?? 0;
+  return { foldersCreated, hostsCreated, hostsSkipped, hostsCopied, endpoints, errorCount, warningCount, errors, warnings, planHash: hash };
 }
 
 const isPreview = (data: unknown): data is unknown => parsePreview(data) !== null;

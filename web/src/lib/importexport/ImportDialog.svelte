@@ -53,6 +53,8 @@
     { value: 'csv', label: 'CSV' },
     { value: 'json', label: 'JSON' },
     { value: 'ssh_config', label: 'ssh_config' },
+    { value: 'putty', label: 'PuTTY (exported .reg file)' },
+    { value: 'mobaxterm', label: 'MobaXterm (sessions file)' },
   ];
 
   const folders = $derived(
@@ -129,7 +131,7 @@
         <li>
           <span class="mono-small">{where(i)}{i.field ? ` · ${i.field}` : ''}</span>:
           {issueMessage(i, warning)}
-          {#if i.ref}<span class="ref mono-small">{i.ref}</span>{/if}
+          {#if i.ref && i.code === 'host_copied'}<span class="ref lr-dialog__value">{i.ref}</span>{:else if i.ref}<span class="ref mono-small">{i.ref}</span>{/if}
         </li>
       {/each}
     </ul>
@@ -157,7 +159,7 @@
       </p>
       <div class="lr-field">
         <label class="lr-field__label" for="{uid}-file">File</label>
-        <input id="{uid}-file" class="lr-input" type="file" accept=".csv,.json,text/csv,application/json,text/plain,*" onchange={pickFile} disabled={busy} />
+        <input id="{uid}-file" class="lr-input" type="file" accept=".csv,.json,.reg,.mxtsessions,.ini,text/csv,application/json,text/plain,*" onchange={pickFile} disabled={busy} />
         {#if tooLarge}
           <p class="lr-field__error">The file is {formatSize(file!.size)}; an import takes at most 4 MiB.</p>
         {/if}
@@ -167,6 +169,16 @@
         <select id="{uid}-format" class="lr-input" bind:value={format} onchange={changed} disabled={busy}>
           {#each formats as f (f.value)}<option value={f.value}>{f.label}</option>{/each}
         </select>
+        {#if format === 'putty'}
+          <p class="lr-field__help">
+            In the Registry Editor, export HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions to a .reg file and choose it
+            here. Passwords are never imported.
+          </p>
+        {:else if format === 'mobaxterm'}
+          <p class="lr-field__help">
+            In MobaXterm, right-click a session folder and choose Export. Passwords are never imported.
+          </p>
+        {/if}
       </div>
       <div class="lr-field">
         <label class="lr-field__label" for="{uid}-folder">Into folder</label>
@@ -179,6 +191,7 @@
         <label class="lr-field__label" for="{uid}-conflict">When a host name exists already</label>
         <select id="{uid}-conflict" class="lr-input" bind:value={onConflict} onchange={changed} disabled={busy}>
           <option value="skip">Skip that host</option>
+          <option value="copy">Keep both: add it as "name (copy)"</option>
           <option value="fail">Refuse the whole import</option>
         </select>
       </div>
@@ -191,6 +204,7 @@
             <tr><th scope="row">Folders to create</th><td>{p.foldersCreated}</td></tr>
             <tr><th scope="row">Hosts to create</th><td>{p.hostsCreated}</td></tr>
             <tr><th scope="row">Existing hosts skipped</th><td>{p.hostsSkipped}</td></tr>
+            <tr><th scope="row">Added under a new name</th><td>{p.hostsCopied}</td></tr>
             <tr><th scope="row">Endpoints</th><td>{p.endpoints}</td></tr>
             <tr><th scope="row">Errors</th><td>{p.errorCount}</td></tr>
             <tr><th scope="row">Warnings</th><td>{p.warningCount}</td></tr>
