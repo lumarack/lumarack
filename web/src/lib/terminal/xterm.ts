@@ -132,7 +132,7 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     highlight.refresh();
   };
   const observer = new MutationObserver(retheme);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-terminal-theme'] });
   const media = window.matchMedia?.('(prefers-color-scheme: dark)');
   media?.addEventListener('change', retheme);
 
