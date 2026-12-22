@@ -78,6 +78,12 @@
   const recorder = $derived(tabs.recorder);
   /** The connected terminal panes of this window: what a group can hold. */
   const connected = $derived(tabs.panes.filter((p) => p.kind === 'terminal' && sessions.get(p.id)?.phase === 'connected'));
+  /** MultiExec (T9.4) with the front tab's connected terminals chosen; the picker keeps every safeguard. */
+  function startMultiExec() {
+    const here = new Set(front ? paneIds(front.layout) : []);
+    broadcast.pick(connected.filter((p) => here.has(p.id)).map((p) => p.id));
+  }
+
   // A group whose panes all closed ends.
   $effect(() => {
     const b = broadcast;
@@ -259,6 +265,17 @@
 
 <div class="terminals">
   <div class="tools" role="group" aria-label="Terminal tools">
+    {#if canBroadcast}
+      <Button
+        variant="ghost"
+        disabled={connected.length === 0}
+        disabledReason="Connect a terminal first: MultiExec types into connected terminals."
+        title="Type once into several terminals"
+        onclick={startMultiExec}
+      >
+        {#snippet icon()}<Radio />{/snippet}MultiExec…
+      </Button>
+    {/if}
     {@render tools?.()}
   </div>
   <ul class="bar" aria-label="Terminals">
