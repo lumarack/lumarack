@@ -69,9 +69,10 @@ func newEnv(t *testing.T) *env {
 	e.BMC.Serve(fake.ServeHTTP)
 	k := &keeper{Credentials: e.Creds}
 	r := New(e.Pins, e.Inventory, k)
-	// The poll bound leaves room for a loaded -race run of the whole
-	// module; every hostile case ends on the request bound well before it.
-	r.request, r.poll, r.reset = 500*time.Millisecond, 10*time.Second, 3*time.Second
+	// The request bound stays the production one: a TLS handshake in a
+	// loaded -race run of the whole module can take longer than a fraction
+	// of a second. A case that must end on a timeout sets its own.
+	r.poll, r.reset = 10*time.Second, 3*time.Second
 	return &env{Env: e, fake: fake, creds: k, r: r}
 }
 
@@ -240,6 +241,7 @@ func TestHostile(t *testing.T) {
 		body    string // replaces the resource instead of h
 		wantErr error
 		check   func(t *testing.T, s rf.Snapshot, paths []string)
+		request time.Duration // overrides the request bound
 	}{
 		{name: "huge root", path: "/redfish/v1/", h: write(200, "application/json", big), wantErr: rf.ErrNoRedfish},
 		{name: "html root", path: "/redfish/v1/", h: write(200, "text/html", "<html>"), wantErr: rf.ErrNoRedfish},
@@ -261,7 +263,7 @@ func TestHostile(t *testing.T) {
 				w.(http.Flusher).Flush()
 				time.Sleep(50 * time.Millisecond)
 			}
-		}, wantErr: rf.ErrTimeout},
+		}, wantErr: rf.ErrTimeout, request: 500 * time.Millisecond},
 		{name: "deep system", path: redfishtest.SysPath,
 			body: strings.Repeat(`{"a":`, 10000) + strings.Repeat(`}`, 10000),
 			check: func(t *testing.T, s rf.Snapshot, _ []string) {
@@ -375,6 +377,9 @@ func TestHostile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
+			if tc.request > 0 {
+				e.r.request = tc.request
+			}
 			if tc.h != nil {
 				e.fake.Override(tc.path, tc.h)
 			} else {

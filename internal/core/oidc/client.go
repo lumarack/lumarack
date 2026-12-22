@@ -23,6 +23,9 @@ const (
 	// must not use up the minute that a good fetch earns (review L2).
 	jwksFailureGap  = 5 * time.Second
 	discoveryMaxAge = time.Hour
+	// discoveryFailureAge is how long a failed discovery is answered from
+	// memory.
+	discoveryFailureAge = 10 * time.Second
 )
 
 var errTooLarge = errors.New("oidc: response body too large")

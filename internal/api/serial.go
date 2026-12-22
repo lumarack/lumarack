@@ -27,6 +27,8 @@ import (
 // (T94: the web server never opens a serial port of its own machine).
 type Serial interface {
 	Ports(ctx context.Context, actorID, workspaceID string) ([]serialx.Port, error)
+	// Label is the label of an enumerated port, read before it is opened.
+	Label(portID string) (string, bool)
 	Open(ctx context.Context, req serialx.OpenRequest) (*serialx.Session, error)
 	Refuse(ctx context.Context, actorID, workspaceID, reason string)
 	// CloseAll ends every serial session (Lock, logout and quit).
@@ -320,6 +322,19 @@ func (h *serialHandlers) serve(w http.ResponseWriter, r *http.Request, live live
 	if q.hostID != "" && !h.checkTie(ctx, conn, sess.User.ID, ws, q) {
 		return
 	}
+	// The recording is decided before the port is opened, so that one that
+	// cannot start never touches the device (opening asserts DTR and RTS).
+	// An id that is not in the list is left to Open, which refuses and audits it.
+	var plan recording.Plan
+	if th.rec != nil {
+		if label, ok := h.s.Label(portID); ok {
+			if plan, err = h.plan(ctx, sess, ws, q.hostID, label); err != nil {
+				h.s.Refuse(ctx, sess.User.ID, ws, string(sshx.EndRecordingUnavailable))
+				th.refuse(ctx, conn, string(sshx.EndRecordingUnavailable), msgRecordingUnavailable)
+				return
+			}
+		}
+	}
 	sopts := serialx.OpenRequest{ActorID: sess.User.ID, WorkspaceID: ws, HostID: q.hostID, PortID: portID,
 		Settings: q.settings}
 	ssess, err := h.s.Open(ctx, sopts)
@@ -337,7 +352,7 @@ func (h *serialHandlers) serve(w http.ResponseWriter, r *http.Request, live live
 	// From here the session must close on every path.
 	var rec *recording.Recorder
 	if th.rec != nil {
-		rec, err = h.record(ctx, sess, ws, q.hostID, ssess, size)
+		rec, err = th.rec.Start(ctx, plan, "serial", ssess.ID, recording.Size{Cols: size.Cols, Rows: size.Rows})
 		if err != nil {
 			h.finish(ssess, nil, serialx.EndError)
 			th.refuse(ctx, conn, string(sshx.EndRecordingUnavailable), msgRecordingUnavailable)
@@ -349,24 +364,14 @@ func (h *serialHandlers) serve(w http.ResponseWriter, r *http.Request, live live
 	closeEnded(conn, sshx.EndReason(reason))
 }
 
-// record plans and starts the recording, after the port is open: a
-// recording that is required but cannot start ends the session. Output
-// only: typed input never reaches it.
-func (h *serialHandlers) record(ctx context.Context, sess auth.Session, ws, hostID string, s *serialx.Session,
-	size sshx.TerminalSize) (*recording.Recorder, error) {
-	th := h.th
-	plan, err := th.rec.PlanSerial(ctx, sess.User.ID, sess.User.Username, ws, hostID, s.Label)
-	if err != nil {
-		if !errors.Is(err, recording.ErrUnavailable) {
-			h.logger.Error("planning recording", "err", err)
-		}
-		return nil, err
+// plan decides whether the session on the port labelled label is recorded. A
+// recording that is required but cannot start is an error.
+func (h *serialHandlers) plan(ctx context.Context, sess auth.Session, ws, hostID, label string) (recording.Plan, error) {
+	plan, err := h.th.rec.PlanSerial(ctx, sess.User.ID, sess.User.Username, ws, hostID, label)
+	if err != nil && !errors.Is(err, recording.ErrUnavailable) {
+		h.logger.Error("planning recording", "err", err)
 	}
-	rec, err := th.rec.Start(ctx, plan, "serial", s.ID, recording.Size{Cols: size.Cols, Rows: size.Rows})
-	if err != nil {
-		return nil, err
-	}
-	return rec, nil
+	return plan, err
 }
 
 // checkTie reads the host a session is tied to through the inventory with

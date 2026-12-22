@@ -276,13 +276,18 @@ type provider struct {
 	// JWKS, at most once a minute.
 	discClient, keyClient *http.Client
 
-	// fetchMu serializes discovery fetches; mu guards the cache and is never
-	// held during network I/O, so a slow provider does not block sign-ins
-	// that the cache can serve.
-	fetchMu sync.Mutex
-	mu      sync.Mutex
-	disc    *discovery
-	at      time.Time
+	// fetching holds a token while a discovery fetch runs; a waiter gives up
+	// with its context. mu guards the cache and is never held during network
+	// I/O, so a slow provider does not block sign-ins that the cache can
+	// serve.
+	fetching chan struct{}
+	mu       sync.Mutex
+	disc     *discovery
+	at       time.Time
+	// failure is the last fetch's error, answered for discoveryFailureAge
+	// so that an unreachable provider is not asked by every sign-in.
+	failure  error
+	failedAt time.Time
 	// keys is the key set of jwksURI, kept across rediscoveries so its
 	// cached keys survive them (review L2).
 	keys    *gooidc.RemoteKeySet
@@ -295,7 +300,7 @@ type discovery struct {
 }
 
 func newProvider(pc ProviderConfig, base string, now func() time.Time) *provider {
-	return &provider{cfg: pc, now: now,
+	return &provider{cfg: pc, now: now, fetching: make(chan struct{}, 1),
 		redirect:   strings.TrimRight(base, "/") + "/auth/oidc/" + pc.ID + "/callback",
 		discClient: newClient(pc.RootCAs, 0, now), keyClient: newClient(pc.RootCAs, jwksRefreshGap, now)}
 }
@@ -303,15 +308,33 @@ func newProvider(pc ProviderConfig, base string, now func() time.Time) *provider
 // discover returns the provider's discovery, fetched at most hourly. The
 // document must name exactly the configured issuer and https endpoints; the
 // signing keys come from its jwks_uri only (T10.3 decision 2).
+//
+// One fetch runs at a time. A failed one is remembered briefly, unless it
+// failed because its own caller gave up.
 func (p *provider) discover(ctx context.Context) (*discovery, error) {
-	if d := p.cached(); d != nil {
-		return d, nil
+	if d, err := p.known(); d != nil || err != nil {
+		return d, err
 	}
-	p.fetchMu.Lock()
-	defer p.fetchMu.Unlock()
-	if d := p.cached(); d != nil { // refreshed while this call waited
-		return d, nil
+	select {
+	case p.fetching <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("discovery: %w", ctx.Err())
 	}
+	defer func() { <-p.fetching }()
+	if d, err := p.known(); d != nil || err != nil { // fetched while this call waited
+		return d, err
+	}
+	d, err := p.fetch(ctx)
+	if err != nil && ctx.Err() == nil {
+		p.mu.Lock()
+		p.failure, p.failedAt = err, p.now()
+		p.mu.Unlock()
+	}
+	return d, err
+}
+
+// fetch reads the discovery document and caches what it yields.
+func (p *provider) fetch(ctx context.Context) (*discovery, error) {
 	op, err := gooidc.NewProvider(gooidc.ClientContext(ctx, p.discClient), p.cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
@@ -343,19 +366,24 @@ func (p *provider) discover(ctx context.Context) (*discovery, error) {
 			SupportedSigningAlgs: []string{"RS256", "ES256"}, Now: p.now}),
 	}
 	p.mu.Lock()
-	p.disc, p.at, p.keys, p.jwksURI = d, p.now(), keys, meta.JWKS
+	p.disc, p.at, p.keys, p.jwksURI, p.failure = d, p.now(), keys, meta.JWKS, nil
 	p.mu.Unlock()
 	return d, nil
 }
 
-// cached returns the discovery if it is under an hour old.
-func (p *provider) cached() *discovery {
+// known returns the discovery if it is under an hour old, or else the last
+// fetch's error if that is recent; both nil means a fetch is due.
+func (p *provider) known() (*discovery, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disc != nil && p.now().Sub(p.at) < discoveryMaxAge && !p.now().Before(p.at) {
-		return p.disc
+	now := p.now()
+	if p.disc != nil && now.Sub(p.at) < discoveryMaxAge && !now.Before(p.at) {
+		return p.disc, nil
 	}
-	return nil
+	if p.failure != nil && now.Sub(p.failedAt) < discoveryFailureAge && !now.Before(p.failedAt) {
+		return nil, p.failure
+	}
+	return nil, nil
 }
 
 // Start begins a sign-in at provider id from ip. It returns the provider's
@@ -591,10 +619,29 @@ func hashKey(provider, subject string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CallbackThrottled audits a callback that the HTTP layer's per-client limit
+// refused before it reached Callback. The caller bounds how often it calls;
+// suppressed counts the refusals it left out since the last one.
+func (s *Service) CallbackThrottled(ctx context.Context, id, ip string, suppressed int) {
+	// The path's provider is the client's text until it names one of ours.
+	if _, ok := s.providers[id]; !ok {
+		id = "unknown"
+	}
+	ev := loginEvent(id, "failure", ReasonThrottled, "", "", ip)
+	if suppressed > 0 {
+		ev.Details["suppressed"] = suppressed
+	}
+	_ = s.write(ctx, ev)
+}
+
 // record writes the auth.oidc_login event. Failures are written even if the
 // request's context is cancelled; a failure to write one is logged and, for a
 // success, returned.
 func (s *Service) record(ctx context.Context, id, result, reason, userID, subject, ip string) error {
+	return s.write(ctx, loginEvent(id, result, reason, userID, subject, ip))
+}
+
+func loginEvent(id, result, reason, userID, subject, ip string) audit.Event {
 	ev := audit.Event{Action: ActionLogin, Result: result, Target: "oidc:" + id,
 		Details: map[string]any{"provider": id, "ip": truncate(ip, 64)}}
 	if reason != "" {
@@ -606,6 +653,10 @@ func (s *Service) record(ctx context.Context, id, result, reason, userID, subjec
 	if userID != "" {
 		ev.UserID, ev.Target = userID, "user:"+userID
 	}
+	return ev
+}
+
+func (s *Service) write(ctx context.Context, ev audit.Event) error {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.audit.Append(actx, ev); err != nil {

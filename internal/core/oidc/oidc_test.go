@@ -293,6 +293,114 @@ func TestSlowDiscoveryEnds(t *testing.T) {
 	}
 }
 
+// TestDiscoveryFailureRemembered: a failed discovery is answered from memory
+// for a short time, so that sign-ins do not each ask an unreachable provider,
+// and is fetched again after it.
+func TestDiscoveryFailureRemembered(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var good string
+	f.idp.set(func(p *idp) { good, p.issuer = p.issuer, "https://evil.example.com" })
+	start := func() error {
+		_, _, err := f.svc.Start(t.Context(), "corp", "")
+		return err
+	}
+	for range 3 {
+		if err := start(); !oidc.IsUnavailable(err) {
+			t.Fatalf("start = %v, want unavailable", err)
+		}
+	}
+	f.idp.set(func(p *idp) { p.issuer = good })
+	f.clock.advance(9 * time.Second)
+	if err := start(); !oidc.IsUnavailable(err) || f.idp.discHits.Load() != 1 {
+		t.Fatalf("within the window: %v, %d fetches", err, f.idp.discHits.Load())
+	}
+	f.clock.advance(2 * time.Second)
+	if err := start(); err != nil || f.idp.discHits.Load() != 2 {
+		t.Fatalf("after the window: %v, %d fetches", err, f.idp.discHits.Load())
+	}
+}
+
+// TestDiscoveryWaiterLeaves: a sign-in waiting for another's discovery fetch
+// gives up with its own context, and a fetch whose caller gave up is not
+// remembered as the provider's failure.
+func TestDiscoveryWaiterLeaves(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.idp.set(func(p *idp) { p.hang = true })
+	first, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := f.svc.Start(first, "corp", "")
+		done <- err
+	}()
+	for f.idp.discHits.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	// The first fetch ends only with its caller or the 10 s client bound, so
+	// returning while it still runs shows the wait ended with ctx.
+	if _, _, err := f.svc.Start(ctx, "corp", ""); !oidc.IsUnavailable(err) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiter = %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the first fetch ended early: %v", err)
+	default:
+	}
+	if n := f.idp.discHits.Load(); n != 1 {
+		t.Fatalf("%d fetches while one was running, want 1", n)
+	}
+	cancelFirst()
+	if err := <-done; !oidc.IsUnavailable(err) {
+		t.Fatalf("first = %v, want unavailable", err)
+	}
+	f.idp.set(func(p *idp) { p.hang = false })
+	if _, _, err := f.svc.Start(t.Context(), "corp", ""); err != nil {
+		t.Fatalf("after a caller gave up: %v", err)
+	}
+}
+
+// TestCallbackThrottledEvent: the event names a configured provider only, and
+// carries the constant reason and the suppressed count.
+func TestCallbackThrottledEvent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.CallbackThrottled(t.Context(), "corp", "192.0.2.1", 0)
+	f.svc.CallbackThrottled(t.Context(), "<script>", "192.0.2.1", 3)
+	rows, err := f.db.QueryContext(t.Context(), `SELECT target || ' ' || result || ' ' || details FROM audit_events WHERE action = ? ORDER BY seq`, oidc.ActionLogin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var evs []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("events %q", evs)
+	}
+	for i, want := range [][]string{
+		{"oidc:corp failure ", `"reason":"throttled"`},
+		{"oidc:unknown failure ", `"reason":"throttled"`, `"suppressed":3`},
+	} {
+		for _, part := range want {
+			if !strings.Contains(evs[i], part) {
+				t.Errorf("event %d = %s, want %s", i, evs[i], part)
+			}
+		}
+		if strings.Contains(evs[i], "script") {
+			t.Errorf("event %d names the client's text: %s", i, evs[i])
+		}
+	}
+}
+
 func TestTokenEndpointRedirectRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

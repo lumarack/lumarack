@@ -557,22 +557,93 @@ func (s *Service) Logout(ctx context.Context, token, ip string) error {
 	if !validTokenFormat(token) {
 		return nil
 	}
+	return s.endSession(ctx, tokenHash(token), ip, "")
+}
+
+// ReasonReplacedByLogin is the reason of the auth.logout event of a session
+// that a new login in the same browser ended.
+const ReasonReplacedByLogin = "replaced_by_login"
+
+// LogoutReplaced is Logout for the session a browser held when it signed in
+// again: the event carries ReasonReplacedByLogin.
+func (s *Service) LogoutReplaced(ctx context.Context, token, ip string) error {
+	if !validTokenFormat(token) {
+		return nil
+	}
+	return s.endSession(ctx, tokenHash(token), ip, ReasonReplacedByLogin)
+}
+
+// LogoutReplacedRef is LogoutReplaced by the session reference (the hex
+// SHA-256 of the token, which the API calls a session reference). It is how an
+// OIDC sign-in ends the session the browser held at its start: the callback is
+// cross-site, so the Strict session cookie is not there. Unknown or malformed
+// references are ignored; a reference is only ever one a browser's own cookie
+// produced (see oidc.Service.Start). The reference is never logged.
+func (s *Service) LogoutReplacedRef(ctx context.Context, ref, ip string) error {
+	if !validSessionRef(ref) {
+		return nil
+	}
+	return s.endSession(ctx, ref, ip, ReasonReplacedByLogin)
+}
+
+// endSession deletes the session stored under id and audits it as auth.logout,
+// with reason when not empty. Unknown sessions are not audited, and neither,
+// when there is a reason, is one that had already expired: nothing replaced it.
+// Logout's callers have checked that with Authenticate.
+func (s *Service) endSession(ctx context.Context, id, ip, reason string) error {
 	// Neither a disconnecting client nor a failing audit write may keep the
 	// session alive.
 	ctx = context.WithoutCancel(ctx)
-	var userID string
-	err := s.db.QueryRowContext(ctx, `DELETE FROM sessions WHERE id = ? RETURNING user_id`, tokenHash(token)).Scan(&userID)
+	dctx, cancel := context.WithTimeout(ctx, endSessionTimeout)
+	defer cancel()
+	var userID, created, lastSeen, expires string
+	err := s.db.QueryRowContext(dctx, `DELETE FROM sessions WHERE id = ?
+		RETURNING user_id, created_at, last_seen, expires_at`, id).Scan(&userID, &created, &lastSeen, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("ending session: %w", err)
 	}
-	if err := s.audit.Append(ctx, audit.Event{UserID: userID, Target: "user:" + userID,
-		Action: ActionLogout, Result: "success", Details: map[string]any{"ip": truncate(ip, 64)}}); err != nil {
+	details := map[string]any{"ip": truncate(ip, 64)}
+	if reason != "" {
+		if s.expired(dctx, created, lastSeen, expires) {
+			return nil
+		}
+		details["reason"] = reason
+	}
+	actx, acancel := context.WithTimeout(ctx, endSessionTimeout)
+	defer acancel()
+	if err := s.audit.Append(actx, audit.Event{UserID: userID, Target: "user:" + userID,
+		Action: ActionLogout, Result: "success", Details: details}); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotAudited, err)
 	}
 	return nil
+}
+
+// endSessionTimeout bounds the delete and, separately, the audit write of an
+// ended session, which outlive the caller's context.
+const endSessionTimeout = 5 * time.Second
+
+// expired reports whether a session with these stored times was already over
+// under the current policy. What cannot be read counts as live, so that the
+// event is written.
+func (s *Service) expired(ctx context.Context, created, lastSeen, expires string) bool {
+	policy, err := s.SessionPolicy(ctx)
+	if err != nil {
+		return false
+	}
+	c, cerr := parseTime(created)
+	seen, serr := parseTime(lastSeen)
+	end, eerr := parseTime(expires)
+	if cerr != nil || serr != nil || eerr != nil {
+		return false
+	}
+	if limit := c.Add(policy.Max); limit.Before(end) {
+		end = limit
+	}
+	now := s.now().UTC()
+	return !now.Before(end) || now.Sub(seen) >= policy.Idle
 }
 
 // Revoke ends the session for token without an audit event. It undoes a
@@ -583,22 +654,6 @@ func (s *Service) Revoke(ctx context.Context, token string) error {
 		return nil
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, tokenHash(token)); err != nil {
-		return fmt.Errorf("revoking session: %w", err)
-	}
-	return nil
-}
-
-// RevokeRef ends the session whose token hashes to ref (the hex SHA-256 the
-// API calls a session reference) without an audit event. Unknown or malformed
-// references are ignored. It is how an OIDC sign-in ends the session the
-// browser held at its start: the callback is cross-site, so the Strict session
-// cookie is not there to revoke by token. A reference is only ever one a
-// browser's own cookie produced (see oidc.Service.Start).
-func (s *Service) RevokeRef(ctx context.Context, ref string) error {
-	if !validSessionRef(ref) {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, ref); err != nil {
 		return fmt.Errorf("revoking session: %w", err)
 	}
 	return nil

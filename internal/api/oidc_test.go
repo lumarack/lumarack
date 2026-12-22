@@ -25,6 +25,12 @@ type fakeOIDC struct {
 	pendingErr  error
 
 	gotHandle, gotState, gotCode, gotIDPError, gotSession, gotHeld string
+
+	throttled []string // provider and client of each throttled event
+}
+
+func (f *fakeOIDC) CallbackThrottled(_ context.Context, provider, ip string, _ int) {
+	f.throttled = append(f.throttled, provider+" "+ip)
 }
 
 func (f *fakeOIDC) Providers() []oidc.Public { return []oidc.Public{{ID: "corp", Name: "Corp SSO"}} }
@@ -458,8 +464,8 @@ func TestOIDCLoginEndsHeldSession(t *testing.T) {
 	h := oidcHarness(t, &fakeOIDC{outcome: oidc.Outcome{Token: "session-token"}})
 	old, _ := h.auth.newSession("alice", false)
 	rec := h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c", cookie: old})
-	if rec.Code != http.StatusOK || h.auth.revoked != 1 {
-		t.Fatalf("callback = %d, revoked %d", rec.Code, h.auth.revoked)
+	if rec.Code != http.StatusOK || h.auth.replaced != 1 {
+		t.Fatalf("callback = %d, replaced %d", rec.Code, h.auth.replaced)
 	}
 	if _, err := h.auth.Authenticate(t.Context(), old); err == nil {
 		t.Fatal("the held session survived the sign-in")
@@ -548,5 +554,37 @@ func TestOIDCHeldSession(t *testing.T) {
 	h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback?state=s&code=c"})
 	if _, err := h.auth.Authenticate(t.Context(), old); err != nil {
 		t.Fatalf("a refused sign-in revoked the held session: %v", err)
+	}
+}
+
+// TestOIDCCallbackThrottledEvent: a callback refused by the per-client limit
+// is audited, once per client a window and, across clients, only up to a
+// bound, so that throttled callbacks cannot grow the audit log.
+func TestOIDCCallbackThrottledEvent(t *testing.T) {
+	t.Parallel()
+	fo := &fakeOIDC{callbackErr: &oidc.Refusal{Reason: oidc.ReasonStateMismatch}}
+	h := oidcHarness(t, fo)
+	flood := func(remote string) {
+		for range loginPerIP + 5 {
+			h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback", remote: remote})
+		}
+	}
+	flood("192.0.2.1:1000")
+	if len(fo.throttled) != 1 || fo.throttled[0] != "corp 192.0.2.1" {
+		t.Fatalf("events %q", fo.throttled)
+	}
+	h.clock.advance(refusalEventWindow)
+	h.do(t, req{method: http.MethodGet, path: "/auth/oidc/corp/callback", remote: "192.0.2.1:1000"})
+	if len(fo.throttled) != 2 {
+		t.Fatalf("after the window: %d events", len(fo.throttled))
+	}
+	fo.throttled = nil
+	for i := range failureEventKeys * 2 {
+		flood(fmt.Sprintf("198.51.%d.%d:1000", i/250, i%250+1))
+	}
+	// One per tracked client (the first client's key is still held) and one
+	// for all the rest.
+	if n := len(fo.throttled); n < failureEventKeys-1 || n > failureEventKeys {
+		t.Fatalf("%d events from %d clients, want about %d", n, failureEventKeys*2, failureEventKeys)
 	}
 }

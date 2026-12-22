@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -37,6 +38,8 @@ type fakeAuth struct {
 	actor     string // last SetSessionPolicy actor
 	logoutIP  string
 	revoked   int
+	replaced  int // held sessions ended by a new login
+	replIP    string
 	changeErr error // when set, ChangePassword returns it
 	idle      time.Duration
 	seen      map[string]time.Time // last active use, with idle set
@@ -170,16 +173,49 @@ func (f *fakeAuth) Revoke(_ context.Context, token string) error {
 	return nil
 }
 
-func (f *fakeAuth) RevokeRef(_ context.Context, ref string) error {
+func (f *fakeAuth) LogoutReplaced(_ context.Context, token, ip string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.replIP = ip
+	if _, ok := f.sessions[token]; ok {
+		f.replaced++
+	}
+	delete(f.sessions, token)
+	return nil
+}
+
+func (f *fakeAuth) LogoutReplacedRef(_ context.Context, ref, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for tok := range f.sessions {
 		if sessionRef(tok) == ref {
 			delete(f.sessions, tok)
+			f.replaced++
 		}
 	}
-	f.revoked++
 	return nil
+}
+
+// TestHeldEnded: what belonged to a replaced session is ended when the session
+// is gone, its event missing or not, and kept when ending it failed.
+func TestHeldEnded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"ended", nil, 1},
+		{"ended but not audited", fmt.Errorf("x: %w", auth.ErrNotAudited), 1},
+		{"not ended", errors.New("database is locked"), 0},
+	} {
+		n := 0
+		h := &authHandlers{logger: slog.New(slog.DiscardHandler), onLogout: func(string) { n++ }}
+		h.heldEnded("ref", tc.err)
+		if n != tc.want {
+			t.Errorf("%s: onLogout ran %d times, want %d", tc.name, n, tc.want)
+		}
+	}
 }
 
 type harness struct {
@@ -823,8 +859,8 @@ func TestLoginEndsHeldSession(t *testing.T) {
 	h := newHarness(fa)
 	old, _ := fa.newSession("alice", false)
 	rec := h.do(t, req{method: http.MethodPost, path: "/api/login", body: `{"username":"admin","password":"right"}`, cookie: old, csrf: "-"})
-	if rec.Code != http.StatusOK || fa.revoked != 1 {
-		t.Fatalf("login = %d %s, revoked %d", rec.Code, rec.Body, fa.revoked)
+	if rec.Code != http.StatusOK || fa.replaced != 1 || fa.replIP == "" {
+		t.Fatalf("login = %d %s, replaced %d", rec.Code, rec.Body, fa.replaced)
 	}
 	if _, err := fa.Authenticate(t.Context(), old); err == nil {
 		t.Fatal("the held session survived the login")

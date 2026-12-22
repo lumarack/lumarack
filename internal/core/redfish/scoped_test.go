@@ -156,3 +156,50 @@ func TestVisibleRows(t *testing.T) {
 		}
 	}
 }
+
+// TestScopedMedia: the virtual media actions on a host need power on that
+// host. A host the member may not see is refused as a missing one, before the
+// BMC or the token store is touched (T10.1b2b L5).
+func TestScopedMedia(t *testing.T) {
+	t.Parallel()
+	view := []rbac.Permission{rbac.PermView}
+	withPower := []rbac.Permission{rbac.PermView, rbac.PermPower}
+	for _, tc := range []struct {
+		name  string
+		hosts map[string][]rbac.Permission
+		want  error
+	}{
+		{"hidden host", map[string][]rbac.Permission{"hB": withPower}, ErrNotFound},
+		{"no grants", nil, ErrNotFound},
+		{"viewer", map[string][]rbac.Permission{"hA": view}, rbac.ErrForbidden},
+		{"operator", map[string][]rbac.Permission{"hA": withPower}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, s, m, toks := mediaHarness(t)
+			s.authz = scopedAuthz{user: "m", ws: "A", hosts: tc.hosts}
+			ctx := context.Background()
+			act := func(f func() error) error {
+				h.t = h.t.Add(time.Minute) // past the gate and the limits
+				return f()
+			}
+			for name, f := range map[string]func() error{
+				"slots":  func() error { _, err := s.MediaSlots(ctx, "m", "A", "hA", "eA", "S1"); return err },
+				"insert": func() error { _, err := s.InsertMedia(ctx, "m", "A", "hA", "eA", libInsert); return err },
+				"eject":  func() error { return s.EjectMedia(ctx, "m", "A", "hA", "eA", "S1", "1") },
+				"boot":   func() error { return s.BootMedia(ctx, "m", "A", "hA", "eA", "S1", "host-A") },
+			} {
+				if err := act(f); !errors.Is(err, tc.want) {
+					t.Errorf("%s: %v, want %v", name, err, tc.want)
+				}
+			}
+			issued, revoked := toks.state()
+			if tc.want != nil && (m.ncalls() != 0 || len(issued) != 0 || len(revoked) != 0) {
+				t.Errorf("a refused member reached the BMC (%d calls) or the tokens (%v, %v)", m.ncalls(), issued, revoked)
+			}
+			if tc.want == nil && m.ncalls() != 4 {
+				t.Errorf("%d calls for the operator, want 4", m.ncalls())
+			}
+		})
+	}
+}

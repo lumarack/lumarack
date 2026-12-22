@@ -16,6 +16,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/prefs"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 )
@@ -555,5 +556,171 @@ func TestSerialPrefsRoutes(t *testing.T) {
 	// Not on the web server.
 	if rec := th.do(t, req{method: "GET", path: "/api/workspaces/" + th.a.ID + "/serial/prefs", cookie: th.ops}); rec.Code != http.StatusNotFound {
 		t.Errorf("server: %d", rec.Code)
+	}
+}
+
+// TestSerialRecordingBeforeOpen: a recording that is required and cannot
+// start refuses the terminal before the port is opened, so DTR and RTS are
+// never asserted and no session is audited (T10.5b L3). An id that is not in
+// the list is still answered as unknown.
+func TestSerialRecordingBeforeOpen(t *testing.T) {
+	t.Parallel()
+	r := newSerialRig(t)
+	r.setRecording(t, "all")
+	r.free.Store(0)
+	c := r.open(t, "")
+	if e := refused(t, c); e.Code != "recording_unavailable" {
+		t.Fatalf("refusal %+v", e)
+	}
+	// The port was never opened, so this event is the attempt's only trace.
+	if evs := r.events(t, serialx.ActionOpen); len(evs) != 1 || !strings.Contains(evs[0].details, "recording_unavailable") {
+		t.Errorf("open events %+v", evs)
+	}
+	if c, _ := r.openAt(t, "deadbeef", ""); c == nil {
+		t.Fatal("upgrade refused")
+	} else if e := refused(t, c); e.Code != "unknown_port" {
+		t.Errorf("unknown id: %+v", e)
+	}
+	r.be.mu.Lock()
+	defer r.be.mu.Unlock()
+	if len(r.be.devices) != 0 {
+		t.Error("a port was opened")
+	}
+	if n := len(r.events(t, serialx.ActionSession)); n != 0 {
+		t.Errorf("%d session events", n)
+	}
+}
+
+// TestSerialProdTieRecorded: under the policy prod, a port tied to a prod
+// host is recorded under that host's name (T10.5b L7).
+func TestSerialProdTieRecorded(t *testing.T) {
+	t.Parallel()
+	r := newSerialRig(t)
+	prod := "prod"
+	if err := r.inv.SetHostSettings(t.Context(), "u-root", r.a.ID, r.host.ID, org.Settings{Environment: &prod,
+		SSHCredentialProfile: r.profileOf(t)}); err != nil {
+		t.Fatal(err)
+	}
+	r.setRecording(t, "prod")
+	c := r.open(t, "&host="+r.host.ID+"&confirm=prod")
+	if _, b := read(t, c); !strings.Contains(string(b), `"recording":true`) {
+		t.Fatalf("prod tie under prod policy: %s", b)
+	}
+	readUntil(t, c, "switch> ")
+	_ = c.Close(websocket.StatusNormalClosure, "")
+	waitUntil(t, "recording end", func() bool { return len(r.events(t, recording.ActionRecording)) == 2 })
+	list := r.do(t, req{method: "GET", path: r.base() + "/recordings", cookie: r.ops})
+	recs := decodeInto[[]recordingJSON](t, list.Body.Bytes())
+	if len(recs) != 1 || recs[0].HostName != "db-01" {
+		t.Fatalf("recordings %s", list.Body)
+	}
+}
+
+// TestSerialScopedMemberRefused: a folder-scoped member has no serial
+// console, even with an operator grant on the folder of the host a port
+// would be tied to: a port has no folder (T10.5b L7).
+func TestSerialScopedMemberRefused(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	ctx := t.Context()
+	for _, q := range []string{
+		`INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`,
+		`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + th.a.ID + `', 'FA')`,
+		`UPDATE hosts SET folder_id = 'f-a' WHERE id = '` + th.host.ID + `'`,
+	} {
+		if _, err := th.db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := th.rbac.SetScopedMembership(ctx, "u-root", "u-scoped", th.a.ID, rbac.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if err := th.rbac.SetGrant(ctx, "u-root", "u-scoped", th.a.ID, "f-a", rbac.RoleOperator, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := th.rbac.AuthorizeHost(ctx, "u-scoped", rbac.PermConnect, th.a.ID, th.host.ID); err != nil {
+		t.Fatalf("the member should connect to the host itself: %v", err)
+	}
+	be := &fakeSerialBackend{}
+	svc, err := serialx.New(serialx.Config{Backend: be, Audit: audit.New(th.db.DB), Authz: th.rbac})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := th.auth.newSession("scoped", false)
+	dt := newDesktopTerminalAs(t, th, token, func(cfg *Config) {
+		cfg.Serial, cfg.SerialPrefs = svc, prefs.New(th.db.DB)
+	})
+	base := "/api/workspaces/" + dt.a.ID + "/serial/"
+	for _, m := range []struct{ method, path, body string }{
+		{http.MethodGet, "ports", ""}, {http.MethodGet, "prefs", ""}, {http.MethodPut, "prefs", `{"ports":{}}`},
+	} {
+		if rec := dt.call(t, m.method, base+m.path, m.body); rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s: %d %s", m.method, m.path, rec.Code, rec.Body)
+		}
+	}
+	for _, q := range []string{"", "&host=" + th.host.ID} {
+		path := base + "abcdef/terminal"
+		c, status := dt.dial(t, DesktopHost, "http://"+DesktopHost, path+"?cols=80&rows=24"+q,
+			dt.protocols(dt.ticketAs(t, path, dt.origin, http.StatusOK).Ticket)...)
+		if c != nil || status != http.StatusForbidden {
+			t.Errorf("socket %q: %d", q, status)
+		}
+	}
+	if len(be.devices) != 0 {
+		t.Error("a port was opened")
+	}
+}
+
+// TestSerialRoleChangeEnds: a member who loses connect loses the open
+// serial terminal at the next recheck (T10.5b L7).
+func TestSerialRoleChangeEnds(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	be := &fakeSerialBackend{}
+	svc, err := serialx.New(serialx.Config{Backend: be, Audit: audit.New(th.db.DB), Authz: th.rbac})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt := newDesktopTerminalAs(t, th, th.ops, func(cfg *Config) {
+		cfg.Serial, cfg.terminalCheckInterval = svc, 20*time.Millisecond
+	})
+	r := serialRig{desktopTerminal: dt, svc: svc, be: be}
+	c := r.open(t, "")
+	read(t, c)
+	if err := th.rbac.SetMembership(t.Context(), "u-root", "u-ops", th.a.ID, rbac.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "end event", func() bool { return len(r.events(t, serialx.ActionSession)) == 2 })
+	if end := r.events(t, serialx.ActionSession)[1]; !strings.Contains(end.details, `"reason":"access_revoked"`) {
+		t.Errorf("end %s", end.details)
+	}
+	select {
+	case <-r.be.device(t).closed:
+	default:
+		t.Error("port left open")
+	}
+}
+
+// TestSerialOversized: a query, port id or host id over its bound is
+// refused before the upgrade, and no port is opened (T10.5b L7).
+func TestSerialOversized(t *testing.T) {
+	t.Parallel()
+	r := newSerialRig(t)
+	id := r.ports(t)[0].ID
+	for _, tc := range []struct {
+		name, port, extra string
+		want              int
+	}{
+		{"query", id, "&x=" + strings.Repeat("a", maxSerialQuery), http.StatusNotFound},
+		{"port id", strings.Repeat("a", maxPathID+1), "", http.StatusNotFound},
+		{"host id", id, "&host=" + strings.Repeat("a", maxPathID+1), http.StatusBadRequest},
+		{"value", id, "&flow=" + strings.Repeat("a", 65), http.StatusBadRequest},
+	} {
+		if c, status := r.openAt(t, tc.port, tc.extra); c != nil || status != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, status, tc.want)
+		}
+	}
+	if len(r.be.devices) != 0 {
+		t.Error("a port was opened")
 	}
 }

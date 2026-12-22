@@ -20,6 +20,8 @@ type OIDC interface {
 	Start(ctx context.Context, provider, heldRef string) (authURL, handle string, err error)
 	StartLink(ctx context.Context, provider, userID, sessionRef string, password []byte) (authURL, handle string, err error)
 	Callback(ctx context.Context, provider, handle, state, code, idpError, ip string) (oidc.Outcome, error)
+	// CallbackThrottled audits a callback refused by the per-client limit.
+	CallbackThrottled(ctx context.Context, provider, ip string, suppressed int)
 	PendingLink(handle, sessionRef string) (oidc.Pending, error)
 	ConfirmLink(ctx context.Context, handle, sessionRef, userID string) error
 }
@@ -51,14 +53,18 @@ type oidcHandlers struct {
 	startNet *limiter // per IPv6 /48
 	startAll *limiter // overall
 	callback *limiter // callbacks per client, refunded on success
+	// throttled bounds the events of refused callbacks: one per client and
+	// window, and one shared by all clients past failureEventKeys.
+	throttled *refusalGate
 }
 
 func newOIDCHandlers(svc OIDC, ah *authHandlers, logger *slog.Logger, now func() time.Time) *oidcHandlers {
 	return &oidcHandlers{svc: svc, auth: ah, logger: logger,
-		startIP:  newLimiter(oidcStartPerIP, oidcStartEvery, limiterKeys, now),
-		startNet: newLimiter(oidcStartPerNet, oidcStartEvery, limiterKeys, now),
-		startAll: newLimiter(oidcStartTotal, oidcStartEvery, 1, now),
-		callback: newLimiter(loginPerIP, loginWindow, limiterKeys, now)}
+		startIP:   newLimiter(oidcStartPerIP, oidcStartEvery, limiterKeys, now),
+		startNet:  newLimiter(oidcStartPerNet, oidcStartEvery, limiterKeys, now),
+		startAll:  newLimiter(oidcStartTotal, oidcStartEvery, 1, now),
+		callback:  newLimiter(loginPerIP, loginWindow, limiterKeys, now),
+		throttled: newRefusalGate(refusalEventWindow, failureEventKeys, now)}
 }
 
 func (h *oidcHandlers) register(rt *router) {
@@ -199,6 +205,9 @@ func writePage(w http.ResponseWriter, status int, body string) {
 func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if ok, wait := h.callback.take(ip); !ok {
+		if report, suppressed := h.throttled.pass(ip); report {
+			h.svc.CallbackThrottled(r.Context(), r.PathValue("provider"), ip, suppressed)
+		}
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 		navError(w, http.StatusTooManyRequests, "Too many sign-in attempts. Wait and try again.")
 		return
