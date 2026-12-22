@@ -444,7 +444,7 @@ func (s *Server) routes() http.Handler {
 	(&runbookHandlers{runbooks: s.cfg.Runbooks, logger: s.logger}).register(rt)
 	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
-	(&userPrefHandlers{prefs: s.cfg.UserPrefs, logger: s.logger}).register(rt)
+	(&userPrefHandlers{prefs: s.cfg.UserPrefs, hosts: s.cfg.Inventory, logger: s.logger}).register(rt)
 	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
 		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
 	}

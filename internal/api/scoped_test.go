@@ -45,6 +45,12 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts":                               "workspace(edit).scoped(create)",
 	"PATCH /api/workspaces/{workspace}/hosts/{host}":                       "workspace(edit).scoped(host {host})",
 	"DELETE /api/workspaces/{workspace}/hosts/{host}":                      "workspace(edit).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/favorites":                            "workspace(view).scoped(own)",
+	"PUT /api/workspaces/{workspace}/favorites/{host}":                     "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/favorites/{host}":                  "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/recent":                              "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/hosts/bulk/preview":                  "workspace(edit).scoped(create)",
+	"POST /api/workspaces/{workspace}/hosts/bulk/apply":                    "workspace(edit).scoped(create)",
 	"POST /api/workspaces/{workspace}/hosts/{host}/move":                   "workspace(edit).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/duplicate":              "workspace(edit).scoped(host {host})",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/settings":                "workspace(edit).scoped(host {host})",
@@ -396,11 +402,23 @@ func TestScopedMemberRoutes(t *testing.T) {
 				body = `{"name":"new","folderId":"f-b"}`
 			case rt.pattern == "POST /api/workspaces/{workspace}/folders":
 				body = `{"name":"new","parentId":"f-b"}`
+			case strings.Contains(rt.pattern, "/hosts/bulk/"):
+				body = `{"hosts":["h-b"],"action":"delete"}`
 			}
 			rec := oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token, origin: "http://" + testHost,
 				header: hdr, ctype: routeCType(method, path), body: body})
 			want := http.StatusForbidden
 			switch {
+			case strings.Contains(rt.pattern, "/hosts/bulk/"):
+				// A bulk edit answers per host: a hidden one as a missing one,
+				// by the ID the caller sent and nothing else.
+				want = http.StatusOK
+				other := oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token, origin: "http://" + testHost,
+					header: hdr, ctype: routeCType(method, path), body: strings.ReplaceAll(body, "h-b", "h-none")})
+				if got := strings.ReplaceAll(other.Body.String(), "h-none", "h-b"); got != rec.Body.String() ||
+					strings.Contains(rec.Body.String(), `"hb"`) || !strings.Contains(rec.Body.String(), "No such host") {
+					t.Errorf("granted %v: %s: hidden %s, missing %s", granted, rt.pattern, rec.Body, other.Body)
+				}
 			case !rt.access.scoped:
 			case rt.access.object.kind == "list" || rt.access.object.kind == "query":
 				want = http.StatusOK

@@ -21,6 +21,9 @@ type Inventory interface {
 	UpdateHost(ctx context.Context, actorID, workspaceID, hostID string, u inventory.HostUpdate) (inventory.Host, error)
 	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
+	HostsByIDs(ctx context.Context, vis rbac.VisibleSet, ids []string) ([]inventory.HostView, error)
+	BulkPreview(ctx context.Context, actorID, workspaceID string, hostIDs []string, e inventory.BulkEdit) ([]inventory.BulkHost, error)
+	BulkApply(ctx context.Context, actorID, workspaceID string, hostIDs []string, e inventory.BulkEdit) ([]inventory.BulkHost, error)
 	DetectIcon(ctx context.Context, workspaceID, hostID, banner string) error
 	DuplicateHost(ctx context.Context, actorID, workspaceID, hostID string) (inventory.Duplicate, error)
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
@@ -64,6 +67,10 @@ func (h *inventoryHandlers) register(rt *router) {
 	rt.handle("GET "+base, view.scopedList(), h.with(h.hosts))
 	rt.handle("POST "+base, edit.scopedCreate(), h.with(h.createHost))
 	rt.handle("POST "+base+"/filter", view.scopedQuery(), h.with(h.filterHosts))
+	// Editing several hosts (R0.10): the service checks every host and the
+	// destination, as for single changes; a hidden host answers as missing.
+	rt.handle("POST "+base+"/bulk/preview", edit.scopedCreate(), h.with(h.bulk(false)))
+	rt.handle("POST "+base+"/bulk/apply", edit.scopedCreate(), h.with(h.bulk(true)))
 	rt.handle("GET "+base+"/{host}", viewHost, h.with(h.host))
 	rt.handle("PATCH "+base+"/{host}", editHost, h.with(h.updateHost))
 	rt.handle("DELETE "+base+"/{host}", editHost, h.with(h.deleteHost))

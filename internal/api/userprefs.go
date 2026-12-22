@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/lumarack/lumarack/internal/core/prefs"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // UserPrefs keeps each user's own settings and what they had open (R0.10).
@@ -19,6 +20,9 @@ type UserPrefs interface {
 	LastSession(ctx context.Context, userID string) (prefs.LastSession, bool, error)
 	SetLastSession(ctx context.Context, userID string, d prefs.LastSession) error
 	ForgetLastSession(ctx context.Context, userID string) error
+	HostList(ctx context.Context, userID, workspaceID string, k prefs.Key) ([]string, error)
+	SetFavorite(ctx context.Context, userID, workspaceID, hostID string, on bool) error
+	AddRecent(ctx context.Context, userID, workspaceID, hostID string) error
 }
 
 // Request bounds: the stored values' own caps.
@@ -32,6 +36,7 @@ const (
 // audited, like layouts, and nothing is logged but field names.
 type userPrefHandlers struct {
 	prefs  UserPrefs
+	hosts  Inventory
 	logger *slog.Logger
 }
 
@@ -43,6 +48,14 @@ func (h *userPrefHandlers) register(rt *router) {
 	rt.handle("GET "+session, authenticated(), h.with(h.getSession))
 	rt.handle("PUT "+session, authenticated(), h.with(h.putSession))
 	rt.handle("DELETE "+session, authenticated(), h.with(h.forgetSession))
+	// Favourite and recent hosts are the caller's own, in one workspace;
+	// what they list is read through the caller's visible set.
+	const ws = "/api/workspaces/{workspace}"
+	own := workspace(rbac.PermView).scopedOwn()
+	rt.handle("GET "+ws+"/favorites", own, h.with(h.favorites))
+	rt.handle("PUT "+ws+"/favorites/{host}", own, h.with(h.setFavorite(true)))
+	rt.handle("DELETE "+ws+"/favorites/{host}", own, h.with(h.setFavorite(false)))
+	rt.handle("POST "+ws+"/recent", own, h.with(h.addRecent))
 }
 
 func (h *userPrefHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
@@ -126,6 +139,67 @@ func (h *userPrefHandlers) fail(w http.ResponseWriter, err error) {
 	}
 	h.logger.Error("serving preferences", "err", err)
 	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
+}
+
+// favorites answers the caller's favourite and recent hosts, those they
+// still see, in the order kept.
+func (h *userPrefHandlers) favorites(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	vis := visibleFrom(r.Context())
+	if h.hosts == nil {
+		h.fail(w, errors.New("no inventory service configured"))
+		return
+	}
+	out := map[string][]hostJSON{}
+	for name, key := range map[string]prefs.Key{"favorites": prefs.KeyFavorites, "recent": prefs.KeyRecent} {
+		ids, err := h.prefs.HostList(r.Context(), actor(r), ws, key)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		views, err := h.hosts.HostsByIDs(r.Context(), vis, ids)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		byID := make(map[string]hostJSON, len(views))
+		for _, v := range views {
+			// Name, place, environment, icon and endpoints only: an
+			// inherited setting's source may be hidden from the caller.
+			j := listHostJSON(v.Host)
+			if v.Environment.Value != nil {
+				j.Environment = &resolvedJSON{Value: *v.Environment.Value}
+			}
+			j.Endpoints = v.Endpoints
+			byID[v.ID] = j
+		}
+		list := []hostJSON{}
+		for _, id := range ids {
+			if j, ok := byID[id]; ok {
+				list = append(list, j)
+			}
+		}
+		out[name] = list
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *userPrefHandlers) setFavorite(on bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ws, _ := workspaceFrom(r.Context())
+		h.done(w, h.prefs.SetFavorite(r.Context(), actor(r), ws, r.PathValue("host"), on))
+	}
+}
+
+func (h *userPrefHandlers) addRecent(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var body struct {
+		HostID string `json:"hostId"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	h.done(w, h.prefs.AddRecent(r.Context(), actor(r), ws, body.HostID))
 }
 
 // linkHandlers opens a terminal's link in the default browser on the

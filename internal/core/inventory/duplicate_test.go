@@ -66,7 +66,7 @@ func TestIcons(t *testing.T) {
 	}
 	h := e.host(t, ws, "", "h")
 	for banner, want := range map[string]string{
-		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13":  "ubuntu",
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13":   "ubuntu",
 		"SSH-2.0-OpenSSH_for_Windows_9.5":          "windows",
 		"SSH-2.0-OpenSSH_9.2p1 Raspbian-2+deb12u3": "raspberry",
 		"SSH-2.0-OpenSSH_9.9":                      "",
