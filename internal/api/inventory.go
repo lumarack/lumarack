@@ -103,6 +103,8 @@ type hostJSON struct {
 	Notes       *string       `json:"notes,omitempty"`
 	Environment *resolvedJSON `json:"environment,omitempty"`
 	Tags        *hostTagsJSON `json:"tags,omitempty"`
+	// Endpoints is set in the host lists only.
+	Endpoints []inventory.EndpointRef `json:"endpoints,omitempty"`
 }
 
 // hostTagsJSON are a host's own tags and its inherited default tags with
@@ -155,6 +157,7 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 		inherited.Value = []string{}
 	}
 	out.Environment, out.Tags = &env, &hostTagsJSON{Own: v.Tags.Own, Inherited: inherited}
+	out.Endpoints = v.Endpoints
 	return out
 }
 

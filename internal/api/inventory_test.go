@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -507,6 +508,46 @@ func TestFilterHostsAcceptance(t *testing.T) {
 		rec := oh.do(t, req{method: "POST", path: c.path, cookie: oh.viewer, body: c.body})
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "OR 1=1") {
 			t.Errorf("%s %s: %d %s", c.path, c.body, rec.Code, rec.Body)
+		}
+	}
+}
+
+// TestHostListEndpoints: a listed host names how it can be reached, so a
+// click opens it without reading each host: no driver, no pin, and only the
+// caller's workspace.
+func TestHostListEndpoints(t *testing.T) {
+	t.Parallel()
+	oh := newInventoryHarness(t)
+	ws := "/api/workspaces/" + oh.a.ID
+	if rec := oh.do(t, req{method: "POST", path: ws + "/hosts", cookie: oh.ops, body: `{"name":"db-01","endpoints":[` +
+		`{"kind":"ssh","address":"10.0.0.2"},{"kind":"bmc","address":"10.0.0.1","driver":"idrac"}]}`}); rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	oh.mkHost(t, oh.a.ID, `{"name":"empty"}`)
+	rec := oh.do(t, req{method: "GET", path: ws + "/hosts", cookie: oh.viewer})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	page := decodeInto[struct {
+		Hosts []hostJSON `json:"hosts"`
+	}](t, rec.Body.Bytes())
+	got := map[string][]string{}
+	for _, x := range page.Hosts {
+		got[x.Name] = []string{}
+		for _, e := range x.Endpoints {
+			if e.ID == "" {
+				t.Errorf("%s: endpoint without an ID", x.Name)
+			}
+			got[x.Name] = append(got[x.Name], fmt.Sprintf("%s %s:%d", e.Kind, e.Address, e.Port))
+		}
+	}
+	want := map[string][]string{"db-01": {"bmc 10.0.0.1:443", "ssh 10.0.0.2:22"}, "empty": {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("endpoints %v, want %v", got, want)
+	}
+	for _, secret := range []string{"driver", "idrac", "Fingerprint", "notes"} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("the list holds %q: %s", secret, rec.Body)
 		}
 	}
 }

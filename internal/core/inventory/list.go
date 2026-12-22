@@ -33,6 +33,19 @@ type HostView struct {
 	Host
 	Environment org.Resolved[string]
 	Tags        HostTags
+	// Endpoints is how the host can be reached, in the order Host lists
+	// them, so that a client opens the right thing without reading each
+	// host (only the host lists set it).
+	Endpoints []EndpointRef
+}
+
+// EndpointRef is what a host list says about an endpoint: no driver and no
+// pinned fingerprint.
+type EndpointRef struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
 }
 
 // HostQuery selects a page of the host list. FolderID limits it to the
@@ -127,7 +140,11 @@ func hostsQuery(extra string) string {
 			h.setting_overrides -> '$.default_tags', t.default_tags, t.default_tags_src,
 			(SELECT json_group_array(tag) FROM (SELECT g.key || ':' || g.value AS tag FROM host_tags ht
 				JOIN tags g ON g.workspace_id = ht.workspace_id AND g.id = ht.tag_id
-				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value))
+				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value)),
+			-- endpoints has no workspace_id: h, filtered below, scopes it (T12).
+			(SELECT json_group_array(json_object('id', e.id, 'kind', e.kind, 'address', e.address, 'port', e.port))
+				FROM (SELECT id, kind, address, port FROM endpoints WHERE host_id = h.id
+					ORDER BY kind, address, id) e)
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
 		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3) AND (?7 = 0 OR h.folder_id IS NULL)
 			AND (?8 = 1 OR coalesce(t.visible, 0) = 1)
@@ -230,9 +247,9 @@ func scanHostView(rows *sql.Rows, workspaceID string) (HostView, error) {
 	v := HostView{Host: Host{WorkspaceID: workspaceID}}
 	var inTree bool
 	var hostEnv, treeEnv, envSrc, hostTags, treeTags, tagsSrc sql.NullString
-	var own string
+	var own, eps string
 	if err := rows.Scan(&v.ID, &v.FolderID, &v.Name, &inTree, &hostEnv, &treeEnv, &envSrc,
-		&hostTags, &treeTags, &tagsSrc, &own); err != nil {
+		&hostTags, &treeTags, &tagsSrc, &own, &eps); err != nil {
 		return HostView{}, fmt.Errorf("listing hosts: %w", err)
 	}
 	if !inTree {
@@ -250,6 +267,9 @@ func scanHostView(rows *sql.Rows, workspaceID string) (HostView, error) {
 		return HostView{}, err
 	}
 	if err := json.Unmarshal([]byte(own), &v.Tags.Own); err != nil {
+		return HostView{}, fmt.Errorf("listing hosts: %w", err)
+	}
+	if err := json.Unmarshal([]byte(eps), &v.Endpoints); err != nil {
 		return HostView{}, fmt.Errorf("listing hosts: %w", err)
 	}
 	return v, nil
