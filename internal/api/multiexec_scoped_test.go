@@ -52,7 +52,11 @@ func TestMultiExecScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, a := th.sendLine(t, tok, th.a.ID, lineBody(g, "after-revoke"))
-	if code != 200 || len(a.Members) != 1 || a.Members[0].Result != lineRefused {
+	// The terminal's own recheck may remove the only member before the line
+	// arrives, and then there is no group.
+	removed := code == 404 && a.Code == "no_group"
+	refused := code == 200 && len(a.Members) == 1 && a.Members[0].Result == lineRefused
+	if !removed && !refused {
 		t.Fatalf("line after revoke %d %+v", code, a)
 	}
 	if err := awaitRevoked(t, c); err != nil {
