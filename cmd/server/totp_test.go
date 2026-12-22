@@ -95,7 +95,7 @@ func TestRunOffersTOTPEnrolment(t *testing.T) {
 		t.Fatalf("status: %d %v", code, out)
 	}
 	code, out = call(http.MethodPost, "/api/totp/enrol", `{"password":"`+password+`"}`)
-	if code != http.StatusOK || out["secret"] == "" {
+	if secret, _ := out["secret"].(string); code != http.StatusOK || secret == "" {
 		t.Fatalf("enrol: %d", code)
 	}
 }
