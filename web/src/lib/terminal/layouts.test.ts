@@ -21,7 +21,7 @@ describe('saved layout shapes (T9.2d)', () => {
       { windows: [{ tabs: [{ root: p('../x') }] }] },
       { windows: [{ tabs: [{ root: p('h1', 'kvm') }] }] },
       { windows: [{ tabs: [{ root: split(p(), p(), 0.1) }] }] },
-      { windows: [{ tabs: [{ root: split(split(p(), p()), split(p(), split(p(), p()))) }] }] },
+      { windows: [{ tabs: [{ root: split(split(split(p(), p()), split(p(), p())), split(split(p(), p()), split(p(), split(p(), p())))) }] }] },
       { windows: [{ tabs: [{ root: p() }], extra: 1 }] },
       { windows: [{ place: { screen: 16, x: 0, y: 0, width: 1, height: 1 }, tabs: [] }] },
       { windows: Array.from({ length: 9 }, () => ({ tabs: [{ root: p() }] })) },

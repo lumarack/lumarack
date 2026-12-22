@@ -70,6 +70,7 @@
   import { TerminalTabs, type Edge, type Pane, type PaneKind, type TerminalTarget } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
+  import type { HostOption, PaneHosts } from '../terminal/pane-hosts';
   import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
   import LayoutBar from '../terminal/LayoutBar.svelte';
   import { SavedLayouts } from '../terminal/saved-layouts.svelte';
@@ -222,7 +223,7 @@
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
   // The top bar says on other pages that terminals are open.
-  $effect(() => shell?.terminalsOpen?.(tabs.panes.length));
+  $effect(() => shell?.terminalsOpen?.(tabs.panes.filter((p) => p.kind !== 'empty').length));
   onDestroy(() => shell?.terminalsOpen?.(0));
   /**
    * Pop-out windows: browser windows on the web (T9.2b); on the desktop,
@@ -537,6 +538,52 @@
     }
   }
 
+  /** The hosts a new pane can open on (R0.10): the workspace's hosts with an SSH endpoint. */
+  const paneHosts: PaneHosts = {
+    async load() {
+      const ws = current;
+      if (!ws || !model) return { hosts: [], complete: false };
+      try {
+        const pages = await Promise.all([
+          listHosts(api, ws.id, { unfiled: true }, null),
+          ...model.childFolders(null).map((f) => subtreeHosts(api, ws.id, f.id)),
+        ]);
+        const out = new Map<string, HostOption>();
+        let complete = true;
+        for (const page of pages) {
+          if (!page.ok) complete = false;
+          else {
+            if (page.data.next !== null || page.data.hosts.length >= fleetLimit) complete = false;
+            for (const h of page.data.hosts) {
+              if (h.endpoints && !h.endpoints.some((e) => e.kind === 'ssh')) continue;
+              out.set(h.id, { id: h.id, name: h.name, environment: h.environment });
+            }
+          }
+        }
+        return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+      } catch {
+        return { hosts: [], complete: false };
+      }
+    },
+    async target(hostId) {
+      const ws = current;
+      if (!ws || !canConnect) return 'You cannot connect in this workspace.';
+      let detail, hostSettings;
+      try {
+        [detail, hostSettings] = await Promise.all([getHost(api, ws.id, hostId), resolvedSettings(api, ws.id, { host: hostId })]);
+      } catch {
+        return 'That host cannot be opened.';
+      }
+      if (!detail.ok) return errorText(detail);
+      if (!hostSettings.ok) return errorText(hostSettings);
+      const e = detail.data.endpoints.find((x) => x.kind === 'ssh');
+      const name = detail.data.host.name;
+      if (!e) return `${name} has no SSH endpoint.`;
+      const environment = (hostSettings.data.environment.value as Environment | null) ?? null;
+      return { workspace: ws.id, hostId, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
+    },
+  };
+
   /**
    * Opens the port the picker chose. The tied host's environment is read
    * again: prod without the typed name never opens, and confirm=prod goes
@@ -663,6 +710,7 @@
     }
     // The pane may have closed, or the workspace changed, meanwhile.
     if (!tabs.pane(at) || current?.id !== ws.id) return;
+    const empty = tabs.pane(at)?.kind === 'empty';
     const failed = !detail.ok ? detail : !settings.ok ? settings : null;
     if (failed || !detail.ok || !settings.ok) {
       if (failed) tabs.notice = errorText(failed);
@@ -678,8 +726,9 @@
     }
     const environment = (settings.data.environment.value as Environment | null) ?? null;
     const e = eps[0];
-    if (!tabs.split(at, edge, { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) }))
-      tabs.notice = 'A tab holds at most 4 panes.';
+    const target = { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
+    if (!(empty ? tabs.fill(at, target) : tabs.split(at, edge, target)))
+      tabs.notice = 'A tab holds at most 8 panes.';
   }
 
   /**
@@ -691,7 +740,8 @@
     if (!tabs.canSplit(tabs.tabOf(p.id))) return;
     tabs.notice = '';
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
-    if (p.kind === 'serial') return;
+    // An empty pane has no host to split onto (R0.10).
+    if (p.kind === 'serial' || p.kind === 'empty') return;
     let res;
     try {
       res = await resolvedSettings(api, p.workspace, { host: p.hostId });
@@ -709,7 +759,7 @@
     if (p.kind === 'telnet') {
       const target = { ...p, environment };
       requestTelnet(target, () => {
-        if (tabs.pane(p.id) && !tabs.split(p.id, edge, target, 'telnet')) tabs.notice = 'A tab holds at most 4 panes.';
+        if (tabs.pane(p.id) && !tabs.split(p.id, edge, target, 'telnet')) tabs.notice = 'A tab holds at most 8 panes.';
       });
     } else tabs.split(p.id, edge, { ...p, environment });
   }
@@ -1615,6 +1665,7 @@
       {/if}
       <Terminals
         tools={macroTools}
+        hosts={canConnect ? paneHosts : undefined}
         {tabs}
         shown={active && !fleet}
         {isShortcut}

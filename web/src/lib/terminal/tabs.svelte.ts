@@ -7,6 +7,7 @@
 // a pane into another tab never remounts a terminal (and never reconnects
 // it). Each tab's layout only says where its panes go.
 import { SvelteMap } from 'svelte/reactivity';
+import { gridLayout } from './grid';
 import { MacroRecorder } from '../macros/recorder.svelte';
 import type { SerialPane } from '../serial/serial';
 import type { Environment } from '../types';
@@ -45,8 +46,9 @@ export interface TerminalTarget {
  * socket has no window moves, MultiExec or host statistics. A serial pane
  * (T10.5b2) is the same on a local port: hostId is the tied host or '', and
  * endpointId is the port's ID (valid only until the ports are listed again).
+ * An empty pane (R0.10) waits for a host and holds nothing to save.
  */
-export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial';
+export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'empty';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -100,9 +102,14 @@ export interface Divider {
   ratio: number;
 }
 
-export const maxPanes = 4;
+export const maxPanes = 8;
 export const minRatio = 0.2;
 export const maxRatio = 0.8;
+
+const emptyTarget = (): TerminalTarget => ({ workspace: '', hostId: '', hostName: '', environment: null, endpointId: '', endpoint: '' });
+
+/** What a grid pane holds: an open pane moved there, a new one, or nothing. */
+export type GridItem = { pane: number } | { target: TerminalTarget; kind: PaneKind } | null;
 
 const isPane = (l: Layout): l is { pane: number } => 'pane' in l;
 
@@ -182,12 +189,56 @@ export class TerminalTabs {
   }
 
   /**
+   * A new tab of items in a grid of cols columns (R0.10). Open panes move
+   * there, still connected (the flat pane list never remounts them); a tab
+   * they leave empty closes.
+   */
+  openGrid(items: GridItem[], cols: number): TerminalTab | null {
+    const ids: number[] = [];
+    for (const item of items.slice(0, maxPanes)) {
+      if (item && 'pane' in item) {
+        if (!ids.includes(item.pane) && this.#detach(item.pane)) ids.push(item.pane);
+      } else ids.push(this.#pane(item?.target ?? emptyTarget(), item?.kind ?? 'empty').id);
+    }
+    if (ids.length === 0) return null;
+    this.tabs.push({ id: this.#next++, layout: gridLayout(ids, cols), focused: ids[0] });
+    const tab = this.tabs[this.tabs.length - 1];
+    this.active = tab.id;
+    return tab;
+  }
+
+  /** Takes a pane out of its tab's layout, keeping the pane. */
+  #detach(pane: number): boolean {
+    const tab = this.tabOf(pane);
+    if (!tab) return false;
+    const rest = replace(tab.layout, pane, () => null);
+    if (!rest) this.tabs.splice(this.tabs.indexOf(tab), 1);
+    else {
+      tab.layout = rest;
+      if (tab.focused === pane) tab.focused = paneIds(rest)[0];
+    }
+    return true;
+  }
+
+  /** Puts a host in an empty pane, at the same place. */
+  fill(id: number, target: TerminalTarget, kind: PaneKind = 'terminal'): Pane | null {
+    const tab = this.tabOf(id);
+    if (!tab || this.pane(id)?.kind !== 'empty') return null;
+    const pane = this.#pane(target, kind);
+    tab.layout = replace(tab.layout, id, () => ({ pane: pane.id }))!;
+    tab.focused = pane.id;
+    this.panes = this.panes.filter((p) => p.id !== id);
+    return pane;
+  }
+
+  /**
    * Terminals in tabs of up to maxPanes each, two by two (T9.2b): what
    * another window sent here. The last tab comes to the front.
    */
   openGroup(items: (TerminalTarget & OpenAs)[]) {
-    for (let i = 0; i < items.length; i += maxPanes) {
-      const group = items.slice(i, i + maxPanes);
+    // Four to a tab stays readable; more are a layout the user chooses.
+    for (let i = 0; i < items.length; i += 4) {
+      const group = items.slice(i, i + 4);
       const ids: number[] = [];
       const { ticket, disconnected, ...first } = group[0];
       const tab = this.open(first, 'terminal', { ticket, disconnected });

@@ -34,7 +34,7 @@ describe('terminal panes', () => {
     ]);
   });
 
-  it('holds at most four panes per tab', () => {
+  it('holds at most eight panes per tab', () => {
     const tabs = new TerminalTabs();
     const tab = tabs.open(target('a'));
     for (let i = 1; i < maxPanes; i++) expect(tabs.split(tab.focused, 'right', target(`h${i}`))).not.toBeNull();
@@ -117,8 +117,7 @@ describe('terminal panes', () => {
     const third = tabs.open(target('c'));
     tabs.split(third.focused, 'right', target('d'));
     expect(tabs.moveTab(third.id, at, 'right')).toBe(false);
-    tabs.split(at, 'right', target('e'));
-    tabs.split(at, 'right', target('f'));
+    for (let i = 0; i < maxPanes - 2; i++) tabs.split(at, 'right', target(`e${i}`));
     const fourth = tabs.open(target('g'));
     expect(tabs.moveTab(fourth.id, at, 'right')).toBe(false);
   });

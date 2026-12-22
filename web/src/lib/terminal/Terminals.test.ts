@@ -491,7 +491,7 @@ describe('split panes', () => {
     expect(within(pane('lab-01')).queryByRole('button', { name: /Close pane/ })).not.toBeInTheDocument();
   });
 
-  it('splits, moves the focus, resizes and closes panes by keyboard, up to four panes', async () => {
+  it('splits, moves the focus, resizes and closes panes by keyboard, up to eight panes', async () => {
     await start();
     const first = await openFromDetail('10.0.0.5');
     await shortcut('Equal');
@@ -508,10 +508,14 @@ describe('split panes', () => {
     expect(focusedIndex('db-01')).toBe(0);
     await fireEvent.click(within(panes('db-01')[0]).getByRole('button', { name: 'Split right: terminal on db-01' }));
     await waitFor(() => expect(FakeSocket.all).toHaveLength(4));
-    // At four panes, no split by button or shortcut.
+    for (let n = 5; n <= 8; n++) {
+      await fireEvent.click(within(panes('db-01')[0]).getByRole('button', { name: 'Split right: terminal on db-01' }));
+      await waitFor(() => expect(FakeSocket.all).toHaveLength(n));
+    }
+    // At eight panes, no split by button or shortcut.
     expect(screen.queryAllByRole('button', { name: /^Split/ })).toHaveLength(0);
     await shortcut('Equal');
-    expect(FakeSocket.all).toHaveLength(4);
+    expect(FakeSocket.all).toHaveLength(8);
 
     const slider = screen.getAllByRole('slider', { name: 'Resize panes side by side' })[0];
     expect(slider).toHaveValue('50');
@@ -522,12 +526,12 @@ describe('split panes', () => {
     expect(screen.getByRole('slider', { name: 'Resize panes above and below' })).toHaveValue('50');
 
     // Alt+Shift+W closes the focused pane only.
-    const focused = FakeSocket.all[3];
+    const focused = FakeSocket.all[7];
     await shortcut('KeyW');
     expect(focused.closedWith).toBe(1000);
     expect(FakeSocket.all.filter((s) => s.closedWith !== undefined)).toEqual([focused]);
-    expect(panes('db-01')).toHaveLength(3);
-    expect(screen.getAllByRole('button', { name: /^Split right/ })).toHaveLength(3);
+    expect(panes('db-01')).toHaveLength(7);
+    expect(screen.getAllByRole('button', { name: /^Split right/ })).toHaveLength(7);
     expect(first.closedWith).toBeUndefined();
   });
 
@@ -1282,5 +1286,29 @@ describe('recording a macro (R0.10, T102)', () => {
     expect(server.writes()).toHaveLength(0);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard recording' }));
     expect(server.writes()).toHaveLength(0);
+  });
+});
+
+describe('split layouts (R0.10)', () => {
+  it('opens a grid from open panes and empty ones without reconnecting, and fills an empty pane', async () => {
+    await start('operator', {
+      more: { [`POST ${ws}/hosts/filter?limit=1000`]: { status: 200, body: { hosts: [host('h3', 'lab-01', 'lab')], next: null } } },
+    });
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Layout' });
+    await fireEvent.click(within(dialog).getByLabelText('Open panes'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open 4 panes' }));
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(3));
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(FakeSocket.all[0].closedWith).toBeUndefined();
+
+    await fireEvent.click(within(screen.getAllByRole('region', { name: 'Empty pane' })[0]).getByRole('button', { name: 'Choose host' }));
+    const chooser = await screen.findByRole('dialog', { name: 'Choose a host' });
+    await fireEvent.click(await within(chooser).findByRole('radio', { name: /lab-01/ }));
+    await fireEvent.click(within(chooser).getByRole('button', { name: 'Open' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(pane('lab-01')).toBeInTheDocument();
+    expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(2);
   });
 });

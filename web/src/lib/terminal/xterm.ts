@@ -44,7 +44,11 @@ export interface Xterm extends RecordSource {
 /** Whether this browser can draw a terminal at all (WebGL 2). */
 export function webglSupported(): boolean {
   try {
-    return !!document.createElement('canvas').getContext('webgl2');
+    const gl = document.createElement('canvas').getContext('webgl2');
+    // A browser keeps only so many contexts (often 16) and drops the oldest,
+    // a terminal's, to make another: the probe's own is given back at once.
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return !!gl;
   } catch {
     return false;
   }

@@ -21,7 +21,12 @@
   import { boxVars } from './box';
   import BroadcastBar from './BroadcastBar.svelte';
   import BroadcastPicker from './BroadcastPicker.svelte';
-  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
+  import EmptyPane from './EmptyPane.svelte';
+  import { columnsFor, type GridSize } from './grid';
+  import LayoutPicker from './LayoutPicker.svelte';
+  import type { PaneHosts } from './pane-hosts';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
+  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
   import StatsBar from './StatsBar.svelte';
@@ -60,11 +65,13 @@
      * a serial pane offers no reconnect at all.
      */
     onReconnectSerial?: (pane: Pane) => void;
+    /** The hosts a new pane can open on; absent where none can be chosen. */
+    hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
     tools?: Snippet;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, tools }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, hosts, tools }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -82,6 +89,31 @@
   function startMultiExec() {
     const here = new Set(front ? paneIds(front.layout) : []);
     broadcast.pick(connected.filter((p) => here.has(p.id)).map((p) => p.id));
+  }
+
+  /** The Layout dialog is open, or an empty pane is choosing its host. */
+  let layout = $state<{ fill: number | null } | null>(null);
+  const movable = $derived(tabs.panes.filter((p) => p.kind !== 'empty'));
+  /** The front tab's panes, chosen to start with in the Layout dialog. */
+  const frontIds = () => (front ? tabs.panesOf(front).filter((p) => p.kind !== 'empty').map((p) => p.id) : []);
+
+  /** Opens the chosen layout; hosts are read now, and ones that cannot open leave their pane empty. */
+  async function applyLayout(choice: { size: GridSize; hosts: string[]; panes: number[] }) {
+    const fill = layout?.fill ?? null;
+    layout = null;
+    tabs.notice = '';
+    const got = await Promise.all(choice.hosts.map((id) => hosts!.target(id)));
+    const failed = got.filter((t) => typeof t === 'string');
+    const targets = got.filter((t) => typeof t !== 'string');
+    if (failed.length) tabs.notice = failed.join(' ');
+    if (fill !== null) {
+      if (targets[0]) tabs.fill(fill, targets[0]);
+      return;
+    }
+    const items: GridItem[] = [...choice.panes.map((pane) => ({ pane })), ...targets.map((target) => ({ target, kind: 'terminal' as const }))];
+    while (items.length < choice.size) items.push(null);
+    const w = area?.clientWidth ?? 0;
+    tabs.openGrid(items, columnsFor(choice.size, w, area?.clientHeight ?? 0));
   }
 
   // A group whose panes all closed ends.
@@ -144,10 +176,11 @@
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
   const envsOf = (t: TerminalTab) => {
-    const present = new Set(tabs.panesOf(t).map((p) => p.environment));
+    const present = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.environment));
     return order.filter((e) => present.has(e));
   };
-  const namesOf = (t: TerminalTab) => [...new Set(tabs.panesOf(t).map((p) => p.hostName))].join(', ');
+  const namesOf = (t: TerminalTab) =>
+    [...new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostName))].join(', ') || 'Empty pane';
 
   const front = $derived(tabs.tab(tabs.active));
   const layouts = $derived(new Map(tabs.tabs.map((t) => [t.id, place(t.layout).panes])));
@@ -184,7 +217,8 @@
   function dropKind(e: DragEvent, id: number): 'host' | 'tab' | null {
     const types = Array.from(e.dataTransfer?.types ?? []);
     const dst = tabs.tabOf(id);
-    if (!tabs.canSplit(dst)) return null;
+    // An empty pane takes a dropped host in its place, even in a full tab.
+    if (!tabs.canSplit(dst) && !(tabs.pane(id)?.kind === 'empty' && types.includes(hostType))) return null;
     if (types.includes(tabType)) {
       const src = tabs.tab(dragTab);
       return src && src !== dst && paneIds(src.layout).length === 1 ? 'tab' : null;
@@ -274,6 +308,11 @@
         onclick={startMultiExec}
       >
         {#snippet icon()}<Radio />{/snippet}MultiExec…
+      </Button>
+    {/if}
+    {#if onSplit}
+      <Button variant="ghost" title="Split the screen into 2, 4, 6 or 8 panes" onclick={() => (layout = { fill: null })}>
+        {#snippet icon()}<LayoutDashboard />{/snippet}Layout
       </Button>
     {/if}
     {@render tools?.()}
@@ -385,7 +424,9 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
-          {#if p.kind === 'sftp'}
+          {#if p.kind === 'empty'}
+            <EmptyPane onChoose={hosts ? () => (layout = { fill: p.id }) : undefined} onClose={() => tabs.closePane(p.id)} />
+          {:else if p.kind === 'sftp'}
           {#key p.generation}
             <FilesPane
               pane={p}
@@ -455,6 +496,17 @@
     {@render bar()}
   {/if}
 </div>
+
+{#if layout}
+  <LayoutPicker
+    {hosts}
+    panes={movable}
+    front={frontIds()}
+    only={layout.fill !== null}
+    onApply={(c) => void applyLayout(c)}
+    onClose={() => (layout = null)}
+  />
+{/if}
 
 {#if broadcast.picking !== null}
   <BroadcastPicker

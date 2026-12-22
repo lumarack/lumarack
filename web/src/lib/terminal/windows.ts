@@ -30,7 +30,7 @@ export const windowIdPattern = /^[a-z0-9]{16}$/;
 const ticketPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const environments: (Environment | null)[] = ['prod', 'staging', 'lab', null];
-/** A tab holds at most 4 panes; a window at most 16 (the per-user terminal cap). */
+/** A tab holds at most 8 panes; a window at most 16 (the per-user terminal cap). */
 export const maxWindowPanes = 16;
 
 /** A new window ID from crypto.getRandomValues: 16 of [a-z0-9]. */
