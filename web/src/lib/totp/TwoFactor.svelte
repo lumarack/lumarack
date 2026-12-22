@@ -89,16 +89,18 @@
     const res = await api.confirmTotp(sent);
     busy = false;
     if (!res.ok) {
-      producing = false;
       // The answer was lost: the server may have turned it on all the same.
       if (res.status === 0 || (res.status >= 200 && res.status < 300)) {
+        // The leave guard stays while reading: a sign-out here is explained.
         await reload();
+        producing = false;
         if (status?.enabled) {
           go('idle');
           error = 'Two-factor login is on, but the recovery codes did not arrive. Make new recovery codes now.';
           return;
         }
       }
+      producing = false;
       return refused(res);
     }
     go('codes');

@@ -235,6 +235,33 @@ describe('account: two-factor login', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Make new recovery codes now');
   });
 
+  it('is still warning when a lost answer turns out to have ended the session', async () => {
+    let held = false;
+    let heldAtStatus = false;
+    const server = await enrol(
+      {
+        'POST /api/totp/confirm': [],
+        'GET /api/totp': [status(), refusal(401, 'Sign in.')],
+      },
+      {
+        holdLeave: () => {
+          held = true;
+          return () => (held = false);
+        },
+      },
+    );
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+      if (path === '/api/totp/confirm') throw new TypeError('lost');
+      if (path === '/api/totp') heldAtStatus = held;
+      return inner(path, init);
+    });
+    await type('Code from the app', '123456');
+    await click('Turn on two-factor login');
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/api/totp')).toHaveLength(2));
+    expect(heldAtStatus).toBe(true);
+  });
+
   it('warns before leaving while the codes are on their way', async () => {
     const holdLeave = vi.fn(() => () => {});
     await account(
@@ -452,6 +479,24 @@ describe('Api: confirming an enrolment replaces the session', () => {
     expect((await pending).ok).toBe(false);
     expect(log.at(-1)).toBe('/api/logout csrf-new');
     expect(onUnauthorized).toHaveBeenCalled();
+  });
+
+  it('says so when the late session cannot be ended', async () => {
+    let release: (r: Response) => void = () => {};
+    const json = (code: number, body: unknown) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
+    const onUnauthorized = vi.fn();
+    let logouts = 0;
+    const api = new Api(onUnauthorized, async (path) => {
+      if (path === '/api/totp/confirm') return new Promise<Response>((resolve) => (release = resolve));
+      if (++logouts > 1) throw new TypeError('offline');
+      return new Response(null, { status: 204 });
+    });
+    const pending = api.confirmTotp('123456');
+    await api.logout();
+    release(json(200, { recoveryCodes: codes, session: { ...operator, csrfToken: 'csrf-new' } }));
+    await pending;
+    expect(logouts).toBe(3);
+    expect(onUnauthorized).toHaveBeenCalledWith(expect.stringContaining('may still be signed in'));
   });
 
   it('reads the session again when the answer cannot be read', async () => {

@@ -101,8 +101,10 @@
   }
 
   const api = setApi(
-    new Api(() =>
-      signedOut(held === null ? '' : 'You were signed out before the recovery codes were saved. Sign in and make new ones on your account page.'),
+    new Api((message) =>
+      signedOut(
+        message ?? (held === null ? '' : 'You were signed out before the recovery codes were saved. Sign in and make new ones on your account page.'),
+      ),
     ),
   );
   /** The user's terminal highlighting rules (T9.6), read when a terminal or the dialog first needs them. */

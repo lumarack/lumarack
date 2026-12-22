@@ -255,7 +255,7 @@ function isSocketTicket(data: unknown): data is SocketTicket {
 
 export class Api {
   #fetch: Fetch;
-  #onUnauthorized: () => void;
+  #onUnauthorized: (message?: string) => void;
   /** The current session's CSRF token, sent on every write; memory only. */
   #csrfToken: string | null = null;
   /**
@@ -273,7 +273,7 @@ export class Api {
    * onUnauthorized runs when a call that needs a session gets 401, so the
    * app can return to the login screen.
    */
-  constructor(onUnauthorized: () => void, fetchFn: Fetch = (...args) => fetch(...args)) {
+  constructor(onUnauthorized: (message?: string) => void, fetchFn: Fetch = (...args) => fetch(...args)) {
     this.#fetch = fetchFn;
     this.#onUnauthorized = onUnauthorized;
   }
@@ -675,8 +675,8 @@ export class Api {
     const lost = !out.ok && (out.status === 0 || (out.status >= 200 && out.status < 300));
     if (lost) await this.session();
     if (signOuts !== this.#signOuts && (out.ok || lost)) {
-      await this.logout();
-      this.#onUnauthorized();
+      const ended = (await this.logout()).ok || (await this.logout()).ok;
+      this.#onUnauthorized(ended ? undefined : 'You may still be signed in. Reload the page and log out again.');
       return { ok: false, kind: 'unauthorized', status: 401, message: 'You signed out.' };
     }
     return out;
