@@ -17,7 +17,8 @@ func TestServerHasNoLocalShell(t *testing.T) {
 		t.Skip("builds the server")
 	}
 	t.Parallel()
-	banned := []string{"internal/localterm", "localHandlers", "CreatePseudoConsole"}
+	banned := []string{"internal/localterm", "localHandlers", "CreatePseudoConsole", "internal/localfs",
+		"localFileHandlers"}
 	symbols := func(goos string, tags ...string) string {
 		t.Helper()
 		bin := filepath.Join(t.TempDir(), "server")
@@ -48,8 +49,10 @@ func TestServerHasNoLocalShell(t *testing.T) {
 		if err != nil {
 			t.Fatalf("listing dependencies: %v", err)
 		}
-		if strings.Contains(string(deps), "internal/localterm") {
-			t.Errorf("the %s server depends on internal/localterm", goos)
+		for _, pkg := range []string{"internal/localterm", "internal/localfs"} {
+			if strings.Contains(string(deps), pkg) {
+				t.Errorf("the %s server depends on %s", goos, pkg)
+			}
 		}
 	}
 	// The check sees the handlers when they are built in.

@@ -77,7 +77,7 @@ func write(t *testing.T, p, content string) {
 func link(t *testing.T, target, at string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", at, target).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", at, target).CombinedOutput() // #nosec G204 -- paths under the test's directory
 		if err != nil {
 			t.Fatalf("mklink: %v: %s", err, out)
 		}
@@ -126,7 +126,7 @@ func TestNoEscape(t *testing.T) {
 	if err := l.Delete("", "out", true); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(outside, "secret")); err != nil || string(b) != "secret" {
+	if b, err := os.ReadFile(filepath.Join(outside, "secret")); err != nil || string(b) != "secret" { // #nosec G304
 		t.Fatalf("the target: %q %v", b, err)
 	}
 }

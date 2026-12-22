@@ -52,6 +52,8 @@ const (
 	// KindLocal is a terminal of this computer (desktop only, R0.11): it
 	// names a shell's ID and no host or endpoint.
 	KindLocal = "local"
+	// KindVNC is a VNC screen (R0.11): a host and its VNC endpoint.
+	KindVNC = "vnc"
 )
 
 var (
@@ -77,7 +79,7 @@ type PaneRef struct {
 
 func (p PaneRef) valid() bool {
 	switch p.Kind {
-	case KindTerminal, KindFiles:
+	case KindTerminal, KindFiles, KindVNC:
 		return refPattern.MatchString(p.Host) && refPattern.MatchString(p.Endpoint) && p.Shell == ""
 	case KindLocal:
 		return p.Host == "" && p.Endpoint == "" && localShellPattern.MatchString(p.Shell)

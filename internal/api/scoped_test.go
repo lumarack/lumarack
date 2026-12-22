@@ -66,6 +66,18 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/list":      "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
+	// R0.11: the file view. A transfer's other side is in the body and the
+	// service checks connect on it; jobs are the login's own.
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/mkdir":     "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/rename":    "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/delete":    "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/chmod":     "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/text":      "workspace(connect).scoped(host {host})",
+	"PUT /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/text":       "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/transfers": "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/transfers":                                         "workspace(connect).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/transfers":                                      "workspace(connect).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/transfers/{job}":                                "workspace(connect).scoped(own)",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet":                               "workspace(view).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal":             "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/vnc":             "workspace(connect).scoped(host {host})",

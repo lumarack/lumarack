@@ -103,6 +103,10 @@ type Options struct {
 	// ConfirmLocalTerminal asks the user, in a dialog of the operating
 	// system, whether to turn local terminals on; nil refuses.
 	ConfirmLocalTerminal func(ctx context.Context) (bool, error)
+	// ChooseFolder asks the user for a folder of this computer in the
+	// operating system's dialog, for the file view; "" means none. Without
+	// it, the app shows no local files.
+	ChooseFolder func(ctx context.Context) (string, error)
 	// LaunchEnv is the environment the app was started with, before it set
 	// anything of its own: a local shell on Linux gets it.
 	LaunchEnv []string
@@ -351,6 +355,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	a.closers = append(a.closers, closeLocal)
+	a.closers = append(a.closers, addLocalFiles(&cfg, opts, auditLog))
 	srv := api.NewServer(cfg)
 	a.handler = srv.Handler()
 	if opts.Listener != nil {

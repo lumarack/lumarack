@@ -81,7 +81,7 @@ func (p SessionPane) valid() bool {
 		return false
 	}
 	switch p.Kind {
-	case KindTerminal, KindFiles, KindTelnet:
+	case KindTerminal, KindFiles, KindTelnet, KindVNC:
 		return refPattern.MatchString(p.Host) && refPattern.MatchString(p.Endpoint) && p.Port == ""
 	case KindSerial:
 		return (p.Host == "" || refPattern.MatchString(p.Host)) && p.Endpoint == "" && validPortLabel(p.Port)

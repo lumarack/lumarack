@@ -139,8 +139,8 @@ func (f *Folders) Add(dir string) (Folder, error) {
 	return o.folder, nil
 }
 
-// List returns the open folders.
-func (f *Folders) List() []Folder {
+// All returns the open folders.
+func (f *Folders) All() []Folder {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := []Folder{}

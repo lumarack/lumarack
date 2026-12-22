@@ -110,7 +110,7 @@ func (h *sftpHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out sftpListing
-	err := h.with(r, false, func(f *sshx.Files) error {
+	err := h.with(r, useRequest, func(f *sshx.Files) error {
 		l, err := f.List(r.Context(), req.Path)
 		if err != nil {
 			return err
@@ -144,7 +144,7 @@ func (h *sftpHandlers) download(w http.ResponseWriter, r *http.Request) {
 	defer tr.finish()
 	ctx := tr.ctx
 	started := false
-	err := h.with(r.WithContext(ctx), true, func(f *sshx.Files) error {
+	err := h.with(r.WithContext(ctx), useTransfer, func(f *sshx.Files) error {
 		_, err := f.Download(ctx, p, func(name string, size int64) (io.Writer, error) {
 			hd := w.Header()
 			hd.Set("Content-Type", "application/octet-stream")
@@ -193,7 +193,7 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	body := tr.reader(http.MaxBytesReader(w, r.Body, size))
 	var full string
 	var n int64
-	err := h.with(r.WithContext(ctx), true, func(f *sshx.Files) error {
+	err := h.with(r.WithContext(ctx), useTransfer, func(f *sshx.Files) error {
 		var err error
 		full, n, err = f.Upload(ctx, dir, name, size, overwrite, body)
 		return err
@@ -209,7 +209,7 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"path": full, "size": n})
 }
 
-// transfer bounds one download or upload. Its context ends at
+// fileTransfer bounds one download or upload. Its context ends at
 // transferMax, when the request ends, or when no data moved for h.stall,
 // from the start of the transfer (a device that never answers is cut off
 // too); its cause names which (timeout or client_closed). Its reader and
@@ -219,7 +219,7 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 // the request's context too, racing the stall timer: a read or write that
 // fails, or a request that ends, once a read or write ran past its
 // deadline is a stall, so its cause is timeout.
-type transfer struct {
+type fileTransfer struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	rc     *http.ResponseController
@@ -235,9 +235,9 @@ type transfer struct {
 	expired  bool      // a read or write failed past its deadline
 }
 
-func (h *sftpHandlers) newTransfer(w http.ResponseWriter, r *http.Request) *transfer {
+func (h *sftpHandlers) newTransfer(w http.ResponseWriter, r *http.Request) *fileTransfer {
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
-	t := &transfer{ctx: ctx, cancel: cancel, rc: http.NewResponseController(w), stall: h.stall}
+	t := &fileTransfer{ctx: ctx, cancel: cancel, rc: http.NewResponseController(w), stall: h.stall}
 	t.stop = context.AfterFunc(r.Context(), func() {
 		if t.stalled() {
 			cancel(sshx.Abort("timeout"))
@@ -252,7 +252,7 @@ func (h *sftpHandlers) newTransfer(w http.ResponseWriter, r *http.Request) *tran
 
 // finish ends the transfer and stops every later use of the
 // ResponseWriter.
-func (t *transfer) finish() {
+func (t *fileTransfer) finish() {
 	t.end(false)
 	t.stop()
 	t.limit.Stop()
@@ -263,7 +263,7 @@ func (t *transfer) finish() {
 // end stops every later use of the ResponseWriter. With abandon, it also
 // ends a body Read still blocked in another goroutine, for a failed
 // upload whose body was not read to the end.
-func (t *transfer) end(abandon bool) {
+func (t *fileTransfer) end(abandon bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.done && abandon {
@@ -274,7 +274,7 @@ func (t *transfer) end(abandon bool) {
 
 // extend sets a deadline unless the transfer finished, and reports
 // whether it may go on.
-func (t *transfer) extend(set func(time.Time) error) bool {
+func (t *fileTransfer) extend(set func(time.Time) error) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.done {
@@ -290,21 +290,21 @@ func (t *transfer) extend(set func(time.Time) error) bool {
 // set for it, so the connection or the request ended because no data
 // moved for t.stall. Between reads and writes no deadline can end
 // either, and a request that ends then was closed by the client.
-func (t *transfer) stalled() bool {
+func (t *fileTransfer) stalled() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.expired || t.overdue()
 }
 
 // overdue reports whether a read or write runs past its deadline.
-func (t *transfer) overdue() bool {
+func (t *fileTransfer) overdue() bool {
 	return t.pending && !time.Now().Before(t.deadline)
 }
 
 // settle ends a read or write. One that failed past its deadline marks
 // the transfer as stalled and sets its cause to timeout before sshx sees
 // the error; one that succeeded leaves nothing behind.
-func (t *transfer) settle(err error) {
+func (t *fileTransfer) settle(err error) {
 	t.mu.Lock()
 	stalled := err != nil && !errors.Is(err, io.EOF) && t.overdue()
 	if stalled {
@@ -317,12 +317,12 @@ func (t *transfer) settle(err error) {
 	}
 }
 
-func (t *transfer) writer(w io.Writer) io.Writer { return &progress{t: t, w: w} }
+func (t *fileTransfer) writer(w io.Writer) io.Writer { return &progress{t: t, w: w} }
 
-func (t *transfer) reader(r io.Reader) io.Reader { return &progress{t: t, r: r} }
+func (t *fileTransfer) reader(r io.Reader) io.Reader { return &progress{t: t, r: r} }
 
 type progress struct {
-	t *transfer
+	t *fileTransfer
 	w io.Writer
 	r io.Reader
 }
@@ -349,14 +349,29 @@ func (p *progress) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// use is what a request does with a held connection.
+type use int
+
+const (
+	useRequest  use = iota // a listing or a change
+	useTransfer            // a download or upload, counted per user
+	useJob                 // a transfer job's file; the queue bounds those
+)
+
 // with runs fn on the request's held connection, opening one if needed. A
 // connection that closed meanwhile is replaced once.
-func (h *sftpHandlers) with(r *http.Request, transfer bool, fn func(*sshx.Files) error) error {
+func (h *sftpHandlers) with(r *http.Request, u use, fn func(*sshx.Files) error) error {
+	return h.withEndpoint(r.Context(), r.PathValue("host"), r.PathValue("endpoint"), u, fn)
+}
+
+// withEndpoint is with for a named endpoint; ctx is a request's context,
+// which says who asks. The service checks connect when it opens.
+func (h *sftpHandlers) withEndpoint(ctx context.Context, host, endpoint string, u use, fn func(*sshx.Files) error) error {
 	if h.files == nil {
 		return errors.New("no sshx service configured")
 	}
 	for attempt := 0; ; attempt++ {
-		lf, release, err := h.acquire(r, transfer)
+		lf, release, err := h.acquire(ctx, host, endpoint, u)
 		if err != nil {
 			return err
 		}
@@ -371,15 +386,13 @@ func (h *sftpHandlers) with(r *http.Request, transfer bool, fn func(*sshx.Files)
 	}
 }
 
-// acquire returns the held connection for the request's session and
-// endpoint, opening it if there is none, and counts the request on it.
-func (h *sftpHandlers) acquire(r *http.Request, transfer bool) (*liveFiles, func(), error) {
-	ctx := r.Context()
+// acquire returns the held connection for ctx's session and the endpoint,
+// opening it if there is none, and counts the use on it.
+func (h *sftpHandlers) acquire(ctx context.Context, host, endpoint string, u use) (*liveFiles, func(), error) {
 	sess, _ := sessionFrom(ctx)
 	live, _ := liveFrom(ctx)
 	ws, _ := workspaceFrom(ctx)
-	key := filesKey{session: live.key, user: sess.User.ID, ws: ws, host: r.PathValue("host"),
-		ep: r.PathValue("endpoint")}
+	key := filesKey{session: live.key, user: sess.User.ID, ws: ws, host: host, ep: endpoint}
 	lf, created, err := h.reg.get(key, time.Now())
 	if err != nil {
 		h.logger.Info("sftp refused", "user_id", key.user, "reason", "limit")
@@ -391,21 +404,21 @@ func (h *sftpHandlers) acquire(r *http.Request, transfer bool) (*liveFiles, func
 	select {
 	case <-lf.ready:
 	case <-ctx.Done():
-		h.reg.release(lf, false, time.Now())
+		h.reg.release(lf, useRequest, time.Now())
 		return nil, nil, context.Cause(ctx)
 	}
 	if lf.err != nil {
-		h.reg.release(lf, false, time.Now())
+		h.reg.release(lf, useRequest, time.Now())
 		return nil, nil, lf.err
 	}
-	if transfer {
-		if err := h.reg.takeTransfer(lf); err != nil {
-			h.reg.release(lf, false, time.Now())
+	if u != useRequest {
+		if err := h.reg.takeTransfer(lf, u); err != nil {
+			h.reg.release(lf, useRequest, time.Now())
 			h.logger.Info("sftp refused", "user_id", key.user, "reason", "transfers")
 			return nil, nil, err
 		}
 	}
-	return lf, func() { h.reg.release(lf, transfer, time.Now()) }, nil
+	return lf, func() { h.reg.release(lf, u, time.Now()) }, nil
 }
 
 // open opens lf's connection and starts its checks. The open is bounded by
@@ -522,6 +535,14 @@ func sftpRefusal(err error) (status int, code, msg string) {
 		return http.StatusTooManyRequests, "limit", "Too many open SFTP connections or transfers. Wait for some to finish."
 	case errors.Is(err, errFilesRate):
 		return http.StatusTooManyRequests, "rate", "Too many SFTP connections opened. Wait and try again."
+	case errors.Is(err, sshx.ErrNotText):
+		return http.StatusConflict, "not_text", "Only UTF-8 text files of up to 1 MiB can be edited."
+	case errors.Is(err, sshx.ErrChangedMeanwhile):
+		return http.StatusConflict, "changed", "The file changed since it was opened. Open it again."
+	case errors.Is(err, sshx.ErrNotEmpty):
+		return http.StatusConflict, "not_empty", "The folder is not empty."
+	case errors.Is(err, sshx.ErrTreeTooLarge):
+		return http.StatusConflict, "too_many", "Too many files or folders to delete at once."
 	case errors.Is(err, errSessionEnded):
 		return http.StatusUnauthorized, "session_ended", "Log in to continue."
 	case errors.As(err, &abort):
@@ -725,13 +746,15 @@ func (g *filesRegistry) drop(lf *liveFiles) {
 	g.wg.Done()
 }
 
-func (g *filesRegistry) takeTransfer(lf *liveFiles) error {
+func (g *filesRegistry) takeTransfer(lf *liveFiles, u use) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.transfers[lf.key.user] >= maxTransfersPerUser {
-		return errTransferLimit
+	if u == useTransfer {
+		if g.transfers[lf.key.user] >= maxTransfersPerUser {
+			return errTransferLimit
+		}
+		g.transfers[lf.key.user]++
 	}
-	g.transfers[lf.key.user]++
 	lf.mu.Lock()
 	lf.transfers++
 	lf.mu.Unlock()
@@ -739,8 +762,8 @@ func (g *filesRegistry) takeTransfer(lf *liveFiles) error {
 }
 
 // release ends a request on lf.
-func (g *filesRegistry) release(lf *liveFiles, transfer bool, now time.Time) {
-	if transfer {
+func (g *filesRegistry) release(lf *liveFiles, u use, now time.Time) {
+	if u == useTransfer {
 		g.mu.Lock()
 		if g.transfers[lf.key.user]--; g.transfers[lf.key.user] <= 0 {
 			delete(g.transfers, lf.key.user)
@@ -750,7 +773,7 @@ func (g *filesRegistry) release(lf *liveFiles, transfer bool, now time.Time) {
 	lf.mu.Lock()
 	defer lf.mu.Unlock()
 	lf.ops--
-	if transfer {
+	if u != useRequest {
 		lf.transfers--
 	}
 	lf.last = now

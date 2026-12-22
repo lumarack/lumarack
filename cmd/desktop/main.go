@@ -125,6 +125,7 @@ func run() error {
 	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
 		OpenRelease: desktop.OpenReleasePage, Windows: windows, LaunchEnv: launchEnv}
+	opts.ChooseFolder = chooseFolder(app)
 	platformCore(app, &opts)
 	// The WebView's isolation beyond the window options (T59, T91); the app
 	// does not run without it.
@@ -157,6 +158,24 @@ const (
 		"run commands here.\n\nAccept only if you just asked for this in Settings."
 	localTerminalCheckbox = "Let Lumarack open shells on this computer"
 )
+
+// chooseFolder is the native folder dialog of the file view (R0.11, T126):
+// what the user picks in it is the only way a folder of this computer
+// becomes visible to the app's page.
+func chooseFolder(app *application.App) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		dir, err := app.Dialog.OpenFile().SetTitle("Choose a folder to show in Lumarack").
+			CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
+		// Windows reports a closed dialog as an error.
+		if err != nil && strings.Contains(err.Error(), "cancelled by user") {
+			return "", nil
+		}
+		return dir, err
+	}
+}
 
 // removeDefaultData is the uninstaller's "Delete my data" (T8.D5 Decision
 // 5). It touches only the default data directory, so a mistyped --data-dir

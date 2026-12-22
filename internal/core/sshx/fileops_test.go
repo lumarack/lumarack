@@ -85,3 +85,22 @@ func TestFileOps(t *testing.T) {
 		t.Errorf("audit %+v", deletes)
 	}
 }
+
+func TestFilesReplace(t *testing.T) {
+	t.Parallel()
+	e, seed := filesEnv(t)
+	f := e.files(t, e.oper)
+	writeFile(t, seed, filesHome+"/a", "old")
+	tmp := TempName()
+	writeFile(t, seed, filesHome+"/"+tmp, "new")
+	if err := f.Replace(t.Context(), filesHome, tmp, "a"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.ReadText(t.Context(), filesHome, "a")
+	if err != nil || string(got.Content) != "new" {
+		t.Fatalf("%q %v", got.Content, err)
+	}
+	if _, err := seed.Lstat(filesHome + "/" + tmp); err == nil {
+		t.Error("the temporary file stayed")
+	}
+}
