@@ -22,7 +22,7 @@
   import MenuButton from '../components/MenuButton.svelte';
   import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
-  import { applyStoredTheme, setShell, toggleTheme } from '../shell';
+  import { applyStoredTheme, applyTerminalTheme, applyTheme, setShell, toggleTheme } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
@@ -142,6 +142,12 @@
     desktop: () => desktop !== null,
   });
   applyStoredTheme();
+  // The user's own choice wins over what this device last showed.
+  $effect(() => {
+    const { theme, terminalTheme } = userSettings.values;
+    if (theme) applyTheme(theme);
+    if (terminalTheme) applyTerminalTheme(terminalTheme);
+  });
 
   /**
    * A session that must change its password gets only the password form:
@@ -387,7 +393,7 @@
       out.push({ id: 'password', label: 'Change password', run: openPasswordForm });
     }
     out.push({ id: 'highlighting', label: 'Highlighting', separator: out.length > 0, run: () => (highlightOpen = true) });
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void toggleTheme() });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void userSettings.update({ theme: toggleTheme() }) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: 'Members', href: link('/members'), separator: true });
     if (s.user.instanceAdmin) {
       out.push({ id: 'admin', label: 'Administration', href: link('/admin'), separator: !(canManageMembers && !desktop) });
@@ -522,20 +528,24 @@
   }
 
   .lockup--dark,
-  :global([data-theme='dark']) .lockup--light {
+  :global([data-theme='dark']) .lockup--light,
+  :global([data-theme='midnight']) .lockup--light,
+  :global([data-theme='contrast']) .lockup--light {
     display: none;
   }
 
-  :global([data-theme='dark']) .lockup--dark {
+  :global([data-theme='dark']) .lockup--dark,
+  :global([data-theme='midnight']) .lockup--dark,
+  :global([data-theme='contrast']) .lockup--dark {
     display: block;
   }
 
   @media (prefers-color-scheme: dark) {
-    :global(:root:not([data-theme='light'])) .lockup--light {
+    :global(:root:not([data-theme])) .lockup--light {
       display: none;
     }
 
-    :global(:root:not([data-theme='light'])) .lockup--dark {
+    :global(:root:not([data-theme])) .lockup--dark {
       display: block;
     }
   }

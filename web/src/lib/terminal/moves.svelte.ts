@@ -7,6 +7,7 @@
 // its in-process handoff instead; see DesktopWindows and desktopLink.
 import { SvelteMap } from 'svelte/reactivity';
 import type { Api } from '../api';
+import { sessionTabs, type SessionTab } from './last-session';
 import { snapshot, windowPlacements, type Placement, type SavedTab } from './layouts';
 import type { TerminalTabs } from './tabs.svelte';
 import {
@@ -66,7 +67,9 @@ export class LayoutLink {
   constructor(viaChannel: boolean) {
     this.#viaChannel = viaChannel;
   }
-  #restores = new Map<string, { workspace: string; tabs: SavedTab[]; until: number }>();
+  #restores = new Map<string, { workspace: string; tabs: SavedTab[]; connect?: true; until: number }>();
+  /** Each pop-out's arrangement, for the last session (R0.10). */
+  readonly sessions = new SvelteMap<string, SessionTab[]>();
   #collect: ((w: string, tabs: SavedTab[]) => void) | null = null;
 
   /** Handles a layout message; false for any other. */
@@ -74,9 +77,15 @@ export class LayoutLink {
     if (m.type === 'restore-ask') {
       if (!this.#viaChannel) return true;
       const r = this.take(m.window);
-      if (r) this.channel?.postMessage({ type: 'restore', window: m.window, workspace: r.workspace, tabs: r.tabs });
+      if (r) this.channel?.postMessage({ type: 'restore', window: m.window, ...r });
       return true;
     }
+    if (m.type === 'session') {
+      if (m.tabs.length) this.sessions.set(m.window, m.tabs);
+      else this.sessions.delete(m.window);
+      return true;
+    }
+    if (m.type === 'gone') this.sessions.delete(m.window);
     if (m.type === 'layout') {
       this.#collect?.(m.window, m.tabs);
       return true;
@@ -85,9 +94,10 @@ export class LayoutLink {
   }
 
   /** Window w, about to open, gets these tabs when it asks. */
-  offer(w: string, workspace: string, tabs: SavedTab[]) {
+  offer(w: string, workspace: string, tabs: SavedTab[], connect = false) {
     // A plain copy: a state proxy cannot cross the channel.
-    this.#restores.set(w, { workspace, tabs: $state.snapshot(tabs), until: Date.now() + restoreWaitMs });
+    const copy = $state.snapshot(tabs);
+    this.#restores.set(w, { workspace, tabs: copy, ...(connect ? { connect } : {}), until: Date.now() + restoreWaitMs });
   }
 
   withdraw(w: string) {
@@ -95,10 +105,12 @@ export class LayoutLink {
   }
 
   /** The tabs offered to window w, once, while the offer lasts. */
-  take(w: string): { workspace: string; tabs: SavedTab[] } | null {
+  take(w: string): { workspace: string; tabs: SavedTab[]; connect?: true } | null {
     const r = this.#restores.get(w);
     this.#restores.delete(w);
-    return r && Date.now() < r.until ? r : null;
+    if (!r || Date.now() >= r.until) return null;
+    const { until: _, ...given } = r;
+    return given;
   }
 
   /** Each pop-out's tabs in the workspace, by window ID, from those that answer in time. */
@@ -241,9 +253,9 @@ export class MainWindows {
    * Opens a pop-out for a saved layout's window, from the user's click (a
    * browser opens one window per click). It shows the tabs disconnected.
    */
-  openRestored(workspace: string, tabs: SavedTab[]): boolean {
+  openRestored(workspace: string, tabs: SavedTab[], connect = false): boolean {
     const w = newWindowId();
-    this.layouts.offer(w, workspace, tabs);
+    this.layouts.offer(w, workspace, tabs, connect);
     const win = window.open(`${popoutPath}?w=${w}`, `lumarack-${w}`, 'popup,width=960,height=640');
     if (!win) {
       this.layouts.withdraw(w);
@@ -289,7 +301,7 @@ export class MainWindows {
         // A window opened to restore a layout (T9.2d): its tabs go to that window only, once.
         const win = this.#opened.get(m.window);
         const r = win && e.source === win ? this.layouts.take(m.window) : null;
-        if (r) post(win!, { type: 'lumarack.restore', window: m.window, workspace: r.workspace, tabs: r.tabs });
+        if (r) post(win!, { type: 'lumarack.restore', window: m.window, ...r });
         return;
       }
       // Only the window opened for this move gets its tickets.
@@ -310,8 +322,10 @@ export class MainWindows {
 
 export type PopoutState = 'waiting' | 'ready' | 'orphan' | 'invalid';
 
-/** Opens a saved layout's tabs in a pop-out, disconnected (T9.2d). */
-export type Restorer = (workspace: string, tabs: SavedTab[]) => Promise<void>;
+/** Opens a saved layout's tabs in a pop-out, disconnected (T9.2d); connect when recovering (R0.10). */
+export type Restorer = (workspace: string, tabs: SavedTab[], connect?: boolean) => Promise<void>;
+/** What a pop-out is given to restore. */
+type Restored = (workspace: string, tabs: SavedTab[], connect?: boolean) => void;
 
 const rememberKey = (w: string) => `lumarack.popout.${w}`;
 
@@ -332,7 +346,7 @@ export interface PopoutLink {
    * Waits for a saved layout's tabs for this window (T9.2d), from the one
    * window that may give them; returns the cleanup.
    */
-  awaitRestore(w: string, channel: BroadcastChannel | null, got: (workspace: string, tabs: SavedTab[]) => void): () => void;
+  awaitRestore(w: string, channel: BroadcastChannel | null, got: Restored): () => void;
 }
 
 /** The opener, while it is open. */
@@ -348,7 +362,7 @@ export const webLink: PopoutLink = {
   awaitRestore(w, _channel, got) {
     const onMessage = (e: MessageEvent) => {
       const m = fromWindow(e, (src) => src === window.opener);
-      if (m?.type === 'lumarack.restore' && m.window === w) got(m.workspace, m.tabs);
+      if (m?.type === 'lumarack.restore' && m.window === w) got(m.workspace, m.tabs, m.connect);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -414,7 +428,7 @@ export function desktopLink(api: Api, channel: () => BroadcastChannel | null): P
       if (!ch) return () => {};
       const onMessage = (e: MessageEvent) => {
         const m = channelMessageOf(e.data);
-        if (m?.type === 'restore' && m.window === w) got(m.workspace, m.tabs);
+        if (m?.type === 'restore' && m.window === w) got(m.workspace, m.tabs, m.connect);
       };
       ch.addEventListener('message', onMessage);
       ch.postMessage({ type: 'restore-ask', window: w });
@@ -485,7 +499,10 @@ export class PopoutWindow {
     if (ch)
       ch.onmessage = (e) => {
         const m = channelMessageOf(e.data);
-        if (m?.type === 'query') this.announce();
+        if (m?.type === 'query') {
+          this.announce();
+          this.shareSession();
+        }
         else if (m?.type === 'layout-query') {
           const tabs = snapshot(this.#tabs, m.workspace);
           if (tabs.length) ch.postMessage({ type: 'layout', window: w, tabs });
@@ -515,7 +532,7 @@ export class PopoutWindow {
     stop.signal.addEventListener('abort', () => receiving.abort());
     // Opened to restore a layout? Only the window that opened it answers.
     if (this.#restorer) {
-      const off = this.#link.awaitRestore(w, ch, (ws, tabs) => void this.#restore(ws, tabs));
+      const off = this.#link.awaitRestore(w, ch, (ws, tabs, connect) => void this.#restore(ws, tabs, connect));
       stop.signal.addEventListener('abort', off);
     }
     void this.#link.receive(w, receiving.signal).then((panes) => {
@@ -532,11 +549,11 @@ export class PopoutWindow {
   }
 
   /** A saved layout's tabs for this window: they open disconnected, and nothing moves here. */
-  async #restore(workspace: string, tabs: SavedTab[]) {
+  async #restore(workspace: string, tabs: SavedTab[], connect?: boolean) {
     if (!this.#restorer || this.#restoring || this.state !== 'waiting') return;
     this.#restoring = true;
     this.#receiving?.abort();
-    await this.#restorer(workspace, tabs);
+    await this.#restorer(workspace, tabs, connect);
     this.state = 'ready';
     this.announce();
   }
@@ -583,6 +600,11 @@ export class PopoutWindow {
       // Storage refused: a reload shows nothing.
     }
     this.#channel?.postMessage({ type: 'state', window: w, panes });
+  }
+
+  /** Tells the main window how this one is arranged, for the last session (R0.10): IDs only. */
+  shareSession(tabs: SessionTab[] = sessionTabs(this.#tabs)) {
+    if (this.id) this.#channel?.postMessage({ type: 'session', window: this.id, tabs });
   }
 
   /** Moves the panes' terminals back to the main window. */
@@ -719,9 +741,9 @@ export class DesktopWindows {
   }
 
   /** Asks Go for a pop-out for a saved layout's window, at its place; it shows the tabs disconnected. */
-  async openRestored(workspace: string, tabs: SavedTab[], place?: Placement): Promise<boolean> {
+  async openRestored(workspace: string, tabs: SavedTab[], place?: Placement, connect = false): Promise<boolean> {
     const w = newWindowId();
-    this.layouts.offer(w, workspace, tabs);
+    this.layouts.offer(w, workspace, tabs, connect);
     const opened = await this.#api.openWindow('popout', w, place);
     if (!opened.ok) {
       this.layouts.withdraw(w);

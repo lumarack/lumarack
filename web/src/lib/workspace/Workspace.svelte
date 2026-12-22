@@ -70,6 +70,9 @@
   import { TerminalTabs, type Edge, type Pane, type PaneKind, type TerminalTarget } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
+  import { sessionTabs } from '../terminal/last-session';
+  import { Recovery } from '../terminal/recovery.svelte';
+  import RecoveryOffer from '../terminal/RecoveryOffer.svelte';
   import type { HostOption, PaneHosts } from '../terminal/pane-hosts';
   import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
   import LayoutBar from '../terminal/LayoutBar.svelte';
@@ -234,6 +237,31 @@
   onMount(() => windows?.start());
   /** Saved layouts (T9.2d): restored panes wait disconnected for Connect. */
   const saved = new SavedLayouts(api, tabs, windows, desktop);
+  /**
+   * The last session (R0.10, T103): saved as panes change, offered at the
+   * next start. Only in the app shell, where the user's settings are.
+   */
+  const recovery = getUserSettings()
+    ? new Recovery(api, settings, {
+        desktop,
+        tabs,
+        reconnectTelnet: (p) => void reconnectTelnet(p),
+        reconnectSerial: (p) => void reconnectSerial(p),
+        openWindows: (w) => void saved.openRecovered(w),
+        placements: () => saved.placements(),
+      })
+    : null;
+  onMount(() => void recovery?.check());
+  onDestroy(() => recovery?.stop());
+  $effect(() => {
+    if (!recovery) return;
+    const main = sessionTabs(tabs);
+    const others = [...(windows?.layouts.sessions ?? [])];
+    const touched = tabs.panes.some((p) => p.kind !== 'empty' && !(p.restored === 'layout' && p.disconnected));
+    // Turning recovery off deletes what is stored.
+    void settings.recover;
+    untrack(() => recovery.changed(main, others, touched));
+  });
   const popOut = windows
     ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }
     : undefined;
@@ -972,7 +1000,7 @@
     void getTelnetPolicy(api, ws.id).then((res) => {
       if (current?.id === ws.id) telnetPolicy = res.ok ? res.data : null;
     });
-    saved.skipPending();
+    saved.skipPending(false);
     saved.notice = '';
     if (!keep) writeURL(ws.id, null);
     model = null;
@@ -1470,7 +1498,7 @@
       out.push({ id: 'macros', label: 'Macros…', run: () => (macroPanel = true) });
       for (const m of macros.macros) out.push({ id: `macro:${m.id}`, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void settings.update({ theme: toggleTheme() }) });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
     for (const w of workspaces) {
       if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
@@ -1662,6 +1690,7 @@
         <Button variant="ghost" aria-label="Dismiss" title="Dismiss" onclick={() => (notice = null)}>{#snippet icon()}<X />{/snippet}</Button>
       </div>
     {/if}
+    {#if recovery}<RecoveryOffer {recovery} />{/if}
     {#if windows}<OtherWindows {windows} />{/if}
     {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}

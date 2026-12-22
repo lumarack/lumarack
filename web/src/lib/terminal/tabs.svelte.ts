@@ -57,11 +57,14 @@ export interface Pane extends TerminalTarget {
   generation: number;
   /** Shown with a Connect button and no terminal until the user connects (T9.2b). */
   disconnected: boolean;
-  /** Opened from a saved layout (T9.2d), so its placeholder says so. */
-  restored?: boolean;
+  /** Opened from a saved layout (T9.2d) or the last session (R0.10), so its placeholder says so. */
+  restored?: 'layout' | 'session';
   /** A serial pane's port and line settings. */
   serial?: SerialPane;
 }
+
+/** A pane of a restored tab: where it connects, and a serial pane's port. */
+export type RestoreTarget = TerminalTarget & { kind: PaneKind; serial?: SerialPane };
 
 /** How a pane opens: on a new terminal, attached to a detached one, or not at all. */
 export interface OpenAs {
@@ -338,12 +341,12 @@ export class TerminalTabs {
    * A new tab from a saved layout (T9.2d): the tree's panes, every one
    * disconnected until the user connects it. It comes to the front.
    */
-  restore(root: Tree<TerminalTarget & { kind: PaneKind }>): TerminalTab {
-    const build = (n: Tree<TerminalTarget & { kind: PaneKind }>): Layout => {
+  restore(root: Tree<RestoreTarget>, from: 'layout' | 'session' = 'layout'): TerminalTab {
+    const build = (n: Tree<RestoreTarget>): Layout => {
       if ('pane' in n) {
-        const { kind, ...target } = n.pane;
-        const pane = this.#pane(target, kind, { disconnected: true });
-        pane.restored = true;
+        const { kind, serial, ...target } = n.pane;
+        const pane = this.#pane(target, kind, { disconnected: true, serial });
+        pane.restored = from;
         return { pane: pane.id };
       }
       return { dir: n.dir, ratio: clampRatio(n.ratio), a: build(n.a), b: build(n.b) };

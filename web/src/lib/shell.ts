@@ -1,6 +1,6 @@
 // What the app shell offers the screens inside it (the command palette's
-// sign-out), the light or dark theme and the left pane's width. Those two
-// choices are all that is kept in localStorage; neither holds workspace data.
+// sign-out), the theme and the left pane's width. Those choices are all that
+// is kept in localStorage; none holds workspace data.
 import { getContext, setContext } from 'svelte';
 
 export interface Shell {
@@ -45,37 +45,76 @@ export function getShell(): Shell | undefined {
   return getContext<Shell | undefined>(key);
 }
 
-export type Theme = 'light' | 'dark';
+/** Whether a theme is a light or a dark one. */
+export type Scheme = 'light' | 'dark';
+
+/** The app's themes (design/tokens.json) and the scheme each one is. */
+export const themeSchemes = {
+  light: 'light',
+  dark: 'dark',
+  midnight: 'dark',
+  paper: 'light',
+  contrast: 'dark',
+} as const satisfies Record<string, Scheme>;
+
+export type Theme = keyof typeof themeSchemes;
+export type ThemeChoice = Theme | 'system';
 
 export const themeKey = 'lumarack-theme';
+export const terminalThemeKey = 'lumarack-terminal-theme';
 
-/** The theme on screen: the one chosen, else the system's. */
-export function currentTheme(): Theme {
-  const set = document.documentElement.dataset.theme;
-  if (set === 'light' || set === 'dark') return set;
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
+const isTheme = (v: unknown): v is Theme => typeof v === 'string' && Object.hasOwn(themeSchemes, v);
 
-/** Applies the stored choice, if any; storage may be unavailable. */
-export function applyStoredTheme() {
-  let stored: string | null = null;
+function remember(key: string, value: string | null) {
   try {
-    stored = localStorage.getItem(themeKey);
-  } catch {
-    // Storage blocked: follow the system.
-  }
-  if (stored === 'light' || stored === 'dark') document.documentElement.dataset.theme = stored;
-}
-
-/** Switches between light and dark and remembers the choice. */
-export function toggleTheme(): Theme {
-  const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-  try {
-    localStorage.setItem(themeKey, next);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
     // Kept for this page only.
   }
+}
+
+/** The light or dark of what is on screen: the chosen theme's, else the system's. */
+export function currentScheme(): Scheme {
+  const set = document.documentElement.dataset.theme;
+  if (isTheme(set)) return themeSchemes[set];
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+/** Puts a theme on screen and remembers it on this device, for the sign-in page. */
+export function applyTheme(choice: ThemeChoice) {
+  const theme = isTheme(choice) ? choice : null;
+  if (theme) document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+  remember(themeKey, theme);
+}
+
+/** Puts a terminal colour scheme on screen; 'app' follows the app's theme. */
+export function applyTerminalTheme(id: string) {
+  const scheme = id === 'app' || !/^[a-z-]{1,32}$/.test(id) ? null : id;
+  if (scheme) document.documentElement.dataset.terminalTheme = scheme;
+  else delete document.documentElement.dataset.terminalTheme;
+  remember(terminalThemeKey, scheme);
+}
+
+/** Applies the choices stored on this device, if any; storage may be unavailable. */
+export function applyStoredTheme() {
+  let theme: string | null = null;
+  let terminal: string | null = null;
+  try {
+    theme = localStorage.getItem(themeKey);
+    terminal = localStorage.getItem(terminalThemeKey);
+  } catch {
+    // Storage blocked: follow the system.
+  }
+  if (isTheme(theme)) applyTheme(theme);
+  if (terminal) applyTerminalTheme(terminal);
+}
+
+/** Switches between the light and the dark theme. The caller saves the answer to the user's settings. */
+export function toggleTheme(): Theme {
+  const next: Theme = currentScheme() === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
   return next;
 }
 

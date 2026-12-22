@@ -6,13 +6,14 @@
   pop-out whose opener is gone shows its panes disconnected, with Connect.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { getApi } from '../api';
   import Button from '../components/Button.svelte';
   import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
   import ConnectAll from './ConnectAll.svelte';
+  import { sessionTabs } from './last-session';
   import { droppedNote, restoreTabs, type SavedTab } from './layouts';
   import { canMove, desktopLink, PopoutWindow, webLink } from './moves.svelte';
   import { TerminalTabs, type Pane } from './tabs.svelte';
@@ -22,9 +23,11 @@
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
   /** A saved layout's window (T9.2d): its tabs open disconnected, as the server resolves their hosts now. */
-  async function restore(workspace: string, saved: SavedTab[]) {
+  async function restore(workspace: string, saved: SavedTab[], connect?: boolean) {
     const { dropped } = await restoreTabs(api, tabs, workspace, saved);
     tabs.notice = droppedNote(dropped);
+    // Recovering the last session (R0.10): the main window's click connects SSH here too.
+    if (connect) for (const p of [...tabs.panes]) if (p.kind === 'terminal' || p.kind === 'sftp') tabs.reconnect(p.id);
   }
   // On the desktop, Go opened this window and the tickets come through its handoff (T9.2c).
   const pop: PopoutWindow = new PopoutWindow(
@@ -61,6 +64,12 @@
       }
     }
   }
+
+  // The arrangement, for the last session (R0.10); reading it follows every change.
+  $effect(() => {
+    const arrangement = sessionTabs(tabs);
+    if (pop.state !== 'waiting') untrack(() => pop.shareSession(arrangement));
+  });
 
   // Every change of the panes is told to the other windows (descriptors only).
   $effect(() => {

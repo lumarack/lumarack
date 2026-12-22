@@ -534,11 +534,13 @@
   {#if tab.disconnected}
     <div class="ended">
       <p class="small">
-        {tab.restored
-          ? 'Restored from a saved layout. Nothing is connected until you connect.'
-          : 'This terminal ended with its window. Connect opens a new one.'}
+        {tab.restored === 'session'
+          ? 'From your previous session. Nothing is connected until you reconnect.'
+          : tab.restored
+            ? 'Restored from a saved layout. Nothing is connected until you connect.'
+            : 'This terminal ended with its window. Connect opens a new one.'}
       </p>
-      <Button onclick={onReconnect}>Connect</Button>
+      <Button onclick={onReconnect}>{tab.restored === 'session' ? 'Reconnect' : 'Connect'}</Button>
     </div>
   {:else if session?.phase === 'closed' && session.ended}
     {@const ended = session.ended}

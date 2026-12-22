@@ -10,6 +10,7 @@
 // - Every message is checked by shape; anything else is dropped whole.
 import type { Environment } from '../types';
 import { savedTabsOf, type SavedTab } from './layouts';
+import { sessionTabsOf, type SessionTab } from './last-session';
 import type { TerminalTarget } from './tabs.svelte';
 
 /** A pane as another window sees it: where it connects, never a secret. */
@@ -99,12 +100,16 @@ export interface Return {
   window: string;
   panes: PaneHandoff[];
 }
-/** Opener → pop-out w (web, T9.2d): a saved layout's tabs, to open disconnected. IDs only. */
+/**
+ * Opener → pop-out w (web, T9.2d): a saved layout's tabs, to open disconnected.
+ * IDs only. connect (R0.10): recovering the last session, SSH panes connect.
+ */
 export interface Restore {
   type: 'lumarack.restore';
   window: string;
   workspace: string;
   tabs: SavedTab[];
+  connect?: true;
 }
 export type WindowMessage = Hello | Panes | Return | Restore;
 
@@ -114,8 +119,9 @@ export function windowMessageOf(v: unknown): WindowMessage | null {
   if (v.type === 'lumarack.hello') return { type: v.type, window: v.window };
   if (v.type === 'lumarack.restore') {
     const tabs = savedTabsOf(v.tabs);
-    return tabs && Object.keys(v).length === 4 && typeof v.workspace === 'string' && idPattern.test(v.workspace)
-      ? { type: v.type, window: v.window, workspace: v.workspace, tabs }
+    const connect = v.connect === true;
+    return tabs && Object.keys(v).length === (connect ? 5 : 4) && typeof v.workspace === 'string' && idPattern.test(v.workspace)
+      ? { type: v.type, window: v.window, workspace: v.workspace, tabs, ...(connect ? { connect } : {}) }
       : null;
   }
   if (v.type !== 'lumarack.panes' && v.type !== 'lumarack.return') return null;
@@ -183,8 +189,24 @@ export interface RestoreGive {
   window: string;
   workspace: string;
   tabs: SavedTab[];
+  connect?: true;
 }
-export type ChannelMessage = WindowState | WindowGone | WindowQuery | HandoffWaiting | LayoutQuery | LayoutReply | RestoreAsk | RestoreGive;
+/** A pop-out's arrangement over every workspace, for the last session (R0.10): IDs only. */
+export interface SessionState {
+  type: 'session';
+  window: string;
+  tabs: SessionTab[];
+}
+export type ChannelMessage =
+  | WindowState
+  | WindowGone
+  | WindowQuery
+  | HandoffWaiting
+  | LayoutQuery
+  | LayoutReply
+  | RestoreAsk
+  | RestoreGive
+  | SessionState;
 
 /** The layout messages (T9.2d), by exact shape; null for anything else. */
 function layoutMessageOf(v: Record<string, unknown>): ChannelMessage | null {
@@ -196,8 +218,9 @@ function layoutMessageOf(v: Record<string, unknown>): ChannelMessage | null {
   const tabs = savedTabsOf(v.tabs);
   if (!tabs) return null;
   if (v.type === 'layout') return n === 3 ? { type: v.type, window: v.window, tabs } : null;
-  if (v.type === 'restore' && n === 4 && typeof v.workspace === 'string' && idPattern.test(v.workspace))
-    return { type: v.type, window: v.window, workspace: v.workspace, tabs };
+  const connect = v.connect === true;
+  if (v.type === 'restore' && n === (connect ? 5 : 4) && typeof v.workspace === 'string' && idPattern.test(v.workspace))
+    return { type: v.type, window: v.window, workspace: v.workspace, tabs, ...(connect ? { connect } : {}) };
   return null;
 }
 
@@ -210,6 +233,10 @@ export function channelMessageOf(v: unknown): ChannelMessage | null {
     return Object.keys(v).length === 2 && (v.window === mainWindowId || isWindowId(v.window)) ? { type: 'handoff', window: v.window as string } : null;
   if (!isWindowId(v.window)) return null;
   if (v.type === 'gone') return Object.keys(v).length === 2 ? { type: 'gone', window: v.window } : null;
+  if (v.type === 'session') {
+    const tabs = Object.keys(v).length === 3 ? sessionTabsOf(v.tabs) : null;
+    return tabs && { type: 'session', window: v.window, tabs };
+  }
   if (v.type !== 'state' || Object.keys(v).length !== 3 || !Array.isArray(v.panes) || v.panes.length > maxWindowPanes) return null;
   // A descriptor with any field beyond its own (a ticket, say) is not one.
   if (v.panes.some((p) => !isObj(p) || Object.keys(p).length !== 6)) return null;
