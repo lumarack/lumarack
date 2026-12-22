@@ -58,7 +58,7 @@ function expectNothingStored(calls: { path: string }[]) {
     const all = JSON.stringify({ ...store });
     for (const s of [secret, password, ...codes]) expect(all).not.toContain(s);
   }
-  for (const s of [secret, password, location.href, ...codes].slice(0, 2)) {
+  for (const s of [secret, password, ...codes]) {
     for (const c of calls) expect(c.path).not.toContain(s);
     expect(location.href).not.toContain(s);
   }
@@ -142,6 +142,7 @@ describe('login: the second step', () => {
     await type('Code or recovery code', '123456');
     await click('Sign in');
     expect(await screen.findByLabelText('Recovery code')).toBeInTheDocument();
+    expect(screen.getByText(/so codes from your authenticator/)).toHaveTextContent('go back and sign in again');
   });
 
   it('lets an instance admin unseal, then asks for the code', async () => {
@@ -227,6 +228,30 @@ async function enrol(extra: Record<string, Reply | Reply[]> = {}, shell: Partial
 }
 
 describe('account: two-factor login', () => {
+  it('says to make new codes when the codes did not arrive', async () => {
+    await enrol({ 'POST /api/totp/confirm': { status: 200, text: 'garbled' } });
+    await type('Code from the app', '123456');
+    await click('Turn on two-factor login');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Make new recovery codes now');
+  });
+
+  it('warns before leaving while the codes are on their way', async () => {
+    const holdLeave = vi.fn(() => () => {});
+    await account(
+      {
+        'GET /api/totp': status({ enabled: true, recoveryCodesLeft: 1 }),
+        'POST /api/totp/recovery-codes': { status: 200, body: { recoveryCodes: codes } },
+      },
+      { holdLeave },
+    );
+    await fireEvent.click(await screen.findByRole('button', { name: 'New recovery codes' }));
+    await type('Your Lumarack password', password);
+    await type('Code or recovery code', '123456');
+    expect(holdLeave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Make new codes' }));
+    await waitFor(() => expect(holdLeave).toHaveBeenCalled());
+  });
+
   it('sets it up: QR code, key as text, codes shown once with copy and download', async () => {
     const release = vi.fn();
     const holdLeave = vi.fn(() => release);
@@ -409,6 +434,38 @@ describe('Api: confirming an enrolment replaces the session', () => {
     expect(writes).toEqual(['csrf-operator', 'csrf-new']);
   });
 
+  it('ends a session that arrives after Log out', async () => {
+    let release: (r: Response) => void = () => {};
+    const json = (code: number, body: unknown) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
+    const log: string[] = [];
+    const onUnauthorized = vi.fn();
+    const api = new Api(onUnauthorized, async (path, init) => {
+      log.push(`${path} ${new Headers(init?.headers).get('X-CSRF-Token')}`);
+      if (path === '/api/session') return json(200, operator);
+      if (path === '/api/totp/confirm') return new Promise<Response>((resolve) => (release = resolve));
+      return new Response(null, { status: 204 });
+    });
+    await api.session();
+    const pending = api.confirmTotp('123456');
+    await api.logout();
+    release(json(200, { recoveryCodes: codes, session: { ...operator, csrfToken: 'csrf-new' } }));
+    expect((await pending).ok).toBe(false);
+    expect(log.at(-1)).toBe('/api/logout csrf-new');
+    expect(onUnauthorized).toHaveBeenCalled();
+  });
+
+  it('reads the session again when the answer cannot be read', async () => {
+    const server = fakeServer({
+      'POST /api/totp/confirm': { status: 200, text: 'garbled' },
+      'GET /api/session': { status: 200, body: { ...operator, csrfToken: 'csrf-new' } },
+      'POST /api/next': { status: 204 },
+    });
+    const api = new Api(() => {});
+    expect((await api.confirmTotp('123456')).ok).toBe(false);
+    await api.send('POST', '/api/next', {});
+    expect(new Headers(server.writes().at(-1)!.init.headers).get('X-CSRF-Token')).toBe('csrf-new');
+  });
+
   it('signs out when the confirmation itself finds no session', async () => {
     fakeServer({ 'POST /api/totp/confirm': refusal(401, 'Sign in.') });
     const onUnauthorized = vi.fn();
@@ -466,7 +523,12 @@ describe('the workspace requirement', () => {
     });
     const box = await screen.findByRole('checkbox', { name: 'Require two-factor login' });
     await fireEvent.click(box);
-    await waitFor(() => expect(box).toBeEnabled());
+    // Nothing is sent before the confirmation.
+    expect(screen.getByRole('dialog')).toHaveTextContent('lose access at once');
+    expect(server.writes()).toHaveLength(0);
+    expect(box).not.toBeChecked();
+    await click('Require two-factor login');
+    await waitFor(() => expect(box).toBeChecked());
     expect(box).toBeChecked();
     expect(server.bodyOf('PUT', path)).toEqual({ required: true });
   });
@@ -478,6 +540,7 @@ describe('the workspace requirement', () => {
     });
     const box = await screen.findByRole('checkbox', { name: 'Require two-factor login in Client A' });
     await fireEvent.click(box);
+    await click('Require two-factor login');
     expect(await screen.findByRole('alert')).toHaveTextContent('your own account first');
     expect(box).not.toBeChecked();
     expect(screen.getByRole('link', { name: 'Set up two-factor login' })).toHaveAttribute('href', '/account');

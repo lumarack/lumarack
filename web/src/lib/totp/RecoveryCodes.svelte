@@ -1,17 +1,14 @@
 <!--
-  New recovery codes, shown once: copy, download and a warning before
-  leaving, until the user says they are saved. The codes stay in this
+  New recovery codes, shown once: copy and download, until the user says
+  they are saved. The codes stay in this
   component's memory; the downloaded file is made in the page.
 -->
 <script lang="ts">
-  import { beforeNavigate } from '$app/navigation';
   import { onMount } from 'svelte';
   import Button from '../components/Button.svelte';
-  import { getShell } from '../shell';
 
   let { codes, username, onDone }: { codes: string[]; username: string; onDone: () => void } = $props();
 
-  const warning = 'These recovery codes are not shown again. Leave without saving them?';
   let note = $state('');
   let saved = $state(false);
   let heading = $state<HTMLHeadingElement>();
@@ -37,22 +34,8 @@
     note = 'Downloaded. Keep the file somewhere safe.';
   }
 
-  function beforeUnload(event: BeforeUnloadEvent) {
-    event.preventDefault();
-  }
-
-  // In-app links; leaving the page itself is beforeUnload's.
-  beforeNavigate((navigation) => {
-    if (navigation.type !== 'leave' && !window.confirm(warning)) navigation.cancel();
-  });
-
-  onMount(() => {
-    heading?.focus();
-    return getShell()?.holdLeave?.(warning);
-  });
+  onMount(() => heading?.focus());
 </script>
-
-<svelte:window onbeforeunload={beforeUnload} />
 
 <div class="codes">
   <h3 class="body-strong" tabindex="-1" bind:this={heading}>Save your recovery codes</h3>

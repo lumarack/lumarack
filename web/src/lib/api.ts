@@ -262,8 +262,10 @@ export class Api {
    * While an enrolment is confirmed the server replaces the session, so a
    * 401 to a request made with the old one says nothing about the new one.
    */
-  #replacing = 0;
+  #replacing: Promise<unknown> | null = null;
   #replaced = 0;
+  /** Counts Log out calls, so a session that arrives after one is ended too. */
+  #signOuts = 0;
   /** Told when a workspace refuses the account for want of two-factor login. */
   #totpRequired = new Set<() => void>();
 
@@ -297,7 +299,7 @@ export class Api {
       init.headers = headers;
       init.body = JSON.stringify(body ?? {});
     }
-    const at = this.#replaced;
+    const since = this.#replaced;
     let res: Response;
     try {
       res = await this.#fetch(path, init);
@@ -305,10 +307,12 @@ export class Api {
       return { ok: false, kind: 'error', status: 0, message: unreachable };
     }
     const data = await readJSON(res);
-    if (res.status === 401 && needsSession && (this.#replacing > 0 || at !== this.#replaced)) {
-      return { ok: false, kind: 'unauthorized', status: 401, message: messageOf(data, 401), code: codeOf(data) };
-    }
-    return this.#result<T>(res.status, data, res.headers.get('Retry-After'), needsSession);
+    return this.#result<T>(res.status, data, res.headers.get('Retry-After'), needsSession, since);
+  }
+
+  /** Whether the session was replaced, or is being, since a request that started at. */
+  #stale(at: number): boolean {
+    return this.#replacing !== null || at !== this.#replaced;
   }
 
   /** Runs listener whenever a workspace answers totp_required; returns how to stop. */
@@ -317,15 +321,20 @@ export class Api {
     return () => this.#totpRequired.delete(listener);
   }
 
-  /** An answer's status and JSON body as a result; 401 ends the session here. */
-  #result<T>(status: number, data: unknown, retryAfterHeader: string | null, needsSession: boolean): ApiResult<T> {
+  /**
+   * An answer's status and JSON body as a result; 401 ends the session here,
+   * unless the request was made with a session replaced since.
+   */
+  #result<T>(status: number, data: unknown, retryAfterHeader: string | null, needsSession: boolean, at: number): ApiResult<T> {
     if (status >= 200 && status < 300) return { ok: true, status, data: data as T };
     const message = messageOf(data, status);
     const code = codeOf(data);
     if (status === 403 && code === 'totp_required') for (const tell of this.#totpRequired) tell();
     if (status === 401) {
-      this.#csrfToken = null;
-      if (needsSession) this.#onUnauthorized();
+      if (!this.#stale(at)) {
+        this.#csrfToken = null;
+        if (needsSession) this.#onUnauthorized();
+      }
       return { ok: false, kind: 'unauthorized', status: 401, message, code };
     }
     if (status === 429) {
@@ -378,6 +387,7 @@ export class Api {
   ): Promise<ApiResult<T> | ({ ok: false; body: unknown } & ApiError)> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('postFile: not an API path');
     if (this.#csrfToken === null) return { ok: false, kind: 'error', status: 0, message: 'Log in again to send the file.', body: undefined };
+    const since = this.#replaced;
     let res: Response;
     try {
       res = await this.#fetch(path, {
@@ -393,7 +403,7 @@ export class Api {
       return { ok: false, kind: 'error', status: 0, message: unreachable, body: undefined };
     }
     const data = await readJSON(res);
-    const out = this.#result<unknown>(res.status, data, res.headers.get('Retry-After'), true);
+    const out = this.#result<unknown>(res.status, data, res.headers.get('Retry-After'), true, since);
     if (!out.ok) return { ...out, body: data };
     if (isValid && !isValid(out.data)) return { ok: false, kind: 'error', status: out.status, message: malformed, body: undefined };
     return { ok: true, status: out.status, data: out.data as T };
@@ -406,6 +416,7 @@ export class Api {
    */
   async getText(path: string, max: number): Promise<ApiResult<string>> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('getText: not an API path');
+    const since = this.#replaced;
     let res: Response;
     try {
       res = await this.#fetch(path, {
@@ -420,7 +431,7 @@ export class Api {
     }
     if (res.status < 200 || res.status >= 300) {
       const data = await readJSON(res);
-      return this.#result<string>(res.status, data, res.headers.get('Retry-After'), true);
+      return this.#result<string>(res.status, data, res.headers.get('Retry-After'), true, since);
     }
     const length = Number(res.headers.get('Content-Length') ?? '0');
     if (length > max) return { ok: false, kind: 'error', status: res.status, message: tooLarge };
@@ -467,6 +478,7 @@ export class Api {
       await sink.abort().catch(() => {});
       return out;
     };
+    const since = this.#replaced;
     let res: Response;
     try {
       res = await this.#fetch(path, {
@@ -481,7 +493,7 @@ export class Api {
     }
     if (res.status < 200 || res.status >= 300 || res.body === null) {
       const data = await readJSON(res);
-      const out = this.#result<null>(res.status, data, res.headers.get('Retry-After'), true);
+      const out = this.#result<null>(res.status, data, res.headers.get('Retry-After'), true, since);
       return fail(out.ok ? { ok: false, kind: 'error', status: res.status, message: malformed } : out);
     }
     try {
@@ -547,6 +559,7 @@ export class Api {
       return { abort: () => {}, done };
     }
     const xhr = new XMLHttpRequest();
+    const since = this.#replaced;
     const sent = new URL(path, location.href);
     const done = new Promise<ApiResult<T>>((resolve) => {
       const fail = (message: string, code?: string) => resolve({ ok: false, kind: 'error', status: 0, message, code });
@@ -569,7 +582,7 @@ export class Api {
             data = undefined;
           }
         }
-        resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true));
+        resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true, since));
       };
     });
     xhr.open('PUT', path);
@@ -593,7 +606,14 @@ export class Api {
 
   /** The current session; 401 (no session) does not trigger onUnauthorized. */
   async session(): Promise<ApiResult<Session>> {
-    return this.#session(await this.#request('GET', '/api/session', undefined, false));
+    // An answer about a session being replaced is asked for again, so that
+    // neither its 401 nor its old CSRF token is taken.
+    for (let tries = 0; ; tries++) {
+      await this.#replacing;
+      const since = this.#replaced;
+      const res = await this.#request('GET', '/api/session', undefined, false);
+      if (tries > 0 || !this.#stale(since)) return this.#session(res);
+    }
   }
 
   /** A 200 is the session; a 202 asks for the second factor and starts none. */
@@ -625,28 +645,45 @@ export class Api {
 
   /**
    * Confirms an enrolment. The server ends every session of the user and
-   * starts a new one, whose CSRF token replaces this one.
+   * starts a new one, whose CSRF token replaces this one. A new session that
+   * arrives after Log out is ended at once. When the answer is lost or
+   * cannot be read, the session is read again, as the server may have
+   * replaced it.
    */
   async confirmTotp(code: string): Promise<ApiResult<Enrolled>> {
-    this.#replacing++;
+    const signOuts = this.#signOuts;
+    const request = this.#request<unknown>('POST', '/api/totp/confirm', { code }, false);
+    this.#replacing = request;
+    let res: ApiResult<unknown>;
+    let out: ApiResult<Enrolled>;
     try {
-      const res = await this.#request<unknown>('POST', '/api/totp/confirm', { code }, false);
-      if (!res.ok) {
-        if (res.kind === 'unauthorized') this.#onUnauthorized();
-        return res;
-      }
+      res = await request;
+    } finally {
+      this.#replacing = null;
+    }
+    if (res.ok) {
+      this.#replaced++;
       const data = res.data as { recoveryCodes?: unknown; session?: unknown } | null;
       const session = this.#session({ ...res, data: data?.session });
-      if (!session.ok) return session;
-      this.#replaced++;
-      if (!isRecoveryCodes(data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
-      return { ...res, data: { recoveryCodes: data.recoveryCodes, session: session.data } };
-    } finally {
-      this.#replacing--;
+      if (session.ok && isRecoveryCodes(data)) {
+        out = { ...res, data: { recoveryCodes: data.recoveryCodes, session: session.data } };
+      } else out = { ok: false, kind: 'error', status: res.status, message: malformed };
+    } else {
+      if (res.kind === 'unauthorized') this.#onUnauthorized();
+      out = res;
     }
+    const lost = !out.ok && (out.status === 0 || (out.status >= 200 && out.status < 300));
+    if (lost) await this.session();
+    if (signOuts !== this.#signOuts && (out.ok || lost)) {
+      await this.logout();
+      this.#onUnauthorized();
+      return { ok: false, kind: 'unauthorized', status: 401, message: 'You signed out.' };
+    }
+    return out;
   }
 
   async logout(): Promise<ApiResult<undefined>> {
+    this.#signOuts++;
     const res = await this.#request<undefined>('POST', '/api/logout', {}, false);
     if (res.ok) this.#csrfToken = null;
     return res;

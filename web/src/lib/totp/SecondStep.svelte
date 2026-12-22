@@ -82,7 +82,9 @@
     <p class="body">
       The vault is sealed, so codes from your authenticator app cannot be checked. Use a recovery code{factor.canUnseal
         ? ', or unseal the vault.'
-        : '. Otherwise wait until an instance admin has unsealed the vault, then sign in again.'}
+        : factor.vaultSealed
+          ? '. Otherwise wait until an instance admin has unsealed the vault, then sign in again.'
+          : '. Otherwise go back and sign in again: an instance admin can then unseal the vault here, and others wait until one has.'}
     </p>
   {/if}
   <form bind:this={form} onsubmit={submit} aria-labelledby="second-title">

@@ -10,6 +10,7 @@
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import { disableTotp, enrolTotp, newRecoveryCodes, type Enrolment, type TotpStatus } from './api';
+  import LeaveGuard from './LeaveGuard.svelte';
   import QrCode from './QrCode.svelte';
   import RecoveryCodes from './RecoveryCodes.svelte';
 
@@ -36,6 +37,8 @@
   let notice = $state('');
   let busy = $state(false);
   let section = $state<HTMLElement>();
+  /** A request that answers with recovery codes is in flight. */
+  let producing = $state(false);
 
   /** The key in groups of four, as authenticator apps show it. */
   const grouped = $derived(enrolment?.secret.replace(/(.{4})(?=.)/g, '$1 ') ?? '');
@@ -79,15 +82,28 @@
   async function confirm(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
-    busy = true;
+    busy = producing = true;
     error = '';
     const sent = code.trim();
     code = '';
     const res = await api.confirmTotp(sent);
     busy = false;
-    if (!res.ok) return refused(res);
+    if (!res.ok) {
+      producing = false;
+      // The answer was lost: the server may have turned it on all the same.
+      if (res.status === 0 || (res.status >= 200 && res.status < 300)) {
+        await reload();
+        if (status?.enabled) {
+          go('idle');
+          error = 'Two-factor login is on, but the recovery codes did not arrive. Make new recovery codes now.';
+          return;
+        }
+      }
+      return refused(res);
+    }
     go('codes');
     codes = res.data.recoveryCodes;
+    producing = false;
     await reload();
   }
 
@@ -105,8 +121,9 @@
       go('idle');
       notice = 'Two-factor login is off.';
     } else {
+      producing = true;
       const res = await newRecoveryCodes(api, secret, factor);
-      busy = false;
+      busy = producing = false;
       if (!res.ok) return refused(res);
       go('codes');
       codes = res.data.recoveryCodes;
@@ -116,6 +133,9 @@
 </script>
 
 <section class="totp" bind:this={section} aria-labelledby="totp-title">
+  {#if producing || step === 'codes'}
+    <LeaveGuard message="The recovery codes are shown only once. Leave without saving them?" />
+  {/if}
   <h2 id="totp-title" class="heading-2">Two-factor login</h2>
   {#if notice}<p class="body" role="status">{notice}</p>{/if}
 
