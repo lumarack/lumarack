@@ -144,7 +144,8 @@ func hostsQuery(extra string) string {
 			-- endpoints has no workspace_id: h, filtered below, scopes it (T12).
 			(SELECT json_group_array(json_object('id', e.id, 'kind', e.kind, 'address', e.address, 'port', e.port))
 				FROM (SELECT id, kind, address, port FROM endpoints WHERE host_id = h.id
-					ORDER BY kind, address, id) e)
+					UNION ALL SELECT id, kind, address, port FROM remote_endpoints
+					WHERE workspace_id = ?1 AND host_id = h.id ORDER BY kind, address, id) e)
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
 		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3) AND (?7 = 0 OR h.folder_id IS NULL)
 			AND (?8 = 1 OR coalesce(t.visible, 0) = 1)

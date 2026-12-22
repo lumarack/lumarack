@@ -248,8 +248,9 @@ var conditionSQL = map[string]string{
 			SELECT f.id, s.depth + 1 FROM folders f JOIN sub s ON f.parent_id = s.id
 			WHERE f.workspace_id = ?1 AND s.depth < ?2)
 		SELECT id FROM sub), 0)`,
-	"endpoint has_kind": `EXISTS (SELECT 1 FROM endpoints e WHERE e.host_id = h.id AND e.kind = %[1]s)`,
-	"driver eq":         `EXISTS (SELECT 1 FROM endpoints e WHERE e.host_id = h.id AND e.kind = 'bmc' AND e.driver = %[1]s)`,
+	"endpoint has_kind": `(EXISTS (SELECT 1 FROM endpoints e WHERE e.host_id = h.id AND e.kind = %[1]s)
+		OR EXISTS (SELECT 1 FROM remote_endpoints r WHERE r.workspace_id = h.workspace_id AND r.host_id = h.id AND r.kind = %[1]s))`,
+	"driver eq": `EXISTS (SELECT 1 FROM endpoints e WHERE e.host_id = h.id AND e.kind = 'bmc' AND e.driver = %[1]s)`,
 }
 
 // likeEscaper escapes LIKE's wildcards and its escape character.

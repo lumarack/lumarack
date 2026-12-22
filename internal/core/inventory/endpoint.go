@@ -26,6 +26,7 @@ type Endpoint struct {
 	Port           int
 	Driver         string
 	TLSFingerprint string
+	Remote
 }
 
 // NewEndpoint describes an endpoint to create. Port 0 means the kind's
@@ -35,6 +36,7 @@ type NewEndpoint struct {
 	Address string
 	Port    int
 	Driver  string
+	Remote
 }
 
 // EndpointUpdate holds the fields to change; nil leaves a field as it is.
@@ -43,10 +45,15 @@ type EndpointUpdate struct {
 	Address *string
 	Port    *int
 	Driver  *string
+	// Via, Username, Domain and Share change a VNC or RDP endpoint.
+	Via      *string
+	Username *string
+	Domain   *string
+	Share    *Share
 }
 
 // Endpoint kinds and their default ports.
-var defaultPorts = map[string]int{"ssh": 22, "bmc": 443, "https": 443}
+var defaultPorts = map[string]int{"ssh": 22, "bmc": 443, "https": 443, KindVNC: 5900, KindRDP: 3389}
 
 // BMCDrivers are the drivers a BMC endpoint may name; empty means detect.
 var BMCDrivers = []string{"", "idrac", "ilo", "supermicro", "redfish"}
@@ -160,7 +167,7 @@ func endpointDetails(details map[string]any, hostID string, e Endpoint) {
 
 // CreateEndpoint adds an endpoint to a host of the workspace.
 func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in NewEndpoint) (Endpoint, error) {
-	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
+	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver, Remote: in.Remote}
 	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
 	ev.Details["host"] = auditID(hostID)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
@@ -180,7 +187,7 @@ func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, host
 // without a pin. A refusal is returned, not audited.
 func (s *Service) CreateEndpointTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID, hostID string, in NewEndpoint,
 	details map[string]any) (Endpoint, error) {
-	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver}
+	e := Endpoint{ID: id.New(), HostID: hostID, Kind: in.Kind, Port: in.Port, Driver: in.Driver, Remote: in.Remote}
 	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
 	ev.Details["host"] = auditID(hostID)
 	maps.Copy(ev.Details, details)
@@ -210,21 +217,35 @@ func createEndpoint(ctx context.Context, tx *sql.Tx, workspaceID string, e *Endp
 	if !validDriver(e.Kind, e.Driver) {
 		return ErrInvalidDriver
 	}
-	var err error
-	if e.Address, err = cleanAddress(address); err != nil {
-		return err
+	if IsRemoteKind(e.Kind) {
+		if err := checkRemote(e, address); err != nil {
+			return err
+		}
+	} else {
+		if e.Remote != (Remote{}) {
+			return ErrInvalidVia
+		}
+		var err error
+		if e.Address, err = cleanAddress(address); err != nil {
+			return err
+		}
 	}
 	endpointDetails(details, e.HostID, *e)
+	remoteDetails(details, *e)
 	if _, _, err := host(ctx, tx, workspaceID, e.HostID); err != nil {
 		return err
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM endpoints
-		WHERE host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, e.HostID, workspaceID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM endpoints
+		WHERE host_id = ?1 AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?2))
+		+ (SELECT count(*) FROM remote_endpoints WHERE host_id = ?1 AND workspace_id = ?2)`, e.HostID, workspaceID).Scan(&count); err != nil {
 		return fmt.Errorf("counting endpoints: %w", err)
 	}
 	if count >= MaxEndpoints {
 		return ErrTooManyEndpoints
+	}
+	if IsRemoteKind(e.Kind) {
+		return insertRemote(ctx, tx, workspaceID, *e)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO endpoints (id, host_id, kind, address, port, driver)
 		VALUES (?, ?, ?, ?, ?, ?)`, e.ID, e.HostID, e.Kind, e.Address, e.Port, e.Driver); err != nil {
@@ -249,6 +270,20 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			return err
 		}
 		oldAddress, oldPort := e.Address, e.Port
+		if IsRemoteKind(e.Kind) {
+			if err := changeRemote(&e, u); err != nil {
+				return err
+			}
+			endpointDetails(ev.Details, hostID, e)
+			remoteDetails(ev.Details, e)
+			if e.Address != oldAddress || e.Port != oldPort {
+				ev.Details["old_address"], ev.Details["old_port"] = oldAddress, oldPort
+			}
+			return updateRemote(ctx, tx, workspaceID, e)
+		}
+		if u.Via != nil || u.Username != nil || u.Domain != nil || u.Share != nil {
+			return ErrInvalidVia
+		}
 		moved := false
 		if u.Address != nil {
 			addr, err := cleanAddress(*u.Address)
@@ -322,6 +357,37 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 	return e, nil
 }
 
+// changeRemote applies u to a VNC or RDP endpoint and checks the result as
+// a whole: an address allowed through SSH may not be one on the network.
+func changeRemote(e *Endpoint, u EndpointUpdate) error {
+	if u.Driver != nil && *u.Driver != "" {
+		return ErrInvalidDriver
+	}
+	address := e.Address
+	if u.Address != nil {
+		address = *u.Address
+	}
+	if u.Port != nil {
+		if *u.Port < 1 || *u.Port > 65535 {
+			return ErrInvalidPort
+		}
+		e.Port = *u.Port
+	}
+	if u.Via != nil {
+		e.Via = *u.Via
+	}
+	if u.Username != nil {
+		e.Username = *u.Username
+	}
+	if u.Domain != nil {
+		e.Domain = *u.Domain
+	}
+	if u.Share != nil {
+		e.Share = *u.Share
+	}
+	return checkRemote(e, address)
+}
+
 // DeleteEndpoint deletes an endpoint of a host of the workspace.
 func (s *Service) DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error {
 	ev := newEvent(ActionEndpointDelete, actorID, workspaceID, "endpoint:"+auditID(endpointID))
@@ -335,8 +401,12 @@ func (s *Service) DeleteEndpoint(ctx context.Context, actorID, workspaceID, host
 			return err
 		}
 		endpointDetails(ev.Details, hostID, e)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM endpoints
-			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`, e.ID, hostID, workspaceID); err != nil {
+		query := `DELETE FROM endpoints
+			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`
+		if IsRemoteKind(e.Kind) {
+			query = `DELETE FROM remote_endpoints WHERE id = ? AND host_id = ? AND workspace_id = ?`
+		}
+		if _, err := tx.ExecContext(ctx, query, e.ID, hostID, workspaceID); err != nil {
 			return fmt.Errorf("deleting endpoint: %w", err)
 		}
 		return nil
@@ -402,7 +472,11 @@ func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]En
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing endpoints: %w", err)
 	}
-	return out, nil
+	remote, err := remoteEndpoints(ctx, q, workspaceID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, remote...), nil
 }
 
 // endpoint reads one endpoint of a host of the workspace.
@@ -413,7 +487,7 @@ func endpoint(ctx context.Context, q queryRower, workspaceID, hostID, endpointID
 		WHERE h.workspace_id = ? AND e.host_id = ? AND e.id = ?`, workspaceID, hostID, endpointID).
 		Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Endpoint{}, ErrNotFound
+		return remoteEndpoint(ctx, q, workspaceID, hostID, endpointID)
 	}
 	if err != nil {
 		return Endpoint{}, fmt.Errorf("reading endpoint: %w", err)
@@ -492,6 +566,10 @@ func (s *Service) BMCEndpointAddress(ctx context.Context, workspaceID, endpointI
 // CleanAddress is cleanAddress for other packages: it checks an endpoint
 // address as CreateEndpoint does and returns its canonical form.
 func CleanAddress(addr string) (string, error) { return cleanAddress(addr) }
+
+// CleanRemoteAddress is CleanAddress for a VNC or RDP endpoint reached via
+// via: through the host's SSH connection its loopback is allowed.
+func CleanRemoteAddress(addr, via string) (string, error) { return cleanRemoteAddress(addr, via) }
 
 // ValidKind reports whether kind is an endpoint kind.
 func ValidKind(kind string) bool {

@@ -384,7 +384,8 @@ func (p *planner) host(h *Host, mode string) {
 		if len(p.snap.byAddr[e.Address]) > 0 {
 			p.doc.addWarning(Issue{Line: h.Line, Field: "address", Code: CodeAddressInUse})
 		}
-		ih.Endpoints = append(ih.Endpoints, inventory.NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver})
+		ih.Endpoints = append(ih.Endpoints, inventory.NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver,
+			Remote: inventory.Remote{Via: e.Via, Username: e.Username, Domain: e.Domain}})
 	}
 	p.sum.Endpoints += len(ih.Endpoints)
 	p.plan.Hosts = append(p.plan.Hosts, ih)

@@ -280,11 +280,13 @@ func slicesAny(es []ast.Expr, f func(ast.Node) bool) bool {
 // package that defines each may name it.
 var transitCallers = map[string][]string{
 	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session"},
-	"DialThrough": {sshxDir, "internal/core/telnetx"},
+	"DialThrough": {sshxDir, "internal/core/telnetx", "internal/core/remotex"},
+	// DialFrom opens a connection from a host itself (R0.11: VNC and RDP).
+	"DialFrom": {sshxDir, "internal/core/remotex"},
 }
 
 // TestTransitCallers: no non-test file outside its allowed directories
-// names UseForHost or DialThrough, as an identifier or a string
+// names UseForHost, DialThrough or DialFrom, as an identifier or a string
 // (reflect), and each allowed caller still names it.
 func TestTransitCallers(t *testing.T) {
 	t.Parallel()

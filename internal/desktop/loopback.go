@@ -68,6 +68,21 @@ func ListenLoopback(ctx context.Context, port int, logger *slog.Logger) (*Listen
 	return nil, errors.New("listening on loopback: no port free on both 127.0.0.1 and [::1]")
 }
 
+// tunnelHost is where a tunnel for this computer's own Remote Desktop
+// client listens: a loopback address other than 127.0.0.1, which that
+// client takes for this computer's console and refuses.
+const tunnelHost = "127.0.0.2"
+
+// ListenTunnel listens on a free port of tunnelHost with the same-user
+// check (SameUser) on every connection (R0.11, T124).
+func ListenTunnel(ctx context.Context, logger *slog.Logger) (*Listener, error) {
+	ln, err := listenExclusive(ctx, "tcp4", net.JoinHostPort(tunnelHost, "0"))
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", tunnelHost, err)
+	}
+	return &Listener{Listener: ln, Peer: SameUser, logger: logger, loggedAt: time.Now}, nil
+}
+
 // listenPair binds 127.0.0.1:port, then [::1] on the same port.
 func listenPair(ctx context.Context, port int) (net.Listener, error) {
 	v4, err := listenExclusive(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))

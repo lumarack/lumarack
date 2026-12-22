@@ -209,6 +209,11 @@ type Config struct {
 	// LocalTerminal serves the shells of this computer (desktop build and
 	// mode only, R0.11); nil leaves the routes out.
 	LocalTerminal LocalTerminal
+	// Remote opens VNC and RDP endpoints (R0.11).
+	Remote Remote
+	// RDPClient starts this computer's Remote Desktop client (desktop mode
+	// only); nil leaves the route out.
+	RDPClient RDPClient
 	// SerialPrefs keeps each user's remembered serial ports (T10.5b2); nil
 	// answers 500 on its routes (tests).
 	SerialPrefs SerialPrefs
@@ -462,6 +467,7 @@ func (s *Server) routes() http.Handler {
 	}
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
+	(&remoteHandlers{s: s.cfg.Remote, rdp: s.cfg.RDPClient, th: th, logger: s.logger}).register(rt, s.cfg.Desktop != nil)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
 	if s.cfg.filesCheckInterval > 0 {
 		fh.checkIn = s.cfg.filesCheckInterval
@@ -582,6 +588,9 @@ func (s *Server) endLocal(ref string) {
 	}
 	if s.cfg.LocalTerminal != nil {
 		s.cfg.LocalTerminal.CloseAll("locked")
+	}
+	if s.cfg.RDPClient != nil {
+		s.cfg.RDPClient.CloseAll()
 	}
 	s.terminals.closeSession(ref)
 	if s.cfg.BMC != nil {

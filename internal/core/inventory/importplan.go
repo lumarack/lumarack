@@ -182,8 +182,11 @@ func (s *Service) HostRecords(ctx context.Context, workspaceID, after string, li
 			(SELECT json_group_array(tag) FROM (SELECT g.key || ':' || g.value AS tag FROM host_tags ht
 				JOIN tags g ON g.workspace_id = ht.workspace_id AND g.id = ht.tag_id
 				WHERE ht.workspace_id = ?1 AND ht.host_id = h.id ORDER BY g.key, g.value)),
-			(SELECT json_group_array(json_array(kind, address, port, driver)) FROM (SELECT kind, address, port, driver
-				FROM endpoints WHERE host_id = h.id ORDER BY kind, address, port, driver))
+			(SELECT json_group_array(json_array(kind, address, port, driver, via, username, domain))
+				FROM (SELECT kind, address, port, driver, '' AS via, '' AS username, '' AS domain
+				FROM endpoints WHERE host_id = h.id
+				UNION ALL SELECT kind, address, port, '', via, username, domain FROM remote_endpoints
+				WHERE workspace_id = ?1 AND host_id = h.id ORDER BY kind, address, port, driver))
 		FROM hosts h WHERE h.workspace_id = ?1
 			AND (?2 IS NULL OR h.name > ?2 COLLATE NOCASE OR (h.name = ?2 COLLATE NOCASE AND h.id > ?3))
 		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?4`, workspaceID, name, c.ID, limit+1)
@@ -204,7 +207,7 @@ func (s *Service) HostRecords(ctx context.Context, workspaceID, after string, li
 		if err := json.Unmarshal([]byte(tags), &r.Tags); err != nil {
 			return nil, "", fmt.Errorf("reading host tags: %w", err)
 		}
-		var list [][4]any
+		var list [][7]any
 		if err := json.Unmarshal([]byte(eps), &list); err != nil {
 			return nil, "", fmt.Errorf("reading endpoints: %w", err)
 		}
@@ -213,7 +216,11 @@ func (s *Service) HostRecords(ctx context.Context, workspaceID, after string, li
 			addr, _ := e[1].(string)
 			port, _ := e[2].(float64)
 			driver, _ := e[3].(string)
-			r.Endpoints = append(r.Endpoints, NewEndpoint{Kind: kind, Address: addr, Port: int(port), Driver: driver})
+			via, _ := e[4].(string)
+			user, _ := e[5].(string)
+			domain, _ := e[6].(string)
+			r.Endpoints = append(r.Endpoints, NewEndpoint{Kind: kind, Address: addr, Port: int(port), Driver: driver,
+				Remote: Remote{Via: via, Username: user, Domain: domain}})
 		}
 		out = append(out, r)
 	}

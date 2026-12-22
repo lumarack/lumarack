@@ -7,13 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
-	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/netguard"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/id"
@@ -176,66 +175,22 @@ func (s *Service) open(ctx context.Context, sess *Session, ev *audit.Event) (net
 	return conn, nil
 }
 
-// dialDirect resolves address once, refuses it if any resolved address is
-// one DeniedAddr refuses or one of the server's own, and dials the checked
-// addresses in turn, each within DialTimeout. The name is never resolved
-// again, so DNS rebinding cannot swap the address (T9.7 Decision 4).
+// dialDirect dials through netguard: one resolution, every address checked,
+// only a checked one dialled (T9.7 Decision 4).
 func (s *Service) dialDirect(ctx context.Context, address string, port int) (net.Conn, string, error) {
-	addrs, err := s.resolve(ctx, address)
-	if err != nil {
-		return nil, "", err
+	c, dialed, err := s.guard().Dial(ctx, address, port)
+	switch {
+	case errors.Is(err, netguard.ErrDenied):
+		return nil, dialed, ErrDeniedAddress
+	case errors.Is(err, netguard.ErrUnreachable):
+		return nil, dialed, ErrUnreachable
 	}
-	self, err := s.selfAddrs(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, a := range addrs {
-		if self(a) {
-			return nil, "", ErrDeniedAddress
-		}
-	}
-	last := ""
-	for _, a := range addrs {
-		last = netip.AddrPortFrom(a, uint16(port)).String() //nolint:gosec // port is 1 to 65535 (schema CHECK)
-		dctx, cancel := context.WithTimeout(ctx, DialTimeout)
-		c, err := s.cfg.Dialer.DialContext(dctx, "tcp", last)
-		cancel()
-		if err == nil {
-			return c, last, nil
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return nil, last, ErrUnreachable
+	return c, dialed, err
 }
 
-// resolve returns the checked addresses for address: an IP literal as it
-// is, or a name resolved once, every address of which must pass
-// inventory.DeniedAddr.
-func (s *Service) resolve(ctx context.Context, address string) ([]netip.Addr, error) {
-	if ip, err := netip.ParseAddr(address); err == nil {
-		if ip.Zone() != "" || inventory.DeniedAddr(ip) {
-			return nil, ErrDeniedAddress
-		}
-		return []netip.Addr{ip.Unmap()}, nil
-	}
-	rctx, cancel := context.WithTimeout(ctx, DialTimeout)
-	defer cancel()
-	addrs, err := s.cfg.Resolver.LookupNetIP(rctx, "ip", address)
-	if err != nil || len(addrs) == 0 {
-		return nil, ErrUnreachable
-	}
-	out := make([]netip.Addr, 0, min(len(addrs), maxResolvedAddrs))
-	for _, a := range addrs {
-		if a.Zone() != "" || inventory.DeniedAddr(a) {
-			return nil, ErrDeniedAddress
-		}
-		if len(out) < maxResolvedAddrs {
-			out = append(out, a.Unmap())
-		}
-	}
-	return out, nil
+func (s *Service) guard() netguard.Guard {
+	return netguard.Guard{Resolver: s.cfg.Resolver, Dialer: s.cfg.Dialer, Own: s.cfg.Own, Reserved: s.cfg.Reserved,
+		Timeout: DialTimeout}
 }
 
 // Recheck reports whether sess may go on: the user still has connect on

@@ -62,7 +62,8 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 		in.Settings = &own
 	}
 	for _, e := range eps {
-		in.Endpoints = append(in.Endpoints, NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver})
+		in.Endpoints = append(in.Endpoints, NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver,
+			Remote: e.Remote})
 	}
 	out.CreatedHost, err = s.CreateHostSetup(ctx, actorID, workspaceID, in)
 	if err != nil {

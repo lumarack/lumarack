@@ -316,8 +316,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		self.Hosts = append(self.Hosts, cfg.bmcDomain, "telnet-check."+cfg.bmcDomain)
 	}
 	self.Hosts = append(self.Hosts, cfg.allowedHosts...)
-	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
-		Vault: vlt, Self: self})
+	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+		Vault: vlt, Self: self}
+	telnet := compose.Telnet(telnetCfg)
 	var sso api.OIDC // nil interface: OIDC is off
 	var ssoIssuers api.SSOProviders
 	if cfg.oidc.enabled() {
@@ -356,6 +357,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
 		Telnet:         telnet,
+		Remote:         compose.Remote(telnetCfg, auditLog),
 		Recordings:     recordings,
 		Runs:           runs,
 		Layouts:        userPrefs,
