@@ -22,6 +22,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 const (
@@ -45,7 +46,7 @@ type totpHarness struct {
 // "alice".
 func newTOTPHarness(t *testing.T, enrolment bool, more ...func(*Config)) totpHarness {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

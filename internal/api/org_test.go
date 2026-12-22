@@ -17,6 +17,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // orgHarness serves the org routes with the real org and rbac services on
@@ -41,7 +42,7 @@ func newOrgHarness(t *testing.T) orgHarness {
 // newOrgHarnessWith is newOrgHarness with more services in the config.
 func newOrgHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit.Log, *rbac.Service)) orgHarness {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

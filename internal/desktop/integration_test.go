@@ -9,6 +9,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // TestRealServices runs setup, the keychain switch and the launch unlock
@@ -21,7 +22,7 @@ func TestRealServices(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, filepath.Join(dir, DBFileName))
+	db, err := store.Open(ctx, storetest.Seeded(t, filepath.Join(dir, DBFileName)))
 	if err != nil {
 		t.Fatal(err)
 	}

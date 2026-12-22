@@ -47,10 +47,8 @@ DESKTOP_VERSION ?= 0.0.0-dev
 desktop-installer: web
 	powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -Version $(DESKTOP_VERSION)
 
-# internal/api can take more than 10 minutes with -race on a CI runner, over
-# go test's default limit of 10 minutes per package.
 test:
-	go test -race -timeout 20m ./...
+	go test -race ./...
 
 lint:
 	golangci-lint run

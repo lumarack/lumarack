@@ -25,6 +25,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // fakeSSH answers HostKeyPinned; the engine's tests replace connecting and
@@ -82,7 +83,7 @@ func newEnv(t *testing.T, tune ...func(*Config)) *env {
 	t.Helper()
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.Open(ctx, storetest.Seeded(t, dbPath))
 	if err != nil {
 		t.Fatal(err)
 	}

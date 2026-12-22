@@ -16,6 +16,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // testCost keeps Argon2id fast; the floor is lowered to match.
@@ -65,7 +66,7 @@ type env struct {
 func newEnv(t *testing.T) env {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(dir, "test.db")))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
