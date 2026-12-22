@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@lucide/svelte": "1.94.0",
+    "@novnc/novnc": "1.7.0",
     "@sveltejs/adapter-static": "4.0.1",
     "@sveltejs/kit": "3.5.3",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
