@@ -155,6 +155,7 @@ const (
 	localTerminalQuestion = "Lumarack will be able to open shells on this computer, with your rights: " +
 		"PowerShell, Command Prompt and the others it finds. Whoever can use this Lumarack window can then " +
 		"run commands here.\n\nAccept only if you just asked for this in Settings."
+	localTerminalCheckbox = "Let Lumarack open shells on this computer"
 )
 
 // removeDefaultData is the uninstaller's "Delete my data" (T8.D5 Decision

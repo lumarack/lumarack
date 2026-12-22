@@ -17,6 +17,8 @@ type LocalSession interface {
 	io.ReadWriter
 	Resize(cols, rows int) error
 	Close(reason string) error
+	// SessionID names the session in the audit log and its recording.
+	SessionID() string
 }
 
 // LocalTerminal is the desktop's local shells (R0.11, T111). Only the

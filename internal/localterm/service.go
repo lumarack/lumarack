@@ -30,9 +30,13 @@ const (
 	MaxSessions = 16
 	// MaxWrite is the most input one write takes.
 	MaxWrite = 64 << 10
-	// declinePause is how long after a declined or failed confirmation the
-	// next one may be shown, so that the page cannot pile up dialogs.
+	// declinePause is how long after the first declined or failed
+	// confirmation the next may be shown, so that the page cannot pile up
+	// dialogs; after the second it is longPause, and after maxDeclines none
+	// is shown again until the app restarts (T111).
 	declinePause = 10 * time.Second
+	longPause    = time.Minute
+	maxDeclines  = 3
 	auditTimeout = 5 * time.Second
 )
 
@@ -129,6 +133,9 @@ type Service struct {
 	closing  bool
 	asking   bool
 	declined time.Time
+	declines int
+	// busyLogged limits the events of refused requests to one per pause.
+	busyLogged time.Time
 	// locks counts CloseAll calls, so that a shell started across one is
 	// ended and not handed out.
 	locks uint64
@@ -178,8 +185,22 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 		return ErrUnsupported
 	}
 	s.mu.Lock()
-	if s.asking || s.cfg.Now().Sub(s.declined) < declinePause {
+	now := s.cfg.Now()
+	pause := declinePause
+	if s.declines > 1 {
+		pause = longPause
+	}
+	if s.asking || s.declines >= maxDeclines || s.declines > 0 && now.Sub(s.declined) < pause {
+		log := now.Sub(s.busyLogged) >= longPause
+		if log {
+			s.busyLogged = now
+		}
 		s.mu.Unlock()
+		if log {
+			if err := s.settingEvent(ctx, actorID, "denied", "busy"); err != nil {
+				return err
+			}
+		}
 		return ErrBusy
 	}
 	s.asking = true
@@ -189,29 +210,36 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 	s.mu.Lock()
 	s.asking = false
 	if err != nil || !ok {
-		s.declined = s.cfg.Now()
+		s.declined, s.declines = s.cfg.Now(), s.declines+1
 	}
-	// A Lock while the dialog was open voids the answer.
-	locked := s.locks != locks || s.closing
 	s.mu.Unlock()
 	switch {
 	case err != nil:
+		_ = s.settingEvent(ctx, actorID, "failure", "dialog")
 		return fmt.Errorf("asking to turn on the local terminal: %w", err)
 	case !ok:
 		if err := s.settingEvent(ctx, actorID, "denied", "on"); err != nil {
 			return err
 		}
 		return ErrDeclined
-	case locked:
-		return ErrClosed
 	}
 	// Audit first: without the record it stays off.
 	if err := s.settingEvent(ctx, actorID, "success", "on"); err != nil {
 		return err
 	}
+	// An answer that arrives after the request gave up, or after a Lock, is
+	// void. Under the lock, so that no Lock comes between test and write.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locks != locks || s.closing || ctx.Err() != nil {
+		_ = s.settingEvent(ctx, actorID, "failure", "void")
+		return ErrClosed
+	}
 	if err := os.WriteFile(s.settingPath(), nil, 0o600); err != nil {
+		_ = s.settingEvent(ctx, actorID, "failure", "write")
 		return fmt.Errorf("turning on the local terminal: %w", err)
 	}
+	s.declines = 0
 	return nil
 }
 
@@ -243,6 +271,11 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 			Action: ActionSession, Result: "failure", Details: map[string]any{"error": Code(err)}})
 		return nil, err
 	}
+	// Read before the setting: turning it off or a Lock from here on ends
+	// the shell this call starts.
+	s.mu.Lock()
+	before := s.locks
+	s.mu.Unlock()
 	if !s.Enabled() {
 		return refuse(ErrDisabled)
 	}
@@ -274,7 +307,6 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 		return refuse(ErrLimit)
 	}
 	s.sessions[x] = true
-	locks := s.locks
 	s.mu.Unlock()
 	// The record comes before the process: a shell that cannot be recorded
 	// in the log does not start.
@@ -291,7 +323,7 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 	x.started = s.cfg.Now()
 	s.mu.Lock()
 	x.proc = proc
-	stale := s.locks != locks || s.closing
+	stale := s.locks != before || s.closing
 	s.mu.Unlock()
 	if stale {
 		_ = x.Close("locked")
@@ -344,6 +376,9 @@ type Session struct {
 	once                 sync.Once
 	closeErr             error
 }
+
+// SessionID names the session in the audit log.
+func (x *Session) SessionID() string { return x.ID }
 
 // Read reads the shell's output.
 func (x *Session) Read(p []byte) (int, error) {

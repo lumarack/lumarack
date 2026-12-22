@@ -35,6 +35,7 @@ type fakeLocalSession struct {
 	size   [2]int
 }
 
+func (s *fakeLocalSession) SessionID() string           { return "s1" }
 func (s *fakeLocalSession) Read(p []byte) (int, error)  { return s.r.Read(p) }
 func (s *fakeLocalSession) Write(p []byte) (int, error) { return s.w.Write(p) }
 func (s *fakeLocalSession) Resize(c, r int) error {

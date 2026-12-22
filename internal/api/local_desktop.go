@@ -67,9 +67,16 @@ func (h *localHandlers) setSetting(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusLocked, "Unseal the vault first.")
 		return
 	}
-	// The answer to the dialog is the user's, however long it takes.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	err := h.t.SetEnabled(context.WithoutCancel(r.Context()), actor(r), *body.Enabled)
+	// The request's own context: an answer after it gave up is void.
+	err := h.t.SetEnabled(r.Context(), actor(r), *body.Enabled)
+	if err == nil && *body.Enabled && !h.unsealed(r.Context()) {
+		// Locked while the dialog was open.
+		if err := h.t.SetEnabled(context.WithoutCancel(r.Context()), actor(r), false); err != nil {
+			h.logger.Error("turning the local terminal off again", "err", err)
+		}
+		writeError(w, http.StatusLocked, "Unseal the vault first.")
+		return
+	}
 	if err != nil {
 		status, code, msg := h.refusal(err)
 		if code == "internal" {
@@ -188,6 +195,11 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 	// The recording is decided before the shell starts.
 	var plan recording.Plan
 	label := h.label(shellID)
+	if label == "" && h.t.Enabled() {
+		// Without the name there is no recording plan, so no shell.
+		th.refuse(ctx, conn, "unknown_shell", "That shell is not on this computer any more.")
+		return
+	}
 	if th.rec != nil && label != "" {
 		if plan, err = th.rec.PlanLocal(ctx, sess.User.ID, sess.User.Username, ws, label); err != nil {
 			if !errors.Is(err, recording.ErrUnavailable) {
@@ -208,7 +220,7 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 	}
 	var rec *recording.Recorder
 	if th.rec != nil {
-		rec, err = th.rec.Start(ctx, plan, "local", shellID, recording.Size{Cols: size.Cols, Rows: size.Rows})
+		rec, err = th.rec.Start(ctx, plan, "local", local.SessionID(), recording.Size{Cols: size.Cols, Rows: size.Rows})
 		if err != nil {
 			h.finish(local, nil, sshx.EndError)
 			th.refuse(ctx, conn, string(sshx.EndRecordingUnavailable), msgRecordingUnavailable)

@@ -107,6 +107,12 @@ func TestOffUntilConfirmed(t *testing.T) {
 		t.Fatalf("a second dialog right after a no: %v asked=%d", err, asked)
 	}
 	c.t = c.t.Add(declinePause)
+	// An answer after the request gave up is void.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.SetEnabled(gone, "u", true); !errors.Is(err, ErrClosed) || s.Enabled() {
+		t.Fatalf("late answer: %v", err)
+	}
 	if err := s.SetEnabled(ctx, "u", true); err != nil || !s.Enabled() {
 		t.Fatalf("confirmed: %v", err)
 	}
@@ -213,5 +219,19 @@ func TestOpen(t *testing.T) {
 	}
 	if !a.has(ActionSession, "success") {
 		t.Error("no session event")
+	}
+}
+
+// After the third decline no dialog is shown again.
+func TestDeclinesEndTheOffer(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	s, _, c := newService(t, &fakeBackend{}, func(context.Context) (bool, error) { asked++; return false, nil })
+	for range 6 {
+		_ = s.SetEnabled(context.Background(), "u", true)
+		c.t = c.t.Add(time.Hour)
+	}
+	if asked != maxDeclines || s.Enabled() {
+		t.Errorf("asked %d times", asked)
 	}
 }
