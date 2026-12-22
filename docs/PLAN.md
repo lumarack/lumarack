@@ -303,7 +303,7 @@ Tasks are ordered and each is sized to fit one Claude Code or OpenCode session. 
 - [x] T1.7a Config file and TLS: YAML config with environment overrides, TLS from cert/key files, secure defaults, unseal key file permission check (T9) and key-file unseal at startup
 - [x] T1.7b Trusted proxies and exact origins: plain HTTP behind trusted proxies, forwarded client IP and scheme, exact Origin matching, web setup off loopback with TLS or a proxy, `__Host-` cookies and the Host allowlist kept under TLS and proxies (T20, T22)
 - [x] T1.7c CSRF tokens: per-session tokens on state-changing requests (T19), sent by the web client (T1.7 must be done before T4.2)
-- [ ] T1.8 TOTP two-factor login (`docs/tasks/T1.8-totp.md`): T1.8a server (RFC 6238 secret in the vault, two-step login, recovery codes, admin and CLI reset, per-workspace requirement; enrolment switched off until T1.8b; done); T1.8b UI, which switches enrolment on (G1, G3, G4, T89, T95-T99)
+- [x] T1.8 TOTP two-factor login (`docs/tasks/T1.8-totp.md`): T1.8a server (RFC 6238 secret in the vault, two-step login, recovery codes, admin and CLI reset, per-workspace requirement; enrolment switched off until T1.8b; done); T1.8b UI, which switches enrolment on (done) (G1, G3, G4, T89, T95-T99)
 
 ### 2. Organization
 

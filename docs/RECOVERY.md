@@ -47,7 +47,7 @@ Notes:
 
 ## A lost authenticator (two-factor login)
 
-A user with two-factor login who lost their device signs in with one of their recovery codes, then turns two-factor login off with another code and sets it up again. Without a recovery code, an instance admin resets it under user management. For the last admin, run on the server, as the server's user:
+A user with two-factor login who lost their device signs in with one of their recovery codes, then turns two-factor login off with another code and sets it up again. Without a recovery code, an instance admin resets it with **Reset 2FA** under Administration, Users and sign-in. For the last admin, run on the server, as the server's user:
 
 ```
 lumarack admin reset-totp --data-dir /var/lib/lumarack admin

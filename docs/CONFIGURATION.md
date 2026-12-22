@@ -259,11 +259,25 @@ Let only the BMC network reach `virtual_media.listen`, and only from BMC address
 
 The listener and `public_host` are added to the addresses a Telnet target may not point at (see Telnet above).
 
+## Two-factor login
+
+A user with a password can protect it with a TOTP authenticator app (RFC 6238: SHA-1, 6 digits, 30 seconds). There is nothing to configure on the server.
+
+- **Setting up:** **Account**, **Set up two-factor login**: enter the password, scan the QR code (or type the key into the app) and enter the code the app shows. Lumarack then shows 10 recovery codes, once; copy or download them. Turning it on signs out the user's other sessions. The vault must be unsealed, since the key is stored in it.
+- **Signing in:** the password, then a code from the app or a recovery code. Each recovery code works once. After five wrong codes, or five minutes, start again with the password.
+- **Changing it:** on the account page, new recovery codes and turning it off both ask for the password and a code or recovery code. Linking a single sign-on identity to the account asks for a code too.
+- **Requiring it in a workspace:** a workspace admin ticks **Require two-factor login** under **Members**; an instance admin can do it for any workspace under **Administration**. Members who have a password and no two-factor login are then refused everything in that workspace until they set it up. They can still sign in and use other workspaces. Turning it on is refused for an admin whom it would lock out.
+- **Single sign-on:** the identity provider handles its own second factor. Accounts without a password pass a workspace's requirement; a linked account that keeps a password needs two-factor login, or an admin makes it single sign-on only.
+- **Admins:** the user list under Administration shows who has it, and **Reset 2FA** removes it for a user who lost their device (it ends their sessions). See `RECOVERY.md` for the command line.
+- **Sealed vault:** codes from the app cannot be checked. Recovery codes still work, and an instance admin can unseal the vault from the second login step.
+
+The desktop app has one local user with no password, so it has no two-factor login.
+
 ## Single sign-on (OpenID Connect)
 
 Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack. Single sign-on is for the server only: the desktop app has one local user and no login.
 
-Password login stays. By default everyone may still use a password; an instance admin can set **Password sign-in** to *Instance admins only* under Administration, Users and sign-in, so that other users must use the IdP while admins keep a password as a break-glass path. Do not make every account passwordless: during an IdP outage Lumarack is the tool you need. Passwords have no second factor (TOTP is not implemented), so give the break-glass admins long passwords. `lumarack admin reset-password` works for anyone regardless of the policy.
+Password login stays. By default everyone may still use a password; an instance admin can set **Password sign-in** to *Instance admins only* under Administration, Users and sign-in, so that other users must use the IdP while admins keep a password as a break-glass path. Do not make every account passwordless: during an IdP outage Lumarack is the tool you need. Give the break-glass admins long passwords and have them turn on two-factor login (below). `lumarack admin reset-password` works for anyone regardless of the policy.
 
 ### The `oidc` section
 
