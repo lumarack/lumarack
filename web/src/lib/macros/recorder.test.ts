@@ -84,6 +84,14 @@ describe('macro recorder (T102)', () => {
     expect(result()).toMatchObject({ lines: [], omitted: 2 });
   });
 
+  it('leaves out an echoed token, and asks for a look at any answer to a question', () => {
+    screen.lines = ['API key: '];
+    enter('abc123');
+    screen.lines = ['Project name: '];
+    enter('rack', { prompt: '$ ' });
+    expect(result()).toMatchObject({ lines: [{ text: 'rack', review: true }], omitted: 1 });
+  });
+
   it('marks completion and history for review, keeping what the screen shows', () => {
     for (const k of ['s', 'y', 's', '\t']) rec.typed(1, k);
     screen.echo('systemctl ');

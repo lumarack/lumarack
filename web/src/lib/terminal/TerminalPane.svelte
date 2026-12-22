@@ -256,15 +256,24 @@
     // on every member, prod ones included, audited by byte count only.
     else if (broadcastMode === 'live' && /[\x00-\x08\x0a-\x1f\x7f]/.test(text))
       notice = 'In live mode, a paste with line breaks or control characters is not sent. Use the broadcast line instead.';
-    else if (/[\x00-\x08\x0a-\x1f\x7f]/.test(text)) pasteText = text;
+    else if (/[\x00-\x08\x0a-\x1f\x7f]/.test(text)) [pasteText, pasteFor] = [text, session];
     else byUser(() => term?.paste(text));
   }
 
   function confirmPaste() {
     const text = pasteText;
     pasteText = null;
-    if (text !== null && session?.phase === 'connected') byUser(() => term?.paste(text));
+    // Only into the session it was asked for: a reconnect is another shell.
+    if (text === null || session !== pasteFor || session?.phase !== 'connected') return;
+    if (broadcastMode === 'live') notice = 'In live mode, a paste with line breaks or control characters is not sent.';
+    else byUser(() => term?.paste(text));
   }
+
+  /** The session a waiting paste was asked for. */
+  let pasteFor: TerminalSession | null = null;
+  $effect(() => {
+    if (session?.phase !== 'connected' || session !== pasteFor) pasteText = null;
+  });
 
   const onPointer = () => session?.active();
 

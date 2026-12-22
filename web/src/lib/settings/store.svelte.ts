@@ -119,8 +119,13 @@ export class UserSettings {
   /** Merges patch and stores the whole object; '' on success, else why not. */
   async update(patch: Settings): Promise<string> {
     const clean = settingsOf(patch);
-    this.#changed = { ...this.#changed, ...clean };
-    this.values = { ...this.values, ...clean };
+    // A key given as undefined goes back to its default.
+    const cleared = Object.entries(patch)
+      .filter(([, v]) => v === undefined)
+      .map(([k]) => [k, undefined]);
+    const next = { ...clean, ...(Object.fromEntries(cleared) as Settings) };
+    this.#changed = { ...this.#changed, ...next };
+    this.values = { ...this.values, ...next };
     const api = this.#api;
     if (!api) return '';
     const gen = this.#generation;

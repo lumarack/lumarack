@@ -28,6 +28,8 @@
   import MenuButton from '../components/MenuButton.svelte';
   import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
+  import { setChannelUser } from '../terminal/windows';
+  import { sessionChannel } from './session-channel';
   import { applyStoredTheme, applyTerminalTheme, applyTheme, setShell, toggleTheme } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
@@ -96,6 +98,7 @@
     userSettings.forget();
     highlightOpen = false;
     forgetHandoff();
+    setChannelUser('');
     openTerminals = 0;
     if (desktop) {
       // No login on desktop: the next call gets a new local session.
@@ -165,11 +168,13 @@
     if (session && session.user.id !== s.user.id) {
       highlightRules.forget();
       userSettings.forget();
+      highlightOpen = false;
       forgetHandoff();
       openTerminals = 0;
     }
     generation++;
     session = s;
+    setChannelUser(s.user.id);
     error = '';
     notice = '';
     vault = null;
@@ -345,6 +350,8 @@
     if (loggingOut) return;
     loggingOut = true;
     error = '';
+    // Said first: the Lock closes the other windows.
+    others.say('lock');
     const res = await api.desktopLock();
     loggingOut = false;
     if (!res.ok) error = `The vault could not be locked. ${errorText(res)}`;
@@ -362,8 +369,10 @@
     error = '';
     const res = await api.logout();
     loggingOut = false;
-    if (res.ok) signedOut();
-    else error = `You are still signed in. ${errorText(res)}`;
+    if (res.ok) {
+      others.say('signed-out');
+      signedOut();
+    } else error = `You are still signed in. ${errorText(res)}`;
   }
 
   /**
@@ -379,9 +388,29 @@
     if (res.ok && res.data.user.id !== session.user.id) signedIn(res.data);
   }
   document.addEventListener('visibilitychange', recheckUser);
+  window.addEventListener('focus', recheckUser);
+
+  let lockHeard: ReturnType<typeof setTimeout> | undefined;
+  const others = sessionChannel((m) => {
+    if (!session) return;
+    if (m === 'signed-out') {
+      if (!desktop) signedOut();
+      return;
+    }
+    if (!desktop) return;
+    // Another window pressed Lock: this one's scrollback goes too.
+    forgetHandoff();
+    openTerminals = 0;
+    epoch++;
+    clearTimeout(lockHeard);
+    lockHeard = setTimeout(() => void refreshVault(), 1000);
+  });
 
   onDestroy(() => {
     document.removeEventListener('visibilitychange', recheckUser);
+    window.removeEventListener('focus', recheckUser);
+    clearTimeout(lockHeard);
+    others.close();
     clearTimeout(expiryTimer);
     clearInterval(badgeTimer);
     window.removeEventListener('lumarack:discovery-seen', onSeen);

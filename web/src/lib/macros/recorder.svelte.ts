@@ -60,6 +60,10 @@ const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 /** An escape sequence, or one character. */
 const tokens = /\x1b(?:\[[0-?]*[ -/]*[@-~]|O[\s\S]|[\s\S])?|[\s\S]/gu;
 
+/** A prompt for something secret, which some programs echo (T102). */
+const asksSecret = (prompt: string) =>
+  looksLikePasswordPrompt(prompt) || /(token|secret|api[ _-]?key|verification code|one[- ]time|otp|\bpin)\b[^:]{0,40}:\s*$/i.test(prompt);
+
 export class MacroRecorder {
   /** The pane being recorded, or null. */
   pane = $state<number | null>(null);
@@ -178,11 +182,13 @@ export class MacroRecorder {
     this.#anchor = { mark, next: 0 };
     const read = mark.read();
     if (!read) return null;
-    if (looksLikePasswordPrompt(read.before.trim() ? read.before : read.previous)) return null;
+    if (asksSecret(read.before.trim() ? read.before : read.previous)) return null;
     const shown = read.after.trimEnd();
     const typed = line.typed.trimEnd();
     if (shown.trim() === '') return null;
-    if (!line.edited && shown === typed) return { text: shown, review: false };
+    // An answer to a question: the user looks at it before saving.
+    const asked = (read.before.trim() ? read.before : read.previous).trimEnd().endsWith(':');
+    if (!line.edited && shown === typed) return { text: shown, review: asked };
     // Not the echo of what was typed (masked, or other output): leave it out.
     if (!line.edited && !shown.includes(typed.trim()) && shown[0] !== typed[0]) return null;
     return { text: shown, review: true };
@@ -198,7 +204,7 @@ export class MacroRecorder {
       const row = read.following[i].trimEnd();
       if (!row.endsWith(typed)) continue;
       anchor.next = i + 1;
-      return looksLikePasswordPrompt(row.slice(0, -typed.length)) ? null : { text: typed, review: true };
+      return asksSecret(row.slice(0, -typed.length)) ? null : { text: typed, review: true };
     }
     return null;
   }

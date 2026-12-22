@@ -1092,6 +1092,7 @@
 
   /** Opens a workspace; with keep, the selection in the URL is restored. */
   async function open(ws: Workspace, keep = false) {
+    if (current && current.id !== ws.id) tabs.recorder.cancel();
     current = ws;
     selectGen++;
     selected = null;
@@ -1517,6 +1518,8 @@
   const recordable = $derived.by(() => {
     const p = focusedPane;
     if (!canConnect || macros?.phase !== 'ready' || !p || (p.kind !== 'terminal' && p.kind !== 'telnet')) return null;
+    // A recording is saved as this workspace's macro, so it is of its terminals only.
+    if (p.workspace !== current?.id) return null;
     return tabs.recorder.pane === null && tabs.sessions.get(p.id)?.phase === 'connected' ? p : null;
   });
   function record() {
@@ -1543,16 +1546,18 @@
   let transfer = $state<'export' | 'import' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
+  /** Whether something lies over the terminals: a dialog, or the password form. */
+  const covered = () => !!grid?.closest('[hidden]') || !!document.querySelector('[role="dialog"], [role="alertdialog"]');
   function globalKey(event: KeyboardEvent) {
     if (!active) return;
     const m = macroOfKey(event);
     if (m) {
       event.preventDefault();
-      if (!edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
       return;
     }
     if (isTabShortcut(event)) {
-      if (!edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;

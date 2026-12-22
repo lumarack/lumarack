@@ -34,7 +34,14 @@ export function checkLink(written: string): Link | null {
 }
 
 const urls = /https?:\/\/[^\s<>"'`]+/gi;
-const trailing = /[.,;:!?)\]}]+$/;
+const trailing = '.,;:!?)]}';
+
+/** Cuts the punctuation after an address: a loop, since a pattern backtracks on hostile output. */
+function trimEnd(url: string): string {
+  let n = url.length;
+  while (n > 0 && trailing.includes(url[n - 1])) n--;
+  return url.slice(0, n);
+}
 
 export interface FoundLink {
   url: string;
@@ -51,8 +58,8 @@ export function linksAt(rows: Rows, y: number, cols: number): FoundLink[] {
   for (let r = first; r < rows.length && (r === first || rows.getLine(r)?.isWrapped) && r - first < 100; r++)
     text += rows.getLine(r)?.translateToString(false) ?? '';
   const at = (i: number) => ({ x: (i % cols) + 1, y: first + Math.floor(i / cols) + 1 });
-  return [...text.matchAll(urls)].map((m) => {
-    const url = m[0].replace(trailing, '');
+  return [...text.matchAll(urls)].filter((m) => m[0].length <= maxLinkLength * 2).map((m) => {
+    const url = trimEnd(m[0]);
     return { url, start: at(m.index), end: at(m.index + url.length - 1) };
   });
 }

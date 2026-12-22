@@ -245,7 +245,16 @@ export function channelMessageOf(v: unknown): ChannelMessage | null {
   return { type: 'state', window: v.window, panes: panes as PaneDescriptor[] };
 }
 
+/** The signed-in user of this page, set by the app shell. */
+let channelUser = '';
+
+/** Names the channel after the user, so that a window of another user's session is never heard (T103). */
+export function setChannelUser(id: string) {
+  channelUser = id;
+}
+
 /** The window channel, or null where the browser has none. */
 export function openChannel(): BroadcastChannel | null {
-  return typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : null;
+  if (typeof BroadcastChannel !== 'function') return null;
+  return new BroadcastChannel(channelUser ? `${channelName}:${channelUser}` : channelName);
 }
