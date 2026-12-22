@@ -28,5 +28,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
+    position: sticky;
+    bottom: 0;
+    padding: var(--space-2) 0;
+    background: var(--bg-100);
+    border-top: 1px solid var(--border-100);
   }
 </style>

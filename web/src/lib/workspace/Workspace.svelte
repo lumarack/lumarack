@@ -1722,7 +1722,8 @@
 {/snippet}
 
 {#snippet macroTools()}
-  {#if recordable}
+  <!-- The macro bar has its own Record button. -->
+  {#if recordable && !macroBarStore}
     <Button variant="ghost" onclick={record}>{#snippet icon()}<CircleDot />{/snippet}Record macro</Button>
   {/if}
   {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
@@ -1785,7 +1786,6 @@
       {#if !model && !treeError}
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
-        {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
         {#key model}
           {@const openOnClick = settings.values.hostClick !== 'details'}
           <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
@@ -1809,6 +1809,8 @@
             />
           </HostFinder>
         {/key}
+        <!-- Below the tree: a bar above it would move the rows between two Ctrl+clicks. -->
+        {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
       {/if}
     {/if}
   </nav>

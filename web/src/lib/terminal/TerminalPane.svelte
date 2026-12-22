@@ -597,7 +597,7 @@
         <Badge status="warn" label="Recording" />
       </span>
     {/if}
-    <span class="mono-small muted">{tab.endpoint}</span>
+    <span class="mono-small muted extra" title={tab.endpoint}>{tab.endpoint}</span>
     <span class="state small">
       {#if failure}
         <span role="alert">{failure}</span>
@@ -625,7 +625,7 @@
     </button>
     <button
       type="button"
-      class="act"
+      class="act extra"
       aria-label="Smaller text in this pane ({fontSize})"
       title="Smaller text"
       disabled={!ready || fontSize <= minFontSize}
@@ -635,7 +635,7 @@
     </button>
     <button
       type="button"
-      class="act"
+      class="act extra"
       aria-label="Larger text in this pane ({fontSize})"
       title="Larger text"
       disabled={!ready || fontSize >= maxFontSize}
@@ -645,7 +645,7 @@
     </button>
     <button
       type="button"
-      class="act"
+      class="act extra"
       aria-label="Highlight keywords in this pane"
       aria-pressed={highlighting}
       title={highlighting ? 'Keyword highlighting is on in this pane' : 'Keyword highlighting is off in this pane'}
@@ -670,7 +670,7 @@
       {@const label = moveKind === 'out' ? 'Move to new window' : 'Move back'}
       <button
         type="button"
-        class="act"
+        class="act extra"
         aria-label="{label}: terminal on {tab.hostName}"
         title={moveKind === 'out' ? 'Move to new window' : 'Move back to the main window'}
         onclick={move}
@@ -684,10 +684,10 @@
       </button>
     {/if}
     {#if split}
-      <button type="button" class="act" aria-label="Split right: terminal on {tab.hostName}" title="Split right (Alt+Shift+=)" onclick={() => split('right')}>
+      <button type="button" class="act extra" aria-label="Split right: terminal on {tab.hostName}" title="Split right (Alt+Shift+=)" onclick={() => split('right')}>
         <Columns2 size={16} aria-hidden="true" />
       </button>
-      <button type="button" class="act" aria-label="Split down: terminal on {tab.hostName}" title="Split down (Alt+Shift+-)" onclick={() => split('bottom')}>
+      <button type="button" class="act extra" aria-label="Split down: terminal on {tab.hostName}" title="Split down (Alt+Shift+-)" onclick={() => split('bottom')}>
         <Rows2 size={16} aria-hidden="true" />
       </button>
     {/if}
@@ -832,6 +832,8 @@
 
 <style>
   .pane {
+    /* A narrow pane keeps its header to the essentials (8 panes a tab). */
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -993,5 +995,12 @@
   /* xterm's own scrollbar colours, which it would set in an inline <style> the CSP blocks. */
   .screen :global(.xterm .xterm-scrollable-element > .scrollbar > .slider) {
     background: var(--border-200);
+  }
+
+  /* Maximize shows the rest again; font size and highlighting are in Settings too. */
+  @container (max-width: 30rem) {
+    .extra {
+      display: none;
+    }
   }
 </style>
