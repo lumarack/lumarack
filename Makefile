@@ -2,7 +2,7 @@ BIN := bin/lumarack$(shell go env GOEXE)
 DESKTOP_BIN := bin/lumarack-desktop.exe
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: keycloak-up keycloak-down test-keycloak build desktop desktop-linux test lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
+.PHONY: keycloak-up keycloak-down test-keycloak build desktop desktop-linux test test-heavy test-rest check-static lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -50,6 +50,17 @@ desktop-installer: web
 test:
 	go test -race ./...
 
+# CI runs `make test` as two jobs on separate runners. The first takes the
+# slowest packages and the second every other one, so a new package is never
+# left out.
+TEST_HEAVY := ./cmd/server ./internal/api ./internal/bmc/redfish ./internal/bmc/session
+
+test-heavy:
+	go test -race $(TEST_HEAVY)
+
+test-rest:
+	set -e; heavy=$$(go list $(TEST_HEAVY)); rest=$$(go list ./... | grep -vxF "$$heavy"); go test -race $$rest
+
 lint:
 	golangci-lint run
 
@@ -58,7 +69,10 @@ lint:
 vuln:
 	go tool govulncheck ./...
 
-check: lint lint-web vuln test test-web
+check: check-static test
+
+# Everything in check but the Go tests; CI runs it beside them.
+check-static: lint lint-web vuln test-web
 
 # OIDC acceptance against a real Keycloak in a container (T10.3c,
 # test/keycloak/README.md). Not part of check: it needs Docker and pulls the

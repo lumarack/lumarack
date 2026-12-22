@@ -20,8 +20,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: check
+  # `make check`, `make build` and `make desktop` run as separate jobs side by
+  # side; the check job after them is the one required to pass.
+  static:
+    name: lint and web tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,8 +46,51 @@ jobs:
           version: v2.15.0
           install-only: true
 
-      - name: make check
-        run: make check
+      - name: make check-static
+        run: make check-static
+
+  go-test:
+    name: go test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Both halves report, also when one fails.
+      fail-fast: false
+      matrix:
+        shard: [heavy, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # A cache key of its own, so that it keeps the race detector's
+          # build results.
+          cache-dependency-path: |
+            go.sum
+            Makefile
+
+      - name: make test-${{ matrix.shard }}
+        run: make test-${{ matrix.shard }}
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - name: make build
         run: make build
@@ -53,6 +98,21 @@ jobs:
       # Cross-compiles the Windows desktop app with the real frontend.
       - name: make desktop
         run: make desktop
+
+  # The required check. It always runs and fails unless every job it needs
+  # succeeded: a required check that is skipped counts as passed.
+  check:
+    name: check
+    needs: [static, go-test, build]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          test "$RESULTS" = "success success success"
 
   # OIDC acceptance against Keycloak in a container (T10.3c,
   # test/keycloak/README.md). Not part of the required check: it pulls an
