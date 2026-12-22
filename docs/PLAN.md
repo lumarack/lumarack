@@ -416,9 +416,24 @@ Tasks are numbered T10.x, in dependency and risk order, and each has a brief in 
 - [ ] T10.4 Desktop on macOS and Linux (`docs/tasks/T10.4-desktop-macos-linux.md`): T10.4a portable desktop core (**partly built**: Linux and macOS data directories, Linux Secret Service keychain, Linux UID peer check, openers, `--remove-data` lock; **left for T10.4a2**: macOS Keychain and libproc peer check (need a Mac), export-dialog API, per-platform `DesktopHost`; see the brief): data directories, macOS Keychain and Linux Secret Service (**needs `godbus/dbus/v5` approved**, else passphrase only), UID peer checks, absolute-path openers, a lock for `--remove-data`, a Go-side Save panel for WebKit (security review); T10.4b Linux shell on WebKitGTK with T59's isolation rebuilt, `.deb`, `.rpm` and `.tar.gz` from `release.yml` (**needs a Linux desktop for the manual checks**; **re-split 2026-12-17** into **T10.4a2-linux** (built: per-platform desktop origin, socket ticket bound to session, route and Origin, direct `ws://127.0.0.1` upgrade, desktop CSP, Save-panel route; see the brief), **T10.4b1** (**built**: `cmd/desktop` runs on Linux with `-tags gtk3`; WebKitGTK isolation (decide-policy, content filter, dead proxy, XDG directories in the data dir) through own cgo in `internal/desktop/webkitguard`, since Wails 3.1.0 has no hooks; the app's origin is `wails://wails`, with the `Origin` WebKitGTK omits added in process; Go-side Save panel; **manual checklist in the brief still to run on a Linux desktop**) and **T10.4b2** (**built**: `.deb`, `.rpm` and `.tar.gz` of the Linux desktop from `release.yml` through pinned nfpm in an unprivileged job, with the desktop's own `LUMARACK_DESKTOP_WS=1` frontend job, exact artifact list, SBOM, checksums and provenance, a clean-container smoke test on Ubuntu 22.04, Debian 12 and Fedora 40, and `release-check.yml` assertions that the server and Windows builds carry no `ws://127.0.0.1`; **first real release run and the manual checklist still to do**)); T10.4c macOS shell on WKWebView, a universal `.app` in a `.dmg`, ad-hoc signed, with a Developer ID and notarization slot off until `MACOS_SIGNING=apple` (**needs a Mac; signing needs an Apple Developer Program membership**) (T91, T92, T93)
 - [ ] T10.5 Serial console on desktop (`docs/tasks/T10.5-serial-console.md`): T10.5a ports only from Go's enumeration by opaque id, exclusive open, fixed line settings, BREAK behind a confirmation, audit, on `golang.org/x/sys` (backend decided); **T10.5a built** (`serialx`, Linux and Windows backends, macOS a stub for T10.4c; hardware check outstanding); T10.5b the terminal in the shared registry, tied to a workspace and optionally a host (prod typed), output-only recording, UI; **T10.5b backend and route built** (`internal/api/serial.go`, `recording.PlanSerial`, desktop wiring, Lock and quit; split for size), **T10.5b2 UI built** (port picker, pane, BREAK dialog, prefs key; hardware check outstanding). Windows can start first; macOS and Linux need T10.4a. **Needs a USB-serial adapter and a console device for the acceptance check** (T94)
 
+## Release 0.10: daily use
+
+The maintainer's feedback on `v0.9.0-rc.2` and approved additions, as one branch, one PR and one release (`docs/tasks/R0.10-daily-use.md`, which holds the decisions and the progress table). Security threats T100–T110 (`docs/THREAT_MODEL.md` section 6.15).
+
+- [ ] R0.10A Bugs: dialogs that could not be closed; terminals lost on a page change
+- [ ] R0.10B Terminal area: macro bar and recording, MultiExec entry, 8 panes and layouts, full screen, session recovery, search, copy and paste, links, scrollback, automatic reconnect, statistics visuals
+- [ ] R0.10C Hosts: "keep both" on import, copies, duplicate, icons, favourites and recent, bulk edit, PuTTY and MobaXterm import, a simpler New host dialog
+- [ ] R0.10D Keys, settings and design: SSH key generator, resizable side bars, themes and terminal colour schemes, a Settings page, a consistency pass
+
+## Next releases (decided 2026-12-22, not built)
+
+- **0.11, more connection types:** a local terminal on the desktop only (Windows ConPTY through `golang.org/x/sys/windows`); VNC inside the app with noVNC (dependency approved, MPL-2.0); RDP by opening Windows' own Remote Desktop first, with embedded IronRDP maybe later; a two-sided SFTP view; no plain FTP.
+- **0.12, team server and assistant:** the desktop as a client of a team server, and the AI assistant. Plugins and scripting come later.
+
 ## Decisions
 
 - Name: Lumarack.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.
 - License: AGPL-3.0 with a Contributor License Agreement (keeps a future commercial edition possible).
