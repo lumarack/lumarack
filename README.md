@@ -14,7 +14,7 @@
 
 ---
 
-> **Status: release candidate (0.9.0-rc.2).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.10.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
@@ -56,7 +56,7 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.9.0-rc.2     # a release candidate
+sudo git checkout v0.10.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d
