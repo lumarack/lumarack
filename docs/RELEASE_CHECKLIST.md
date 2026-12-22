@@ -5,7 +5,7 @@ For the maintainer. The examples release `v0.9.0-rc.1`; use your version everywh
 ## Before the tag
 
 - [ ] The release change is merged and every check on `main` is green. A job that was never picked up by a runner can be re-run.
-- [ ] **Security reports can reach you.** `SECURITY.md` still says `[SECURITY CONTACT EMAIL]` (line 9) and that there are no supported releases (line 25): put in an address and say which versions get fixes. The release refuses to run until both are changed. Turn on **Settings, Code security, Private vulnerability reporting**.
+- [ ] **Security reports can reach you.** Turn on **Settings, Code security, Private vulnerability reporting**: it is the only private channel `SECURITY.md` names. Check that the repository's **Security** tab offers **Report a vulnerability**.
 - [ ] **Only you can release.** **Settings, Rules, Rulesets:** a tag ruleset for `v*` that restricts creation, update and deletion to maintainers. **Settings, Environments, release:** deployment tags limited to `v*`, and yourself as required reviewer (leave "prevent self-review" off if you are the only one). Without these, anyone with write access can publish a signed release.
 - [ ] **The version is new.** Never reuse one, also not a deleted one. `v1.0.0-rc.1` was built on 2026-12-05: its signature, its attestation and possibly the image `ghcr.io/lumarack/lumarack:1.0.0-rc.1` still exist. Delete that image version under the organisation's **Packages**.
 - [ ] `docs/releases/v<version>.md` exists (the release refuses to start without it) and is still true. The version in `README.md`, `.env.example` and `docs/INSTALL.md` matches.
