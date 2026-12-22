@@ -416,10 +416,10 @@ func TestSFTPEnds(t *testing.T) {
 // An upload that stalls ends as timed out; an idle connection closes.
 func TestSFTPStallAndIdle(t *testing.T) {
 	t.Parallel()
-	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall, cfg.filesIdle = 300*time.Millisecond, time.Second })
-	// As in TestSFTPHostileDevice: open the connection first, so the stall
-	// timer does not have to cover the SSH handshake. The idle limit keeps
-	// it open until the upload starts.
+	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall, cfg.filesIdle = 2*time.Second, time.Second })
+	// As in TestSFTPHostileDevice: a stall that holds on a busy machine, and
+	// the connection opened first, so it does not have to cover the SSH
+	// handshake. The idle limit keeps it open until the upload starts.
 	if s, _ := fh.list(t, fh.ops, ""); s != http.StatusOK {
 		t.Fatalf("list: %d", s)
 	}
@@ -573,15 +573,17 @@ func TestSFTPRefusedOpen(t *testing.T) {
 // download with a constant error, and release the user's transfer slots.
 func TestSFTPHostileDevice(t *testing.T) {
 	t.Parallel()
-	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall = 300 * time.Millisecond })
+	// The stall also bounds every download the device does answer, so it has
+	// to hold under -race on a busy machine; only the hanging one waits for
+	// all of it.
+	fh := newFilesHarness(t, func(cfg *Config) { cfg.transferStall = 2 * time.Second })
 	if err := fh.seed.Mkdir("/hostile"); err != nil {
 		t.Fatal(err)
 	}
 	fh.put(t, "/hostile/huge", "x")
 	fh.put(t, "/hostile/hang", "x")
-	// The stall timer also bounds opening the connection, and 300ms is too
-	// short for an SSH handshake under -race on a busy machine: open it
-	// first, so the downloads below measure only the device's answers.
+	// The stall timer also bounds opening the connection: open it first, so
+	// the downloads below measure only the device's answers.
 	if s, _ := fh.list(t, fh.ops, ""); s != http.StatusOK {
 		t.Fatalf("list: %d", s)
 	}
@@ -595,7 +597,8 @@ func TestSFTPHostileDevice(t *testing.T) {
 	if resp := fh.download(t, fh.ops, "/hostile/hang", nil); resp.status != http.StatusGatewayTimeout {
 		t.Fatalf("hang: %d %s", resp.status, resp.body)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	// Far below the default stall, so the configured one ended it.
+	if d := time.Since(start); d > 15*time.Second {
 		t.Errorf("hang took %v", d)
 	}
 	evs := fh.events(t, sshx.ActionDownload)
