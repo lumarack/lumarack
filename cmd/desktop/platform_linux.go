@@ -12,6 +12,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/lumarack/lumarack/assets/logo"
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/desktop/webkitguard"
 	"github.com/lumarack/lumarack/internal/desktopapp"
@@ -78,6 +79,9 @@ func guardWebView(app *application.App, dir string, port int, log *slog.Logger) 
 
 func platformAppOptions(o *application.Options, _ string, _ int) {
 	o.Linux = application.LinuxOptions{ApplicationID: applicationID, ProgramName: applicationID}
+	// The windows' own icon (X11 and window lists). Under Wayland GNOME
+	// takes the dock icon from the .desktop file named after applicationID.
+	o.Icon = logo.PNG()
 }
 
 // platformWindowOptions: WebKitGTK's windows have no platform fields to

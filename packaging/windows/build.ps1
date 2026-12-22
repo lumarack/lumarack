@@ -38,23 +38,32 @@ $out = (Resolve-Path $OutDir).Path
 $exe = Join-Path $out "lumarack-desktop_${Version}_windows_amd64.exe"
 $setup = Join-Path $out "lumarack-desktop_${Version}_windows_amd64_setup.exe"
 
-$env:GOOS = 'windows'
-$env:GOARCH = 'amd64'
-$env:CGO_ENABLED = '0'
+$icon = Join-Path $root 'assets\logo\lumarack.ico'
+# The icon and version resources the linker takes into the app; removed
+# again so that no later build picks up this version.
+$syso = Join-Path $root 'cmd\desktop\rsrc_windows_amd64.syso'
 Push-Location $root
 try {
+    & go run ./tools/winres syso -version $Version -o $syso
+    if ($LASTEXITCODE -ne 0) { throw "winres syso failed ($LASTEXITCODE)" }
+    $env:GOOS = 'windows'
+    $env:GOARCH = 'amd64'
+    $env:CGO_ENABLED = '0'
     & go build -tags 'desktop,production' -trimpath `
         -ldflags "-H windowsgui -s -w -buildid= -X main.version=$Version" `
         -o $exe ./cmd/desktop
     if ($LASTEXITCODE -ne 0) { throw "go build failed ($LASTEXITCODE)" }
 } finally {
+    Remove-Item -LiteralPath $syso -Force -ErrorAction SilentlyContinue
+    # go run below must build for this machine again.
+    Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
     Pop-Location
 }
 
 $nsisArgs = @(
     '/V2', '/INPUTCHARSET', 'UTF8',
     "/DVERSION=$Version", "/DVERSION_QUAD=$quad",
-    "/DEXE=$exe", "/DLICENSE=$(Join-Path $root 'LICENSE')", "/DOUTFILE=$setup"
+    "/DEXE=$exe", "/DLICENSE=$(Join-Path $root 'LICENSE')", "/DOUTFILE=$setup", "/DICON=$icon"
 )
 # Only the pinned NSIS (install-nsis.ps1), so a local build matches CI.
 $nsisVersion = (& $Makensis -VERSION | Out-String).Trim()
@@ -70,6 +79,16 @@ if ($SignScript) {
 & $Makensis @nsisArgs (Join-Path $PSScriptRoot 'lumarack.nsi')
 if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
 
+# A file without its icon never leaves this script.
+Push-Location $root
+try {
+    & go run ./tools/winres check -app -version $Version $exe
+    if ($LASTEXITCODE -ne 0) { throw "$exe lacks its icon or version ($LASTEXITCODE)" }
+    & go run ./tools/winres check $setup
+    if ($LASTEXITCODE -ne 0) { throw "$setup lacks its icon ($LASTEXITCODE)" }
+} finally {
+    Pop-Location
+}
 Get-Item -LiteralPath $exe, $setup | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.Name
 }

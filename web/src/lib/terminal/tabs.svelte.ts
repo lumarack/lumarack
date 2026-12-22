@@ -147,6 +147,8 @@ export class TerminalTabs {
   panes = $state<Pane[]>([]);
   tabs = $state<TerminalTab[]>([]);
   active = $state<number | null>(null);
+  /** Counts requests to put the keyboard in the front tab's focused pane. */
+  focusAsks = $state(0);
   /** Why a dropped host did not open, shown above the panes until the next drop. */
   notice = $state('');
   /** Each terminal pane's session, for the statistics bar (T9.1) and moves (T9.2b). */

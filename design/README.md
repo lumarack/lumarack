@@ -65,4 +65,4 @@ The logo files are in `assets/logo/` at the repository root: the lockup (mark an
 
 ## Components
 
-The first components cover the v1.0 workspace: Button, Badge, EnvironmentTag, Input and HostRow. Their styles are in `components.css` under the `lr-` prefix and use only the tokens above.
+The first components cover the v1.0 workspace: Button, Badge, EnvironmentTag, Input, HostRow and [Menu](components/Menu.md). Their styles are in `components.css` under the `lr-` prefix and use only the tokens above.

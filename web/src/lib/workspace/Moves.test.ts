@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, type Reply } from '../fake-server.test-util';
+import { chooseItem, inlineStyles } from '../menu.test-util';
 import Workspace from './Workspace.svelte';
 
 const replaceState = vi.hoisted(() => vi.fn());
@@ -170,11 +171,10 @@ describe('moves', () => {
     expect(server.writes()).toEqual([]);
   });
 
-  it('opens the same picker from the toolbar', async () => {
+  it('opens the same picker from the row menu', async () => {
     routes('operator');
-    const db = await openFrankfurt();
-    await fireEvent.click(db);
-    await fireEvent.click(screen.getByRole('button', { name: 'Move to…' }));
+    await openFrankfurt();
+    await chooseItem('Actions for db-03', 'Move to…');
     expect(screen.getByRole('dialog', { name: 'Move host db-03' })).toBeInTheDocument();
   });
 
@@ -261,6 +261,6 @@ describe('moves', () => {
     const db = await openFrankfurt();
     await drag(db, item('Paris'));
     await screen.findByRole('dialog');
-    expect(document.body.querySelectorAll('[style]')).toHaveLength(0);
+    expect(inlineStyles(document.body)).toEqual([]);
   });
 });

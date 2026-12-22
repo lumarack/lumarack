@@ -85,6 +85,17 @@ try {
     $files = @(Get-ChildItem -LiteralPath $inst -Force | ForEach-Object Name | Sort-Object)
     Assert (($files -join ',') -eq 'LICENSE.txt,lumarack-desktop.exe,Uninstall Lumarack.exe') "install folder holds only the app, licence and uninstaller ($($files -join ', '))"
     Assert (Test-Path -LiteralPath $shortcut) 'Start-menu shortcut created'
+    # The installed app and uninstaller carry the icon that the shortcut and
+    # the Installed-apps entry show.
+    Push-Location (Join-Path $PSScriptRoot '..\..')
+    try {
+        & go run ./tools/winres check -app -version $Version $installed
+        Assert ($LASTEXITCODE -eq 0) 'the installed app has its icon and version'
+        & go run ./tools/winres check (Join-Path $inst 'Uninstall Lumarack.exe')
+        Assert ($LASTEXITCODE -eq 0) 'the uninstaller has its icon'
+    } finally {
+        Pop-Location
+    }
     $entry = Get-ItemProperty -LiteralPath $uninstallKey
     Assert ($entry.InstallLocation -eq $inst) 'Installed-apps entry points at the install folder'
     Assert ($entry.DisplayVersion -eq $Version) "Installed-apps entry shows version $Version"

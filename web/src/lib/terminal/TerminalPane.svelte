@@ -43,7 +43,7 @@
   } from '../serial/serial';
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import { getHighlightRules } from './highlight-rules.svelte';
-  import { hostKeyCodes, TerminalSession } from './session.svelte';
+  import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
 
@@ -52,6 +52,8 @@
     visible: boolean;
     /** The focused pane of a split tab: marked, and it takes the keyboard. */
     focused?: boolean;
+    /** Changes when this pane is asked to take the keyboard again. */
+    focusAsk?: number;
     /** Opens a terminal on the same host beside this one; absent at the pane limit. */
     onSplit?: (edge: Edge) => void;
     /** Closes this pane; absent when it is the tab's only pane. */
@@ -85,6 +87,7 @@
     pane: tab,
     visible,
     focused = false,
+    focusAsk = 0,
     isShortcut,
     onSplit,
     onClose,
@@ -234,6 +237,20 @@
     let gone = false;
     let observer: ResizeObserver | undefined;
     const el = screen!;
+    // An Enter still held from opening this pane must not run a typed line:
+    // repeats pass only after a press made here.
+    let enterPressed = false;
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter') return;
+      if (!e.repeat) enterPressed = true;
+      else if (!enterPressed) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    const onFocusout = () => (enterPressed = false);
+    el.addEventListener('keydown', onKeydown, true);
+    el.addEventListener('focusout', onFocusout);
     el.addEventListener('paste', onPaste, true);
     el.addEventListener('pointerdown', onPointer, true);
     el.addEventListener('wheel', onPointer, { capture: true, passive: true });
@@ -333,6 +350,8 @@
     return () => {
       gone = true;
       observer?.disconnect();
+      el.removeEventListener('keydown', onKeydown, true);
+      el.removeEventListener('focusout', onFocusout);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('pointerdown', onPointer, true);
       el.removeEventListener('wheel', onPointer, { capture: true });
@@ -348,6 +367,7 @@
   // only one) takes the focus.
   $effect(() => {
     if (!visible || !ready) return;
+    void focusAsk; // Asked for again while already in front.
     const take = focused || !onClose;
     void tick().then(() => {
       term?.fit();
@@ -508,6 +528,8 @@
       <p class="small" role="alert">{ended.message}</p>
       {#if !plain && hostKeyCodes.includes(ended.code)}
         <Button onclick={onShowHostKey}>Show host key</Button>
+      {:else if !plain && credentialCodes.includes(ended.code)}
+        <Button onclick={onShowHostKey}>Show host settings</Button>
       {/if}
       <Button onclick={onReconnect}>Reconnect</Button>
     </div>

@@ -366,6 +366,7 @@
               pane={p}
               {visible}
               focused={multi && tab.focused === p.id}
+              focusAsk={tab.focused === p.id ? tabs.focusAsks : 0}
               {isShortcut}
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}

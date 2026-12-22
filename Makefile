@@ -1,5 +1,8 @@
 BIN := bin/lumarack$(shell go env GOEXE)
 DESKTOP_BIN := bin/lumarack-desktop.exe
+# The icon and version resources of the Windows desktop app (tools/winres).
+DESKTOP_SYSO := cmd/desktop/rsrc_windows_amd64.syso
+DESKTOP_VERSION ?= 0.0.0-dev
 WEB_DEPS := web/node_modules/.package-lock.json
 
 .PHONY: keycloak-up keycloak-down test-keycloak build desktop desktop-linux test test-heavy test-rest check-static lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
@@ -10,7 +13,9 @@ build: web
 # Build the Windows desktop app (T8.D1), from any OS: Wails on WebView2
 # needs no cgo. The desktop tag selects the real main over the stub.
 desktop: web
-	GOOS=windows CGO_ENABLED=0 go build -tags desktop,production -trimpath -ldflags "-H windowsgui" -o $(DESKTOP_BIN) ./cmd/desktop
+	go run ./tools/winres syso -version $(DESKTOP_VERSION) -o $(DESKTOP_SYSO)
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags desktop,production -trimpath -ldflags "-H windowsgui" -o $(DESKTOP_BIN) ./cmd/desktop; status=$$?; rm -f $(DESKTOP_SYSO); exit $$status
+	go run ./tools/winres check -app -version $(DESKTOP_VERSION) $(DESKTOP_BIN)
 
 # Build the Linux desktop app (T10.4b1) on Linux: Wails on WebKitGTK needs
 # cgo, GTK 3 and libwebkit2gtk-4.1 (libgtk-3-dev, libwebkit2gtk-4.1-dev).
@@ -43,7 +48,6 @@ desktop-linux-packages: $(WEB_DEPS)
 # packaging/windows/install-nsis.ps1 -Destination <dir> (it checks the
 # pinned SHA-256) and set MAKENSIS to the makensis.exe it prints. Then try
 # it with packaging/windows/smoke-test.ps1.
-DESKTOP_VERSION ?= 0.0.0-dev
 desktop-installer: web
 	powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -Version $(DESKTOP_VERSION)
 

@@ -1,7 +1,10 @@
 <!--
   The organization tree, following the WAI-ARIA tree pattern: one tab stop,
-  arrows to move, open and close, Home and End, type-ahead on names, Enter
-  to select, F2 to rename, Delete to delete and Ctrl+Shift+M to move.
+  arrows to move, open and close, Home and End, type-ahead on names, F2 to
+  rename, Delete to delete and Ctrl+Shift+M to move. A click or Enter on a
+  host selects it and opens its connection; Space only selects. A row's
+  actions are in its menu: the "…" button, right-click, or Shift+F10 and the
+  context menu key.
   Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
   the tree's free space (the top level); hosts also drag onto a terminal
   pane's edge. Every host shows its environment and, when it has a BMC,
@@ -10,6 +13,8 @@
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import Monitor from '@lucide/svelte/icons/monitor';
   import FolderClosed from '@lucide/svelte/icons/folder';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Inbox from '@lucide/svelte/icons/inbox';
@@ -26,6 +31,15 @@
     /** The key of the selected row, or null. */
     selected: string | null;
     onSelect: (row: Row) => void;
+    /** A host was opened (click or Enter); it is selected already. */
+    onOpen?: (row: Row) => void;
+    /** Whether a row has a menu of actions. */
+    hasMenu?: (row: Row) => boolean;
+    /** Opens a row's menu at a point; right: x is the menu's right edge. */
+    onMenu?: (row: Row, at: { x: number; y: number; right?: boolean }) => void;
+    /** Whether a host's row has its own BMC button: a click on the row opens something else. */
+    hasPanelButton?: (row: Row) => boolean;
+    onOpenPanel?: (row: Row) => void;
     onRename?: (row: Row) => void;
     onDelete?: (row: Row) => void;
     /** Starts a keyboard move of the row. */
@@ -38,7 +52,8 @@
     status?: (hostId: string) => HostStatus | null;
   }
 
-  let { model, selected, onSelect, onRename, onDelete, onMove, onDrop, onDragHost, status }: Props = $props();
+  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status }: Props =
+    $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
   let dragging = $state<Row | null>(null);
@@ -65,16 +80,49 @@
     root?.querySelector<HTMLElement>(`[data-key="${CSS.escape(r.key)}"]`)?.focus();
   }
 
-  function activate(r: Row) {
+  /** Selects a row, and with open connects a host; or runs a list row. */
+  function activate(r: Row, open: boolean) {
     if (r.kind === 'more') void model.loadHosts(r.group!, true);
     else if (r.kind === 'status' && r.failed) void model.loadHosts(r.group!);
-    else if (selectable(r) && !greyed(r)) onSelect(r);
+    else if (selectable(r) && !greyed(r)) {
+      onSelect(r);
+      if (open && r.kind === 'host') onOpen?.(r);
+    }
   }
 
-  function click(r: Row) {
+  function click(event: MouseEvent, r: Row) {
     focusKey = r.key;
     if (r.expandable) model.setExpanded(r.key, !r.expanded);
-    activate(r);
+    // The second click of a double click opens nothing more; a click with a
+    // modifier key only selects.
+    activate(r, event.detail <= 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey);
+  }
+
+  const menuOf = (r: Row) => !!onMenu && !greyed(r) && (hasMenu?.(r) ?? false);
+
+  /** Opens the row's menu under the row (keyboard) or at the pointer. */
+  function openMenu(r: Row, at: { x: number; y: number; right?: boolean }) {
+    focusKey = r.key;
+    root?.querySelector<HTMLElement>(`[data-key="${CSS.escape(r.key)}"]`)?.focus();
+    onMenu?.(r, at);
+  }
+
+  function under(el: Element) {
+    const box = el.getBoundingClientRect();
+    return { x: box.right, y: box.bottom, right: true };
+  }
+
+  function contextMenu(event: MouseEvent, r: Row) {
+    if (!menuOf(r)) return;
+    event.preventDefault();
+    // The context menu key and Shift+F10 also arrive here, without a pointer.
+    openMenu(r, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : under(event.currentTarget as Element));
+  }
+
+  /** A row button's click is its own: the row is neither selected nor opened. */
+  function button(event: MouseEvent, run: () => void) {
+    event.stopPropagation();
+    run();
   }
 
   function typeAhead(r: Row, ch: string) {
@@ -142,10 +190,18 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    // A row button that kept focus after a click answers its own keys.
+    if (event.target instanceof HTMLButtonElement) return;
     const r = current;
     if (r && onMove && movable(r) && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') {
       event.preventDefault();
       onMove(r);
+      return;
+    }
+    if (r && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && menuOf(r)) {
+      event.preventDefault();
+      const el = root?.querySelector(`[data-key="${CSS.escape(r.key)}"]`);
+      if (el) openMenu(r, under(el));
       return;
     }
     if (!r || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -173,8 +229,10 @@
         else void focusRow(rows.find((x) => x.key === r.parentKey));
         break;
       case 'Enter':
+        activate(r, !event.repeat);
+        break;
       case ' ':
-        activate(r);
+        activate(r, false);
         break;
       case 'F2':
         if (onRename && movable(r)) onRename(r);
@@ -226,7 +284,10 @@
       aria-expanded={r.expandable ? r.expanded : undefined}
       aria-selected={selectable(r) && !greyed(r) ? r.key === selected : undefined}
       aria-disabled={greyed(r) ? 'true' : undefined}
-      onclick={() => click(r)}
+      aria-labelledby="{rowId(r)}-name"
+      aria-keyshortcuts={menuOf(r) ? 'Shift+F10' : undefined}
+      onclick={(e) => click(e, r)}
+      oncontextmenu={(e) => contextMenu(e, r)}
       onfocus={() => (focusKey = r.key)}
       ondragstart={(e) => dragStart(e, r)}
       ondragend={dragEnd}
@@ -247,12 +308,25 @@
           {:else}<FolderClosed />{/if}
         </span>
       {/if}
-      <span class="lr-tree__label" class:lr-tree__label--host={r.kind === 'host'}>{r.label}</span>
-      {#if greyed(r)}<span class="lr-visually-hidden">(no access to this folder itself)</span>{/if}
-      {#if r.host}
-        {@const st = status?.(r.host.id)}
-        {#if st}<StatusIndicator status={st} />{/if}
-        <EnvironmentTag environment={r.host.environment} />
+      <!-- The row's accessible name: its buttons are not part of it. -->
+      <span class="lr-tree__main" id="{rowId(r)}-name">
+        <span class="lr-tree__label" class:lr-tree__label--host={r.kind === 'host'} title={r.label}>{r.label}</span>
+        {#if greyed(r)}<span class="lr-visually-hidden">(no access to this folder itself)</span>{/if}
+        {#if r.host}
+          {@const st = status?.(r.host.id)}
+          {#if st}<StatusIndicator status={st} />{/if}
+          <EnvironmentTag environment={r.host.environment} />
+        {/if}
+      </span>
+      {#if r.host && onOpenPanel && hasPanelButton?.(r)}
+        <button type="button" class="lr-tree__action" tabindex="-1" aria-label="Open BMC panel of {r.label}" title="Open BMC panel" onclick={(e) => button(e, () => onOpenPanel(r))}>
+          <Monitor aria-hidden="true" />
+        </button>
+      {/if}
+      {#if menuOf(r)}
+        <button type="button" class="lr-tree__action" tabindex="-1" aria-haspopup="menu" aria-label="Actions for {r.label}" title="Actions (Shift+F10)" onclick={(e) => button(e, () => openMenu(r, under(e.currentTarget as Element)))}>
+          <Ellipsis aria-hidden="true" />
+        </button>
       {/if}
     </div>
   {/each}

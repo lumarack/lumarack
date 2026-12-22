@@ -69,8 +69,11 @@
     onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** The host's endpoints and resolved environment, each time they load or change. */
     onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
-    /** An SSH endpoint whose host key section takes the focus once loaded. */
+    /** An endpoint whose host key or certificate section takes the focus once loaded. */
     focusEndpoint?: string | null;
+    /** Opens the Add endpoint dialog once loaded, for a role that edits. */
+    addEndpoint?: boolean;
+    onAddEndpointShown?: () => void;
     /** Opens the fleet status table of a folder (T5.2b). */
     onFleet?: () => void;
     /** Reads the workspace's Redfish status list again, after a power action (T5.2c). */
@@ -94,6 +97,8 @@
     onOpenPanel,
     onEndpoints,
     focusEndpoint = null,
+    addEndpoint = false,
+    onAddEndpointShown,
     onFleet,
     onRedfishChanged,
     telnetPolicy = null,
@@ -270,8 +275,14 @@
     if (!focusEndpoint) focusedFor = null;
     if (!focusEndpoint || focusedFor === focusEndpoint || !host?.endpoints.some((e) => e.id === focusEndpoint)) return;
     focusedFor = focusEndpoint;
-    const id = `hostkey-${focusEndpoint}`;
-    void tick().then(() => document.getElementById(id)?.focus());
+    const id = focusEndpoint;
+    void tick().then(() => (document.getElementById(`hostkey-${id}`) ?? document.getElementById(`tlspin-${id}`))?.focus());
+  });
+
+  $effect(() => {
+    if (!addEndpoint || !host || !editable) return;
+    onAddEndpointShown?.();
+    begin({ kind: 'endpoint', endpoint: null });
   });
 
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);

@@ -259,14 +259,18 @@ Let only the BMC network reach `virtual_media.listen`, and only from BMC address
 
 The listener and `public_host` are added to the addresses a Telnet target may not point at (see Telnet above).
 
+## Opening hosts
+
+Add hosts, folders or an import with **Add** above the host tree. Click a host, or press Enter on it, to open it: a terminal if it has an SSH endpoint, else its BMC panel. A host with both has a button on its row for the panel. The row menu ("…", right-click or Shift+F10) has the other actions; Space selects a host without opening it. Viewers can only look.
+
 ## Features to switch on or grant
 
 Some features are off until someone turns them on, or are open only to some roles. Instance admins need a workspace membership like everyone else. In the desktop app the one local user is the admin of its workspaces.
 
-- **Run command** (one command on many hosts, the **Run command** button above the host tree): workspace admins may use it. An operator needs the `run_fleet` grant: under **Members**, column **Run commands on many hosts**, a workspace admin ticks the operator's box. Viewers never get it.
+- **Run command** (one command on many hosts, **Run command** in the top bar, or in the **Tools** menu above the host tree): workspace admins may use it. An operator needs the `run_fleet` grant: under **Members**, column **Run commands on many hosts**, a workspace admin ticks the operator's box. Viewers never get it.
 - **MultiExec** (type into several open terminals): needs the same permission as Run command. Use **Broadcast to…** on a tab or pane, or **Broadcast to terminals…** in the command palette (Ctrl+K).
 - **Macros** (**Macros…** in the command palette): operators and admins keep personal macros; workspace admins write the shared ones. Macros are plain text, not for passwords or keys.
-- **Runbooks** (the **Runbooks** button, shown with the Run command permission): workspace admins write them. Running one needs that permission. The connecting user on each host needs a POSIX login shell, and steps with `sudo` need passwordless sudo (`sudo -n`).
+- **Runbooks** (**Runbooks** in the **Tools** menu, shown with the Run command permission): workspace admins write them. Running one needs that permission. The connecting user on each host needs a POSIX login shell, and steps with `sudo` need passwordless sudo (`sudo -n`).
 - **Folder-scoped members**: under **Members**, set **Access scope** to **Folders only** (when adding a member, or with **Access of** the user), then add grants per folder as viewer or operator. A grant's **Run commands** box is the Run command permission for that folder.
 - **Scheduled scans** (**Discover devices**, **Scheduled scans**, **Schedule a scan**): only workspace admins create and change them; operators can see them. Add a scan range first. A schedule acts for the admin who last saved it and pauses when that person is no longer a workspace admin.
 - **Host statistics**: off unless set. Set **Host statistics** to **On** in a host's or folder's **Settings**. Terminals on those hosts then run a fixed, read-only command every 5 seconds.

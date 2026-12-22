@@ -1,0 +1,174 @@
+<!--
+  Find a host by name, above the tree. While the field holds a query, the
+  server's matches replace the tree (which stays as it was underneath). A
+  click or Enter on a match selects and opens it, as in the tree; Down and Up
+  move between the field and the matches, and Escape clears.
+-->
+<script lang="ts">
+  import { tick, type Snippet } from 'svelte';
+  import { getApi } from '../api';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import type { Host } from './api';
+  import { cleanQuery, HostSearch, maxQuery } from './palette-search.svelte';
+  import type { TreeModel } from './tree-model.svelte';
+
+  interface Props {
+    model: TreeModel;
+    onOpen: (host: Host) => void;
+    /** The tree, shown while nothing is searched. */
+    children: Snippet;
+  }
+
+  let { model, onOpen, children }: Props = $props();
+
+  const api = getApi();
+  const uid = $props.id();
+  let text = $state('');
+  let list = $state<HTMLUListElement>();
+  let field = $state<HTMLInputElement>();
+  const query = $derived(cleanQuery(text));
+  const search = $derived(new HostSearch(api, model.workspace));
+
+  $effect(() => {
+    search.query(query);
+    const s = search;
+    return () => s.stop();
+  });
+
+  const found = $derived(search.state.phase === 'ready' ? search.state.hosts : []);
+  const status = $derived.by(() => {
+    const s = search.state;
+    if (s.phase === 'searching') return 'Searching…';
+    if (s.phase === 'failed') return s.error;
+    if (s.phase !== 'ready') return '';
+    if (s.hosts.length === 0) return 'No hosts match.';
+    return s.more ? `The first ${s.hosts.length} matches; type more of the name.` : `${s.hosts.length} ${s.hosts.length === 1 ? 'match' : 'matches'}.`;
+  });
+
+  const rows = () => [...(list?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+
+  async function clear() {
+    text = '';
+    await tick();
+    field?.focus();
+  }
+
+  function keydown(event: KeyboardEvent) {
+    // A held Enter opens once, not once per repeat.
+    if (event.key === 'Enter' && event.repeat) return event.preventDefault();
+    if (event.key === 'Escape' && text) {
+      event.preventDefault();
+      void clear();
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const all: HTMLElement[] = [field!, ...rows()];
+    const i = all.indexOf(document.activeElement as HTMLElement);
+    const to = all[i + (event.key === 'ArrowDown' ? 1 : -1)];
+    event.preventDefault();
+    to?.focus();
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="finder" onkeydown={keydown}>
+  <label class="lr-visually-hidden" for="{uid}-find">Find a host</label>
+  <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Find a host" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
+  <p class="small status" role="status">{query ? status : ''}</p>
+  {#if query}
+    <ul bind:this={list} class="results" aria-label="Matching hosts">
+      {#each found as h (h.id)}
+        <li>
+          <button type="button" class="result" onclick={(e) => e.detail <= 1 && onOpen(h)}>
+            <span class="mono-small name">{h.name}</span>
+            <EnvironmentTag environment={h.environment} />
+            <span class="small path">{h.folderId ? model.pathOf(h.folderId).join(' / ') : 'Unfiled'}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <div class="below" hidden={!!query}>{@render children()}</div>
+</div>
+
+<style>
+  .finder {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .finder input {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .status {
+    margin: 0;
+    color: var(--ink-200);
+  }
+
+  .status:empty {
+    display: none;
+  }
+
+  .results,
+  .below {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .results {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .below {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .below[hidden] {
+    display: none;
+  }
+
+  .result {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    width: 100%;
+    padding: var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-100);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .result:hover {
+    background: var(--bg-200);
+  }
+
+  .result:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .path {
+    flex-basis: 100%;
+    color: var(--ink-200);
+    overflow-wrap: anywhere;
+  }
+</style>

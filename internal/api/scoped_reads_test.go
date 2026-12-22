@@ -36,6 +36,10 @@ func TestScopedReadAnswers(t *testing.T) {
 		`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('01900000-0000-7000-8000-00000000000a', '` + a + `', 'f-b', 'jump')`,
 		`INSERT INTO hosts (id, workspace_id, folder_id, name, setting_overrides) VALUES ('01900000-0000-7000-8000-00000000000b', '` + a + `', 'f-a', 'hh', '{"jump_host":"01900000-0000-7000-8000-00000000000a"}')`,
 		`INSERT INTO hosts (id, workspace_id, folder_id, name, setting_overrides) VALUES ('h-k', '` + a + `', 'f-a', 'hk', '{"jump_host":"01900000-0000-7000-8000-00000000000b"}')`,
+		`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-jump', '01900000-0000-7000-8000-00000000000a', 'ssh', 'hidden-folder.example', 22)`,
+		`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-k', 'h-k', 'ssh', 'seen.example', 22)`,
+		`INSERT INTO hosts (id, workspace_id, name) VALUES ('h-other', '` + oh.b.ID + `', 'other')`,
+		`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-other', 'h-other', 'ssh', 'other-workspace.example', 22)`,
 		`INSERT INTO smart_folders (id, workspace_id, name, filter) VALUES ('s-1', '` + a + `', 'Prod', '{"field":"environment","op":"eq","value":"prod"}')`,
 	} {
 		if _, err := oh.db.ExecContext(ctx, q); err != nil {
@@ -138,6 +142,21 @@ func TestScopedReadAnswers(t *testing.T) {
 	list.Hosts = nil
 	if c := get(scoped, "/smart-folders/s-1/hosts", &list); c != http.StatusOK || len(list.Hosts) != 2 {
 		t.Errorf("smart folder hosts: %d %+v", c, list)
+	}
+
+	// Listed endpoints: the member's own hosts' only.
+	for _, c := range []req{
+		{method: http.MethodGet, path: "/hosts"},
+		{method: http.MethodPost, path: "/hosts/filter", body: `{"filter":{"field":"environment","op":"eq","value":"prod"}}`},
+		{method: http.MethodGet, path: "/smart-folders/s-1/hosts"},
+	} {
+		c.path, c.cookie = "/api/workspaces/"+a+c.path, scoped
+		rec := oh.do(t, c)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "seen.example") ||
+			strings.Contains(body, "hidden-folder.example") || strings.Contains(body, "other-workspace.example") {
+			t.Errorf("%s: %d %s", c.path, rec.Code, body)
+		}
 	}
 
 	// The tree: R by name only, FB absent.
