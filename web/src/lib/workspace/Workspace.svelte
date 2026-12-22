@@ -1,22 +1,17 @@
 <!--
-  The workspace: a workspace picker and the organization tree on the left,
-  the tab area in the middle (empty until terminals exist), and the
-  selection's detail on the right. Controls a role cannot use are hidden;
-  the server still decides every write.
+  The workspace: on the left a workspace picker, Add and Tools, a find field
+  and the organization tree, in a pane that can be resized; the tab area in
+  the middle; and the selection's detail on the right. Opening a host (a
+  click in the tree) connects it. Controls a role cannot use are hidden; the
+  server still decides every write.
 -->
 <script lang="ts">
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
-  import { onMount, tick } from 'svelte';
-  import FolderInput from '@lucide/svelte/icons/folder-input';
-  import FolderPlus from '@lucide/svelte/icons/folder-plus';
-  import Pencil from '@lucide/svelte/icons/pencil';
+  import { onMount, tick, untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
-  import Trash from '@lucide/svelte/icons/trash-2';
-  import Download from '@lucide/svelte/icons/download';
-  import Upload from '@lucide/svelte/icons/upload';
-  import Cable from '@lucide/svelte/icons/cable';
-  import ListChecks from '@lucide/svelte/icons/list-checks';
+  import Wrench from '@lucide/svelte/icons/wrench';
+  import X from '@lucide/svelte/icons/x';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
   import ImportDialog from '../importexport/ImportDialog.svelte';
@@ -24,6 +19,10 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
+  import Menu, { type MenuItem } from '../components/Menu.svelte';
+  import MenuButton from '../components/MenuButton.svelte';
+  import HostFinder from './HostFinder.svelte';
+  import PaneSeparator from './PaneSeparator.svelte';
   import { getShell, toggleTheme } from '../shell';
   import {
     canEdit,
@@ -56,7 +55,7 @@
   import NewHostDialog from './NewHostDialog.svelte';
   import type { CreatedHost } from './api';
   import Palette from './Palette.svelte';
-  import { openPanel } from './panel';
+  import { blankTab, openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
   import TelnetConfirm from './TelnetConfirm.svelte';
   import SerialConfirm from '../serial/SerialConfirm.svelte';
@@ -135,6 +134,8 @@
   /** Operators and admins hold connect; viewers see no terminal action. */
   const canConnect = $derived(!!current && canEdit(current.role));
   const renamable = $derived((selected?.kind === 'folder' && !selected.folder?.ancestorOnly) || selected?.kind === 'host');
+  /** The workspace grid, which takes the left pane's width. */
+  let grid = $state<HTMLElement>();
 
   /** The fleet table's source for a selected folder, smart folder or Unfiled; null for anything else. */
   function fleetSourceOf(r: Row | null): FleetSource | null {
@@ -239,7 +240,10 @@
     environment: Environment | null;
     endpoint: Endpoint;
   }
-  let panel = $state<{ target: PanelTarget; phase: 'confirm' | 'blocked' | 'error'; url?: string; error?: string } | null>(null);
+  let panel = $state<{ target: PanelTarget; phase: 'confirm' | 'blocked' | 'error'; url?: string; error?: string; pin?: boolean } | null>(null);
+
+  /** Why a host did not open, or where it opened, shown above the tabs. */
+  let notice = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
 
   /** Opens a BMC panel; production asks first, and the confirming click opens it. */
   function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
@@ -249,12 +253,23 @@
     else void launchPanel(target);
   }
 
-  async function launchPanel(t: PanelTarget) {
+  /** The panel opened last, so that a repeated click opens no second tab. */
+  let lastPanel = { id: '', at: 0 };
+  const panelRepeatMs = 2000;
+
+  /** Opens the panel; tab is one the click already opened, if it did. */
+  async function launchPanel(t: PanelTarget, tab?: Window | null) {
     panel = null;
-    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop);
+    lastPanel = { id: t.endpoint.id, at: Date.now() };
+    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
     if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
-    else if (!res.ok) panel = { target: t, phase: 'error', error: res.error };
+    else if (!res.ok) {
+      lastPanel = { id: '', at: 0 };
+      // 409: the certificate is not confirmed, or changed.
+      panel = { target: t, phase: 'error', error: res.error, pin: res.status === 409 };
+    } else if (desktop) notice = { text: `The BMC panel of ${t.hostName} opened in your web browser.` };
   }
+
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
@@ -262,6 +277,183 @@
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
+  }
+
+  /** The open terminal of a host of this workspace, if any. */
+  const paneOf = (hostId: string) => tabs.panes.find((p) => p.kind === 'terminal' && p.workspace === current?.id && p.hostId === hostId);
+
+  function showPane(p: Pane) {
+    fleet = null;
+    const tab = tabs.tabOf(p.id);
+    if (!tab) return;
+    tabs.active = tab.id;
+    tab.focused = p.id;
+    tabs.focusAsks++;
+  }
+
+  interface Wish {
+    kind: 'ssh' | 'sftp' | 'panel';
+    endpointId?: string;
+  }
+
+  /** Connections being read from the server, so a repeated click opens one. */
+  const connecting = new Set<string>();
+  /** The connection last asked for; a slower, earlier one is dropped. */
+  let wanted = '';
+
+  /**
+   * Opens a host: without a wish, its open terminal, else a terminal on its
+   * first SSH endpoint, else its BMC panel. The endpoints and environment
+   * are read now (the tree's row may be stale), so production asks before a
+   * panel opens. A panel tab must open inside the click, so it is opened
+   * blank at once when the row says a panel is what opens, and closed again
+   * if it turns out not to be. Telnet never opens this way.
+   */
+  async function connect(h: Host, wish?: Wish) {
+    const ws = current;
+    if (!ws || !canConnect) return;
+    notice = null;
+    tabs.notice = '';
+    const pane = wish ? undefined : paneOf(h.id);
+    if (pane) {
+      wanted = '';
+      return showPane(pane);
+    }
+    const refs = h.endpoints ?? [];
+    const likely = wish?.kind ?? (refs.some((e) => e.kind === 'ssh') ? 'ssh' : refs.length > 0 ? 'panel' : undefined);
+    const key = `${h.id}:${likely ?? ''}:${wish?.endpointId ?? ''}`;
+    wanted = key;
+    if (connecting.has(key)) return;
+    const shown = wish?.endpointId ?? refs.find((e) => e.kind !== 'ssh')?.id;
+    if (likely === 'panel' && shown === lastPanel.id && Date.now() - lastPanel.at < panelRepeatMs) return;
+    const tab = likely === 'panel' && !desktop && h.environment !== 'prod' ? blankTab() : undefined;
+    const drop = () => tab?.close();
+    connecting.add(key);
+    let detail, settings;
+    try {
+      [detail, settings] = await Promise.all([getHost(api, ws.id, h.id), resolvedSettings(api, ws.id, { host: h.id })]);
+    } catch {
+      return drop(); // Not a valid ID: no request is sent.
+    } finally {
+      connecting.delete(key);
+    }
+    if (destroyed || current?.id !== ws.id) return drop();
+    // The user has moved on: another host was opened, or a dialog is up.
+    // Opening now would take the keyboard, or swap a confirmation.
+    if (wanted !== key || document.querySelector('[role="dialog"]')) return drop();
+    if (!detail.ok || !settings.ok) {
+      drop();
+      const failed = !detail.ok ? detail : !settings.ok ? settings : null;
+      if (failed) notice = { text: errorText(failed) };
+      return;
+    }
+    const host = detail.data.host;
+    const environment = (settings.data.environment.value as Environment | null) ?? null;
+    const ssh = detail.data.endpoints.filter((e) => e.kind === 'ssh');
+    const panels = detail.data.endpoints.filter((e) => e.kind !== 'ssh');
+    const kind = wish?.kind ?? (ssh.length > 0 ? 'ssh' : panels.length > 0 ? 'panel' : null);
+    const list = kind === 'panel' ? panels : ssh;
+    const e = wish?.endpointId ? list.find((x) => x.id === wish.endpointId) : list[0];
+    fleet = null;
+    if (!kind || !e) {
+      drop();
+      notice = {
+        text: wish ? `That endpoint of ${host.name} is gone.` : `${host.name} has no SSH or BMC endpoint.`,
+        action: editable ? { label: 'Add endpoint', run: () => void addEndpoint(h) } : undefined,
+      };
+      return;
+    }
+    if (kind === 'panel') {
+      const target = { ws: ws.id, hostId: h.id, hostName: host.name, environment, endpoint: e };
+      if (environment === 'prod') {
+        drop();
+        panel = { target, phase: 'confirm' };
+      } else await launchPanel(target, tab);
+      return;
+    }
+    drop();
+    openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' ? 'sftp' : 'terminal');
+  }
+
+  /** A request to the detail panel to open its Add endpoint dialog. */
+  let addEndpointFor = $state<string | null>(null);
+
+  async function addEndpoint(h: Host) {
+    notice = null;
+    if (selected?.host?.id !== h.id) await goToHost(h);
+    addEndpointFor = h.id;
+  }
+
+  /** The tree's row buttons and menus follow the endpoints the detail panel read. */
+  function endpointsRead(hostId: string, endpoints: Endpoint[]) {
+    untrack(() => {
+      for (const list of Object.values(model?.lists ?? {})) {
+        for (const h of list.hosts) if (h.id === hostId) h.endpoints = endpoints;
+      }
+    });
+  }
+
+  /** The row menu that is open. */
+  let menu = $state<{ row: Row; items: MenuItem[]; at: { x: number; y: number; right?: boolean } } | null>(null);
+
+  const hasKind = (h: Host, ssh: boolean) => (h.endpoints ?? []).some((e) => (e.kind === 'ssh') === ssh);
+  /** A host with both gets a BMC button on its row: a click opens the terminal. */
+  const hasPanelButton = (r: Row) => canConnect && !!r.host && hasKind(r.host, true) && hasKind(r.host, false);
+
+  /** A row's actions, only those the role can take; the server decides each. */
+  function rowMenu(r: Row): MenuItem[] {
+    const out: MenuItem[] = [];
+    const add = (id: string, label: string, run: () => void, more: Partial<MenuItem> = {}) => out.push({ id, label, run, ...more });
+    const h = r.kind === 'host' ? r.host : undefined;
+    if (h && canConnect) {
+      const refs = h.endpoints ?? [];
+      const ssh = refs.filter((e) => e.kind === 'ssh');
+      const panels = refs.filter((e) => e.kind !== 'ssh');
+      const which = (list: typeof refs, e: (typeof refs)[number]) => (list.length > 1 ? ` (${e.address}:${e.port})` : '');
+      const pane = paneOf(h.id);
+      if (pane) add('show', 'Show open terminal', () => showPane(pane));
+      for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }));
+      for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }));
+      for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }));
+    }
+    const own = r.kind === 'folder' && !r.folder?.ancestorOnly ? r.folder : undefined;
+    if (editable && own) {
+      add('new-host', 'New host here', () => begin({ mode: 'new-host', parent: own.id }), { separator: out.length > 0 });
+      add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }));
+    }
+    const src = fleetSourceOf(r);
+    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0 });
+    if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0 });
+    if (editable && (h || own)) {
+      add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0 });
+      add('move', 'Move to…', () => startMove(r));
+      add('delete', 'Delete…', () => deleteRow(r), { danger: true });
+    }
+    return out;
+  }
+
+  function openMenu(row: Row, at: { x: number; y: number; right?: boolean }) {
+    menu = { row, items: rowMenu(row), at };
+  }
+
+  /** What Add offers: a host or folder beside the selection, or an import. */
+  function addItems(): MenuItem[] {
+    return [
+      { id: 'host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
+      { id: 'folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
+      { id: 'import', label: 'Import hosts…', separator: true, run: () => (transfer = 'import') },
+    ];
+  }
+
+  function toolItems(): MenuItem[] {
+    const out: MenuItem[] = [];
+    if (canRunFleet) {
+      out.push({ id: 'run', label: selected && ['host', 'folder', 'smart'].includes(selected.kind) ? `Run command on ${selected.label}…` : 'Run command…', run: () => runCommand() });
+      out.push({ id: 'runbooks', label: 'Runbooks', run: openRunbooks });
+    }
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Serial console…', run: () => (serialPicker = true) });
+    out.push({ id: 'export', label: 'Export workspace…', separator: out.length > 0, run: () => (transfer = 'export') });
+    return out;
   }
 
   /** The open workspace's Telnet policy (T9.7); null while unknown. */
@@ -545,6 +737,25 @@
     focusEndpoint = t.endpointId;
   }
 
+  /** A panel refused for its certificate: select the host and focus it. */
+  async function showPin(t: PanelTarget) {
+    panel = null;
+    if (!model) return;
+    await goToHost({ id: t.hostId, name: t.hostName, folderId: hostFolder(t.hostId), environment: t.environment }, false);
+    focusEndpoint = null;
+    await tick();
+    focusEndpoint = t.endpoint.id;
+  }
+
+  /** The folder of a host the tree has loaded, else none. */
+  function hostFolder(id: string): string | null {
+    for (const list of Object.values(model?.lists ?? {})) {
+      const h = list.hosts.find((x) => x.id === id);
+      if (h) return h.folderId;
+    }
+    return null;
+  }
+
   /**
    * Tab shortcuts, which browsers let a page use: Alt+Shift+T opens a
    * terminal on the selected host, Alt+Shift+W closes the focused pane (the
@@ -673,6 +884,9 @@
     transfer = null;
     moveError = '';
     paletteOpen = false;
+    menu = null;
+    notice = null;
+    addEndpointFor = null;
     fleet = null;
     telnetPolicy = null;
     telnet = null;
@@ -1108,16 +1322,16 @@
   }
 
   /** Selects a row of the tree (opened down to it) and moves focus there. */
-  async function selectInTree(m: TreeModel, key: string, fallback?: Row) {
+  async function selectInTree(m: TreeModel, key: string, fallback?: Row, focus = true) {
     const row = m.rows.find((r) => r.key === key) ?? fallback;
     if (!row) return;
     choose(row);
     await tick();
-    focusRow(key);
+    if (focus) focusRow(key);
   }
 
   /** A palette host: open its folder (or Unfiled) and select it there. */
-  async function goToHost(h: Host) {
+  async function goToHost(h: Host, focus = true) {
     if (!model) return;
     const m = model;
     const gen = ++selectGen;
@@ -1127,7 +1341,14 @@
     if (model !== m || gen !== selectGen) return;
     // A host beyond the folder's first page is not in the tree; its detail still opens.
     const row: Row = { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
-    await selectInTree(m, row.key, row);
+    await selectInTree(m, row.key, row, focus);
+  }
+
+  /** A match of the find field: opened like a click in the tree. */
+  function openFound(h: Host) {
+    // First, while the click still allows a new tab.
+    void connect(h);
+    void goToHost(h, false);
   }
 
   function goToFolder(f: Folder) {
@@ -1150,7 +1371,7 @@
 <!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
 <svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
-<main class="workspace">
+<main class="workspace" bind:this={grid}>
   <nav class="pane tree" aria-label="Organization">
     {#if phase === 'loading'}
       <p class="empty small" role="status">Loading workspaces…</p>
@@ -1175,68 +1396,12 @@
 
       <TotpNotice workspace={current?.id} />
 
-      <div class="toolbar" role="toolbar" aria-label="Inventory actions">
-        <Button variant="ghost" onclick={() => (transfer = 'export')}>{#snippet icon()}<Download />{/snippet}Export</Button>
-        {#if editable}
-          <Button variant="ghost" disabled={!model} onclick={() => (transfer = 'import')}>{#snippet icon()}<Upload />{/snippet}Import</Button>
+      <div class="actions">
+        {#if editable && model}
+          <MenuButton label="Add" variant="primary" items={addItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
         {/if}
-        {#if desktop && canConnect}
-          <Button variant="ghost" onclick={() => (serialPicker = true)}>{#snippet icon()}<Cable />{/snippet}Serial console…</Button>
-        {/if}
-        {#if canRunFleet}
-          <Button variant="ghost" onclick={() => runCommand()}>{#snippet icon()}<SquareTerminal />{/snippet}Run command</Button>
-          <Button variant="ghost" onclick={openRunbooks}>{#snippet icon()}<ListChecks />{/snippet}Runbooks</Button>
-        {/if}
+        <MenuButton label="Tools" items={toolItems}>{#snippet icon()}<Wrench />{/snippet}</MenuButton>
       </div>
-
-      {#if editable}
-        <div class="toolbar" role="toolbar" aria-label="Tree actions">
-          <Button
-            variant="ghost"
-            aria-label="New folder"
-            title="New folder"
-            onclick={() => begin({ mode: 'new-folder', parent: parentOfSelection() })}
-          >
-            {#snippet icon()}<FolderPlus />{/snippet}
-          </Button>
-          <Button
-            variant="ghost"
-            aria-label="New host"
-            title="New host"
-            onclick={() => begin({ mode: 'new-host', parent: parentOfSelection() })}
-          >
-            {#snippet icon()}<Plus />{/snippet}
-          </Button>
-          <Button
-            variant="ghost"
-            aria-label="Rename"
-            disabled={!renamable}
-            disabledReason="Select a folder or host to rename."
-            onclick={() => selected && renameRow(selected)}
-          >
-            {#snippet icon()}<Pencil />{/snippet}
-          </Button>
-          <Button
-            variant="ghost"
-            aria-label="Delete"
-            disabled={!renamable}
-            disabledReason="Select a folder or host to delete."
-            onclick={() => selected && deleteRow(selected)}
-          >
-            {#snippet icon()}<Trash />{/snippet}
-          </Button>
-          <Button
-            variant="ghost"
-            aria-label="Move to…"
-            aria-keyshortcuts="Control+Shift+M"
-            disabled={!renamable || moveBusy}
-            disabledReason="Select a folder or host to move."
-            onclick={() => selected && startMove(selected)}
-          >
-            {#snippet icon()}<FolderInput />{/snippet}
-          </Button>
-        </div>
-      {/if}
 
       {#if treeError}
         <p class="lr-field__error" role="alert">{treeError}</p>
@@ -1255,20 +1420,30 @@
       {#if !model && !treeError}
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
-        <Tree
-          {model}
-          selected={selected?.key ?? null}
-          onSelect={choose}
-          onRename={editable ? renameRow : undefined}
-          onDelete={editable ? deleteRow : undefined}
-          onMove={editable ? startMove : undefined}
-          onDrop={editable ? dropMove : undefined}
-          onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
-          status={redfish ? (id) => redfish!.byHost(id) : undefined}
-        />
+        {#key model}
+          <HostFinder {model} onOpen={openFound}>
+            <Tree
+              {model}
+              selected={selected?.key ?? null}
+              onSelect={choose}
+              onOpen={(r) => r.host && void connect(r.host)}
+              hasMenu={(r) => rowMenu(r).length > 0}
+              onMenu={openMenu}
+              {hasPanelButton}
+              onOpenPanel={(r) => r.host && void connect(r.host, { kind: 'panel' })}
+              onRename={editable ? renameRow : undefined}
+              onDelete={editable ? deleteRow : undefined}
+              onMove={editable ? startMove : undefined}
+              onDrop={editable ? dropMove : undefined}
+              onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
+              status={redfish ? (id) => redfish!.byHost(id) : undefined}
+            />
+          </HostFinder>
+        {/key}
       {/if}
     {/if}
   </nav>
+  <PaneSeparator onWidth={(w) => grid?.style.setProperty('--tree-user', String(w))} />
 
   {#if fleet && current}
     {@const src = fleet}
@@ -1287,6 +1462,14 @@
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
   <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet}>
+    {#if notice}
+      {@const n = notice}
+      <div class="open-notice">
+        <p class="body" role="status">{n.text}</p>
+        {#if n.action}<Button onclick={n.action.run}>{n.action.label}</Button>{/if}
+        <Button variant="ghost" aria-label="Dismiss" title="Dismiss" onclick={() => (notice = null)}>{#snippet icon()}<X />{/snippet}</Button>
+      </div>
+    {/if}
     {#if windows}<OtherWindows {windows} />{/if}
     {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}
@@ -1311,7 +1494,9 @@
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
         <h1 class="heading-2">No host open</h1>
-        <p class="body">Select a host in the tree to see its details{canConnect ? ' and open a terminal' : ''}.</p>
+        <p class="body">
+          {canConnect ? 'Click a host in the tree to open its terminal or BMC panel.' : 'Select a host in the tree to see its details.'}
+        </p>
       </div>
     {/if}
   </section>
@@ -1348,7 +1533,12 @@
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
-          onEndpoints={(hostId, endpoints, environment) => (ssh = { hostId, endpoints, environment })}
+          onEndpoints={(hostId, endpoints, environment) => {
+            ssh = { hostId, endpoints, environment };
+            endpointsRead(hostId, endpoints);
+          }}
+          addEndpoint={addEndpointFor === selected.host?.id && !!addEndpointFor}
+          onAddEndpointShown={() => (addEndpointFor = null)}
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}
           onRedfishChanged={() => void redfish?.refresh()}
@@ -1404,6 +1594,12 @@
   {/key}
 {/if}
 
+{#if menu}
+  {#key menu}
+    <Menu label="Actions for {menu.row.label}" items={menu.items} at={menu.at} onClose={() => (menu = null)} />
+  {/key}
+{/if}
+
 {#if panel}
   {@const p = panel}
   <PanelDialog
@@ -1413,6 +1609,7 @@
     phase={p.phase}
     url={p.url}
     error={p.error}
+    onShowPin={p.pin ? () => void showPin(p.target) : undefined}
     onConfirm={() => void launchPanel(p.target)}
     onClose={() => (panel = null)}
   />
@@ -1543,13 +1740,14 @@
   }
   /* Pane widths are layout dimensions, kept here in one place. */
   .workspace {
-    --tree-width: minmax(14rem, 18rem);
     --detail-width: minmax(16rem, 22rem);
 
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: var(--tree-width) 1fr var(--detail-width);
+    /* The left pane's width is the separator's, never over 40 % of the window. */
+    grid-template-columns: min(calc(var(--tree-user, 320) * 1px), 40vw) auto minmax(0, 1fr) var(--detail-width);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .pane {
@@ -1563,7 +1761,37 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    border-right: 1px solid var(--border-100);
+  }
+
+  .tree > :global(.finder) {
+    min-height: 12rem;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .actions > :global(.lr-menubutton) {
+    flex: 1;
+  }
+
+  .open-notice {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-4);
+    background: var(--bg-100);
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  .open-notice p {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 
   .tree p {
@@ -1572,11 +1800,6 @@
 
   .picker select {
     width: 100%;
-  }
-
-  .toolbar {
-    display: flex;
-    gap: var(--space-1);
   }
 
   .detail {

@@ -25,7 +25,7 @@
   import { crumbs, downloadHref, formatSize, formatTime, joinPath, listFiles, maxUpload, parentOf, uploadFile, type Entry, type Listing } from './files';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
-  import { hostKeyCodes } from './session.svelte';
+  import { credentialCodes, hostKeyCodes } from './session.svelte';
   import type { Edge, Pane } from './tabs.svelte';
 
   interface Props {
@@ -325,6 +325,8 @@
         <p class="small" role="alert">{errorText(failure)}</p>
         {#if failure.code && hostKeyCodes.includes(failure.code)}
           <Button onclick={onShowHostKey}>Show host key</Button>
+        {:else if failure.code && credentialCodes.includes(failure.code)}
+          <Button onclick={onShowHostKey}>Show host settings</Button>
         {/if}
         <Button onclick={() => load(wanted)}>Retry</Button>
       </div>

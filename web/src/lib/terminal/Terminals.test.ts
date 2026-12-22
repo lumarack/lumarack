@@ -168,8 +168,11 @@ async function openFromDetail(address: string) {
   return FakeSocket.all[n];
 }
 
+/** Selects lab-01 without opening it: Space only selects. */
 async function selectLab() {
-  await fireEvent.click(screen.getByRole('treeitem', { name: /lab-01/ }));
+  const row = screen.getByRole('treeitem', { name: /lab-01/ });
+  row.focus();
+  await fireEvent.keyDown(row, { key: ' ' });
   await within(aside()).findByText('10.0.3.5:22');
 }
 

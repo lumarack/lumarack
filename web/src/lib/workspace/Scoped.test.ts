@@ -58,7 +58,7 @@ describe('limited access', () => {
     expect(screen.getByRole('option', { name: 'Client A (Limited access)' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Client B (viewer)' })).toBeInTheDocument();
     expect(screen.getByText(/Limited access: you see only the folders/)).toBeInTheDocument();
-    expect(screen.queryByRole('toolbar', { name: 'Tree actions' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
   });
 
   it('reads scope from the workspace list', async () => {
@@ -74,6 +74,8 @@ describe('limited access', () => {
     expect(top).toHaveAttribute('aria-disabled', 'true');
     expect(top).not.toHaveAttribute('draggable');
     expect(top).not.toHaveAttribute('aria-selected');
+    // No menu on a folder that is only the way down.
+    expect(screen.queryByRole('button', { name: 'Actions for Frankfurt' })).not.toBeInTheDocument();
     await fireEvent.click(top);
     expect(top).toHaveAttribute('aria-expanded', 'true');
     expect(top).not.toHaveAttribute('aria-selected');

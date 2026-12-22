@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { chooseItem, itemNames, openMenu } from '../menu.test-util';
 import Workspace from '../workspace/Workspace.svelte';
 import { parsePreview } from './api';
 
@@ -62,7 +63,7 @@ async function start() {
 const csv = (text = 'folder,host\n', name = 'hosts.csv') => new File([text], name, { type: 'text/csv' });
 
 async function openImport(file = csv()) {
-  await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+  await chooseItem('Add', 'Import hosts…');
   const dialog = await screen.findByRole('dialog', { name: 'Import into Client A' });
   await fireEvent.change(within(dialog).getByLabelText('File'), { target: { files: [file] } });
   return dialog;
@@ -86,8 +87,13 @@ describe('roles', () => {
   ])('a %s may export; import shown: %s', async (role, canImport) => {
     routes(role as string);
     await start();
-    expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
-    expect(!!screen.queryByRole('button', { name: 'Import' })).toBe(canImport);
+    expect(itemNames(await openMenu('Tools'))).toContain('Export workspace…');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(!!screen.queryByRole('button', { name: 'Add' })).toBe(canImport);
+    if (canImport) {
+      expect(itemNames(await openMenu('Add'))).toContain('Import hosts…');
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    }
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('option', { name: 'Export workspace Client A…' });
     expect(!!screen.queryByRole('option', { name: 'Import hosts into Client A…' })).toBe(canImport);
@@ -98,7 +104,7 @@ describe('export', () => {
   it('downloads through a same-origin link for the chosen format', async () => {
     const server = routes('viewer');
     await start();
-    await fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    await chooseItem('Tools', 'Export workspace…');
     const dialog = await screen.findByRole('dialog', { name: 'Export Client A' });
     const link = within(dialog).getByRole('link', { name: 'Download JSON' });
     expect(link).toHaveAttribute('href', `${ws}/export?format=json`);

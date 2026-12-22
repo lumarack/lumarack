@@ -30,7 +30,12 @@ export interface Host {
   name: string;
   /** The resolved environment; null when no level sets one. */
   environment: Environment | null;
+  /** How the host can be reached, from a list; absent otherwise (a host just written). */
+  endpoints?: EndpointRef[];
 }
+
+/** An endpoint as a host list names it. */
+export type EndpointRef = Pick<Endpoint, 'id' | 'kind' | 'address' | 'port'>;
 
 export interface HostPage {
   hosts: Host[];
@@ -104,7 +109,14 @@ function hostOf(v: unknown): Host | null {
     if (value !== null && !(isStr(value) && environments.includes(value))) return null;
     environment = value as Environment | null;
   }
-  return { id: v.id, folderId: v.folderId, name: v.name, environment };
+  const out: Host = { id: v.id, folderId: v.folderId, name: v.name, environment };
+  if (v.endpoints !== undefined) {
+    if (!Array.isArray(v.endpoints)) return null;
+    const refs = v.endpoints.map(endpointRefOf);
+    if (refs.some((e) => e === null)) return null;
+    out.endpoints = refs as EndpointRef[];
+  }
+  return out;
 }
 
 function smartFolderOf(v: unknown): SmartFolder | null {
@@ -396,6 +408,11 @@ function endpointOf(v: unknown): Endpoint | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.kind) || !(endpointKinds as readonly string[]).includes(v.kind)) return null;
   if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(v.driver)) return null;
   return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver: v.driver };
+}
+
+function endpointRefOf(v: unknown): EndpointRef | null {
+  const e = isObj(v) ? endpointOf({ ...v, driver: '' }) : null;
+  return e && { id: e.id, kind: e.kind, address: e.address, port: e.port };
 }
 
 export interface HostDetail {

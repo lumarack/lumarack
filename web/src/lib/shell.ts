@@ -1,6 +1,6 @@
 // What the app shell offers the screens inside it (the command palette's
-// sign-out), and the light or dark theme. The theme choice is the only
-// thing kept in localStorage; it holds no workspace data.
+// sign-out), the light or dark theme and the left pane's width. Those two
+// choices are all that is kept in localStorage; neither holds workspace data.
 import { getContext, setContext } from 'svelte';
 
 export interface Shell {
@@ -75,4 +75,31 @@ export function toggleTheme(): Theme {
     // Kept for this page only.
   }
   return next;
+}
+
+export const paneWidthKey = 'lumarack-pane-width';
+/** The left pane's width in pixels: its bounds and default. */
+export const minPaneWidth = 224;
+export const maxPaneWidth = 480;
+export const defaultPaneWidth = 320;
+
+export const clampPaneWidth = (w: number) => Math.round(Math.min(Math.max(w, minPaneWidth), maxPaneWidth));
+
+/** The stored pane width, or the default; storage may be unavailable. */
+export function storedPaneWidth(): number {
+  let w = NaN;
+  try {
+    w = Number.parseInt(localStorage.getItem(paneWidthKey) ?? '', 10);
+  } catch {
+    // Storage blocked: the default.
+  }
+  return Number.isFinite(w) ? clampPaneWidth(w) : defaultPaneWidth;
+}
+
+export function storePaneWidth(w: number) {
+  try {
+    localStorage.setItem(paneWidthKey, String(clampPaneWidth(w)));
+  } catch {
+    // Kept for this page only.
+  }
 }

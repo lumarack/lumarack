@@ -32,6 +32,8 @@ export interface Ended {
 
 /** Codes whose message points at the host key section of the detail panel. */
 export const hostKeyCodes = ['host_key_unconfirmed', 'host_key_changed', 'host_key_type'];
+/** Codes of a missing or refused credential, which the host's settings name. */
+export const credentialCodes = ['no_credential', 'auth_failed'];
 
 /** The end reasons the server sends as the close reason (T3.2a item 2). */
 const endTexts: Record<string, string> = {

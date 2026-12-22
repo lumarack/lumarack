@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, type Reply } from '../fake-server.test-util';
+import { chooseItem } from '../menu.test-util';
 import { themeKey } from '../shell';
 import { cleanQuery, debounceMs, HostSearch, matchActions, maxQuery } from './palette-search.svelte';
 import Workspace from './Workspace.svelte';
@@ -347,7 +348,8 @@ describe('command palette', () => {
     routes();
     start();
     await screen.findByRole('treeitem', { name: 'Unfiled' });
-    await fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
+    await chooseItem('Add', 'New folder');
+    expect(screen.getByRole('dialog', { name: /^New folder/ })).toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
   });

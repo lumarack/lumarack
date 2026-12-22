@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { chooseItem, itemNames, openMenu } from '../menu.test-util';
 import type { SerialSettings } from '../serial/serial';
 import { shellContext } from '../shell';
 import Workspace from '../workspace/Workspace.svelte';
@@ -92,11 +93,11 @@ async function start({ role = 'operator', desktop = true, more = {} as Record<st
   await screen.findByRole('treeitem', { name: /Frankfurt/ });
 }
 
-const serialButton = () => screen.getByRole('button', { name: 'Serial console…' });
+const openFromTools = () => chooseItem('Tools', 'Serial console…');
 
 /** Opens the picker and chooses COM3 and a host, then waits for the host to be offered. */
 async function pickTied(name: string) {
-  await fireEvent.click(serialButton());
+  await openFromTools();
   await fireEvent.click(await screen.findByRole('radio', { name: /COM3/ }));
   await screen.findByRole('option', { name: new RegExp(`^${name}`) });
   const select = screen.getByLabelText('Host this port is cabled to') as HTMLSelectElement;
@@ -112,7 +113,8 @@ afterEach(() => vi.unstubAllGlobals());
 describe('serial console in the workspace (T10.5b2)', () => {
   it('is offered on desktop only, to those who may connect', async () => {
     await start({ desktop: false });
-    expect(screen.queryByRole('button', { name: 'Serial console…' })).toBeNull();
+    expect(itemNames(await openMenu('Tools'))).not.toContain('Serial console…');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('option', { name: /Export workspace/ });
     expect(screen.queryByRole('option', { name: 'Open serial console…' })).toBeNull();
@@ -120,7 +122,8 @@ describe('serial console in the workspace (T10.5b2)', () => {
 
   it('is not offered to a viewer, even on desktop', async () => {
     await start({ role: 'viewer' });
-    expect(screen.queryByRole('button', { name: 'Serial console…' })).toBeNull();
+    expect(itemNames(await openMenu('Tools'))).not.toContain('Serial console…');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('option', { name: /Export workspace/ });
     expect(screen.queryByRole('option', { name: 'Open serial console…' })).toBeNull();
@@ -172,7 +175,7 @@ describe('serial console in the workspace (T10.5b2)', () => {
   it('reconnects through a new listing: gone port, changed link, then prod confirmation', async () => {
     await start({ more: { [`GET ${sw}/prefs`]: { status: 200, body: { ports: { COM3: { settings: s115, host: 'h1', target: 'cable to sw-01' } } } } } });
     // The saved tie to the prod host db-01 fills in; type the name and open.
-    await fireEvent.click(serialButton());
+    await openFromTools();
     await fireEvent.click(await screen.findByRole('radio', { name: /COM3/ }));
     await waitFor(() => expect(screen.getByLabelText('Host this port is cabled to')).toHaveValue('h1'));
     await fireEvent.input(screen.getByLabelText('Type the host name to confirm'), { target: { value: 'db-01' } });

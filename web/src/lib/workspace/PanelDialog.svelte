@@ -18,9 +18,11 @@
     error?: string;
     onConfirm: () => void;
     onClose: () => void;
+    /** Shows the endpoint's certificate, when the panel was refused for it. */
+    onShowPin?: () => void;
   }
 
-  let { hostName, address, environment, phase, url = '', error = '', onConfirm, onClose }: Props = $props();
+  let { hostName, address, environment, phase, url = '', error = '', onConfirm, onClose, onShowPin }: Props = $props();
 
   const title = $derived(phase === 'confirm' ? `Open the BMC panel of prod host ${hostName}?` : `BMC panel of ${hostName}`);
 </script>
@@ -40,6 +42,7 @@
     {/if}
     <div class="lr-dialog__actions">
       <Button onclick={onClose}>{phase === 'confirm' ? 'Cancel' : 'Close'}</Button>
+      {#if phase === 'error' && onShowPin}<Button variant="primary" onclick={onShowPin}>Show certificate</Button>{/if}
       {#if phase === 'confirm'}<Button variant="danger" onclick={onConfirm}>Open panel</Button>{/if}
     </div>
   </div>

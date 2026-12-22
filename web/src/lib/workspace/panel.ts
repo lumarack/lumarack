@@ -1,28 +1,38 @@
 import { errorText, type Api } from '../api';
 import { bmcPanelDesktop, bmcTicket } from './api';
 
-export type PanelResult = { ok: true } | { ok: false; error: string } | { ok: 'blocked'; url: string };
+export type PanelResult = { ok: true } | { ok: false; error: string; status?: number } | { ok: 'blocked'; url: string };
 
 /**
- * Opens a BMC panel in a new tab. The tab opens at once, while the click's
- * activation is valid, and loses its link to this page before it is sent
- * to the ticket URL, so the panel can never reach the app's window. When
- * the browser blocks the tab, the caller shows the link instead.
+ * A blank tab opened inside the click that asked for a panel, while the
+ * browser still allows one; it has lost its link to this page, so what it
+ * shows later can never reach the app's window. null when blocked.
+ */
+export function blankTab(): Window | null {
+  const w = window.open('about:blank', '_blank');
+  if (w) w.opener = null;
+  return w;
+}
+
+/**
+ * Opens a BMC panel in a new tab: tab, if the click already opened one
+ * (blankTab), else one opened here, at once. The tab is then sent to the
+ * one-time ticket URL, which never enters this page's history. When the
+ * browser blocks the tab, the caller shows the link instead.
  *
  * On desktop (T8.D2) the app opens the panel in the default browser
  * itself: no tab opens here, and the page never holds the ticket.
  */
-export async function openPanel(api: Api, ws: string, host: string, ep: string, desktop = false): Promise<PanelResult> {
+export async function openPanel(api: Api, ws: string, host: string, ep: string, desktop = false, tab?: Window | null): Promise<PanelResult> {
   if (desktop) {
     const res = await bmcPanelDesktop(api, ws, host, ep);
-    return res.ok ? { ok: true } : { ok: false, error: errorText(res) };
+    return res.ok ? { ok: true } : { ok: false, error: errorText(res), status: res.status };
   }
-  const w = window.open('about:blank', '_blank');
-  if (w) w.opener = null;
+  const w = tab === undefined ? blankTab() : tab;
   const res = await bmcTicket(api, ws, host, ep);
   if (!res.ok) {
     w?.close();
-    return { ok: false, error: errorText(res) };
+    return { ok: false, error: errorText(res), status: res.status };
   }
   if (!w) return { ok: 'blocked', url: res.data.url };
   w.location.replace(res.data.url);

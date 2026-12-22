@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, type Reply } from '../fake-server.test-util';
+import { chooseItem, inlineStyles, itemNames, openMenu } from '../menu.test-util';
 import Workspace from './Workspace.svelte';
 
 const replaceState = vi.hoisted(() => vi.fn());
@@ -97,8 +98,8 @@ describe('workspace', () => {
     start();
     await tree();
     expect(screen.getByLabelText('Workspace')).toHaveValue('w2');
-    // A viewer in w2: no tree actions.
-    expect(screen.queryByRole('toolbar', { name: 'Tree actions' })).not.toBeInTheDocument();
+    // A viewer in w2: nothing to add.
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
   });
 
   it('says so when the user has no workspace', async () => {
@@ -184,7 +185,7 @@ describe('workspace', () => {
     start();
     await tree();
     await fireEvent.click(item('Frankfurt'));
-    await fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
+    await chooseItem('Add', 'New folder');
     const dialog = screen.getByRole('dialog', { name: 'New folder in Frankfurt' });
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'DC2' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
@@ -203,7 +204,7 @@ describe('workspace', () => {
     });
     start();
     await tree();
-    await fireEvent.click(screen.getByRole('button', { name: 'New host' }));
+    await chooseItem('Add', 'New host');
     const dialog = screen.getByRole('dialog', { name: 'New host' });
     expect(within(dialog).getByLabelText('Folder')).toHaveDisplayValue('No folder (Unfiled)');
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'lab-01' } });
@@ -254,7 +255,10 @@ describe('workspace', () => {
     const server = routes('viewer');
     start();
     await tree();
-    expect(screen.queryByRole('toolbar', { name: 'Tree actions' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('Tools'))).toEqual(['Export workspace…']);
+    expect(itemNames(await openMenu('Actions for Paris'))).toEqual(['Fleet status']);
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     item('Paris').focus();
     await key('F2');
     await key('Delete');
@@ -285,8 +289,11 @@ describe('workspace', () => {
     await tree();
     await fireEvent.click(item('Frankfurt'));
     await screen.findByRole('treeitem', { name: /db-01/ });
-    await fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
-    expect(container.ownerDocument.body.querySelectorAll('[style]')).toHaveLength(0);
+    await chooseItem('Add', 'New folder');
+    expect(inlineStyles(container.ownerDocument.body)).toEqual([]);
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await openMenu('Actions for db-01');
+    expect(inlineStyles(container.ownerDocument.body)).toEqual([]);
   });
 
   it('refuses a malformed answer rather than showing it', async () => {
@@ -338,7 +345,7 @@ describe('workspace', () => {
     });
     start();
     await tree();
-    await fireEvent.click(screen.getByRole('button', { name: 'Run command' }));
+    await chooseItem('Tools', 'Run command…');
     expect(goto).toHaveBeenLastCalledWith('/runs?w=w1');
 
     await fireEvent.click(item('Smart folders'));
@@ -356,7 +363,8 @@ describe('workspace', () => {
     routes('operator');
     start();
     await tree();
-    expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('Tools'))).toEqual(['Export workspace…']);
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await screen.findByRole('option', { name: 'Toggle light and dark theme' });
     expect(screen.queryByRole('option', { name: /Run command/ })).not.toBeInTheDocument();
