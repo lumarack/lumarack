@@ -68,6 +68,7 @@ type Client struct {
 	// handsOver says that the client may pass the work to one that is
 	// running, and end: only Remmina does.
 	handsOver bool
+	fileLife  time.Duration
 	// start runs the client with a file or address and returns a channel
 	// closed when it ends.
 	start func(path, file string, t remotex.RDPSettings) (<-chan struct{}, error)
@@ -82,7 +83,8 @@ type Client struct {
 // New finds the computer's client and removes files left from before.
 func New(cfg Config) *Client {
 	c := &Client{cfg: cfg, dir: filepath.Join(cfg.Dir, dirName), tunnels: map[*tunnel]bool{}, files: map[string]bool{},
-		start: startClient, content: clientFile, handsOver: runtime.GOOS == "linux"}
+		start: startClient, content: clientFile, handsOver: runtime.GOOS == "linux",
+		fileLife: fileLife}
 	c.name, c.path = findClient()
 	// Only regular files this package named.
 	old, _ := filepath.Glob(filepath.Join(c.dir, "*.rdp"))
@@ -132,21 +134,23 @@ func (c *Client) Launch(ctx context.Context, t remotex.Target) error {
 		return fmt.Errorf("starting %s: %w", c.name, err)
 	}
 	go func() {
-		timer := time.NewTimer(fileLife)
+		timer := time.NewTimer(c.fileLife)
 		defer timer.Stop()
 		started := time.Now()
 		select {
 		case <-done:
 			// A client that handed over to a running one ends at once; that
-			// one still has to read the file and use the tunnel.
-			if time.Since(started) > 10*time.Second {
-				tun.close()
-			} else {
+			// one still has to read the file and use the tunnel, which then
+			// ends only by being idle.
+			if time.Since(started) <= 10*time.Second {
 				tun.hurry()
 				if c.handsOver {
 					<-timer.C
 				}
+				c.remove(file)
+				return
 			}
+			tun.close()
 		case <-timer.C:
 		}
 		c.remove(file)

@@ -152,14 +152,23 @@ func (a *localFilesAdapter) Delete(ctx context.Context, actorID, folder, dir, na
 		return err
 	}
 	// Recorded first: a removal that cannot be recorded does not happen.
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := a.audit.Append(actx, audit.Event{UserID: actorID, Target: "local-files", Action: actionDelete,
-		Result: "success", Details: map[string]any{"path": filepath.Join(l.Folder().Path, dir, name),
-			"recursive": recursive}}); err != nil {
+	record := func(phase, result string) error {
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return a.audit.Append(actx, audit.Event{UserID: actorID, Target: "local-files", Action: actionDelete,
+			Result: result, Details: map[string]any{"path": filepath.Join(l.Folder().Path, dir, name),
+				"recursive": recursive, "phase": phase}})
+	}
+	if err := record("start", "success"); err != nil {
 		return fmt.Errorf("writing audit event: %w", err)
 	}
-	return l.Delete(dir, name, recursive)
+	if err := l.Delete(dir, name, recursive); err != nil {
+		if aerr := record("end", "failure"); aerr != nil {
+			return fmt.Errorf("%w (writing audit event: %w)", err, aerr)
+		}
+		return err
+	}
+	return nil
 }
 
 // Code is the constant word for an error of this computer's files, or ""

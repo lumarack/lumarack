@@ -134,14 +134,27 @@ func protect(dir string) *protected {
 		p.self = nil
 		return p
 	}
-	for d := filepath.Dir(abs); ; d = filepath.Dir(d) {
-		if fi, err := os.Stat(d); err == nil {
-			p.above = append(p.above, fi)
-		}
-		if d == filepath.Dir(d) {
-			return p
+	// The folders above its name, and above where links put it.
+	for _, start := range spellings(abs) {
+		for d := filepath.Dir(start); ; d = filepath.Dir(d) {
+			if fi, err := os.Stat(d); err == nil {
+				p.above = append(p.above, fi)
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
 		}
 	}
+	return p
+}
+
+// spellings is path and, when links lead elsewhere, where they lead.
+func spellings(path string) []string {
+	target, err := realPath(path)
+	if err != nil || target == path {
+		return []string{path}
+	}
+	return []string{path, target}
 }
 
 func (p *protected) is(fi os.FileInfo) bool { return p.self != nil && os.SameFile(fi, p.self) }
@@ -152,14 +165,17 @@ func (p *protected) holds(fi os.FileInfo) bool {
 
 // inside reports whether dir is the protected directory or in it.
 func (p *protected) inside(dir string) bool {
-	for d := dir; ; d = filepath.Dir(d) {
-		if fi, err := os.Stat(d); err == nil && p.is(fi) {
-			return true
-		}
-		if d == filepath.Dir(d) {
-			return false
+	for _, start := range spellings(dir) {
+		for d := start; ; d = filepath.Dir(d) {
+			if fi, err := os.Stat(d); err == nil && p.is(fi) {
+				return true
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
 		}
 	}
+	return false
 }
 
 // Generation changes with every CloseAll.
@@ -270,11 +286,16 @@ func (l *FS) guard(p string, moving bool) error {
 	}
 	parts := strings.Split(p, string(filepath.Separator))
 	for i := range parts {
-		fi, err := l.root.Lstat(filepath.Join(parts[:i+1]...))
+		at := filepath.Join(parts[:i+1]...)
+		fi, err := l.root.Lstat(at)
 		if err != nil {
 			return nil // what is not there protects nothing and holds nothing
 		}
 		if l.protected.is(fi) || moving && i == len(parts)-1 && l.protected.holds(fi) {
+			return ErrProtected
+		}
+		// A link inside the folder is followed by what comes after it.
+		if to, err := l.root.Stat(at); err == nil && l.protected.is(to) {
 			return ErrProtected
 		}
 	}

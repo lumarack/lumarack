@@ -9,6 +9,7 @@ import {
   maxClipboardBytes,
   missingMembers,
   tooLargeText,
+  badDataText,
   unsupportedViewerText,
   type Channel,
   type RfbClass,
@@ -63,6 +64,7 @@ function open(width = 640, height = 480) {
   const Spy = function (...args: ConstructorParameters<RfbClass>) {
     return (rfb = new Real(...args));
   } as unknown as RfbClass;
+  Object.assign(Spy, { messages: (Real as unknown as { messages: object }).messages });
   const target = document.body.appendChild(document.createElement('div'));
   const viewer = createViewer(Spy, target, channel, hooks);
   for (const m of [...greeting, serverInit(width, height)]) viewer.receive(bytes(m));
@@ -140,6 +142,33 @@ describe('noVNC 1.7.0', () => {
     viewer.clipboard(true);
     viewer.receive(bytes(cutText('after')));
     expect(hooks.clipboard).toHaveBeenCalledWith('after');
+  });
+
+  it('does not offer the extended clipboard', () => {
+    const { channel } = open();
+    const offered = channel.sent.map((m) => [...m].join(','));
+    expect(offered.join(';')).not.toContain('192,161,229,206');
+  });
+
+  it('refuses a rectangle outside the screen before decoding it', () => {
+    const { viewer, hooks, channel } = open(4, 4);
+    viewer.receive(bytes([0, 0, 0, 1, 0, 0, 0, 0, 0, 5, 0, 1, ...u32(0)]));
+    expect(hooks.refused).toHaveBeenCalledWith(badDataText);
+    expect(channel.closed).toBe(true);
+  });
+
+  it('refuses more pixels in the queue than a few screens', () => {
+    const { viewer, hooks, rfb } = open(4, 4);
+    const inner = rfb as unknown as { _decoders: Record<number, unknown> };
+    inner._decoders[0] = { decodeRect: () => true };
+    const rect = [0, 0, 0, 0, 0, 4, 0, 4, ...u32(0)];
+    viewer.receive(bytes([0, 0, 0, 5]));
+    // Something waits to be drawn from here on, so nothing is let go.
+    rfb._display._renderQ.push({ type: 'frame', frame: { ready: false, promise: new Promise(() => {}) } });
+    for (let i = 0; i < 4; i++) viewer.receive(bytes(rect));
+    expect(hooks.refused).not.toHaveBeenCalled();
+    viewer.receive(bytes(rect));
+    expect(hooks.refused).toHaveBeenCalledWith(badDataText);
   });
 
   it('sends the clipboard only while on and within the bound', () => {

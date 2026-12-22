@@ -258,6 +258,17 @@
     {/if}
   </header>
 
+  <!-- Said as soon as the path is known: before any password is typed. -->
+  {#if session?.path && session.phase !== 'closed'}
+    {#if !session.encrypted}
+      <p class="banner warn small" role="note">
+        This connection is not encrypted: what you see and type, a password included, can be read or changed on the network. A VNC target reached through SSH is encrypted.
+      </p>
+    {:else if session.path === 'jump'}
+      <p class="banner small" role="note">Encrypted up to the jump host only: from there to the target it is not encrypted by Lumarack.</p>
+    {/if}
+  {/if}
+
   {#if connected}
     <div class="bar" role="group" aria-label="Remote screen controls">
       <Button variant="ghost" title="Gives the keyboard to the remote screen" onclick={() => session?.focus()}>
@@ -287,13 +298,6 @@
       <span class="small muted">Alt+Shift+Up releases the keyboard from the remote screen.</span>
       {#if session?.name}<span class="small muted name-of-desktop" title={session.name}>{session.name}</span>{/if}
     </div>
-    {#if session && !session.encrypted}
-      <p class="banner warn small" role="note">
-        This connection is not encrypted: what you see and type can be read or changed on the network.
-      </p>
-    {:else if session?.path === 'jump'}
-      <p class="banner small" role="note">Encrypted up to the jump host only: from there to the target it is not encrypted by Lumarack.</p>
-    {/if}
     {#if clipboard && session}
       <div class="clip">
         <label class="lr-field__label" for="{uid}-in">Remote clipboard</label>

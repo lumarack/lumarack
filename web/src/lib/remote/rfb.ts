@@ -6,7 +6,11 @@
 //   when their own header says the size of the rectangle;
 // - the server's cursor shape is never used (it would be a data: URL);
 // - a screen larger than maxFramebuffer is refused before the canvas grows;
-// - clipboard text is dropped while the clipboard is off, and bounded.
+// - a rectangle outside the screen, or more queued pixels than a few screens,
+//   is refused before anything is decoded;
+// - clipboard text is dropped while the clipboard is off, and bounded. The
+//   compressed (extended) clipboard is never used: its size is whatever the
+//   server's stream inflates to.
 //
 // The private names are checked when a screen opens (rfb.test.ts checks them
 // against the installed package): if one is missing, nothing connects.
@@ -78,6 +82,7 @@ export interface RfbInstance extends EventTarget {
   _display: {
     imageRect: (x: number, y: number, width: number, height: number, mime: string, arr: Uint8Array) => void;
     videoFrame: (x: number, y: number, width: number, height: number, frame: unknown) => void;
+    _renderQ: unknown[];
   };
   _cursor: { change: (...args: unknown[]) => void };
   _canvas: HTMLCanvasElement;
@@ -86,6 +91,10 @@ export interface RfbInstance extends EventTarget {
   _resize: (width: number, height: number) => void;
   _handleServerCutText: () => boolean;
   _clipboardText: string | null;
+  _handleDataRect: () => boolean;
+  _FBU: { x: number; y: number; width: number; height: number };
+  _fbWidth: number;
+  _fbHeight: number;
 }
 
 export type RfbClass = new (target: HTMLElement, channel: Channel, options?: object) => RfbInstance;
@@ -103,7 +112,8 @@ export function missingMembers(rfb: unknown): string[] {
   if (!isObj(rfb)) return ['RFB'];
   const out: string[] = [];
   if (!has(rfb, '_resize', '_handleServerCutText')) out.push('_resize/_handleServerCutText');
-  if (!has(rfb._display, 'imageRect', 'videoFrame')) out.push('_display');
+  if (!has(rfb._display, 'imageRect', 'videoFrame') || !Array.isArray((rfb._display as Record<string, unknown>)._renderQ)) out.push('_display');
+  if (!has(rfb, '_handleDataRect') || !isObj(rfb._FBU) || !('_fbWidth' in rfb) || !('_fbHeight' in rfb)) out.push('_handleDataRect/_FBU');
   if (!has(rfb._cursor, 'change')) out.push('_cursor');
   if (!has(rfb._keyboard, '_allKeysUp')) out.push('_keyboard');
   if (!has(rfb._sock, 'rQwait', 'rQpeekBytes', 'rQskipBytes')) out.push('_sock');
@@ -145,9 +155,28 @@ const utf8Length = (s: string) => new TextEncoder().encode(s).length;
 export const cleanText = (v: unknown, max: number) =>
   typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, max) : '';
 
-// The bits of an extended clipboard message's flags.
-const clipboardCaps = 1 << 24;
-const clipboardProvide = 1 << 28;
+/** The pseudo-encoding of the extended clipboard. */
+const extendedClipboard = 0xc0a1e5ce;
+/** How many screens of pixels may wait to be drawn. */
+const queuedScreens = 4;
+
+interface Messages {
+  clientEncodings: ((sock: unknown, encodings: number[]) => void) & { noExtendedClipboard?: boolean };
+}
+
+/** Keeps noVNC from offering the extended clipboard. */
+function withoutExtendedClipboard(RFB: RfbClass): boolean {
+  const messages = (RFB as unknown as { messages?: Messages }).messages;
+  const send = messages?.clientEncodings;
+  if (!messages || typeof send !== 'function') return false;
+  if (!send.noExtendedClipboard) {
+    const filtered: Messages['clientEncodings'] = (sock, encodings) =>
+      send.call(messages, sock, encodings.filter((e) => e >>> 0 !== extendedClipboard));
+    filtered.noExtendedClipboard = true;
+    messages.clientEncodings = filtered;
+  }
+  return true;
+}
 
 /**
  * A viewer in target, speaking RFB over channel. Throws, with nothing
@@ -155,7 +184,7 @@ const clipboardProvide = 1 << 28;
  */
 export function createViewer(RFB: RfbClass, target: HTMLElement, channel: Channel, hooks: ViewerHooks): Viewer {
   const rfb = new RFB(target, channel, { shared: true });
-  if (missingMembers(rfb).length > 0) {
+  if (missingMembers(rfb).length > 0 || !withoutExtendedClipboard(RFB)) {
     rfb.disconnect?.();
     throw new Error(unsupportedViewerText);
   }
@@ -184,6 +213,22 @@ export function createViewer(RFB: RfbClass, target: HTMLElement, channel: Channe
   };
 
   const display = rfb._display;
+  // Pixels decoded since the render queue was last empty.
+  let queued = 0;
+  const dataRect = rfb._handleDataRect.bind(rfb);
+  rfb._handleDataRect = () => {
+    const { x, y, width, height } = rfb._FBU;
+    const area = width * height;
+    if (display._renderQ.length === 0) queued = 0;
+    if (x + width > rfb._fbWidth || y + height > rfb._fbHeight || queued + area > queuedScreens * rfb._fbWidth * rfb._fbHeight) {
+      refuse(badDataText);
+      throw new Error('rectangle out of bounds');
+    }
+    // False while the data has not all arrived: not counted yet.
+    const done = dataRect();
+    if (done) queued += area;
+    return done;
+  };
   display.imageRect = (x, y, width, height, mime, arr) => {
     if (width === 0 || height === 0 || gone) return;
     const size = imageSize(mime, arr);
@@ -230,15 +275,9 @@ export function createViewer(RFB: RfbClass, target: HTMLElement, channel: Channe
     const head = sock.rQpeekBytes(7);
     const length = (head[3] << 24) | (head[4] << 16) | (head[5] << 8) | head[6];
     const size = Math.abs(length);
-    const oversized = size > maxClipboardBytes + 4;
-    let drop = oversized;
-    if (!drop && length < 0 && !clipboardOn) {
-      // Off: a compressed text is not even inflated.
-      if (sock.rQwait('ServerCutText flags', 11, 1)) return false;
-      const flags = sock.rQpeekBytes(11)[7] << 24;
-      drop = (flags & clipboardProvide) !== 0 && (flags & clipboardCaps) === 0;
-    }
-    if (!drop) return serverCutText();
+    const oversized = size > maxClipboardBytes;
+    // A negative length is the extended clipboard, which was not offered.
+    if (!oversized && length >= 0) return serverCutText();
     if (size > maxSkippedBytes) {
       refuse(badDataText);
       throw new Error('clipboard too large');

@@ -406,11 +406,12 @@ func (s *Server) routes() http.Handler {
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
-		s.jobs.EndSession(ref)
-		s.files.closeSession(ref)
+		wait := s.jobs.EndSession(ref)
 		if s.cfg.BMC != nil {
 			s.cfg.BMC.EndAppSession(context.Background(), ref)
 		}
+		wait()
+		s.files.closeSession(ref)
 	}
 	ah.register(rt)
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
@@ -587,11 +588,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
-	s.jobs.EndSession(ref)
-	if s.cfg.LocalFiles != nil {
-		s.cfg.LocalFiles.CloseAll()
-	}
-	s.files.closeSession(ref)
+	wait := s.jobs.EndSession(ref)
 	s.forwards.closeSession(ref)
 	if s.cfg.Serial != nil {
 		// Lock releases every port at once, before the terminals end by themselves,
@@ -612,6 +609,12 @@ func (s *Server) endLocal(ref string) {
 	}
 	if s.cfg.DesktopWindows != nil {
 		s.cfg.DesktopWindows.CloseAll()
+	}
+	// Last, so that a transfer's cleanup holds nothing else open.
+	wait()
+	s.files.closeSession(ref)
+	if s.cfg.LocalFiles != nil {
+		s.cfg.LocalFiles.CloseAll()
 	}
 }
 

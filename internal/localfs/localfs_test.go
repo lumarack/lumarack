@@ -255,3 +255,42 @@ func TestProtected(t *testing.T) {
 }
 
 func second(_ []Entry, _ bool, err error) error { return err }
+
+// A link to the app's folder, or to a folder in it, is no way in.
+func TestProtectedThroughLinks(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	data := filepath.Join(base, "real", "data")
+	if err := os.MkdirAll(filepath.Join(data, "rdp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Relative where the system has links, as dotfile managers make them.
+	if runtime.GOOS == "windows" {
+		link(t, data, filepath.Join(base, "alias"))
+		link(t, filepath.Join(data, "rdp"), filepath.Join(base, "sub"))
+	} else {
+		link(t, filepath.Join("real", "data"), filepath.Join(base, "alias"))
+		link(t, filepath.Join("real", "data", "rdp"), filepath.Join(base, "sub"))
+	}
+	folders := New(filepath.Join(base, "alias"))
+	t.Cleanup(folders.CloseAll)
+	for _, dir := range []string{"alias", "sub", filepath.Join("real", "data")} {
+		if _, err := folders.Add(filepath.Join(base, dir), 0); !errors.Is(err, ErrProtected) {
+			t.Errorf("opened %s: %v", dir, err)
+		}
+	}
+	folder, err := folders.Add(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := folders.FS(folder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Upload(t.Context(), "alias", "local-terminal.enabled", 0, false, strings.NewReader("")); err == nil {
+		t.Error("wrote through a link")
+	}
+	if err := l.Delete("", "real", true); !errors.Is(err, ErrProtected) {
+		t.Errorf("took the folder above along: %v", err)
+	}
+}

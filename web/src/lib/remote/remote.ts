@@ -46,6 +46,7 @@ export function rdpLaunch(api: Api, ws: string, host: string, ep: Endpoint, conf
     username: ep.username ?? '',
     domain: ep.domain ?? '',
     share: { drives: !!ep.share?.drives, printers: !!ep.share?.printers, clipboard: !!ep.share?.clipboard },
+    via: ep.via ?? 'network',
   };
   return api.send('POST', `${endpointPath(ws, host, ep.id)}/rdp-launch`, { ...(confirmProd ? { confirm: 'prod' } : {}), shown }, ok);
 }

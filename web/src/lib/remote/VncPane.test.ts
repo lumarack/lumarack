@@ -135,6 +135,8 @@ describe('a VNC pane', () => {
     s.receive(new Uint8Array(16));
     const form = await within(region()).findByRole('form', { name: 'VNC login' });
     expect(within(form).queryByLabelText('User name')).not.toBeInTheDocument();
+    // Before anything is typed.
+    expect(within(region()).getByText(/This connection is not encrypted/)).toBeInTheDocument();
     const field = within(form).getByLabelText('Password');
     await fireEvent.input(field, { target: { value: 'hunter2' } });
     const before = s.sent.length;

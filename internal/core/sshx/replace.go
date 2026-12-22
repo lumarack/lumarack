@@ -93,6 +93,10 @@ func (f *Files) writeBeside(ctx context.Context, target, tmp string, size int64,
 	if err != nil {
 		return 0, err
 	}
+	mode := os.FileMode(0o644)
+	if now, serr := fh.Stat(); serr == nil {
+		mode = now.Mode().Perm()
+	}
 	// Nobody else reads the content before it has its final permissions.
 	err = fh.Chmod(0o600)
 	var n int64
@@ -102,7 +106,6 @@ func (f *Files) writeBeside(ctx context.Context, target, tmp string, size int64,
 	if err == nil && n < size {
 		err = ErrShortUpload
 	}
-	mode := os.FileMode(0o644)
 	if err == nil && old != nil {
 		mode = old.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 		err = keepOwner(fh, old)
@@ -158,5 +161,7 @@ func (f *Files) moveOver(ctx context.Context, tmp, target string) error {
 		}
 		return err
 	}
-	return sc.Remove(backup)
+	// The new file is in place; an old one that stays does not undo that.
+	_ = sc.Remove(backup)
+	return nil
 }

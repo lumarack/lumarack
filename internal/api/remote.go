@@ -227,6 +227,8 @@ type rdpShown struct {
 	Username string          `json:"username"`
 	Domain   string          `json:"domain"`
 	Share    inventory.Share `json:"share"`
+	// Via is "network" or "ssh": the same address can mean another computer.
+	Via string `json:"via"`
 }
 
 // rdpLaunch starts this computer's Remote Desktop client with what the user
@@ -259,7 +261,8 @@ func (h *remoteHandlers) rdpLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := t.Endpoint
-	if *body.Shown != (rdpShown{Address: e.Address, Port: e.Port, Username: e.Username, Domain: e.Domain, Share: e.Share}) {
+	if *body.Shown != (rdpShown{Address: e.Address, Port: e.Port, Username: e.Username, Domain: e.Domain, Share: e.Share,
+		Via: e.Via}) {
 		h.refuse(r.Context(), remotex.ActionRDPLaunch, t, "changed")
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "changed",
 			"error": "This endpoint changed since you opened it. Look at it again."})

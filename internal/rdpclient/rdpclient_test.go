@@ -243,3 +243,24 @@ func TestRemminaProfile(t *testing.T) {
 		t.Errorf("shared:\n%s", got)
 	}
 }
+
+// A client that handed over to a running one keeps its tunnel after the file
+// is gone.
+func TestHandOverKeepsTunnel(t *testing.T) {
+	t.Parallel()
+	c, got := newClient(t, &fakeRemote{})
+	c.handsOver, c.fileLife = true, 50*time.Millisecond
+	close(got.done)
+	target := remotex.Target{Path: remotex.PathSSH}
+	target.Endpoint.Address, target.Endpoint.Port = "127.0.0.1", 3389
+	if err := c.Launch(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { _, err := os.Stat(got.file); return errors.Is(err, os.ErrNotExist) })
+	time.Sleep(100 * time.Millisecond)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.tunnels) != 1 {
+		t.Error("the tunnel was closed with the file")
+	}
+}

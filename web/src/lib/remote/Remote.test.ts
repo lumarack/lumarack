@@ -28,6 +28,7 @@ const shown = {
   username: 'admin',
   domain: 'CORP',
   share: { drives: false, printers: false, clipboard: false },
+  via: 'network',
 };
 
 async function openDialog(options: Options) {

@@ -207,12 +207,14 @@ func (q *Jobs) Clear(o Owner) {
 	q.list = slices.DeleteFunc(q.list, func(j *job) bool { return j.owner == o && j.finished() })
 }
 
-// EndSession cancels and forgets the session's jobs: logout or lock.
-func (q *Jobs) EndSession(session string) {
-	q.end(func(o Owner) bool { return o.Session == session })
+// EndSession cancels and forgets the session's jobs: logout or lock. wait
+// returns once they removed their partial files, or after a few seconds; call
+// it before closing what those are in.
+func (q *Jobs) EndSession(session string) (wait func()) {
+	return q.end(func(o Owner) bool { return o.Session == session })
 }
 
-func (q *Jobs) end(match func(Owner) bool) {
+func (q *Jobs) end(match func(Owner) bool) (wait func()) {
 	q.mu.Lock()
 	var running []chan struct{}
 	var users []string
@@ -231,19 +233,20 @@ func (q *Jobs) end(match func(Owner) bool) {
 		q.startLocked(u)
 	}
 	q.mu.Unlock()
-	// Partial files are removed before what they are in is closed.
-	wait := time.After(endWait)
-	for _, done := range running {
-		select {
-		case <-done:
-		case <-wait:
-			return
+	return func() {
+		late := time.After(endWait)
+		for _, done := range running {
+			select {
+			case <-done:
+			case <-late:
+				return
+			}
 		}
 	}
 }
 
 // EndAll cancels and forgets every job.
-func (q *Jobs) EndAll() { q.end(func(Owner) bool { return true }) }
+func (q *Jobs) EndAll() (wait func()) { return q.end(func(Owner) bool { return true }) }
 
 // Close ends every job, refuses new ones and waits until ctx for the
 // running ones.
@@ -251,7 +254,7 @@ func (q *Jobs) Close(ctx context.Context) {
 	q.mu.Lock()
 	q.closed = true
 	q.mu.Unlock()
-	q.EndAll()
+	q.EndAll()()
 	done := make(chan struct{})
 	go func() {
 		q.wg.Wait()

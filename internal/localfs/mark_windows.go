@@ -53,3 +53,28 @@ func hidden(name string, fi fs.FileInfo) bool {
 	}
 	return strings.HasPrefix(name, ".")
 }
+
+// realPath is where path leads through links and junctions, which only the
+// system knows: the name of the file that opening it reaches.
+func realPath(path string) (string, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(name, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	buf := make([]uint16, 1<<15)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0) //nolint:gosec // G115: the buffer is small
+	if err != nil {
+		return "", err
+	}
+	final := windows.UTF16ToString(buf[:n])
+	if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {
+		return `\\` + rest, nil
+	}
+	return strings.TrimPrefix(final, `\\?\`), nil
+}
