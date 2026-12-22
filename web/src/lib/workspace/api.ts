@@ -223,6 +223,8 @@ export interface HostSetup {
   tags: string[];
   /** Only the keys the host sets itself; an absent key inherits. */
   settings: OwnSettings;
+  /** Take "name (copy)" when the name is taken. */
+  asCopy?: boolean;
 }
 
 export interface CreatedHost {
@@ -249,10 +251,35 @@ function createdHostOf(v: unknown): CreatedHost | null {
 export async function createHostSetup(api: Api, ws: string, s: HostSetup) {
   const body: Record<string, unknown> = { name: s.name, folderId: s.folderId };
   if (s.notes) body.notes = s.notes;
+  if (s.asCopy) body.asCopy = true;
   if (s.endpoints.length > 0) body.endpoints = s.endpoints;
   if (s.tags.length > 0) body.tags = s.tags;
   if (Object.keys(s.settings).length > 0) body.settings = s.settings;
   return mapped(await api.send('POST', `${base(ws)}/hosts`, body, single(createdHostOf)), (d) => createdHostOf(d)!);
+}
+
+/** What trying an endpoint found: for SSH, the host key it offered, which is not saved. */
+export interface ConnectionTest {
+  fingerprint: string;
+  keyType: string;
+  /** Hosts whose confirmed key is this one, or whose address this is under another key. */
+  sameKeyAs: string[];
+  otherKeyThan: string[];
+}
+
+/** Connects to an endpoint that is not saved yet, without credentials or pins (R0.10). */
+export async function testConnection(
+  api: Api,
+  ws: string,
+  input: { kind: EndpointKind; address: string; port: number; jumpHostId: string },
+): Promise<ApiResult<ConnectionTest>> {
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter(isStr).slice(0, 20) : []);
+  return mapped(await api.send('POST', `${base(ws)}/connection-test`, input, isObj), (d) => ({
+    fingerprint: isStr(d.fingerprint) ? d.fingerprint : '',
+    keyType: isStr(d.keyType) ? d.keyType : '',
+    sameKeyAs: names(d.sameKeyAs),
+    otherKeyThan: names(d.otherKeyThan),
+  }));
 }
 
 export async function renameHost(api: Api, ws: string, id: string, name: string) {

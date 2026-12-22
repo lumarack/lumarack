@@ -1,11 +1,12 @@
 <!--
   New host (U1): the host, its endpoints, its own tags and its own settings
-  in one form and one request, which the server applies all or nothing.
+  in one form and one request, which the server applies all or nothing. The
+  few fields a host needs come first; the rest is folded (R0.10).
   Every setting shows what the host would inherit from the chosen folder
   and where that comes from; an empty field inherits and nothing inherited
   is copied. Credential profiles are picked by name only. Non-admins see
-  them read-only with the reason (T45). Nothing here connects to the host
-  or fetches its key: confirming a host key or certificate stays an admin's
+  them read-only with the reason (T45). Only "Test connection" connects,
+  and it sends no credential and saves nothing: confirming a host key or certificate stays an admin's
   separate step (T44). Workspace admins add Telnet targets while the
   workspace's Telnet policy is on (T9.7); they are created right after the
   host, and any that fail are listed.
@@ -27,6 +28,8 @@
     telnetAddr,
     listProfileNames,
     resolvedSettings,
+    testConnection,
+    type ConnectionTest,
     type CreatedHost,
     type EndpointKind,
     type ProfileName,
@@ -34,6 +37,7 @@
     type SettingKey,
     type TelnetMode,
   } from './api';
+  import { getUserSettings } from '../settings/store.svelte';
   import { hostStatsHelp, profileReason } from './detail';
   import {
     addressHelp,
@@ -76,11 +80,15 @@
   let nextKey = 0;
   const row = (kind: EndpointKind): EndpointRow => ({ key: nextKey++, kind, address: '', port: '', driver: '' });
 
+  // The user's defaults for a new host (Settings): the folder when none is selected.
+  const mine = getUserSettings()?.values;
+  const usual = untrack(() => mine?.newHostFolders?.[workspace.id]);
+
   let form = $state<HostForm>({
     name: '',
-    folderId: untrack(() => folderId),
+    folderId: untrack(() => folderId ?? (folders.some((f) => f.id === usual) ? usual! : null)),
     endpoints: [row('ssh')],
-    environment: '',
+    environment: mine?.newHostEnvironment ?? '',
     sshProfile: '',
     bmcProfile: '',
     sshUser: '',
@@ -176,8 +184,46 @@
   const err = (field: string) => errors[field] ?? '';
   const described = (field: string, help: string) => (errors[field] ? `${uid}-${field}-error` : help ? `${uid}-${field}-help` : undefined);
 
-  async function submit(event: SubmitEvent) {
+  /** The last connection test of each endpoint row; a changed address drops it. */
+  let tests = $state<Record<number, { for: string; busy: boolean; error: string; found: ConnectionTest | null }>>({});
+
+  function testInput(e: EndpointRow) {
+    const usualPort = e.kind === 'ssh' ? Number(form.sshPort.trim() || (inherited?.ssh_port.value ?? 22)) : defaultPorts[e.kind];
+    const port = e.port.trim() ? Number(e.port.trim()) : usualPort;
+    const jumpHostId = form.jumpHost || String(inherited?.jump_host.value ?? '');
+    return { kind: e.kind, address: e.address.trim(), port, jumpHostId };
+  }
+
+  async function test(e: EndpointRow) {
+    const input = testInput(e);
+    if (!input.address || tests[e.key]?.busy) return;
+    const key = JSON.stringify(input);
+    tests[e.key] = { for: key, busy: true, error: '', found: null };
+    const res = await testConnection(api, workspace.id, input);
+    if (tests[e.key]?.for !== key) return;
+    tests[e.key] = { for: key, busy: false, error: res.ok ? '' : errorText(res), found: res.ok ? res.data : null };
+  }
+
+  const testOf = (e: EndpointRow) => (tests[e.key]?.for === JSON.stringify(testInput(e)) ? tests[e.key] : undefined);
+
+  const sameName = $derived.by(() => {
+    const n = form.name.trim().toLowerCase();
+    return n !== '' && hosts.some((h) => h.name.toLowerCase() === n);
+  });
+  /** The server refused the name as taken. */
+  let taken = $state(false);
+  let more = $state(false);
+  // A refusal inside the folded part opens it.
+  $effect(() => {
+    if (Object.keys(errors).some((k) => ['ssh_port', 'terminal_font_size', 'tags', 'settings', 'telnet'].includes(k.split('.')[0]))) more = true;
+  });
+
+  function submit(event: SubmitEvent) {
     event.preventDefault();
+    void create(false);
+  }
+
+  async function create(asCopy: boolean) {
     if (busy) return;
     created = '';
     const out = buildSetup(form, isAdmin);
@@ -187,12 +233,14 @@
       return;
     }
     errors = {};
+    taken = false;
     busy = true;
-    const res = await createHostSetup(api, workspace.id, out.setup);
+    const res = await createHostSetup(api, workspace.id, asCopy ? { ...out.setup, asCopy } : out.setup);
     busy = false;
     if (!res.ok) {
       const place = errorPlace(errorText(res), filledRows(form.endpoints));
       errors = { [place.field]: place.message };
+      taken = place.field === 'name' && res.status === 409;
       return;
     }
     // The host exists now; each Telnet target is its own request, and a
@@ -218,6 +266,31 @@
     nameInput?.focus();
   }
 </script>
+
+{#snippet login(key: 'ssh_credential_profile' | 'bmc_credential_profile', kind: 'ssh' | 'bmc', label: string, bind: 'sshProfile' | 'bmcProfile')}
+  {@const list = profilesOf(kind)}
+          <div class="lr-field">
+            <label class="lr-field__label" for="{uid}-{key}">{label}</label>
+            {#if isAdmin}
+              <select id="{uid}-{key}" class="lr-input" bind:value={form[bind]} aria-describedby="{uid}-{key}-help">
+                <option value="">{profiles ? 'Inherit' : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
+                {#each list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
+              </select>
+              <p id="{uid}-{key}-help" class="lr-field__help">
+                {hint(key)}{#if profiles && list.length === 0}. No {kind.toUpperCase()} profile yet: <a href={credentialsHref}>create one in Credential profiles</a>.{/if}
+              </p>
+            {:else}
+              <input
+                id="{uid}-{key}"
+                class="lr-input"
+                readonly
+                value={inheritedProfile(key)}
+                aria-describedby="{uid}-{key}-help"
+              />
+              <p id="{uid}-{key}-help" class="lr-field__help">{hint(key)}. {profileReason}</p>
+            {/if}
+          </div>
+{/snippet}
 
 <Dialog title="New host" wide {onClose}>
   <form class="lr-dialog__form" onsubmit={submit} novalidate>
@@ -299,6 +372,26 @@
           {:else if i === 0}
             <p id="{uid}-{field}.address-help" class="lr-field__help row-msg">{addressHelp} Paste user@host:port to fill the fields.</p>
           {/if}
+          <div class="row-msg test">
+            <Button variant="ghost" onclick={() => test(e)} disabled={!e.address.trim() || testOf(e)?.busy} aria-label="Test connection of endpoint {i + 1}">Test connection</Button
+            >
+            <div role="status" class="small">
+              {#if testOf(e)?.busy}
+                Connecting…
+              {:else if testOf(e)?.error}
+                <span class="lr-field__error">{testOf(e)!.error}</span>
+              {:else if testOf(e)?.found}
+                {@const found = testOf(e)!.found!}
+                Reached.
+                {#if found.fingerprint}
+                  Host key {found.keyType} <span class="mono-small fingerprint">{found.fingerprint}</span>. It is not saved:
+                  confirm it after creating the host.
+                {/if}
+                {#if found.sameKeyAs.length}Same key as {found.sameKeyAs.join(', ')}.{/if}
+                {#if found.otherKeyThan.length}<strong>{found.otherKeyThan.join(', ')} at this address has another key.</strong>{/if}
+              {/if}
+            </div>
+          </div>
         </div>
       {/each}
       <div class="adders">
@@ -311,6 +404,41 @@
       </div>
     </fieldset>
 
+    <div class="grid two">
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-env">Environment</label>
+          <select id="{uid}-env" class="lr-input" bind:value={form.environment} aria-describedby="{uid}-env-help">
+            <option value="">Inherit</option>
+            <option value="prod">prod</option>
+            <option value="staging">staging</option>
+            <option value="lab">lab</option>
+          </select>
+          <p id="{uid}-env-help" class="lr-field__help">{hint('environment')}</p>
+        </div>
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-user">SSH user</label>
+          <input
+            id="{uid}-user"
+            class="lr-input lr-input--mono"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder={inherited?.ssh_user.value ? String(inherited.ssh_user.value) : ''}
+            bind:value={form.sshUser}
+            aria-invalid={err('ssh_user') ? 'true' : undefined}
+            aria-describedby={described('ssh_user', 'x')}
+          />
+          {#if err('ssh_user')}<p id="{uid}-ssh_user-error" class="lr-field__error">{err('ssh_user')}</p>
+          {:else}<p id="{uid}-ssh_user-help" class="lr-field__help">{hint('ssh_user')}</p>{/if}
+        </div>
+        {@render login('ssh_credential_profile', 'ssh', 'SSH key or password', 'sshProfile')}
+        {#if form.endpoints.some((e) => e.kind === 'bmc')}
+          {@render login('bmc_credential_profile', 'bmc', 'BMC login', 'bmcProfile')}
+        {/if}
+    </div>
+
+    <details bind:open={more}>
+      <summary class="label">More options: jump host, ports, statistics, tags{telnetAllowed ? ', Telnet' : ''}</summary>
+      <div class="more">
     {#if telnetAllowed}
       <fieldset class="section">
         <legend class="label section-title">Telnet</legend>
@@ -371,16 +499,6 @@
       <p class="small muted">Empty fields inherit from the folder. Set a field to override it for this host only.</p>
       <div class="grid two">
         <div class="lr-field">
-          <label class="lr-field__label" for="{uid}-env">Environment</label>
-          <select id="{uid}-env" class="lr-input" bind:value={form.environment} aria-describedby="{uid}-env-help">
-            <option value="">Inherit</option>
-            <option value="prod">prod</option>
-            <option value="staging">staging</option>
-            <option value="lab">lab</option>
-          </select>
-          <p id="{uid}-env-help" class="lr-field__help">{hint('environment')}</p>
-        </div>
-        <div class="lr-field">
           <label class="lr-field__label" for="{uid}-jump">Jump host</label>
           <select id="{uid}-jump" class="lr-input" bind:value={form.jumpHost} aria-describedby="{uid}-jump-help">
             <option value="">Inherit</option>
@@ -389,46 +507,6 @@
           <p id="{uid}-jump-help" class="lr-field__help">{hint('jump_host')}</p>
         </div>
 
-        {#each [{ key: 'ssh_credential_profile', kind: 'ssh', label: 'SSH key or password', bind: 'sshProfile' }, { key: 'bmc_credential_profile', kind: 'bmc', label: 'BMC login', bind: 'bmcProfile' }] as const as p (p.key)}
-          {@const list = profilesOf(p.kind)}
-          <div class="lr-field">
-            <label class="lr-field__label" for="{uid}-{p.key}">{p.label}</label>
-            {#if isAdmin}
-              <select id="{uid}-{p.key}" class="lr-input" bind:value={form[p.bind]} aria-describedby="{uid}-{p.key}-help">
-                <option value="">{profiles ? 'Inherit' : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
-                {#each list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
-              </select>
-              <p id="{uid}-{p.key}-help" class="lr-field__help">
-                {hint(p.key)}{#if profiles && list.length === 0}. No {p.kind.toUpperCase()} profile yet: <a href={credentialsHref}>create one in Credential profiles</a>.{/if}
-              </p>
-            {:else}
-              <input
-                id="{uid}-{p.key}"
-                class="lr-input"
-                readonly
-                value={inheritedProfile(p.key)}
-                aria-describedby="{uid}-{p.key}-help"
-              />
-              <p id="{uid}-{p.key}-help" class="lr-field__help">{hint(p.key)}. {profileReason}</p>
-            {/if}
-          </div>
-        {/each}
-
-        <div class="lr-field">
-          <label class="lr-field__label" for="{uid}-user">SSH user</label>
-          <input
-            id="{uid}-user"
-            class="lr-input lr-input--mono"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder={inherited?.ssh_user.value ? String(inherited.ssh_user.value) : ''}
-            bind:value={form.sshUser}
-            aria-invalid={err('ssh_user') ? 'true' : undefined}
-            aria-describedby={described('ssh_user', 'x')}
-          />
-          {#if err('ssh_user')}<p id="{uid}-ssh_user-error" class="lr-field__error">{err('ssh_user')}</p>
-          {:else}<p id="{uid}-ssh_user-help" class="lr-field__help">{hint('ssh_user')}</p>{/if}
-        </div>
         <div class="grid two tight">
           <div class="lr-field">
             <label class="lr-field__label" for="{uid}-port">SSH port</label>
@@ -487,8 +565,17 @@
       </div>
       {#if err('settings')}<p class="lr-field__error" role="alert">{err('settings')}</p>{/if}
     </fieldset>
+      </div>
+    </details>
 
     {#if err('form')}<p class="lr-field__error" role="alert">{err('form')}</p>{/if}
+    {#if sameName || taken}
+      <div class="lr-dialog__notice" role="status">
+        A host with this name exists already. Change the name, or
+        <button type="button" class="lr-btn lr-btn--secondary" onclick={() => create(true)} disabled={busy}>Add as copy</button>
+        to create it as "{form.name.trim()} (copy)".
+      </div>
+    {/if}
     {#if created}<p class="small" role="status">{created}</p>{/if}
     <div class="footer">
       <label class="lr-setting__toggle small">
@@ -559,6 +646,29 @@
   .row-msg {
     grid-column: 2 / -1;
     margin: 0;
+  }
+  .test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .fingerprint {
+    overflow-wrap: anywhere;
+  }
+  summary {
+    cursor: pointer;
+    color: var(--ink-100);
+    padding: var(--space-2) 0;
+  }
+  summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .more {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
   }
   .remove {
     display: inline-flex;

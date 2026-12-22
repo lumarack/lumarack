@@ -40,7 +40,7 @@
   let asking = $state(false);
   const uid = $props.id();
   const titleId = `${uid}-title`;
-  const focusable = 'input, select, textarea, button, a[href], [tabindex]:not([tabindex="-1"])';
+  const focusable = 'input, select, textarea, button, summary, a[href], [tabindex]:not([tabindex="-1"])';
   const token = { panel: () => panel };
   const top = () => topmost() === token;
 
@@ -86,7 +86,10 @@
 
   function items(): HTMLElement[] {
     const scope = panel!.querySelector<HTMLElement>('[data-discard]') ?? panel!;
-    return [...scope.querySelectorAll<HTMLElement>(focusable)].filter((el) => !el.hasAttribute('disabled'));
+    return [...scope.querySelectorAll<HTMLElement>(focusable)].filter(
+      // What a folded section holds cannot be focused; its summary can.
+      (el) => !el.hasAttribute('disabled') && (el.tagName === 'SUMMARY' || !el.closest('details:not([open])')),
+    );
   }
 
   /** The first field or button of the content; the close button only when there is nothing else. */

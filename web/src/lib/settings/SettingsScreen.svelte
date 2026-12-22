@@ -284,9 +284,9 @@
       {/if}
       {@render select(
         'folder',
-        'Folder of a new host',
+        'Folder of a new host when none is selected',
         v.newHostFolders?.[workspace] ?? '',
-        [['', 'The selected folder'] as const, ...folders.map((f) => [f.id, folderPath(f)] as const)],
+        [['', 'No folder'] as const, ...folders.map((f) => [f.id, folderPath(f)] as const)],
         (x) => pickFolder(x),
       )}
     {/if}
