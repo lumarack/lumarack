@@ -629,8 +629,9 @@ describe('password change', () => {
     await chooseItem('oper', 'Change password');
     await screen.findByRole('heading', { name: 'Change password' });
     await change('old password 12', 'Current password');
-    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Your other sessions were signed out.');
+    // The content stays mounted behind the form, so wait for the outcome.
+    expect(await screen.findByRole('status')).toHaveTextContent('Your other sessions were signed out.');
+    expect(screen.getByText('Workspace content')).toBeVisible();
     expect(srv.bodyOf('POST', '/api/password')).toEqual({
       currentPassword: 'old password 12',
       newPassword: 'new password 12',
