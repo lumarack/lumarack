@@ -139,8 +139,8 @@ func run() error {
 
 	if err := app.Run(); err != nil {
 		log.Error("window", "err", err)
-		return fmt.Errorf("the window could not be opened; is the WebView2 runtime installed? See %s",
-			filepath.Join(dir, desktopapp.LogFileName))
+		return fmt.Errorf("the window could not be opened; is %s installed? See %s",
+			webViewRuntime, filepath.Join(dir, desktopapp.LogFileName))
 	}
 	log.Info("stopped")
 	return nil

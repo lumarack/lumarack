@@ -16,6 +16,10 @@ import (
 const (
 	dataDirHelp    = `data directory, which must be private to you (default %LOCALAPPDATA%\Lumarack)`
 	removeDataHelp = "delete the default data directory and its Credential Manager key, then exit (the uninstaller's opt-in)"
+
+	// webViewRuntime is what the window needs, for the error when it
+	// cannot be opened.
+	webViewRuntime = "the WebView2 runtime"
 )
 
 // showError shows err in a message box: a GUI binary has no console.

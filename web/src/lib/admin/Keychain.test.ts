@@ -31,12 +31,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('unlock with Windows', () => {
+/** The page's text must name Windows only beside the Linux keychain. */
+function expectNoWindowsOnlyWording() {
+  const text = document.body.textContent!.replace(/\s+/g, ' ');
+  expect(text.replaceAll('Windows Credential Manager, or the Secret Service on Linux', '')).not.toContain('Windows');
+  for (const el of document.querySelectorAll('[aria-label]')) expect(el.getAttribute('aria-label')).not.toContain('Windows');
+}
+
+describe('unlock with the system keychain', () => {
+  it.each([
+    ['off', {}, /Off\. The vault asks/],
+    ['on', { keychainEnabled: true }, /^On\./],
+    ['unavailable', { keychainAvailable: false }, /No system keychain is available/],
+  ])('has no Windows-only wording when %s', async (_state, over, shown) => {
+    fakeServer({ 'GET /api/session': { status: 200, body: local }, 'GET /api/admin/backups': noBackups, 'GET /api/desktop': status(over) });
+    await start(true);
+    await screen.findByText(shown);
+    expect(screen.getByRole('heading', { name: 'Unlock with the system keychain' })).toBeInTheDocument();
+    expectNoWindowsOnlyWording();
+  });
+
   it('is not on the web admin page', async () => {
     const srv = fakeServer({ 'GET /api/session': { status: 200, body: local }, 'GET /api/admin/backups': noBackups });
     await start(false);
     await screen.findByRole('heading', { name: 'Backups' });
-    expect(screen.queryByRole('heading', { name: 'Unlock with Windows' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Unlock with the system keychain' })).not.toBeInTheDocument();
     expect(srv.calls.some((c) => c.path === '/api/desktop')).toBe(false);
   });
 

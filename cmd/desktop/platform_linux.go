@@ -31,6 +31,10 @@ const (
 	// name, the Wayland app_id and X11 class: the .desktop file of the
 	// package (T10.4b2) names it in StartupWMClass.
 	applicationID = "io.github.lumarack.Desktop"
+
+	// webViewRuntime is what the window needs, for the error when it
+	// cannot be opened.
+	webViewRuntime = "WebKitGTK 4.1"
 )
 
 // showError writes err to stderr: a launcher shows nothing, but a terminal
