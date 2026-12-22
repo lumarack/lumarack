@@ -420,10 +420,10 @@ Tasks are numbered T10.x, in dependency and risk order, and each has a brief in 
 
 The maintainer's feedback on `v0.9.0-rc.2` and approved additions, as one branch, one PR and one release (`docs/tasks/R0.10-daily-use.md`, which holds the decisions and the progress table). Security threats T100–T110 (`docs/THREAT_MODEL.md` section 6.15).
 
-- [ ] R0.10A Bugs: dialogs that could not be closed; terminals lost on a page change
-- [ ] R0.10B Terminal area: macro bar and recording, MultiExec entry, 8 panes and layouts, full screen, session recovery, search, copy and paste, links, scrollback, automatic reconnect, statistics visuals
-- [ ] R0.10C Hosts: "keep both" on import, copies, duplicate, icons, favourites and recent, bulk edit, PuTTY and MobaXterm import, a simpler New host dialog
-- [ ] R0.10D Keys, settings and design: SSH key generator, resizable side bars, themes and terminal colour schemes, a Settings page, a consistency pass
+- [x] R0.10A Bugs: dialogs that could not be closed; terminals lost on a page change
+- [x] R0.10B Terminal area: macro bar and recording, MultiExec entry, 8 panes and layouts, full screen, session recovery, search, copy and paste, links, scrollback, automatic reconnect, statistics visuals
+- [x] R0.10C Hosts: "keep both" on import, copies, duplicate, icons, favourites and recent, bulk edit, PuTTY and MobaXterm import, a simpler New host dialog
+- [x] R0.10D Keys, settings and design: SSH key generator, resizable side bars, themes and terminal colour schemes, a Settings page, a consistency pass
 
 ## Next releases (decided 2026-12-22, not built)
 
