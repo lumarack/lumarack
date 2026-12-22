@@ -14,6 +14,9 @@ type Duplicate struct {
 	// SkippedProfiles means the source names a credential profile of its
 	// own that the caller may not assign (T45), so the copy inherits.
 	SkippedProfiles bool
+	// SkippedJumpHost means the source names a jump host of its own that
+	// the caller may not choose (T10.1), so the copy inherits.
+	SkippedJumpHost bool
 }
 
 // DuplicateHost creates a copy of a host in the same folder, named "name
@@ -44,6 +47,16 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 		case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
 			own.SSHCredentialProfile, own.BMCCredentialProfile = nil, nil
 			out.SkippedProfiles = true
+		case err != nil:
+			return Duplicate{}, err
+		}
+	}
+	if own.JumpHost != nil {
+		err := org.AuthorizeJumpHost(ctx, s.authz, actorID, workspaceID, *own.JumpHost)
+		switch {
+		case errors.Is(err, org.ErrUnknownRef), errors.Is(err, org.ErrJumpHostPermission):
+			own.JumpHost = nil
+			out.SkippedJumpHost = true
 		case err != nil:
 			return Duplicate{}, err
 		}

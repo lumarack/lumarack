@@ -3,11 +3,14 @@ package sshx
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
@@ -46,6 +49,48 @@ func TestTestConnection(t *testing.T) {
 	}
 	if _, err := e.s.TestConnection(t.Context(), e.viewer, e.ws, req); !errors.Is(err, rbac.ErrForbidden) {
 		t.Errorf("viewer: %v", err)
+	}
+	e.wantEvent(t, ActionConnectionTest, "failure")
+}
+
+// What the connection test refuses: a sealed vault, a folder-scoped member,
+// a name that resolves to a denied address and a jump host whose key is not
+// confirmed or has changed (T107).
+func TestTestConnectionRefusals(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{})
+	e.net.names["rebound.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	if _, err := e.s.TestConnection(t.Context(), e.oper, e.ws,
+		TestRequest{Address: "rebound.example", Port: 22, SSH: true}); !errors.Is(err, ErrDeniedAddress) {
+		t.Errorf("a name for loopback: %v", err)
+	}
+	scoped := e.scopedMember(t, map[string]rbac.Role{e.folder: rbac.RoleOperator})
+	req := TestRequest{Address: epAddr, Port: 22, SSH: true}
+	if _, err := e.s.TestConnection(t.Context(), scoped, e.ws, req); !errors.Is(err, rbac.ErrForbidden) &&
+		!errors.Is(err, rbac.ErrNotVisible) {
+		t.Errorf("folder-scoped member: %v", err)
+	}
+	// e.host's key is pinned and it has a credential (terminalEnv); another
+	// jump host has the credential but no confirmed key.
+	fresh, _ := e.mkHost(t, e.ws, "fresh", "198.51.100.20")
+	p := e.profile(t, "other", "root", credential.SecretPassword, []byte("right"))
+	e.override(t, fresh.ID, org.Settings{SSHCredentialProfile: &p})
+	e.net.serve("198.51.100.20:22", sshServer(edKey(t)))
+	jumped := TestRequest{Address: "10.9.9.9", Port: 22, SSH: true, JumpHostID: fresh.ID}
+	if _, err := e.s.TestConnection(t.Context(), e.oper, e.ws, jumped); !errors.Is(err, ErrHostKeyUnconfirmed) {
+		t.Errorf("unconfirmed jump key: %v", err)
+	}
+	jumped.JumpHostID = e.host.ID
+	e.net.serve(net.JoinHostPort(epAddr, "22"), sshServer(edKey(t)))
+	if _, err := e.s.TestConnection(t.Context(), e.oper, e.ws, jumped); !errors.Is(err, ErrHostKeyChanged) {
+		t.Errorf("changed jump key: %v", err)
+	}
+	if n := e.cc.count(); n != 0 {
+		t.Errorf("a credential was used %d times", n)
+	}
+	e.vault.Seal()
+	if _, err := e.s.TestConnection(t.Context(), e.oper, e.ws, req); !errors.Is(err, ErrSealed) {
+		t.Errorf("sealed: %v", err)
 	}
 	e.wantEvent(t, ActionConnectionTest, "failure")
 }

@@ -509,12 +509,14 @@ func (h *inventoryHandlers) duplicateHost(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusCreated, duplicateHostJSON{
 		createdHostJSON: createdHostJSON{hostJSON: toHostJSON(d.Host), Endpoints: toEndpointsJSON(d.Endpoints), Tags: d.Tags},
-		SkippedProfiles: d.SkippedProfiles})
+		SkippedProfiles: d.SkippedProfiles,
+		SkippedJumpHost: d.SkippedJumpHost})
 }
 
 type duplicateHostJSON struct {
 	createdHostJSON
 	SkippedProfiles bool `json:"skippedProfiles,omitempty"`
+	SkippedJumpHost bool `json:"skippedJumpHost,omitempty"`
 }
 
 func (h *inventoryHandlers) moveHost(w http.ResponseWriter, r *http.Request) {

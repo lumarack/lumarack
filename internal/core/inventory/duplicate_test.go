@@ -3,7 +3,9 @@ package inventory
 import (
 	"testing"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // TestDuplicateHost: a copy takes the next free name, the endpoints, tags,
@@ -86,5 +88,40 @@ func TestIcons(t *testing.T) {
 	got, _, err := e.s.Host(t.Context(), ws, h.ID)
 	if err != nil || got.DetectedIcon != "ubuntu" || got.Icon != "" {
 		t.Fatalf("host %+v %v", got.Host, err)
+	}
+}
+
+// A folder-scoped member may duplicate a host whose own jump host they may
+// not choose: the copy is made without it and says so (R0.11).
+func TestDuplicateHiddenJumpHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	ws := e.workspace(t, "W")
+	mine := e.folder(t, ws, "", "Mine", org.Settings{})
+	hidden := e.folder(t, ws, "", "Hidden", org.Settings{})
+	jump, err := e.s.CreateHostSetup(ctx, "u", ws, HostSetup{Host: NewHost{FolderID: hidden, Name: "jump"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := e.s.CreateHostSetup(ctx, "u", ws, HostSetup{Host: NewHost{FolderID: mine, Name: "db"},
+		Settings: &org.Settings{JumpHost: ptr(jump.Host.ID), SSHUser: ptr("root")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.scopedSet(t, ws, "scoped", mine)
+	log := audit.New(e.db.DB)
+	s := New(e.db.DB, log, rbac.New(e.db.DB, log))
+	got, err := s.DuplicateHost(ctx, "scoped", ws, src.Host.ID)
+	if err != nil || !got.SkippedJumpHost {
+		t.Fatalf("%+v %v", got, err)
+	}
+	own, _, err := e.s.HostSettings(ctx, ws, got.Host.ID)
+	if err != nil || own.JumpHost != nil || own.SSHUser == nil {
+		t.Fatalf("copy's settings %+v %v", own, err)
+	}
+	// Whoever may choose it keeps it.
+	if got, err := e.s.DuplicateHost(ctx, "u", ws, src.Host.ID); err != nil || got.SkippedJumpHost {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
