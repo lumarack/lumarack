@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { createRawSnippet } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { admin, fakeServer, operator, resetAdmin, type Reply } from '../fake-server.test-util';
+import { chooseItem, itemNames, openMenu } from '../menu.test-util';
 import AppShell from './AppShell.svelte';
 
 const children = createRawSnippet(() => ({ render: () => '<p>Workspace content</p>' }));
@@ -593,7 +594,7 @@ describe('password change', () => {
     });
     start();
     await screen.findByText('Workspace content');
-    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await chooseItem('oper', 'Change password');
     await type('Current password', 'typed already');
     await new Promise((r) => setTimeout(r, 1300));
     expect(screen.getByRole('heading', { name: 'Change password' })).toBeInTheDocument();
@@ -617,14 +618,14 @@ describe('password change', () => {
     });
     start();
     await screen.findByText('Workspace content');
-    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await chooseItem('oper', 'Change password');
     expect(await screen.findByRole('heading', { name: 'Change password' })).toBeInTheDocument();
     expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByText('Workspace content')).toBeInTheDocument();
     expect(srv.writes()).toHaveLength(0);
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await chooseItem('oper', 'Change password');
     await screen.findByRole('heading', { name: 'Change password' });
     await change('old password 12', 'Current password');
     expect(await screen.findByText('Workspace content')).toBeInTheDocument();
@@ -678,12 +679,18 @@ describe('run command and members links (T9.3c)', () => {
     fakeServer({ ...session, 'GET /api/workspaces': member('operator') });
     const { unmount } = start();
     expect(await screen.findByRole('link', { name: 'Run command' })).toHaveAttribute('href', '/runs');
-    expect(screen.queryByRole('link', { name: 'Members' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('oper'))).not.toContain('Members');
     unmount();
     vi.unstubAllGlobals();
     fakeServer({ ...session, 'GET /api/workspaces': member('admin') });
     start();
-    expect(await screen.findByRole('link', { name: 'Members' })).toHaveAttribute('href', '/members');
+    await screen.findByText('Workspace content');
+    await waitFor(async () => {
+      const menu = await openMenu('oper');
+      const members = within(menu).queryByRole('menuitem', { name: 'Members' });
+      if (!members) await fireEvent.keyDown(menu, { key: 'Escape' });
+      expect(members).toHaveAttribute('href', '/members');
+    });
   });
 });
 
@@ -697,14 +704,16 @@ describe('administration link', () => {
   it('is shown to an instance admin', async () => {
     fakeServer({ ...base, 'GET /api/session': { status: 200, body: admin } });
     start();
-    expect(await screen.findByRole('link', { name: 'Administration' })).toHaveAttribute('href', '/admin');
+    await screen.findByText('Workspace content');
+    const menu = await openMenu('root-admin');
+    expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin');
   });
 
   it('is not shown to anyone else', async () => {
     fakeServer({ ...base, 'GET /api/session': { status: 200, body: operator } });
     start();
     await screen.findByRole('link', { name: 'Hosts' });
-    expect(screen.queryByRole('link', { name: 'Administration' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('oper'))).not.toContain('Administration');
   });
 });
 
@@ -791,7 +800,8 @@ describe('desktop app', () => {
     start();
     const lock = await screen.findByRole('button', { name: 'Lock' });
     expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('local'))).not.toContain('Change password');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await waitFor(() => expect(lock).toBeEnabled());
     await fireEvent.click(lock);
     expect(await screen.findByText('The vault is sealed')).toBeInTheDocument();
@@ -817,5 +827,63 @@ describe('desktop app', () => {
     start();
     expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+describe('user menu', () => {
+  const signedIn = (session: unknown, role: string) => ({
+    'GET /api/setup': setupDone,
+    'GET /api/session': { status: 200, body: session },
+    'GET /api/vault/status': unsealed,
+    'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', role }] } },
+  });
+  /** The menu once the role is read (the Discover link shows it was). */
+  async function menuOf(username: string) {
+    await screen.findByRole('link', { name: 'Discover devices' });
+    return openMenu(username);
+  }
+  const sections = () => within(screen.getByRole('navigation', { name: 'Sections' })).getAllByRole('link').map((a) => a.textContent!.trim());
+  const links = ['Hosts', 'Credential profiles', 'Discover devices', 'Run command', 'Recordings'];
+
+  it('holds the account entries on the web, and only the section links stay in the bar', async () => {
+    fakeServer(signedIn(operator, 'operator'));
+    start();
+    const menu = await menuOf('oper');
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme']);
+    expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
+    expect(sections()).toEqual(links);
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+  });
+
+  it('adds Members and Administration for those who may, keeping the open workspace', async () => {
+    history.replaceState(null, '', '/?w=w1&host=h1');
+    fakeServer(signedIn(admin, 'admin'));
+    start();
+    const menu = await menuOf('root-admin');
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
+    expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
+    expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
+    expect(sections()).toEqual(links);
+    history.replaceState(null, '', '/');
+  });
+
+  it('has no account or members entries in the desktop app', async () => {
+    fakeServer({
+      ...signedIn(admin, 'admin'),
+      'GET /api/desktop': { status: 200, body: { setupRequired: false, keychainAvailable: true, keychainEnabled: false, vault: 'unsealed' } },
+    });
+    start();
+    const menu = await menuOf('root-admin');
+    expect(itemNames(menu)).toEqual(['Highlighting', 'Toggle light and dark theme', 'Administration']);
+    expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
+  });
+
+  it('toggles the theme', async () => {
+    fakeServer(signedIn(operator, 'operator'));
+    start();
+    await screen.findByText('Workspace content');
+    const before = document.documentElement.dataset.theme;
+    await chooseItem('oper', 'Toggle light and dark theme');
+    expect(document.documentElement.dataset.theme).not.toBe(before);
   });
 });

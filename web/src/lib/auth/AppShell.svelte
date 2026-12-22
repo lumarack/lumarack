@@ -1,5 +1,6 @@
 <!--
-  The top bar and the start routing: setup when required, login without a
+  The top bar (the sections, the user's menu, and Log out or Lock) and the
+  start routing: setup when required, login without a
   session, the password change when the session requires one (after a reset,
   T1.6) and nothing else until it succeeds, otherwise the workspace
   (children) with the sealed-vault banner.
@@ -17,8 +18,11 @@
   import lockupLight from '../../../../assets/logo/lumarack-lockup-light.svg';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
+  import type { MenuItem } from '../components/Menu.svelte';
+  import MenuButton from '../components/MenuButton.svelte';
+  import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
-  import { applyStoredTheme, setShell } from '../shell';
+  import { applyStoredTheme, setShell, toggleTheme } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
@@ -328,6 +332,26 @@
     window.removeEventListener('lumarack:discovery-seen', onSeen);
   });
 
+  /** The signed-in user's menu: everything about them, and administration. */
+  function accountItems(): MenuItem[] {
+    const s = session;
+    if (!s) return [];
+    const w = new URL(location.href).searchParams.get('w');
+    const link = (href: string) => (w ? `${href}?${new URLSearchParams({ w })}` : href);
+    const out: MenuItem[] = [];
+    if (!desktop) {
+      out.push({ id: 'account', label: 'Account', href: '/account' });
+      out.push({ id: 'password', label: 'Change password', run: openPasswordForm });
+    }
+    out.push({ id: 'highlighting', label: 'Highlighting', separator: out.length > 0, run: () => (highlightOpen = true) });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void toggleTheme() });
+    if (canManageMembers && !desktop) out.push({ id: 'members', label: 'Members', href: link('/members'), separator: true });
+    if (s.user.instanceAdmin) {
+      out.push({ id: 'admin', label: 'Administration', href: link('/admin'), separator: !(canManageMembers && !desktop) });
+    }
+    return out;
+  }
+
   /** Keeps the open workspace (?w=, an ID only) when following a top-bar link. */
   function keepWorkspace(event: Event) {
     const a = event.currentTarget as HTMLAnchorElement;
@@ -348,7 +372,7 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings'], ...(canManageMembers && !desktop ? [['/members', 'Members']] : []), ...(session.user.instanceAdmin ? [['/admin', 'Administration']] : [])] as [href, text] (href)}
+        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings']] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
             >{text}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
           >
@@ -357,17 +381,14 @@
     {/if}
     {#if session}
       <div class="account">
-        <span class="small">{session.user.username}</span>
         {#if view === 'workspace' && !popout}
-          <Button variant="ghost" onclick={() => (highlightOpen = true)}>Highlighting</Button>
+          <MenuButton label={session.user.username} variant="ghost" alignRight items={accountItems}>{#snippet icon()}<CircleUser />{/snippet}</MenuButton>
+        {:else}
+          <span class="small">{session.user.username}</span>
         {/if}
         {#if desktop}
           <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
         {:else}
-          {#if view === 'workspace' && !popout}
-            <a class="lr-btn lr-btn--ghost" href="/account">Account</a>
-            <Button variant="ghost" onclick={openPasswordForm}>Change password</Button>
-          {/if}
           <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
         {/if}
       </div>
@@ -463,9 +484,12 @@
     }
   }
 
+  /* The links wrap onto a second line in a narrow window; none is cut off. */
   .sections {
     flex: 1;
+    min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-1);
   }
 
@@ -474,6 +498,7 @@
   }
 
   .account {
+    max-width: 40%;
     display: flex;
     align-items: center;
     gap: var(--space-2);
