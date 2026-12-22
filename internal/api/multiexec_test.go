@@ -620,3 +620,40 @@ func TestMultiExecReviewBounds(t *testing.T) {
 		t.Fatal("the empty group was kept")
 	}
 }
+
+// A line to a member whose shell just ended is reported "ended", and input
+// meeting an ended shell leaves the reason it ended with.
+func TestMultiExecLineToEndedShell(t *testing.T) {
+	t.Parallel()
+	gone := make(chan struct{})
+	close(gone)
+	got := (&multiExec{}).deliverOne(t.Context(), groupKey{}, memberSnap{t: &heldTerminal{ending: gone}}, []byte("x\n"))
+	if got != lineEnded {
+		t.Fatalf("a line to an ended shell: %q", got)
+	}
+
+	th := newTerminalHarness(t)
+	th.grantFleet(t)
+	c := th.open(t, th.ops)
+	g := gid(9)
+	joinGroup(t, c, g, "")
+	typeIn(t, c, "exit\n")
+	// Lines race the end; none may change why the session ended.
+	for range 20 {
+		th.sendLine(t, th.ops, th.a.ID, lineBody(g, "late"))
+	}
+	closed(t, c)
+	var end []eventRow
+	waitUntil(t, "the end event", func() bool {
+		end = end[:0]
+		for _, e := range th.events(t, sshx.ActionSession) {
+			if strings.Contains(e.details, `"phase":"end"`) {
+				end = append(end, e)
+			}
+		}
+		return len(end) == 1
+	})
+	if !strings.Contains(end[0].details, `"reason":"`+string(sshx.EndRemoteExit)+`"`) {
+		t.Fatalf("end event %s", end[0].details)
+	}
+}
