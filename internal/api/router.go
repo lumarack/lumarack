@@ -605,6 +605,10 @@ var publicWrites = map[string]bool{
 	"POST /api/setup":  true,
 	"POST /api/login":  true,
 	"POST /api/logout": true,
+	// The second step of a login (T1.8): the pending login's Strict cookie
+	// and the Origin check; neither has a session to protect yet.
+	"POST /api/login/totp":        true,
+	"POST /api/login/totp/unseal": true,
 	// Desktop mode only: no user exists yet, and the handler has no socket
 	// (T8.D1 Decision 2).
 	"POST /api/desktop/setup": true,
@@ -666,6 +670,9 @@ func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Se
 	case errors.Is(err, rbac.ErrScoped):
 		rt.deny(r, sess, a, ws, "scoped")
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+	case errors.Is(err, rbac.ErrTOTPRequired):
+		rt.deny(r, sess, a, ws, "totp_required")
+		writeErrorCode(w, http.StatusForbidden, codeTOTPRequired, "This workspace requires two-factor login. Set it up to continue.")
 	case errors.Is(err, rbac.ErrForbidden):
 		rt.deny(r, sess, a, ws, "forbidden")
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
@@ -803,7 +810,7 @@ func (rt *router) deny(r *http.Request, sess auth.Session, a access, ws, reason 
 	}
 	var eventWS string
 	if ws != "" && len(ws) <= 64 && utf8.ValidString(ws) {
-		if reason == "forbidden" || reason == "scoped" || reason == "not_visible" {
+		if reason == "forbidden" || reason == "scoped" || reason == "not_visible" || reason == "totp_required" {
 			eventWS = ws // membership verified by rbac
 		} else {
 			details["requested_workspace"] = ws

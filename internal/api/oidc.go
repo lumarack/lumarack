@@ -53,6 +53,8 @@ type oidcHandlers struct {
 	startNet *limiter // per IPv6 /48
 	startAll *limiter // overall
 	callback *limiter // callbacks per client, refunded on success
+	// totp checks the second factor of an enrolled user who links.
+	totp *totpHandlers
 	// throttled bounds the events of refused callbacks: one per client and
 	// window, and one shared by all clients past failureEventKeys.
 	throttled *refusalGate
@@ -253,6 +255,9 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 // logs redacted.
 type linkBody struct {
 	Password string `json:"password"`
+	// Code is a current TOTP or recovery code, required of an account with
+	// two-factor login (T1.8).
+	Code string `json:"code"`
 }
 
 func (b linkBody) String() string   { return "api.linkBody{Password:" + redacted + "}" }
@@ -281,6 +286,12 @@ func (h *oidcHandlers) link(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ah.leave()
+
+	// A linked identity signs in without the second factor, so an enrolled
+	// user proves it first (T99).
+	if sess.User.TOTPEnabled && !h.totp.verifyForLink(w, r, ev, pairTry, userTry, req) {
+		return
+	}
 
 	authURL, handle, err := h.svc.StartLink(ctx, r.PathValue("provider"), sess.User.ID, live.key, []byte(req.Password))
 	switch {
