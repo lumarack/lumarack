@@ -4,7 +4,7 @@
   critical environment; every pane repeats its own host, word and edge.
   A tab with a Telnet pane says "Telnet, unencrypted" beside its
   environments (T9.7); one with a serial pane says "Serial" (T10.5b2), one
-  with a local terminal "This computer" (R0.11). Each tab, close control and divider is a real button. Hidden tabs keep
+  with a local terminal "This computer" (R0.11), one with a VNC screen "VNC". Each tab, close control and divider is a real button. Hidden tabs keep
   their terminals running. A one-pane tab dragged onto a pane edge moves
   there still connected; a host dragged from the tree opens there.
 -->
@@ -42,6 +42,7 @@
   import StatsBar from './StatsBar.svelte';
   import { loadPrefs, savePrefs, type BarPrefs } from './stats';
   import TerminalPane from './TerminalPane.svelte';
+  import VncPane from '../remote/VncPane.svelte';
 
   interface Props {
     tabs: TerminalTabs;
@@ -82,6 +83,8 @@
      * fill; absent on the web and while local terminals are off.
      */
     localItems?: (fill: number | null) => MenuItem[];
+    /** Moves a VNC pane to another window, where it waits disconnected (R0.11). */
+    onVncWindow?: (pane: Pane) => void;
     /** The hosts a new pane can open on; absent where none can be chosen. */
     hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
@@ -90,7 +93,7 @@
     iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, hosts, tools, iconOf }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, onVncWindow, hosts, tools, iconOf }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -417,6 +420,9 @@
           {#if tabs.panesOf(t).some((p) => p.kind === 'serial')}
             <Badge status="unknown" label="Serial" />
           {/if}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'vnc')}
+            <Badge status="unknown" label="VNC" />
+          {/if}
           {#if locals.length}
             <LocalBadges elevated={locals.some(elevatedOf)} />
           {/if}
@@ -449,7 +455,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close {single ? (tabs.panesOf(t)[0]?.kind === 'sftp' ? 'files' : 'terminal') : 'panes'} on {names}"
+          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
           title="Close"
           onclick={() => tabs.close(t.id)}
         >
@@ -521,6 +527,22 @@
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               onShowHostKey={() => onShowHostKey(p)}
               onReconnect={() => tabs.reconnect(p.id)}
+            />
+          {/key}
+          {:else if p.kind === 'vnc'}
+          {#key p.generation}
+            <VncPane
+              pane={p}
+              {visible}
+              focused={multi && tab.focused === p.id}
+              focusAsk={tab.focused === p.id ? tabs.focusAsks : 0}
+              {isShortcut}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              onReconnect={() => tabs.reconnect(p.id)}
+              onShowHostKey={() => onShowHostKey(p)}
+              onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
+              onNewWindow={onVncWindow ? () => onVncWindow(p) : undefined}
             />
           {/key}
           {:else}

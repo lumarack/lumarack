@@ -14,8 +14,10 @@
 
   let asking = $state(false);
   // Telnet (T9.7) and serial (T10.5b2) panes connect one by one, through their own prod confirmation,
-  // and local terminals (R0.11) one by one, on their own click.
-  const waiting = $derived(tabs.panes.filter((p) => p.disconnected && p.kind !== 'telnet' && p.kind !== 'serial' && p.kind !== 'local'));
+  // and local terminals and VNC screens (R0.11) one by one, on their own click.
+  const waiting = $derived(
+    tabs.panes.filter((p) => p.disconnected && p.kind !== 'telnet' && p.kind !== 'serial' && p.kind !== 'local' && p.kind !== 'vnc'),
+  );
   /** Each host once, prod first. */
   const hosts = $derived.by(() => {
     const seen = new Map<string, (typeof waiting)[number]>();

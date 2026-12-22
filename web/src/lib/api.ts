@@ -530,6 +530,24 @@ export class Api {
   }
 
   /**
+   * Opens a VNC screen's WebSocket (R0.11), with the terminal socket's
+   * subprotocols and desktop ticket. Its only query is the prod
+   * confirmation. Null without a session token.
+   */
+  vncSocket(path: string, confirmProd: boolean, ticket?: SocketTicket): WebSocket | null {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('vncSocket: not an API path');
+    if (this.#csrfToken === null) return null;
+    const url = new URL(path, ticket?.base ?? location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.search = confirmProd ? 'confirm=prod' : '';
+    const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
+    if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);
+    const socket = new WebSocket(url, protocols);
+    socket.binaryType = 'arraybuffer';
+    return socket;
+  }
+
+  /**
    * Takes over a detached terminal (T9.2b) on path + '/attach'. The
    * reattach ticket goes as a third subprotocol, never in the URL, which
    * carries no query at all: the server refuses one.

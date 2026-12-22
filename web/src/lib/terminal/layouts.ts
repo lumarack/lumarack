@@ -49,7 +49,7 @@ const maxCoord = 100_000;
 
 const refPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const layoutIdPattern = /^[0-9a-f]{16}$/;
-const kinds: PaneKind[] = ['terminal', 'sftp'];
+const kinds: PaneKind[] = ['terminal', 'sftp', 'vnc'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** v has exactly these keys, so nothing else (a ticket, say) rides along. */
 const exactKeys = (v: Record<string, unknown>, ...keys: string[]) =>
@@ -160,11 +160,11 @@ export function countPanes(n: SavedNode): number {
   return 'pane' in n ? 1 : countPanes(n.a) + countPanes(n.b);
 }
 
-/** A host as the server says it is now: its name, environment and SSH endpoints. */
+/** A host as the server says it is now: its name, environment and SSH and VNC endpoints. */
 interface Resolved {
   name: string;
   environment: Environment | null;
-  endpoints: Map<string, string>;
+  endpoints: Map<string, { kind: string; addr: string }>;
 }
 
 const addr = (a: string, port: number) => (a.includes(':') ? `[${a}]:${port}` : `${a}:${port}`);
@@ -190,7 +190,11 @@ async function resolveHosts(api: Api, workspace: string, saved: SavedTab[]): Pro
       try {
         const [detail, settings] = await Promise.all([getHost(api, workspace, id), resolvedSettings(api, workspace, { host: id })]);
         if (!detail.ok || !settings.ok) return;
-        const endpoints = new Map(detail.data.endpoints.filter((e) => e.kind === 'ssh').map((e) => [e.id, addr(e.address, e.port)]));
+        const endpoints = new Map(
+          detail.data.endpoints
+            .filter((e) => e.kind === 'ssh' || e.kind === 'vnc')
+            .map((e) => [e.id, { kind: e.kind, addr: addr(e.address, e.port) }]),
+        );
         out.set(id, {
           name: detail.data.host.name,
           environment: (settings.data.environment.value as Environment | null) ?? null,
@@ -247,7 +251,9 @@ export async function restoreTabs(api: Api, tabs: TerminalTabs, workspace: strin
         return { pane: { ...made.target, kind: 'local', local: made.local } };
       }
       const h = hosts.get(n.pane.host);
-      const endpoint = h?.endpoints.get(n.pane.endpoint);
+      const found = h?.endpoints.get(n.pane.endpoint);
+      // A terminal or files pane needs an SSH endpoint, a screen a VNC one.
+      const endpoint = found && found.kind === (n.pane.kind === 'vnc' ? 'vnc' : 'ssh') ? found.addr : undefined;
       if (!h || !endpoint) {
         dropped++;
         return null;

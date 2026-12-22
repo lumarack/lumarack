@@ -38,6 +38,8 @@
     type TelnetMode,
   } from './api';
   import IconPicker from './IconPicker.svelte';
+  import { isRemoteKind } from '../remote/remote';
+  import RemoteFields from '../remote/RemoteFields.svelte';
   import { getUserSettings } from '../settings/store.svelte';
   import { hostStatsHelp, profileReason } from './detail';
   import {
@@ -156,8 +158,18 @@
     return r.name ?? 'Unknown profile';
   }
 
+  const sshFilled = $derived(form.endpoints.some((e) => e.kind === 'ssh' && e.address.trim() !== ''));
+  const jumped = $derived(!!(form.jumpHost || inherited?.jump_host.value));
+
   function addEndpoint(kind: EndpointKind) {
-    form.endpoints.push(row(kind));
+    const added = row(kind);
+    if (isRemoteKind(kind)) added.via = 'network';
+    // VNC on a host with SSH is suggested through it, on the host's loopback.
+    if (kind === 'vnc' && sshFilled) {
+      added.via = 'ssh';
+      added.address = '127.0.0.1';
+    }
+    form.endpoints.push(added);
   }
 
   function removeEndpoint(key: number) {
@@ -189,14 +201,14 @@
   /** The last connection test of each endpoint row; a changed address drops it. */
   let tests = $state<Record<number, { for: string; busy: boolean; error: string; found: ConnectionTest | null }>>({});
 
-  function testInput(e: EndpointRow) {
+  function testInput(e: EndpointRow & { kind: 'ssh' | 'bmc' | 'https' }) {
     const usualPort = e.kind === 'ssh' ? Number(form.sshPort.trim() || (inherited?.ssh_port.value ?? 22)) : defaultPorts[e.kind];
     const port = e.port.trim() ? Number(e.port.trim()) : usualPort;
     const jumpHostId = form.jumpHost || String(inherited?.jump_host.value ?? '');
     return { kind: e.kind, address: e.address.trim(), port, jumpHostId };
   }
 
-  async function test(e: EndpointRow) {
+  async function test(e: EndpointRow & { kind: 'ssh' | 'bmc' | 'https' }) {
     const input = testInput(e);
     if (!input.address || tests[e.key]?.busy) return;
     const key = JSON.stringify(input);
@@ -206,7 +218,9 @@
     tests[e.key] = { for: key, busy: false, error: res.ok ? '' : errorText(res), found: res.ok ? res.data : null };
   }
 
-  const testOf = (e: EndpointRow) => (tests[e.key]?.for === JSON.stringify(testInput(e)) ? tests[e.key] : undefined);
+  /** VNC and RDP have no test: the server connects only to open them. */
+  const testable = (e: EndpointRow): e is EndpointRow & { kind: 'ssh' | 'bmc' | 'https' } => !isRemoteKind(e.kind);
+  const testOf = (e: EndpointRow) => (testable(e) && tests[e.key]?.for === JSON.stringify(testInput(e)) ? tests[e.key] : undefined);
 
   const sameName = $derived.by(() => {
     const n = form.name.trim().toLowerCase();
@@ -374,6 +388,21 @@
           {:else if i === 0}
             <p id="{uid}-{field}.address-help" class="lr-field__help row-msg">{addressHelp} Paste user@host:port to fill the fields.</p>
           {/if}
+          {#if isRemoteKind(e.kind)}
+            <div class="row-msg remote">
+              <RemoteFields
+                kind={e.kind}
+                bind:via={() => e.via ?? 'network', (v) => (e.via = v)}
+                bind:username={() => e.username ?? '', (v) => (e.username = v)}
+                bind:domain={() => e.domain ?? '', (v) => (e.domain = v)}
+                bind:share={() => e.share ?? {}, (v) => (e.share = v)}
+                bind:address={e.address}
+                hasSsh={sshFilled}
+                hasJump={jumped}
+              />
+            </div>
+          {/if}
+          {#if testable(e)}
           <div class="row-msg test">
             <Button variant="ghost" onclick={() => test(e)} disabled={!e.address.trim() || testOf(e)?.busy} aria-label="Test connection of endpoint {i + 1}">Test connection</Button
             >
@@ -394,6 +423,7 @@
               {/if}
             </div>
           </div>
+          {/if}
         </div>
       {/each}
       <div class="adders">
@@ -649,6 +679,11 @@
   .row-msg {
     grid-column: 2 / -1;
     margin: 0;
+  }
+  .remote {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
   }
   .test {
     display: flex;

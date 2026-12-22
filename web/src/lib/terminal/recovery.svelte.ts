@@ -226,8 +226,11 @@ export class Recovery {
           const t = targets.ok ? targets.data.find((x) => x.id === p.endpoint) : undefined;
           return t ? { ...base, endpointId: t.id, endpoint: telnetAddr(t) } : { gone: `${name}: its Telnet target is gone.` };
         }
-        const e = detail!.endpoints.find((x) => x.id === p.endpoint && x.kind === 'ssh');
-        return e ? { ...base, endpointId: e.id, endpoint: addr(e.address, e.port) } : { gone: `${name}: its SSH endpoint is gone.` };
+        const wanted = p.kind === 'vnc' ? 'vnc' : 'ssh';
+        const e = detail!.endpoints.find((x) => x.id === p.endpoint && x.kind === wanted);
+        return e
+          ? { ...base, endpointId: e.id, endpoint: addr(e.address, e.port) }
+          : { gone: `${name}: its ${wanted.toUpperCase()} endpoint is gone.` };
       } catch {
         return gone;
       }
@@ -253,8 +256,9 @@ export class Recovery {
         offer.panes.push({ name: got.hostName, environment: null, detail: 'local terminal on this computer, waits for Open again' });
       } else {
         const waits = (got.kind === 'telnet' || got.kind === 'serial') && got.environment === 'prod';
-        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', empty: '' }[got.kind];
-        offer.panes.push({ name: got.hostName, environment: got.environment, detail: `${what} ${got.endpoint}${waits ? ', waits for Reconnect' : ''}` });
+        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', empty: '' }[got.kind];
+        const wait = got.kind === 'vnc' ? ', waits for Connect' : waits ? ', waits for Reconnect' : '';
+        offer.panes.push({ name: got.hostName, environment: got.environment, detail: `${what} ${got.endpoint}${wait}` });
       }
     }
     return offer.panes.length || offer.dropped.length ? offer : null;

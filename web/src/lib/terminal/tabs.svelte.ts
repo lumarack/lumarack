@@ -51,8 +51,10 @@ export interface TerminalTarget {
  * A local pane (R0.11, desktop only) is a shell of this computer: no host,
  * and endpointId is the shell's ID. Like serial, its socket has no window
  * moves, server-side MultiExec or host statistics.
+ * A VNC pane (R0.11) shows a screen: endpointId is the VNC endpoint's ID,
+ * and it has no terminal, so none of MultiExec, moves or statistics apply.
  */
-export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'empty';
+export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc' | 'empty';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -319,10 +321,10 @@ export class TerminalTabs {
   /**
    * Opens a terminal on target at the edge of pane `at`, which takes the
    * focus. Refused (null) past maxPanes. kind is 'telnet' only for a split
-   * of a Telnet pane, whose target is a Telnet target (T9.7), and 'local'
-   * for a shell of this computer (R0.11).
+   * of a Telnet pane, whose target is a Telnet target (T9.7), 'local' for a
+   * shell of this computer and 'vnc' for a VNC screen (R0.11).
    */
-  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' | 'local' = 'terminal', as: OpenAs = {}): Pane | null {
+  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' | 'local' | 'vnc' = 'terminal', as: OpenAs = {}): Pane | null {
     const tab = this.tabOf(at);
     if (!tab || !this.canSplit(tab)) return null;
     // A split always opens a terminal, also beside a files pane.

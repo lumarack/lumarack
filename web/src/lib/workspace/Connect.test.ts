@@ -333,7 +333,7 @@ describe('what never connects', () => {
   it('says that a host has no SSH or BMC endpoint, and offers to add one', async () => {
     const { open, server } = await ready();
     await click('none-01');
-    expect(await within(tabsSection()).findByText('none-01 has no SSH or BMC endpoint.')).toBeInTheDocument();
+    expect(await within(tabsSection()).findByText('none-01 has no SSH, BMC, VNC or RDP endpoint.')).toBeInTheDocument();
     expect(open).not.toHaveBeenCalled();
     expect(FakeSocket.all).toHaveLength(0);
     expect(server.writes()).toEqual([]);

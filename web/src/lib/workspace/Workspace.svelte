@@ -95,6 +95,10 @@
   import PanelDialog from './PanelDialog.svelte';
   import TelnetConfirm from './TelnetConfirm.svelte';
   import SerialConfirm from '../serial/SerialConfirm.svelte';
+  import RdpDialog from '../remote/RdpDialog.svelte';
+  import { isPanelKind, isRemoteKind } from '../remote/remote';
+  import ScreenShare from '@lucide/svelte/icons/screen-share';
+  import AppWindow from '@lucide/svelte/icons/app-window';
   import SerialPicker from '../serial/SerialPicker.svelte';
   import { getSerialPrefs, listPorts, tieState, type PickHost, type SerialChoice } from '../serial/serial';
   import { disabledText, goneText, listShells, localPane, type LocalShell, type LocalShells } from '../local/local';
@@ -170,7 +174,7 @@
 
   let edit = $state<Edit | null>(null);
   /** The host just created or duplicated, for its next steps; cleared on dismiss. */
-  let created = $state<(CreatedHost & { copyOf?: string; skippedProfiles?: boolean }) | null>(null);
+  let created = $state<(CreatedHost & { copyOf?: string; skippedProfiles?: boolean; skippedJumpHost?: boolean }) | null>(null);
   let name = $state('');
   let editError = $state('');
   let busy = $state(false);
@@ -361,8 +365,30 @@
   );
   /** The selected host's BMC and HTTPS endpoints, whose panels open in a new tab. */
   const selectedPanels = $derived(
-    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints.filter((e) => e.kind !== 'ssh') : [],
+    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints.filter((e) => isPanelKind(e.kind)) : [],
   );
+  /** Its VNC and RDP endpoints (R0.11). */
+  const selectedRemote = $derived(
+    selected?.kind === 'host' && ssh && ssh.hostId === selected.host?.id ? ssh.endpoints.filter((e) => isRemoteKind(e.kind)) : [],
+  );
+  /** The Remote Desktop dialog (R0.11). */
+  let rdp = $state<{ ws: string; hostId: string; endpointId: string } | null>(null);
+  function openRdp(hostId: string, endpointId: string) {
+    if (current && canConnect) rdp = { ws: current.id, hostId, endpointId };
+  }
+  /** A VNC pane or the Remote Desktop dialog, from the detail panel or the palette. */
+  function openRemote(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+    if (e.kind === 'vnc') openTerminal(h, environment, e, 'vnc');
+    else if (e.kind === 'rdp') openRdp(h.id, e.id);
+  }
+  /** A VNC screen cannot move: it closes here and opens, disconnected, in another window. */
+  async function vncWindow(p: Pane) {
+    const saved = [{ root: { pane: { host: p.hostId, endpoint: p.endpointId, kind: 'vnc' as const } } }];
+    const opened = await (desktop
+      ? (windows as DesktopWindows).openRestored(p.workspace, saved)
+      : (windows as MainWindows).openRestored(p.workspace, saved));
+    if (opened) tabs.closePane(p.id);
+  }
 
   interface PanelTarget {
     ws: string;
@@ -425,8 +451,9 @@
     noteRecent(current.id, h.id);
   }
 
-  /** The open terminal of a host of this workspace, if any. */
-  const paneOf = (hostId: string) => tabs.panes.find((p) => p.kind === 'terminal' && p.workspace === current?.id && p.hostId === hostId);
+  /** The open terminal (or VNC screen) of a host of this workspace, if any. */
+  const paneOf = (hostId: string, kind: PaneKind = 'terminal') =>
+    tabs.panes.find((p) => p.kind === kind && p.workspace === current?.id && p.hostId === hostId);
 
   function showPane(p: Pane) {
     fleet = null;
@@ -438,7 +465,7 @@
   }
 
   interface Wish {
-    kind: 'ssh' | 'sftp' | 'panel';
+    kind: 'ssh' | 'sftp' | 'panel' | 'vnc' | 'rdp';
     endpointId?: string;
   }
 
@@ -449,7 +476,7 @@
 
   /**
    * Opens a host: without a wish, its open terminal, else a terminal on its
-   * first SSH endpoint, else its BMC panel. The endpoints and environment
+   * first SSH endpoint, else its BMC panel, else VNC, else Remote Desktop. The endpoints and environment
    * are read now (the tree's row may be stale), so production asks before a
    * panel opens. A panel tab must open inside the click, so it is opened
    * blank at once when the row says a panel is what opens, and closed again
@@ -460,17 +487,18 @@
     if (!ws || !canConnect) return;
     notice = null;
     tabs.notice = '';
-    const pane = wish ? undefined : paneOf(h.id);
+    const refs = h.endpoints ?? [];
+    const onlyRemote = !refs.some((e) => e.kind === 'ssh' || isPanelKind(e.kind));
+    const pane = wish ? undefined : (paneOf(h.id) ?? (onlyRemote ? paneOf(h.id, 'vnc') : undefined));
     if (pane) {
       wanted = '';
       return showPane(pane);
     }
-    const refs = h.endpoints ?? [];
-    const likely = wish?.kind ?? (refs.some((e) => e.kind === 'ssh') ? 'ssh' : refs.length > 0 ? 'panel' : undefined);
+    const likely = wish?.kind ?? firstKind(refs) ?? undefined;
     const key = `${h.id}:${likely ?? ''}:${wish?.endpointId ?? ''}`;
     wanted = key;
     if (connecting.has(key)) return;
-    const shown = wish?.endpointId ?? refs.find((e) => e.kind !== 'ssh')?.id;
+    const shown = wish?.endpointId ?? refs.find((e) => isPanelKind(e.kind))?.id;
     if (likely === 'panel' && shown === lastPanel.id && Date.now() - lastPanel.at < panelRepeatMs) return;
     const tab = likely === 'panel' && !desktop && h.environment !== 'prod' ? blankTab() : undefined;
     const drop = () => tab?.close();
@@ -495,16 +523,17 @@
     }
     const host = detail.data.host;
     const environment = (settings.data.environment.value as Environment | null) ?? null;
-    const ssh = detail.data.endpoints.filter((e) => e.kind === 'ssh');
-    const panels = detail.data.endpoints.filter((e) => e.kind !== 'ssh');
-    const kind = wish?.kind ?? (ssh.length > 0 ? 'ssh' : panels.length > 0 ? 'panel' : null);
-    const list = kind === 'panel' ? panels : ssh;
+    const all = detail.data.endpoints;
+    const kind = wish?.kind ?? firstKind(all);
+    const list = all.filter((e) =>
+      kind === 'panel' ? isPanelKind(e.kind) : kind === 'vnc' || kind === 'rdp' ? e.kind === kind : e.kind === 'ssh',
+    );
     const e = wish?.endpointId ? list.find((x) => x.id === wish.endpointId) : list[0];
     fleet = null;
     if (!kind || !e) {
       drop();
       notice = {
-        text: wish ? `That endpoint of ${host.name} is gone.` : `${host.name} has no SSH or BMC endpoint.`,
+        text: wish ? `That endpoint of ${host.name} is gone.` : `${host.name} has no SSH, BMC, VNC or RDP endpoint.`,
         action: editable ? { label: 'Add endpoint', run: () => void addEndpoint(h) } : undefined,
       };
       return;
@@ -518,7 +547,15 @@
       return;
     }
     drop();
-    openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' ? 'sftp' : 'terminal');
+    if (kind === 'rdp') openRdp(h.id, e.id);
+    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'vnc' ? kind : 'terminal');
+  }
+
+  /** What opens a host by itself, of the endpoints it has. */
+  function firstKind(list: { kind: Endpoint['kind'] }[]): Wish['kind'] | null {
+    if (list.some((e) => e.kind === 'ssh')) return 'ssh';
+    if (list.some((e) => isPanelKind(e.kind))) return 'panel';
+    return list.some((e) => e.kind === 'vnc') ? 'vnc' : list.some((e) => e.kind === 'rdp') ? 'rdp' : null;
   }
 
   /** A request to the detail panel to open its Add endpoint dialog. */
@@ -544,9 +581,9 @@
   /** The row menu that is open. */
   let menu = $state<{ row: Row; items: MenuItem[]; at: { x: number; y: number; right?: boolean } } | null>(null);
 
-  const hasKind = (h: Host, ssh: boolean) => (h.endpoints ?? []).some((e) => (e.kind === 'ssh') === ssh);
+  const hasKind = (h: Host, is: (k: Endpoint['kind']) => boolean) => (h.endpoints ?? []).some((e) => is(e.kind));
   /** A host with both gets a BMC button on its row: a click opens the terminal. */
-  const hasPanelButton = (r: Row) => canConnect && !!r.host && hasKind(r.host, true) && hasKind(r.host, false);
+  const hasPanelButton = (r: Row) => canConnect && !!r.host && hasKind(r.host, (k) => k === 'ssh') && hasKind(r.host, isPanelKind);
 
   /** A row's actions, only those the role can take; the server decides each. */
   function rowMenu(r: Row): MenuItem[] {
@@ -556,13 +593,17 @@
     if (h && canConnect) {
       const refs = h.endpoints ?? [];
       const ssh = refs.filter((e) => e.kind === 'ssh');
-      const panels = refs.filter((e) => e.kind !== 'ssh');
+      const panels = refs.filter((e) => isPanelKind(e.kind));
+      const vnc = refs.filter((e) => e.kind === 'vnc');
+      const rdps = refs.filter((e) => e.kind === 'rdp');
       const which = (list: typeof refs, e: (typeof refs)[number]) => (list.length > 1 ? ` (${e.address}:${e.port})` : '');
       const pane = paneOf(h.id);
       if (pane) add('show', 'Show open terminal', () => showPane(pane), { icon: Eye });
       for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }), { icon: Terminal });
       for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }), { icon: FolderOpen });
       for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }), { icon: Monitor });
+      for (const e of vnc) add(`vnc:${e.id}`, `Open VNC${which(vnc, e)}`, () => void connect(h, { kind: 'vnc', endpointId: e.id }), { icon: ScreenShare });
+      for (const e of rdps) add(`rdp:${e.id}`, `Open Remote Desktop${which(rdps, e)}`, () => void connect(h, { kind: 'rdp', endpointId: e.id }), { icon: AppWindow });
     }
     if (h) {
       add('favorite', model?.isFavorite(h.id) ? 'Remove from favourites' : 'Add to favourites', () => void toggleFavorite(h), {
@@ -948,6 +989,12 @@
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
     // An empty pane has no host to split onto (R0.10).
     if (p.kind === 'serial' || p.kind === 'empty') return;
+    // A split of a VNC pane opens the same screen again (R0.11); the new pane
+    // reads the environment and asks on prod itself.
+    if (p.kind === 'vnc') {
+      tabs.split(p.id, edge, p, 'vnc');
+      return;
+    }
     // A split of a local pane opens the same shell of this computer again (R0.11).
     if (p.kind === 'local') {
       const shell = shellsHere?.shells.find((s) => s.id === p.local?.shellId);
@@ -1229,6 +1276,7 @@
     telnetConfirm = null;
     serialConfirm = null;
     serialPicker = false;
+    rdp = null;
     transfer = null;
     bulk = null;
     wanted = '';
@@ -1636,11 +1684,11 @@
       return;
     }
     if (isTabShortcut(event)) {
-      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm && !rdp) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
+    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm || rdp) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -1668,6 +1716,11 @@
       for (const e of selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
         out.push({ id: `panel:${e.id}`, label, icon: Monitor, run: () => requestPanel(h, env, e) });
+      }
+      for (const e of selectedRemote) {
+        const what = e.kind === 'vnc' ? 'VNC' : 'Remote Desktop';
+        const label = `Open ${what} on ${h.name}${selectedRemote.length === 1 ? '' : ` (${addr(e)})`}`;
+        out.push({ id: `${e.kind}:${e.id}`, label, icon: e.kind === 'vnc' ? ScreenShare : AppWindow, run: () => openRemote(h, env, e) });
       }
       // The keyboard way to put another host beside the focused pane.
       const at = focusedPane;
@@ -1962,6 +2015,7 @@
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
         onReconnectSerial={(p) => void reconnectSerial(p)}
         onReconnectLocal={(p) => void reconnectLocal(p)}
+        onVncWindow={windows ? (p) => void vncWindow(p) : undefined}
         localItems={shellsHere ? localItems : undefined}
       />
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
@@ -2006,6 +2060,7 @@
             <p class="small" role="status">
               Duplicated {c.copyOf}. Host keys and TLS pins are not copied: they must be confirmed again.
               {#if c.skippedProfiles}Credential profiles were not assigned, because only admins may assign them.{/if}
+              {#if c.skippedJumpHost}The jump host was not copied, because you may not choose it: check how the copy is reached.{/if}
             </p>
           {/if}
           <ul class="small">
@@ -2016,7 +2071,7 @@
               <li>An admin confirms each SSH endpoint's host key below before anyone connects.</li>
               <li>Then open a terminal from the SSH endpoint.</li>
             {/if}
-            {#if c.endpoints.some((e) => e.kind !== 'ssh')}
+            {#if c.endpoints.some((e) => e.kind === 'bmc' || e.kind === 'https')}
               <li>An admin confirms each BMC or HTTPS certificate below before any credential is sent.</li>
             {/if}
           </ul>
@@ -2036,6 +2091,7 @@
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
+          onOpenRemote={canConnect && selected.host ? (e, env) => openRemote(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => {
             ssh = { hostId, endpoints, environment };
             endpointsRead(hostId, endpoints);
@@ -2120,6 +2176,17 @@
     onShowPin={p.pin ? () => void showPin(p.target) : undefined}
     onConfirm={() => void launchPanel(p.target)}
     onClose={() => (panel = null)}
+  />
+{/if}
+
+{#if rdp && current?.id === rdp.ws}
+  {@const r = rdp}
+  <RdpDialog
+    workspace={r.ws}
+    hostId={r.hostId}
+    endpointId={r.endpointId}
+    onStarted={() => noteRecent(r.ws, r.hostId)}
+    onClose={() => (rdp = null)}
   />
 {/if}
 

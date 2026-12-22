@@ -6,7 +6,7 @@ import { isShellId } from '../local/local';
 import { maxPanes, maxRatio, minRatio, type Layout, type TerminalTabs } from './tabs.svelte';
 import type { Placement } from './layouts';
 
-export type SessionKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local';
+export type SessionKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc';
 
 export interface SessionPane {
   workspace: string;
@@ -52,7 +52,7 @@ export function sessionPaneOf(v: unknown): SessionPane | null {
     if (!isPort(port) || endpoint || (host && !isRef(host))) return null;
     return { workspace, kind, port, ...(host ? { host: host as string } : {}) };
   }
-  if (kind !== 'terminal' && kind !== 'sftp' && kind !== 'telnet') return null;
+  if (kind !== 'terminal' && kind !== 'sftp' && kind !== 'telnet' && kind !== 'vnc') return null;
   return isRef(host) && isRef(endpoint) && !port ? { workspace, host, endpoint, kind } : null;
 }
 
