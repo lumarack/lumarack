@@ -5,6 +5,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { settingsContext, UserSettings, type Settings } from '../settings/store.svelte';
 import { shellContext } from '../shell';
 import Workspace from './Workspace.svelte';
 
@@ -75,9 +76,11 @@ export interface Options {
   desktop?: boolean;
   url?: string;
   more?: Record<string, Reply | Reply[]>;
+  /** The user's hostClick setting, 'unset' for none; most tests open hosts with a click. */
+  hostClick?: Settings['hostClick'] | 'unset';
 }
 
-export async function start({ role = 'operator', runFleet = false, desktop = false, url = '/?w=w1', more = {} }: Options = {}) {
+export async function start({ role = 'operator', runFleet = false, desktop = false, url = '/?w=w1', more = {}, hostClick = 'terminal' }: Options = {}) {
   history.replaceState(null, '', url);
   const routes: Record<string, Reply | Reply[]> = {
     'GET /api/session': { status: 200, body: operator },
@@ -101,6 +104,9 @@ export async function start({ role = 'operator', runFleet = false, desktop = fal
   await api.session();
   const context = new Map<symbol, unknown>([...apiContext(api)]);
   if (desktop) for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => true, desktop: () => true })) context.set(k, v);
+  const mine = new UserSettings(null);
+  mine.values = hostClick === 'unset' ? {} : { hostClick };
+  for (const [k, v] of settingsContext(mine)) context.set(k, v);
   const view = render(Workspace, { context });
   await screen.findByRole('treeitem', { name: 'Unfiled' });
   return { server, ...view };

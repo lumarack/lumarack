@@ -1,8 +1,9 @@
 <!--
   The organization tree, following the WAI-ARIA tree pattern: one tab stop,
   arrows to move, open and close, Home and End, type-ahead on names, F2 to
-  rename, Delete to delete and Ctrl+Shift+M to move. A click or Enter on a
-  host selects it and opens its connection; Space only selects. A row's
+  rename, Delete to delete and Ctrl+Shift+M to move. Enter or a double click
+  on a host selects it and opens its connection, as does a single click where
+  the user's settings say so (R0.10); otherwise a click and Space only select. A row's
   actions are in its menu: the "…" button, right-click, or Shift+F10 and the
   context menu key.
   Where hosts can be chosen for editing together (R0.10), Ctrl or Cmd click
@@ -38,8 +39,10 @@
     /** The key of the selected row, or null. */
     selected: string | null;
     onSelect: (row: Row) => void;
-    /** A host was opened (click or Enter); it is selected already. */
+    /** A host was opened (Enter, a double click or, with openOnClick, a click); it is selected already. */
     onOpen?: (row: Row) => void;
+    /** A single click opens a host (the hostClick setting); else it takes a double click. */
+    openOnClick?: boolean;
     /** Whether a row has a menu of actions. */
     hasMenu?: (row: Row) => boolean;
     /** Opens a row's menu at a point; right: x is the menu's right edge. */
@@ -61,7 +64,7 @@
     chosen?: Chosen;
   }
 
-  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status, chosen }: Props =
+  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status, chosen, openOnClick = false }: Props =
     $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
@@ -128,9 +131,10 @@
       return;
     }
     if (r.expandable) model.setExpanded(r.key, !r.expanded);
-    // The second click of a double click opens nothing more; a click with a
-    // modifier key only selects.
-    activate(r, event.detail <= 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey);
+    // One open per double click: its first click where a click opens, else
+    // its second. A click with a modifier key only selects.
+    const opens = openOnClick ? event.detail <= 1 : event.detail === 2;
+    activate(r, opens && !event.ctrlKey && !event.metaKey && !event.shiftKey);
   }
 
   const menuOf = (r: Row) => !!onMenu && !greyed(r) && (hasMenu?.(r) ?? false);

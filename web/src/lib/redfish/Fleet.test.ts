@@ -120,7 +120,8 @@ describe('Fleet', () => {
     await start({ [subtree]: { status: 200, body: { hosts: many, next: null } } });
     expect(await screen.findAllByRole('row')).toHaveLength(1001);
     expect(screen.getByText(/Showing the first 1,000 hosts/)).toBeInTheDocument();
-  });
+    // A thousand rows take several seconds when the whole suite runs at once.
+  }, 20_000);
 
   it('sorts by each column, flips on a second click, and keeps hosts without a BMC last', async () => {
     await start({ [subtree]: hosts });

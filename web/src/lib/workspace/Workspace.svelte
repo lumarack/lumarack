@@ -1,8 +1,8 @@
 <!--
   The workspace: on the left a workspace picker, Add and Tools, a find field
   and the organization tree, in a pane that can be resized; the tab area in
-  the middle; and the selection's detail on the right. Opening a host (a
-  click in the tree) connects it. Controls a role cannot use are hidden; the
+  the middle; and the selection's detail on the right. Opening a host (Enter,
+  a double click, or a click if the settings say so) connects it. Controls a role cannot use are hidden; the
   server still decides every write.
 -->
 <script lang="ts">
@@ -1747,12 +1747,14 @@
       {:else if model}
         {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
         {#key model}
-          <HostFinder {model} onOpen={openFound}>
+          {@const openOnClick = settings.values.hostClick === 'terminal'}
+          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
             <Tree
               {model}
               selected={selected?.key ?? null}
               onSelect={choose}
               onOpen={(r) => r.host && void connect(r.host)}
+              {openOnClick}
               hasMenu={(r) => rowMenu(r).length > 0}
               onMenu={openMenu}
               {hasPanelButton}
@@ -1835,7 +1837,13 @@
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
         <h1 class="heading-2">No host open</h1>
         <p class="body">
-          {canConnect ? 'Click a host in the tree to open its terminal or BMC panel.' : 'Select a host in the tree to see its details.'}
+          {#if !canConnect}
+            Select a host in the tree to see its details.
+          {:else if settings.values.hostClick === 'terminal'}
+            Click a host in the tree to open its terminal or BMC panel.
+          {:else}
+            Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
+          {/if}
         </p>
       </div>
     {/if}

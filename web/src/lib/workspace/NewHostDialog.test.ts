@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { settingsContext, UserSettings } from '../settings/store.svelte';
 import { settingKeys } from './api';
 import NewHostDialog from './NewHostDialog.svelte';
 
@@ -264,5 +265,28 @@ describe('NewHostDialog, the simpler form (R0.10)', () => {
     // A changed address drops the answer.
     await type(field(dialog, 'ssh address'), '10.0.0.6');
     expect(within(dialog).queryByText('SHA256:abc')).toBeNull();
+  });
+});
+
+describe('the user’s defaults for a new host', () => {
+  it('takes the environment, and the folder when none is selected', async () => {
+    fakeServer({ [`GET ${ws}/credential-profiles`]: profiles, [`GET ${ws}/folders/f1/settings`]: folderSettings });
+    const settings = new UserSettings(null);
+    settings.values = { newHostEnvironment: 'lab', newHostFolders: { w1: 'f1' } };
+    render(NewHostDialog, {
+      context: new Map<symbol, unknown>([...apiContext(new Api(() => {})), ...settingsContext(settings)]),
+      props: {
+        workspace: { id: 'w1', role: 'operator' },
+        folders: [{ id: 'f1', path: ['Frankfurt'] }],
+        folderId: null,
+        hosts: [],
+        hostName: () => undefined,
+        onCreated: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    const dialog = screen.getByRole('dialog', { name: 'New host' });
+    expect(field(dialog, 'Folder')).toHaveDisplayValue('Frankfurt');
+    expect(field(dialog, 'Environment')).toHaveDisplayValue('lab');
   });
 });
