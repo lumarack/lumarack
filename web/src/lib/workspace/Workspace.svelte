@@ -1747,7 +1747,7 @@
       {:else if model}
         {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
         {#key model}
-          {@const openOnClick = settings.values.hostClick === 'terminal'}
+          {@const openOnClick = settings.values.hostClick !== 'details'}
           <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
             <Tree
               {model}
@@ -1839,7 +1839,7 @@
         <p class="body">
           {#if !canConnect}
             Select a host in the tree to see its details.
-          {:else if settings.values.hostClick === 'terminal'}
+          {:else if settings.values.hostClick !== 'details'}
             Click a host in the tree to open its terminal or BMC panel.
           {:else}
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.

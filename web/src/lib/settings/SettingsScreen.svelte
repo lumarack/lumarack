@@ -253,10 +253,10 @@
     {@render select(
       'click',
       'A click on a host',
-      v.hostClick ?? 'details',
+      v.hostClick ?? 'terminal',
       [
+        ['terminal', 'Opens its terminal or BMC panel'],
         ['details', 'Shows its details'],
-        ['terminal', 'Opens a terminal'],
       ],
       (x) => save({ hostClick: x as Settings['hostClick'] }),
     )}

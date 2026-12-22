@@ -11,8 +11,8 @@ afterEach(() => vi.unstubAllGlobals());
 const asked = () => screen.queryByRole('dialog', { name: 'Open the BMC panel of prod host live-01?' });
 
 describe('the hostClick setting', () => {
-  it('by default only selects on a click, and opens on a double click', async () => {
-    const { server } = await start({ hostClick: 'unset' });
+  it('set to show details, only selects on a click and opens on a double click', async () => {
+    const { server } = await start({ hostClick: 'details' });
     await openUnfiled();
     await fireEvent.click(hostRow('live-01'), { detail: 1 });
     await settle();
@@ -23,15 +23,15 @@ describe('the hostClick setting', () => {
     await vi.waitFor(() => expect(asked()).toBeInTheDocument());
   });
 
-  it('by default opens on Enter', async () => {
+  it('set to show details, still opens on Enter', async () => {
     await start({ hostClick: 'details' });
     await openUnfiled();
     await press(hostRow('live-01'), 'Enter');
     await vi.waitFor(() => expect(asked()).toBeInTheDocument());
   });
 
-  it('opens on one click when set to open a terminal', async () => {
-    await start();
+  it('by default opens on one click', async () => {
+    await start({ hostClick: 'unset' });
     await openUnfiled();
     await fireEvent.click(hostRow('live-01'), { detail: 1 });
     await vi.waitFor(() => expect(asked()).toBeInTheDocument());
