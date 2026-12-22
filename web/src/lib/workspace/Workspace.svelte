@@ -23,7 +23,7 @@
   import MenuButton from '../components/MenuButton.svelte';
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
-  import { getShell, toggleTheme } from '../shell';
+  import { getShell, storeCollapsed, storedCollapsed, toggleTheme, type PaneSide } from '../shell';
   import { SvelteMap } from 'svelte/reactivity';
   import {
     canEdit,
@@ -150,6 +150,15 @@
   let moveError = $state('');
   let moveAlert = $state<HTMLParagraphElement>();
   let duplicating = $state(false);
+
+  /** Which side panes are hidden, remembered on this device (R0.10). */
+  let hidden = $state({ tree: storedCollapsed('tree'), detail: storedCollapsed('detail') });
+  function hide(side: PaneSide, collapsed: boolean) {
+    hidden[side] = collapsed;
+    storeCollapsed(side, collapsed);
+  }
+  /** Something in the detail panel is about to be shown: it must be on screen. */
+  const showDetail = () => hide('detail', false);
 
   /** The hosts chosen for editing together (R0.10), and the dialog with them. */
   const chosen = new Chosen();
@@ -486,6 +495,7 @@
 
   async function addEndpoint(h: Host) {
     notice = null;
+    showDetail();
     if (selected?.host?.id !== h.id) await goToHost(h);
     addEndpointFor = h.id;
   }
@@ -897,6 +907,7 @@
     }
     if (current?.id === ws.id && model) await restore(model);
     else await open(ws, true);
+    showDetail();
     focusEndpoint = t.endpointId;
   }
 
@@ -904,6 +915,7 @@
   async function showPin(t: PanelTarget) {
     panel = null;
     if (!model) return;
+    showDetail();
     await goToHost({ id: t.hostId, name: t.hostName, folderId: hostFolder(t.hostId), environment: t.environment }, false);
     focusEndpoint = null;
     await tick();
@@ -1263,6 +1275,7 @@
     await m.loadHosts(group);
     selectKey(m, hostKey(group, h.id));
     created = h;
+    showDetail();
     if (!another) edit = null;
   }
 
@@ -1683,7 +1696,7 @@
 <!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
 <svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
-<main class="workspace" bind:this={grid}>
+<main class="workspace" class:tree-closed={hidden.tree} class:detail-closed={hidden.detail} bind:this={grid}>
   <nav class="pane tree" aria-label="Organization">
     {#if phase === 'loading'}
       <p class="empty small" role="status">Loading workspaces…</p>
@@ -1757,7 +1770,11 @@
       {/if}
     {/if}
   </nav>
-  <PaneSeparator onWidth={(w) => grid?.style.setProperty('--tree-user', String(w))} />
+  <PaneSeparator
+    collapsed={hidden.tree}
+    onCollapsed={(c) => hide('tree', c)}
+    onWidth={(w) => grid?.style.setProperty('--tree-user', String(w))}
+  />
 
   {#if fleet && current}
     {@const src = fleet}
@@ -1823,6 +1840,13 @@
       </div>
     {/if}
   </section>
+
+  <PaneSeparator
+    side="detail"
+    collapsed={hidden.detail}
+    onCollapsed={(c) => hide('detail', c)}
+    onWidth={(w) => grid?.style.setProperty('--detail-user', String(w))}
+  />
 
   <aside class="pane detail" aria-label="Detail">
     {#if (selected?.kind === 'host' || selected?.kind === 'folder') && model && current}
@@ -2088,13 +2112,13 @@
   }
   /* Pane widths are layout dimensions, kept here in one place. */
   .workspace {
-    --detail-width: minmax(16rem, 22rem);
-
     flex: 1;
     min-height: 0;
     display: grid;
-    /* The left pane's width is the separator's, never over 40 % of the window. */
-    grid-template-columns: min(calc(var(--tree-user, 320) * 1px), 40vw) auto minmax(0, 1fr) var(--detail-width);
+    /* Side widths are the separators', never over 40 % and 35 % of the window. */
+    grid-template-columns:
+      var(--tree-col, min(calc(var(--tree-user, 320) * 1px), 40vw)) auto minmax(0, 1fr) auto
+      var(--detail-col, min(calc(var(--detail-user, 352) * 1px), 35vw));
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -2103,6 +2127,23 @@
     overflow: auto;
     background: var(--bg-100);
     padding: var(--space-4);
+  }
+
+  .tree-closed {
+    --tree-col: 0;
+  }
+
+  .detail-closed {
+    --detail-col: 0;
+  }
+
+  /* A hidden pane stays as it is, out of sight and out of the tab order. */
+  .tree-closed .tree,
+  .detail-closed .detail {
+    visibility: hidden;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
   }
 
   .tree {
@@ -2148,10 +2189,6 @@
 
   .picker select {
     width: 100%;
-  }
-
-  .detail {
-    border-left: 1px solid var(--border-100);
   }
 
   .detail-name {

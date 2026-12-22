@@ -21,7 +21,7 @@ export const itemNames = (menu: HTMLElement) => within(menu).getAllByRole('menui
  */
 export function inlineStyles(root: ParentNode): Element[] {
   return [...root.querySelectorAll<HTMLElement>('[style]')].filter((el) => {
-    const allowed = el.matches('main.workspace') ? ['--tree-user'] : el.matches('.lr-menu') ? ['--x', '--y'] : [];
+    const allowed = el.matches('main.workspace') ? ['--tree-user', '--detail-user'] : el.matches('.lr-menu') ? ['--x', '--y'] : [];
     const set = [...el.style];
     return set.length === 0 || set.some((p) => !allowed.includes(p));
   });

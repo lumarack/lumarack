@@ -1,5 +1,5 @@
 // What the app shell offers the screens inside it (the command palette's
-// sign-out), the theme and the left pane's width. Those choices are all that
+// sign-out), the theme and the side panes' widths and whether they are hidden. Those choices are all that
 // is kept in localStorage; none holds workspace data.
 import { getContext, setContext } from 'svelte';
 
@@ -124,23 +124,38 @@ export const minPaneWidth = 224;
 export const maxPaneWidth = 480;
 export const defaultPaneWidth = 320;
 
-export const clampPaneWidth = (w: number) => Math.round(Math.min(Math.max(w, minPaneWidth), maxPaneWidth));
+export type PaneSide = 'tree' | 'detail';
 
-/** The stored pane width, or the default; storage may be unavailable. */
-export function storedPaneWidth(): number {
-  let w = NaN;
+/** Each side pane's width in pixels and where its choices are kept on this device. */
+export const paneSizes = {
+  tree: { key: paneWidthKey, collapsedKey: 'lumarack-pane-collapsed', min: minPaneWidth, max: maxPaneWidth, initial: defaultPaneWidth },
+  detail: { key: 'lumarack-detail-width', collapsedKey: 'lumarack-detail-collapsed', min: 256, max: 560, initial: 352 },
+} as const;
+
+export const clampPaneWidth = (w: number, side: PaneSide = 'tree') =>
+  Math.round(Math.min(Math.max(w, paneSizes[side].min), paneSizes[side].max));
+
+function read(key: string): string | null {
   try {
-    w = Number.parseInt(localStorage.getItem(paneWidthKey) ?? '', 10);
+    return localStorage.getItem(key);
   } catch {
     // Storage blocked: the default.
+    return null;
   }
-  return Number.isFinite(w) ? clampPaneWidth(w) : defaultPaneWidth;
 }
 
-export function storePaneWidth(w: number) {
-  try {
-    localStorage.setItem(paneWidthKey, String(clampPaneWidth(w)));
-  } catch {
-    // Kept for this page only.
-  }
+/** The stored pane width, or the default; storage may be unavailable. */
+export function storedPaneWidth(side: PaneSide = 'tree'): number {
+  const w = Number.parseInt(read(paneSizes[side].key) ?? '', 10);
+  return Number.isFinite(w) ? clampPaneWidth(w, side) : paneSizes[side].initial;
+}
+
+export function storePaneWidth(w: number, side: PaneSide = 'tree') {
+  remember(paneSizes[side].key, String(clampPaneWidth(w, side)));
+}
+
+export const storedCollapsed = (side: PaneSide) => read(paneSizes[side].collapsedKey) === '1';
+
+export function storeCollapsed(side: PaneSide, collapsed: boolean) {
+  remember(paneSizes[side].collapsedKey, collapsed ? '1' : null);
 }
