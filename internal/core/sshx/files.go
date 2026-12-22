@@ -757,7 +757,8 @@ func errorCode(octx context.Context, err error) string {
 	}{{ErrBadPath, "bad_path"}, {ErrNoSuchFile, "not_found"}, {ErrPermissionDenied, "permission_denied"},
 		{ErrExists, "exists"}, {ErrNotRegular, "not_regular"}, {ErrNotDirectory, "not_directory"},
 		{ErrUploadSize, "too_large"}, {ErrShortUpload, "short"}, {io.ErrUnexpectedEOF, "short"},
-		{ErrSFTPRefused, "refused"}, {ErrRemoteFailure, "remote_failure"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
+		{ErrSFTPRefused, "refused"}, {ErrRemoteFailure, "remote_failure"},
+		{ErrNotText, "not_text"}, {ErrChangedMeanwhile, "changed"}, {ErrNotEmpty, "not_empty"}, {ErrTreeTooLarge, "too_many"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
 	for _, c := range codes {
 		if errors.Is(err, c.err) {
 			return c.code
