@@ -9,6 +9,7 @@
   import { getApi } from '../api';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Host } from './api';
+  import HostIcon from './HostIcon.svelte';
   import { cleanQuery, HostSearch, maxQuery } from './palette-search.svelte';
   import type { TreeModel } from './tree-model.svelte';
 
@@ -80,6 +81,7 @@
       {#each found as h (h.id)}
         <li>
           <button type="button" class="result" onclick={(e) => e.detail <= 1 && onOpen(h)}>
+            <HostIcon icon={h.icon} detected={h.detectedIcon} />
             <span class="mono-small name">{h.name}</span>
             <EnvironmentTag environment={h.environment} />
             <span class="small path">{h.folderId ? model.pathOf(h.folderId).join(' / ') : 'Unfiled'}</span>

@@ -230,6 +230,8 @@ export interface HostSetup {
   settings: OwnSettings;
   /** Take "name (copy)" when the name is taken. */
   asCopy?: boolean;
+  /** An ID of host-icons.ts; absent for the detected or default icon. */
+  icon?: string;
 }
 
 export interface CreatedHost {
@@ -257,6 +259,7 @@ export async function createHostSetup(api: Api, ws: string, s: HostSetup) {
   const body: Record<string, unknown> = { name: s.name, folderId: s.folderId };
   if (s.notes) body.notes = s.notes;
   if (s.asCopy) body.asCopy = true;
+  if (s.icon) body.icon = s.icon;
   if (s.endpoints.length > 0) body.endpoints = s.endpoints;
   if (s.tags.length > 0) body.tags = s.tags;
   if (Object.keys(s.settings).length > 0) body.settings = s.settings;
@@ -488,6 +491,12 @@ export async function getHost(api: Api, ws: string, id: string) {
 
 export async function setHostNotes(api: Api, ws: string, id: string, notes: string) {
   const res = await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { notes }, single(hostOf));
+  return mapped(res, (d) => hostOf(d)!);
+}
+
+/** Sets the host's icon; '' goes back to the detected or default one. */
+export async function setHostIcon(api: Api, ws: string, id: string, icon: string) {
+  const res = await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { icon }, single(hostOf));
   return mapped(res, (d) => hostOf(d)!);
 }
 

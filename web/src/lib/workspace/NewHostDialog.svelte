@@ -37,6 +37,7 @@
     type SettingKey,
     type TelnetMode,
   } from './api';
+  import IconPicker from './IconPicker.svelte';
   import { getUserSettings } from '../settings/store.svelte';
   import { hostStatsHelp, profileReason } from './detail';
   import {
@@ -97,6 +98,7 @@
     fontSize: '',
     hostStats: '',
     tags: '',
+    icon: '',
   });
   /** Telnet targets for the new host (T9.7): workspace admins, policy on. */
   const telnetAllowed = $derived(isAdmin && telnetPolicy === 'on');
@@ -437,8 +439,9 @@
     </div>
 
     <details bind:open={more}>
-      <summary class="label">More options: jump host, ports, statistics, tags{telnetAllowed ? ', Telnet' : ''}</summary>
+      <summary class="label">More options: icon, jump host, ports, statistics, tags{telnetAllowed ? ', Telnet' : ''}</summary>
       <div class="more">
+    <IconPicker bind:value={() => form.icon ?? '', (v) => (form.icon = v)} />
     {#if telnetAllowed}
       <fieldset class="section">
         <legend class="label section-title">Telnet</legend>

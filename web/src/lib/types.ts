@@ -32,6 +32,9 @@ export interface BmcSummary {
 
 /** What a host row shows: resolved settings plus the latest Redfish cache entry. */
 export interface HostSummary {
+  /** The host's chosen and detected icons (host-icons.ts). */
+  icon?: string;
+  detectedIcon?: string;
   id: string;
   name: string;
   /** The resolved environment; null when no level sets one. */

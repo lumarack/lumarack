@@ -10,6 +10,7 @@
   import type { HostSummary } from '../types';
   import Badge from './Badge.svelte';
   import EnvironmentTag from './EnvironmentTag.svelte';
+  import HostIcon from '../workspace/HostIcon.svelte';
 
   interface Props {
     host: HostSummary;
@@ -30,6 +31,7 @@
 <tr class="lr-hostrow" aria-current={current ? 'true' : undefined}>
   <td>
     <span class="lr-hostrow__host">
+      <HostIcon icon={host.icon} detected={host.detectedIcon} />
       {#if onSelect}
         <button type="button" class="lr-hostrow__name lr-hostrow__pick" onclick={() => onSelect(host)}>{host.name}</button>
       {:else}

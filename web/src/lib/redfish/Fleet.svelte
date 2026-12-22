@@ -68,7 +68,7 @@
 
   const byId = $derived(new Map(hosts.map((h) => [h.id, h])));
   const rows = $derived<HostSummary[]>(
-    hosts.map((h) => ({ id: h.id, name: h.name, environment: h.environment, bmc: status?.summaryOf(h.id) ?? null })),
+    hosts.map((h) => ({ id: h.id, name: h.name, environment: h.environment, icon: h.icon, detectedIcon: h.detectedIcon, bmc: status?.summaryOf(h.id) ?? null })),
   );
   const shown = $derived(sortFleet(filterFleet(rows, text, problemsOnly), sort));
   const now = $derived(status?.loadedAt ?? new Date());

@@ -16,6 +16,7 @@
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import HostIcon from '../workspace/HostIcon.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
   import BroadcastBar from './BroadcastBar.svelte';
@@ -73,9 +74,11 @@
     hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
     tools?: Snippet;
+    /** A host's chosen and detected icons, where the screen knows them. */
+    iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, hosts, tools }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, hosts, tools, iconOf }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -206,6 +209,11 @@
   const envsOf = (t: TerminalTab) => {
     const present = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.environment));
     return order.filter((e) => present.has(e));
+  };
+  /** The host of a tab whose panes are all on one, else ''. */
+  const oneHost = (t: TerminalTab) => {
+    const ids = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostId));
+    return ids.size === 1 ? [...ids][0] : '';
   };
   const namesOf = (t: TerminalTab) =>
     [...new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostName))].join(', ') || 'Empty pane';
@@ -372,6 +380,10 @@
         >
           {#if tabs.panesOf(t).some((p) => p.kind === 'sftp')}
             <FolderOpen size={16} aria-hidden="true" /><span class="lr-visually-hidden">Files:</span>
+          {/if}
+          {#if oneHost(t)}
+            {@const marks = iconOf?.(oneHost(t))}
+            <HostIcon icon={marks?.icon} detected={marks?.detectedIcon} />
           {/if}
           <span class="name">{names}</span>
           {#each envs as env (env)}

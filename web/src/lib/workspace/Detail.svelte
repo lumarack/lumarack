@@ -26,6 +26,7 @@
     getSettings,
     listProfileNames,
     putSettings,
+    setHostIcon,
     setHostNotes,
     setHostTags,
     settingKeys,
@@ -43,6 +44,9 @@
   } from './api';
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
   import EndpointDialog from './EndpointDialog.svelte';
+  import HostIcon from './HostIcon.svelte';
+  import { hostIcon } from './host-icons';
+  import IconPicker from './IconPicker.svelte';
   import HostKey from './HostKey.svelte';
   import PortForwards from './PortForwards.svelte';
   import { getShell } from '../shell';
@@ -114,6 +118,7 @@
   const desktop = getShell()?.desktop?.() ?? false;
 
   type Open =
+    | { kind: 'icon' }
     | { kind: 'notes' }
     | { kind: 'tags' }
     | { kind: 'settings' }
@@ -186,6 +191,7 @@
   function begin(o: Open) {
     formError = '';
     open = o;
+    if (o.kind === 'icon') text = host?.host.icon ?? '';
     if (o.kind === 'notes') text = host?.host.notes ?? '';
     if (o.kind === 'tags') text = host?.host.ownTags.join('\n') ?? '';
     if (o.kind === 'settings' && !profiles) void loadProfiles();
@@ -219,6 +225,17 @@
       const res = await setHostNotes(api, workspace.id, row.host!.id, text);
       if (!res.ok) return errorText(res);
       if (host) host.host.notes = text;
+      return '';
+    });
+  };
+
+  const saveIcon = (event: SubmitEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      const res = await setHostIcon(api, workspace.id, row.host!.id, text);
+      if (!res.ok) return errorText(res);
+      if (host) host.host.icon = text || undefined;
+      onChanged();
       return '';
     });
   };
@@ -299,6 +316,15 @@
   <EnvironmentTag {environment} />
   <span class="small">{where}</span>
 </p>
+{#if host}
+  {@const chosen = hostIcon(host.host.icon)}
+  {@const found = chosen ?? hostIcon(host.host.detectedIcon)}
+  <p class="detail-meta">
+    <HostIcon icon={host.host.icon} detected={host.host.detectedIcon} size={20} />
+    <span class="small">Icon: {found ? found.label : 'Server'}{chosen ? '' : found ? ', detected' : ', default'}</span>
+    {#if editable}<Button variant="ghost" aria-label="Change icon" onclick={() => begin({ kind: 'icon' })}>Change</Button>{/if}
+  </p>
+{/if}
 {#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}
 {#if row.kind === 'folder'}<p class="small muted">{hostCount}</p>{/if}
 {#if row.kind === 'folder' && onFleet}
@@ -480,6 +506,17 @@
     onSave={saveSettings}
     onClose={close}
   />
+{:else if open?.kind === 'icon'}
+  <Dialog title="Icon of {row.label}" onClose={close}>
+    <form class="lr-dialog__form" onsubmit={saveIcon}>
+      <IconPicker bind:value={text} detected={host?.host.detectedIcon} />
+      {#if formError}<p class="lr-field__error" role="alert">{formError}</p>{/if}
+      <div class="lr-dialog__actions">
+        <Button onclick={close} disabled={busy}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={busy}>Save icon</Button>
+      </div>
+    </form>
+  </Dialog>
 {:else if open?.kind === 'endpoint'}
   <EndpointDialog hostName={row.label} endpoint={open.endpoint} {busy} error={formError} onSave={saveEndpoint} onClose={close} />
 {:else if open?.kind === 'delete-endpoint'}

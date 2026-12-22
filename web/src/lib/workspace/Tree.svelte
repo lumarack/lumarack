@@ -19,10 +19,10 @@
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Inbox from '@lucide/svelte/icons/inbox';
   import ListFilter from '@lucide/svelte/icons/list-filter';
-  import Server from '@lucide/svelte/icons/server';
   import { tick } from 'svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import StatusIndicator from '../components/StatusIndicator.svelte';
+  import HostIcon from './HostIcon.svelte';
   import type { HostStatus } from '../redfish/summary';
   import type { Row, TreeModel } from './tree-model.svelte';
 
@@ -301,7 +301,7 @@
       </span>
       {#if r.kind !== 'status' && r.kind !== 'more'}
         <span class="lr-tree__icon" aria-hidden="true">
-          {#if r.kind === 'host'}<Server />
+          {#if r.kind === 'host'}<HostIcon icon={r.host?.icon} detected={r.host?.detectedIcon} />
           {:else if r.kind === 'unfiled'}<Inbox />
           {:else if r.kind === 'smart' || r.kind === 'smart-root'}<ListFilter />
           {:else if r.expanded}<FolderOpen />

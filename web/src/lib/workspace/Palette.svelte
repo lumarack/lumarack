@@ -10,6 +10,7 @@
   import { getApi } from '../api';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Folder, Host, SmartFolder } from './api';
+  import HostIcon from './HostIcon.svelte';
   import { cleanQuery, HostSearch, matchActions, matchNames, maxQuery, type Action } from './palette-search.svelte';
   import type { TreeModel } from './tree-model.svelte';
   import type { Environment } from '../types';
@@ -31,6 +32,8 @@
     detail: string;
     /** Hosts only: shown on every host result, "no env" when unset. */
     env?: Environment | null;
+    /** Hosts only. */
+    host?: Host;
     run: () => void;
   }
 
@@ -64,7 +67,7 @@
     const out: Group[] = [
       {
         title: 'Hosts',
-        options: hosts.map((h) => ({ id: `host:${h.id}`, label: h.name, detail: where(h.folderId), env: h.environment, run: () => onHost(h) })),
+        options: hosts.map((h) => ({ id: `host:${h.id}`, label: h.name, detail: where(h.folderId), env: h.environment, host: h, run: () => onHost(h) })),
       },
       {
         title: 'Folders',
@@ -205,6 +208,7 @@
                 onmousemove={() => (active = i)}
                 onclick={() => o.run()}
               >
+                {#if o.host}<HostIcon icon={o.host.icon} detected={o.host.detectedIcon} />{/if}
                 <span class="lr-palette__label" class:lr-palette__label--host={o.env !== undefined}>{o.label}</span>
                 {#if o.env !== undefined}<EnvironmentTag environment={o.env} />{/if}
                 {#if o.detail}<span class="lr-palette__detail">{o.detail}</span>{/if}

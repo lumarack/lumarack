@@ -24,6 +24,7 @@
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
   import { getShell, toggleTheme } from '../shell';
+  import { SvelteMap } from 'svelte/reactivity';
   import {
     canEdit,
     createFolder,
@@ -224,6 +225,21 @@
 
   /** Counts selections; a URL restore that a newer selection overtook is dropped. */
   let selectGen = 0;
+
+  /**
+   * The icons of the hosts read so far, for the terminal tabs: tabs outlive
+   * the tree they were opened from.
+   */
+  const icons = new SvelteMap<string, { icon?: string; detectedIcon?: string }>();
+  $effect(() => {
+    for (const list of Object.values(model?.lists ?? {})) {
+      for (const h of list.hosts) {
+        const marks = { icon: h.icon, detectedIcon: h.detectedIcon };
+        const known = untrack(() => icons.get(h.id));
+        if (known?.icon !== marks.icon || known?.detectedIcon !== marks.detectedIcon) icons.set(h.id, marks);
+      }
+    }
+  });
 
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
@@ -1723,6 +1739,7 @@
       {/if}
       <Terminals
         tools={macroTools}
+        iconOf={(id) => icons.get(id)}
         hosts={canConnect ? paneHosts : undefined}
         {tabs}
         shown={active && !fleet}
