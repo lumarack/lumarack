@@ -224,6 +224,11 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 		if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
 			return err
 		}
+		// Then the host: the bulk routes check none, and a hidden one
+		// must answer as a missing one (G12).
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
 		var raw string
 		var err error
 		if h, raw, err = host(ctx, tx, workspaceID, hostID); err != nil {
@@ -392,6 +397,29 @@ func (s *Service) setHostSettings(ctx context.Context, tx *sql.Tx, actorID, work
 		return fmt.Errorf("writing settings: %w", err)
 	}
 	return nil
+}
+
+// changeHostSettings changes a host's own settings as they are inside the
+// transaction, so that a change made meanwhile is not undone. It checks and
+// audits as SetHostSettings does.
+func (s *Service) changeHostSettings(ctx context.Context, actorID, workspaceID, hostID string,
+	change func(*org.Settings)) error {
+	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
+		_, raw, err := host(ctx, tx, workspaceID, hostID)
+		if err != nil {
+			return err
+		}
+		st, err := storedOverrides(raw)
+		if err != nil {
+			return err
+		}
+		change(&st)
+		return s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details)
+	})
 }
 
 // HostSettings returns a host's own overrides and its resolved settings

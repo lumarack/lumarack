@@ -413,11 +413,20 @@ func TestScopedMemberRoutes(t *testing.T) {
 				// A bulk edit answers per host: a hidden one as a missing one,
 				// by the ID the caller sent and nothing else.
 				want = http.StatusOK
-				other := oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token, origin: "http://" + testHost,
-					header: hdr, ctype: routeCType(method, path), body: strings.ReplaceAll(body, "h-b", "h-none")})
-				if got := strings.ReplaceAll(other.Body.String(), "h-none", "h-b"); got != rec.Body.String() ||
-					strings.Contains(rec.Body.String(), `"hb"`) || !strings.Contains(rec.Body.String(), "No such host") {
-					t.Errorf("granted %v: %s: hidden %s, missing %s", granted, rt.pattern, rec.Body, other.Body)
+				// Every action, with a destination the member may name:
+				// a hidden host answers as a missing one.
+				for _, b := range []string{body, `{"hosts":["h-b"],"action":"move","folderId":"f-a"}`,
+					`{"hosts":["h-b"],"action":"tags","addTags":["role:web"]}`,
+					`{"hosts":["h-b"],"action":"environment","value":"lab"}`} {
+					send := func(body string) string {
+						return oh.do(t, req{method: method, path: path + "?folder=f-b", cookie: token,
+							origin: "http://" + testHost, header: hdr, ctype: routeCType(method, path), body: body}).Body.String()
+					}
+					hidden, missing := send(b), send(strings.ReplaceAll(b, "h-b", "h-none"))
+					if strings.ReplaceAll(missing, "h-none", "h-b") != hidden || strings.Contains(hidden, `"hb"`) ||
+						!strings.Contains(hidden, "No such host") {
+						t.Errorf("granted %v: %s %s: hidden %s, missing %s", granted, rt.pattern, b, hidden, missing)
+					}
 				}
 			case !rt.access.scoped:
 			case rt.access.object.kind == "list" || rt.access.object.kind == "query":

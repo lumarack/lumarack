@@ -155,6 +155,7 @@ type planner struct {
 	// reserved holds the lower-cased names a copy must avoid: the file's
 	// own and the copies already planned.
 	reserved map[string]bool
+	copies   org.Copies
 	// docHosts are the file records of plan.Hosts.
 	docHosts []*Host
 	// folderJumps are the file's jump host names of new folders.
@@ -348,7 +349,7 @@ func (p *planner) host(h *Host, mode string) {
 			return
 		case OnConflictCopy:
 			var err error
-			name, err = org.CopyName(h.Name, func(n string) (bool, error) {
+			name, err = p.copies.Name(h.Name, func(n string) (bool, error) {
 				_, used := p.snap.byName[asciiLower(n)]
 				return used || p.reserved[asciiLower(n)], nil
 			})

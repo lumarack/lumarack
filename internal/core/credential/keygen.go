@@ -63,7 +63,10 @@ func generateKey(kind string) ([]byte, error) {
 	)
 	switch kind {
 	case GenerateEd25519:
-		_, key, err = ed25519.GenerateKey(rand.Reader)
+		var private ed25519.PrivateKey
+		_, private, err = ed25519.GenerateKey(rand.Reader)
+		defer clear(private)
+		key = private
 	case GenerateRSA3072:
 		key, err = rsa.GenerateKey(rand.Reader, 3072)
 	case GenerateRSA4096:
@@ -78,6 +81,7 @@ func generateKey(kind string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encoding generated key: %w", err)
 	}
+	defer clear(block.Bytes)
 	return pem.EncodeToMemory(block), nil
 }
 

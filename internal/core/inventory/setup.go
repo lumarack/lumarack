@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -163,16 +164,37 @@ func freeName(ctx context.Context, tx *sql.Tx, workspaceID, name string) (string
 	if err != nil {
 		return "", err
 	}
-	taken := func(n string) (bool, error) {
-		err := hostNameFree(ctx, tx, workspaceID, "", n)
-		if errors.Is(err, ErrNameTaken) {
-			return true, nil
+	switch err := hostNameFree(ctx, tx, workspaceID, "", name); {
+	case err == nil:
+		return name, nil
+	case !errors.Is(err, ErrNameTaken):
+		return "", err
+	}
+	// The names are read once: the transaction holds the write lock.
+	names, err := nameSet(ctx, tx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return org.CopyName(name, func(n string) (bool, error) { return names[strings.ToLower(n)], nil })
+}
+
+// nameSet is the workspace's host names, in lower case.
+func nameSet(ctx context.Context, tx *sql.Tx, workspaceID string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM hosts WHERE workspace_id = ?`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("reading host names: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	names := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("reading host names: %w", err)
 		}
-		return false, err
+		names[strings.ToLower(n)] = true
 	}
-	used, err := taken(name)
-	if err != nil || !used {
-		return name, err
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading host names: %w", err)
 	}
-	return org.CopyName(name, taken)
+	return names, nil
 }

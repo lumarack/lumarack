@@ -169,13 +169,14 @@ func (s *Service) BulkApply(ctx context.Context, actorID, workspaceID string, ho
 		b, h, own, err := s.bulkHost(ctx, actorID, workspaceID, hostID)
 		b.Error = err
 		out[i], hosts[i], owns[i] = b, h, own
-		prod = prod || (err == nil && b.Environment == BulkConfirmProd)
+		// A host whose environment cannot be read may be prod.
+		prod = prod || (err == nil && b.Environment == BulkConfirmProd) || (err != nil && !noAccess(err))
 	}
 	if e.Action == BulkDelete {
 		if prod && e.Confirm != BulkConfirmProd {
 			return nil, ErrBulkConfirm
 		}
-		s.bulkDelete(ctx, actorID, workspaceID, out)
+		s.bulkDelete(ctx, actorID, workspaceID, out, owns)
 		return out, nil
 	}
 	for i := range out {
@@ -200,8 +201,8 @@ func (s *Service) bulkOne(ctx context.Context, actorID, workspaceID, hostID stri
 		return err
 	case BulkTags:
 		if readErr != nil {
-			_, err := s.SetHostTags(ctx, actorID, workspaceID, hostID, e.Add)
-			return errors.Join(readErr, err)
+			// Nothing is written over what could not be read.
+			return s.bulkRefused(ctx, ActionHostTags, actorID, workspaceID, hostID, readErr)
 		}
 		tags, err := ownTags(ctx, s.db, workspaceID, hostID)
 		if err != nil {
@@ -220,48 +221,94 @@ func (s *Service) bulkOne(ctx context.Context, actorID, workspaceID, hostID stri
 		return err
 	default:
 		if readErr != nil {
-			return readErr
+			return s.bulkRefused(ctx, ActionHostSettings, actorID, workspaceID, hostID, readErr)
 		}
 		var v *string
 		if e.Value != "" {
 			x := e.Value
 			v = &x
 		}
-		st := own
-		switch e.Action {
-		case BulkEnvironment:
-			st.Environment = v
-		case BulkSSHProfile:
-			st.SSHCredentialProfile = v
-		case BulkBMCProfile:
-			st.BMCCredentialProfile = v
+		set := func(st *org.Settings) {
+			switch e.Action {
+			case BulkEnvironment:
+				st.Environment = v
+			case BulkSSHProfile:
+				st.SSHCredentialProfile = v
+			case BulkBMCProfile:
+				st.BMCCredentialProfile = v
+			}
 		}
-		if st == own {
+		// A host that has the value already is left alone.
+		st := own
+		set(&st)
+		if same(st.Environment, own.Environment) && same(st.SSHCredentialProfile, own.SSHCredentialProfile) &&
+			same(st.BMCCredentialProfile, own.BMCCredentialProfile) {
 			return nil
 		}
-		return s.SetHostSettings(ctx, actorID, workspaceID, hostID, st)
+		return s.changeHostSettings(ctx, actorID, workspaceID, hostID, set)
 	}
 }
 
-// bulkDelete deletes in passes, so that a selected jump host goes once the
-// selected hosts behind it are gone.
-func (s *Service) bulkDelete(ctx context.Context, actorID, workspaceID string, out []BulkHost) {
-	todo := make([]int, len(out))
-	for i := range todo {
-		todo[i] = i
+func same(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+
+// noAccess reports a host the caller may not see or edit.
+func noAccess(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, org.ErrFolderPermission) ||
+		errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotMember)
+}
+
+// bulkRefused audits a host that a bulk edit does not try to change, as the
+// single change audits its refusal.
+func (s *Service) bulkRefused(ctx context.Context, action, actorID, workspaceID, hostID string, cause error) error {
+	return s.auditFailure(ctx, newEvent(action, actorID, workspaceID, "host:"+auditID(hostID)), cause)
+}
+
+// bulkDelete deletes the hosts that have a selected jump host before that
+// jump host, so that each host is tried once.
+func (s *Service) bulkDelete(ctx context.Context, actorID, workspaceID string, out []BulkHost, owns []org.Settings) {
+	for _, i := range deleteOrder(out, owns) {
+		out[i].Error = s.DeleteHost(ctx, actorID, workspaceID, out[i].ID)
 	}
-	for len(todo) > 0 {
-		var again []int
-		for _, i := range todo {
-			err := s.DeleteHost(ctx, actorID, workspaceID, out[i].ID)
-			out[i].Error = err
-			if errors.Is(err, ErrInUse) {
-				again = append(again, i)
+}
+
+// deleteOrder sorts the selection so that a jump host comes after every
+// selected host that names it. Hosts that name each other come last.
+func deleteOrder(out []BulkHost, owns []org.Settings) []int {
+	at := make(map[string]int, len(out))
+	for i, b := range out {
+		at[b.ID] = i
+	}
+	jump := func(i int) (int, bool) {
+		if owns[i].JumpHost == nil {
+			return 0, false
+		}
+		j, ok := at[*owns[i].JumpHost]
+		return j, ok && j != i
+	}
+	behind := make([]int, len(out))
+	for i := range out {
+		if j, ok := jump(i); ok {
+			behind[j]++
+		}
+	}
+	order := make([]int, 0, len(out))
+	placed := make([]bool, len(out))
+	for i := range out {
+		if behind[i] == 0 {
+			order, placed[i] = append(order, i), true
+		}
+	}
+	for n := 0; n < len(order); n++ {
+		if j, ok := jump(order[n]); ok {
+			if behind[j]--; behind[j] == 0 {
+				order, placed[j] = append(order, j), true
 			}
 		}
-		if len(again) == len(todo) {
-			return
-		}
-		todo = again
 	}
+	for i := range out {
+		if !placed[i] {
+			order = append(order, i)
+		}
+	}
+	return order
 }

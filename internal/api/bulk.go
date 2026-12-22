@@ -74,6 +74,9 @@ func (h *inventoryHandlers) bulk(apply bool) http.HandlerFunc {
 
 // bulkRefusal is the constant message for why one host was left as it is.
 func (h *inventoryHandlers) bulkRefusal(err error) string {
+	if errors.Is(err, inventory.ErrNotAudited) {
+		h.logger.Error("writing audit event", "doing", "editing hosts", "err", err)
+	}
 	switch {
 	case errors.Is(err, inventory.ErrNotFound):
 		return "No such host or folder."

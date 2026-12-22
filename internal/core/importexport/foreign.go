@@ -36,9 +36,10 @@ const maxForeignLine = 16 << 10
 
 // foreign collects the sessions of a foreign file.
 type foreign struct {
-	d     Doc
-	lim   Limits
-	names map[string]bool
+	d      Doc
+	lim    Limits
+	names  map[string]bool
+	copies org.Copies
 }
 
 func newForeign(lim Limits) *foreign { return &foreign{lim: lim, names: map[string]bool{}} }
@@ -66,7 +67,7 @@ func (f *foreign) add(line int, name string, folder []string, address string, po
 		}
 	}
 	if f.names[asciiLower(name)] {
-		if name, err = org.CopyName(name, func(n string) (bool, error) { return f.names[asciiLower(n)], nil }); err != nil {
+		if name, err = f.copies.Name(name, func(n string) (bool, error) { return f.names[asciiLower(n)], nil }); err != nil {
 			skip()
 			return nil
 		}
@@ -75,7 +76,7 @@ func (f *foreign) add(line int, name string, folder []string, address string, po
 	if !ok {
 		path = nil
 	}
-	if len(f.d.Hosts) >= f.lim.MaxHosts {
+	if len(f.d.Hosts) >= min(f.lim.MaxHosts, MaxNewHosts) {
 		return fileErr(line, ErrTooLarge)
 	}
 	h := Host{Line: line, Name: name, Folder: path, Endpoints: []Endpoint{{Kind: "ssh", Address: addr, Port: port}}}
