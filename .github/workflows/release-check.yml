@@ -23,7 +23,8 @@ on:
       - Makefile
       - packaging/windows/**
       - packaging/linux/**
-      - assets/logo/favicon.svg
+      - assets/logo/**
+      - tools/winres/**
       - web/csp.ts
       - web/vite.config.ts
       - cmd/desktop/**
@@ -41,7 +42,8 @@ on:
       - Makefile
       - packaging/windows/**
       - packaging/linux/**
-      - assets/logo/favicon.svg
+      - assets/logo/**
+      - tools/winres/**
       - web/csp.ts
       - web/vite.config.ts
       - cmd/desktop/**
