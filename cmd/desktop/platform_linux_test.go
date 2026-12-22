@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -117,5 +118,32 @@ func TestSavePanel(t *testing.T) {
 		if got != tc.want || (err != nil) != tc.wantErr {
 			t.Errorf("%s: (%q, %v), want (%q, err=%v)", tc.name, got, err, tc.want, tc.wantErr)
 		}
+	}
+}
+
+// The dock shows the icon of the .desktop file whose name is the window's
+// app ID; the windows themselves get the same mark.
+func TestApplicationIcon(t *testing.T) {
+	t.Parallel()
+	var o application.Options
+	platformAppOptions(&o, "", 0)
+	if o.Linux.ApplicationID != applicationID || o.Linux.ProgramName != applicationID || len(o.Icon) == 0 {
+		t.Fatalf("app ID %q, program %q, %d icon bytes", o.Linux.ApplicationID, o.Linux.ProgramName, len(o.Icon))
+	}
+	entry, err := os.ReadFile("../../packaging/linux/" + applicationID + ".desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"Icon=" + applicationID, "StartupWMClass=" + applicationID} {
+		if !strings.Contains(string(entry), line) {
+			t.Errorf("the .desktop file lacks %q", line)
+		}
+	}
+	nfpm, err := os.ReadFile("../../packaging/linux/nfpm.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/usr/share/icons/hicolor/scalable/apps/" + applicationID + ".svg"; !strings.Contains(string(nfpm), want) {
+		t.Errorf("the packages do not install %s", want)
 	}
 }

@@ -8,7 +8,7 @@
 ;
 ; Built by packaging/windows/build.ps1 with NSIS 3.13:
 ;   makensis /DVERSION=1.1.0 /DVERSION_QUAD=1.1.0.0 /DEXE=... /DLICENSE=...
-;            /DOUTFILE=... [/DSIGN_SCRIPT=...] lumarack.nsi
+;            /DOUTFILE=... /DICON=... [/DSIGN_SCRIPT=...] lumarack.nsi
 ; SIGN_SCRIPT is the Authenticode signing slot (Decision 4): when it is
 ; defined, makensis runs it on the uninstaller and the installer it writes.
 
@@ -34,6 +34,7 @@ ShowUninstDetails show
 !insertmacro Require EXE
 !insertmacro Require LICENSE
 !insertmacro Require OUTFILE
+!insertmacro Require ICON
 
 !define APP "Lumarack"
 !define APP_EXE "lumarack-desktop.exe"
@@ -72,6 +73,8 @@ VIAddVersionKey "CompanyName" "${APP}"
 VIAddVersionKey "LegalCopyright" "AGPL-3.0-only"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
 !define MUI_UNCOMPONENTSPAGE_TEXT_TOP "Your hosts, credentials, backups and recordings stay in $LOCALAPPDATA\${APP} unless you tick the box below."
