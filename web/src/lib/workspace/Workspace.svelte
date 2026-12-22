@@ -1561,7 +1561,7 @@
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
+    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
     event.preventDefault();
     paletteOpen = true;
   }

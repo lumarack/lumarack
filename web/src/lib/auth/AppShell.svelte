@@ -280,7 +280,7 @@
       const res = await api.session();
       if (gen !== generation) return;
       if (!res.ok) signedOut();
-      else if (view === 'password' && !res.data.passwordChangeRequired) {
+      else if (view === 'password' && !res.data.passwordChangeRequired && res.data.user.id === session?.user.id) {
         // Keep an open password form (and what was typed) as it is.
         session = res.data;
         scheduleExpiry(res.data.expiresAt);
