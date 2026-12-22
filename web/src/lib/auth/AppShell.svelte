@@ -34,6 +34,7 @@
   import { forgetHandoff } from '../macros/handoff';
   import HighlightDialog from '../terminal/HighlightDialog.svelte';
   import { HighlightRules, setHighlightRules } from '../terminal/highlight-rules.svelte';
+  import { setUserSettings, UserSettings } from '../settings/store.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -86,6 +87,7 @@
   /** message, if any, is shown above the login form. */
   function signedOut(message = '') {
     highlightRules.forget();
+    userSettings.forget();
     highlightOpen = false;
     forgetHandoff();
     openTerminals = 0;
@@ -124,6 +126,8 @@
   /** The user's terminal highlighting rules (T9.6), read when a terminal or the dialog first needs them. */
   const highlightRules = setHighlightRules(new HighlightRules(api));
   let highlightOpen = $state(false);
+  /** The user's own settings (R0.10), read once and shared by every screen. */
+  const userSettings = setUserSettings(new UserSettings(api));
   setShell({
     holdLeave: (message) => {
       held = message;
@@ -148,6 +152,7 @@
     // Another user's session: nothing of the one before stays.
     if (session && session.user.id !== s.user.id) {
       highlightRules.forget();
+      userSettings.forget();
       forgetHandoff();
       openTerminals = 0;
     }
@@ -167,6 +172,7 @@
     }
     void refreshVault();
     void refreshDiscover();
+    void userSettings.load();
   }
 
   /** Why leaving would lose something shown once, or null. */
