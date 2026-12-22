@@ -1,17 +1,24 @@
 <!--
   The organization tree, following the WAI-ARIA tree pattern: one tab stop,
   arrows to move, open and close, Home and End, type-ahead on names, F2 to
-  rename, Delete to delete and Ctrl+Shift+M to move. A click or Enter on a
-  host selects it and opens its connection; Space only selects. A row's
+  rename, Delete to delete and Ctrl+Shift+M to move. Enter or a double click
+  on a host selects it and opens its connection, as does a single click where
+  the user's settings say so (R0.10); otherwise a click and Space only select. A row's
   actions are in its menu: the "…" button, right-click, or Shift+F10 and the
   context menu key.
+  Where hosts can be chosen for editing together (R0.10), Ctrl or Cmd click
+  and Ctrl+Space toggle one, Shift click, Shift+Space and Shift+Up or Down
+  choose a range, and Escape clears the choice.
   Folders and hosts drag onto folders, hosts onto Unfiled and folders onto
   the tree's free space (the top level); hosts also drag onto a terminal
   pane's edge. Every host shows its environment and, when it has a BMC,
   its Redfish status (T5.2a).
 -->
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Clock from '@lucide/svelte/icons/clock';
+  import Star from '@lucide/svelte/icons/star';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Monitor from '@lucide/svelte/icons/monitor';
@@ -19,11 +26,12 @@
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Inbox from '@lucide/svelte/icons/inbox';
   import ListFilter from '@lucide/svelte/icons/list-filter';
-  import Server from '@lucide/svelte/icons/server';
   import { tick } from 'svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import StatusIndicator from '../components/StatusIndicator.svelte';
+  import HostIcon from './HostIcon.svelte';
   import type { HostStatus } from '../redfish/summary';
+  import type { Chosen } from './chosen.svelte';
   import type { Row, TreeModel } from './tree-model.svelte';
 
   interface Props {
@@ -31,8 +39,10 @@
     /** The key of the selected row, or null. */
     selected: string | null;
     onSelect: (row: Row) => void;
-    /** A host was opened (click or Enter); it is selected already. */
+    /** A host was opened (Enter, a double click or, with openOnClick, a click); it is selected already. */
     onOpen?: (row: Row) => void;
+    /** A single click opens a host (the hostClick setting); else it takes a double click. */
+    openOnClick?: boolean;
     /** Whether a row has a menu of actions. */
     hasMenu?: (row: Row) => boolean;
     /** Opens a row's menu at a point; right: x is the menu's right edge. */
@@ -50,9 +60,11 @@
     onDragHost?: (host: { id: string; name: string } | null) => void;
     /** A host's Redfish status, or null when it has no BMC in the status list (T5.2a). */
     status?: (hostId: string) => HostStatus | null;
+    /** The hosts chosen for editing together; absent for a role that cannot edit. */
+    chosen?: Chosen;
   }
 
-  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status }: Props =
+  let { model, selected, onSelect, onOpen, hasMenu, onMenu, hasPanelButton, onOpenPanel, onRename, onDelete, onMove, onDrop, onDragHost, status, chosen, openOnClick = false }: Props =
     $props();
 
   /** The row being dragged, and the key of the drop target under it ('' for the top level). */
@@ -90,12 +102,39 @@
     }
   }
 
+  /** The ID a row stands for when hosts can be chosen. */
+  const hostId = (r: Row | undefined) => (chosen && r?.kind === 'host' ? r.host!.id : null);
+  const hostOrder = () => rows.flatMap((r) => (r.kind === 'host' ? [r.host!.id] : []));
+
+  /** A first choice takes the selected host along, as in a file list. */
+  function withSelected() {
+    const id = hostId(rows.find((r) => r.key === selected));
+    if (id && chosen!.size === 0) chosen!.add(id);
+    return id;
+  }
+
+  /** Toggles a host, or with range chooses up to it. */
+  function choose(r: Row, range: boolean) {
+    const id = hostId(r)!;
+    const from = hostId(rows.find((x) => x.key === selected));
+    if (range) chosen!.range(hostOrder(), id, from);
+    else if (chosen!.size === 0 && from && from !== id) {
+      withSelected();
+      chosen!.toggle(id);
+    } else chosen!.toggle(id);
+  }
+
   function click(event: MouseEvent, r: Row) {
     focusKey = r.key;
+    if (hostId(r) && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+      choose(r, event.shiftKey);
+      return;
+    }
     if (r.expandable) model.setExpanded(r.key, !r.expanded);
-    // The second click of a double click opens nothing more; a click with a
-    // modifier key only selects.
-    activate(r, event.detail <= 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey);
+    // One open per double click: its first click where a click opens, else
+    // its second. A click with a modifier key only selects.
+    const opens = openOnClick ? event.detail <= 1 : event.detail === 2;
+    activate(r, opens && !event.ctrlKey && !event.metaKey && !event.shiftKey);
   }
 
   const menuOf = (r: Row) => !!onMenu && !greyed(r) && (hasMenu?.(r) ?? false);
@@ -204,8 +243,26 @@
       if (el) openMenu(r, under(el));
       return;
     }
+    if (r && hostId(r) && event.key === ' ' && (event.ctrlKey || event.shiftKey) && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      choose(r, event.shiftKey);
+      return;
+    }
     if (!r || event.altKey || event.ctrlKey || event.metaKey) return;
     const i = rows.indexOf(r);
+    if (chosen && event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const next = rows[i + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (hostId(r) && hostId(next)) chosen.range(hostOrder(), hostId(next)!, hostId(r));
+      void focusRow(next);
+      return;
+    }
+    if (chosen && chosen.size > 0 && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      chosen.clear();
+      return;
+    }
     let handled = true;
     switch (event.key) {
       case 'ArrowDown':
@@ -270,6 +327,8 @@
       data-key={r.key}
       class="lr-tree__item"
       class:lr-tree__item--status={r.kind === 'status'}
+      class:lr-tree__item--chosen={!!hostId(r) && chosen!.has(hostId(r)!)}
+      aria-checked={hostId(r) && chosen!.size > 0 ? chosen!.has(hostId(r)!) : undefined}
       class:lr-tree__item--failed={r.failed}
       class:lr-tree__item--more={r.kind === 'more'}
       class:lr-tree__item--deep={r.level >= deepLevel}
@@ -297,11 +356,13 @@
       <span class="lr-tree__twisty" aria-hidden="true">
         {#if r.expandable}
           {#if r.expanded}<ChevronDown />{:else}<ChevronRight />{/if}
-        {/if}
+        {:else if hostId(r) && chosen!.has(hostId(r)!)}<Check />{/if}
       </span>
       {#if r.kind !== 'status' && r.kind !== 'more'}
         <span class="lr-tree__icon" aria-hidden="true">
-          {#if r.kind === 'host'}<Server />
+          {#if r.kind === 'host'}<HostIcon icon={r.host?.icon} detected={r.host?.detectedIcon} />
+          {:else if r.kind === 'favorites'}<Star />
+          {:else if r.kind === 'recent'}<Clock />
           {:else if r.kind === 'unfiled'}<Inbox />
           {:else if r.kind === 'smart' || r.kind === 'smart-root'}<ListFilter />
           {:else if r.expanded}<FolderOpen />

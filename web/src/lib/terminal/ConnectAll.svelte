@@ -4,6 +4,7 @@
   confirming click. Each pane then opens its normal, audited connection.
 -->
 <script lang="ts">
+  import Plug from '@lucide/svelte/icons/plug';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -29,7 +30,7 @@
 </script>
 
 {#if waiting.length > 1}
-  <Button onclick={() => (asking = true)}>Connect all ({waiting.length})</Button>
+  <Button onclick={() => (asking = true)}>{#snippet icon()}<Plug />{/snippet}Connect all ({waiting.length})</Button>
 {/if}
 
 {#if asking}

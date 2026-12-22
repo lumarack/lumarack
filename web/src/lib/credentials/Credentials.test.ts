@@ -280,6 +280,7 @@ describe('credential profiles', () => {
     const dialog = screen.getByRole('dialog', { name: 'New credential profile' });
     await fireEvent.input(within(dialog).getByLabelText('Password'), { target: { value: 'typed-pass' } });
     await fireEvent.change(within(dialog).getByLabelText('Secret type'), { target: { value: 'private_key' } });
+    await fireEvent.change(within(dialog).getByLabelText('Key'), { target: { value: 'paste' } });
     const key = within(dialog).getByLabelText<HTMLTextAreaElement>('Private key');
     expect(key.tagName).toBe('TEXTAREA');
     expect(key.value).toBe('');
@@ -302,5 +303,35 @@ describe('credential profiles', () => {
     start();
     await screen.findByText('DC1 iDRAC root');
     expectNoSecret();
+  });
+
+  it('generates a key, then shows its public half and how to install it', async () => {
+    const made = { ...profile, id: 'p2', name: 'Lab key', kind: 'ssh', secretType: 'private_key', comment: 'me@rack' };
+    const server = routes('admin', {
+      [`POST ${base}`]: { status: 201, body: made },
+      [`POST ${base}/p2/public-key`]: { status: 200, body: { publicKey: 'ssh-ed25519 AAAAC3 me@rack' } },
+    });
+    start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'New profile' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New credential profile' });
+    await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'Lab key' } });
+    await fireEvent.input(within(dialog).getByLabelText('Username'), { target: { value: 'root' } });
+    await fireEvent.change(within(dialog).getByLabelText('Secret type'), { target: { value: 'private_key' } });
+    expect(within(dialog).queryByLabelText('Private key')).toBeNull();
+    await fireEvent.input(within(dialog).getByLabelText('Key comment'), { target: { value: 'me@rack' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Generate key' }));
+    const shown = await screen.findByRole('dialog', { name: 'Public key of Lab key' });
+    expect(server.bodyOf('POST', base)).toEqual({
+      name: 'Lab key',
+      kind: 'ssh',
+      secretType: 'private_key',
+      username: 'root',
+      generate: 'ed25519',
+      comment: 'me@rack',
+    });
+    await waitFor(() =>
+      expect(within(shown).getByLabelText<HTMLTextAreaElement>('Public key').value).toBe('ssh-ed25519 AAAAC3 me@rack'),
+    );
+    expect(within(shown).getByLabelText<HTMLTextAreaElement>('Install command').value).toContain('authorized_keys');
   });
 });

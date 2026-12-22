@@ -24,6 +24,8 @@ type Credentials interface {
 	// Reveal is the one method that returns a secret: to an admin, checked
 	// and audited by the service.
 	Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error)
+	// PublicKey returns a key profile's public half, never the private one.
+	PublicKey(ctx context.Context, actorID, workspaceID, profileID string) (string, error)
 }
 
 // maxCredentialBody bounds a profile request: a private key of at most
@@ -57,6 +59,7 @@ func (h *credentialHandlers) register(rt *router) {
 	// view_credentials itself, so that every refused attempt is audited as
 	// credential.reveal naming the profile, never collapsed with others.
 	rt.handle("POST "+base+"/{profile}/reveal", view, h.with(h.reveal))
+	rt.handle("POST "+base+"/{profile}/public-key", manage, h.with(h.publicKey))
 }
 
 // with answers 500 when the server was built without a credential service
@@ -79,6 +82,7 @@ type profileJSON struct {
 	Kind       string     `json:"kind"`
 	SecretType string     `json:"secretType"`
 	Username   string     `json:"username"`
+	Comment    string     `json:"comment"`
 	CreatedAt  *time.Time `json:"createdAt"`
 	RotatedAt  *time.Time `json:"rotatedAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
@@ -86,7 +90,7 @@ type profileJSON struct {
 
 func toProfileJSON(p credential.Profile) profileJSON {
 	out := profileJSON{ID: p.ID, Name: p.Name, Kind: string(p.Kind), SecretType: string(p.SecretType),
-		Username: p.Username, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt}
+		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt}
 	if !p.CreatedAt.IsZero() {
 		out.CreatedAt = &p.CreatedAt
 	}
@@ -136,15 +140,21 @@ func (h *credentialHandlers) createProfile(w http.ResponseWriter, r *http.Reques
 		SecretType string  `json:"secretType"`
 		Username   string  `json:"username"`
 		Secret     *string `json:"secret"`
+		Generate   string  `json:"generate"`
+		Comment    string  `json:"comment"`
 	}
 	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
 		return
 	}
 	if body.SecretType == "" {
 		body.SecretType = string(credential.SecretPassword)
+		if body.Generate != "" {
+			body.SecretType = string(credential.SecretPrivateKey)
+		}
 	}
 	in := credential.NewProfile{Name: body.Name, Kind: credential.Kind(body.Kind),
-		SecretType: credential.SecretType(body.SecretType), Username: body.Username, Secret: secretBytes(body.Secret)}
+		SecretType: credential.SecretType(body.SecretType), Username: body.Username, Secret: secretBytes(body.Secret),
+		Generate: body.Generate, Comment: body.Comment}
 	defer clear(in.Secret)
 	p, err := h.creds.CreateProfile(r.Context(), actor(r), ws, in)
 	if err != nil {
@@ -163,15 +173,17 @@ func (h *credentialHandlers) updateProfile(w http.ResponseWriter, r *http.Reques
 		Name     *string `json:"name"`
 		Username *string `json:"username"`
 		Secret   *string `json:"secret"`
+		Comment  *string `json:"comment"`
 	}
 	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
 		return
 	}
-	if body.Name == nil && body.Username == nil && body.Secret == nil {
-		writeError(w, http.StatusBadRequest, "Give name, username or secret.")
+	if body.Name == nil && body.Username == nil && body.Secret == nil && body.Comment == nil {
+		writeError(w, http.StatusBadRequest, "Give name, username, secret or comment.")
 		return
 	}
-	u := credential.ProfileUpdate{Name: body.Name, Username: body.Username, Secret: secretBytes(body.Secret)}
+	u := credential.ProfileUpdate{Name: body.Name, Username: body.Username, Secret: secretBytes(body.Secret),
+		Comment: body.Comment}
 	defer clear(u.Secret)
 	p, err := h.creds.UpdateProfile(r.Context(), actor(r), ws, id, u)
 	if err != nil {
@@ -222,6 +234,21 @@ func (h *credentialHandlers) usage(w http.ResponseWriter, r *http.Request) {
 		"folderTotal": u.FolderTotal, "hostTotal": u.HostTotal})
 }
 
+// publicKey answers the authorized_keys line of a key profile. A POST,
+// like reveal: it opens the stored key and writes an audit event.
+func (h *credentialHandlers) publicKey(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := profilePath(w, r)
+	if !ok {
+		return
+	}
+	line, err := h.creds.PublicKey(r.Context(), actor(r), ws, id)
+	if err != nil {
+		h.credentialError(w, "reading public key", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publicKey": line})
+}
+
 // reveal answers the profile's secret to an admin; no cache may keep it.
 func (h *credentialHandlers) reveal(w http.ResponseWriter, r *http.Request) {
 	ws, id, ok := profilePath(w, r)
@@ -259,6 +286,12 @@ func (h *credentialHandlers) credentialError(w http.ResponseWriter, doing string
 		writeError(w, http.StatusBadRequest, "The password must be 1 to 1024 bytes of text without control characters.")
 	case errors.Is(err, credential.ErrInvalidPrivateKey):
 		writeError(w, http.StatusBadRequest, "The private key must be an unencrypted Ed25519 key, or an RSA key of 2048 to 8192 bits, in PEM form.")
+	case errors.Is(err, credential.ErrInvalidGenerate):
+		writeError(w, http.StatusBadRequest, "A key can be generated for an SSH profile only, as ed25519, rsa3072 or rsa4096, without a secret.")
+	case errors.Is(err, credential.ErrInvalidComment):
+		writeError(w, http.StatusBadRequest, "A key comment is one line of up to 128 bytes, on a private key profile.")
+	case errors.Is(err, credential.ErrWrongKind):
+		writeError(w, http.StatusConflict, "This credential profile does not hold a private key.")
 	case errors.Is(err, credential.ErrTooMany):
 		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of credential profiles.")
 	case errors.Is(err, credential.ErrInUse):

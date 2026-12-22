@@ -152,6 +152,8 @@ type Service struct {
 	dialer    Dialer
 	now       func() time.Time
 	keepalive time.Duration
+	// probe bounds the check of a shell that ended without a status.
+	probeWait time.Duration
 	// listBytes bounds what a listing reads from the device; shorter in
 	// tests.
 	listBytes int64
@@ -163,7 +165,7 @@ type Service struct {
 // New returns a service with the dependencies in c.
 func New(c Config) *Service {
 	s := &Service{db: c.DB, audit: c.Audit, authz: c.Authz, inv: c.Inventory, creds: c.Credentials,
-		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval,
+		vault: c.Vault, resolver: c.Resolver, dialer: c.Dialer, now: c.Now, keepalive: c.KeepaliveInterval, probeWait: probeTimeout,
 		listBytes: maxListBytes, statsSlots: &statsSlots{byUser: map[string]int{}}, statsTiming: defaultStatsTiming}
 	if s.resolver == nil {
 		s.resolver = net.DefaultResolver

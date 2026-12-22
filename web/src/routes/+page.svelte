@@ -1,6 +1,4 @@
-<!-- The workspace: organization tree, tabs and detail. -->
-<script lang="ts">
-  import Workspace from '../lib/workspace/Workspace.svelte';
-</script>
-
-<Workspace />
+<!--
+  The Hosts page. Its screen (organization tree, tabs and detail) is mounted by
+  the layout, through HostsScreen, so that it survives visits to other pages.
+-->

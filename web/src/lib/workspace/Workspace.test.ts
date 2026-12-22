@@ -230,7 +230,9 @@ describe('workspace', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
     expect(await within(dialog).findByText('A folder with that name already exists here.')).toBeInTheDocument();
     expect(server.bodyOf('PATCH', `${ws}/folders/f2`)).toEqual({ name: 'Frankfurt' });
+    // The typed name is not saved, so Escape asks before it is thrown away.
     await fireEvent.keyDown(dialog, { key: 'Escape' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(item('Paris'));
   });

@@ -70,6 +70,7 @@
 .lr-tree__item:hover { background: var(--bg-200); }
 .lr-tree__item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .lr-tree__item[aria-selected="true"] { background: var(--accent-subtle); }
+.lr-tree__item--chosen { background: var(--bg-200); }
 .lr-tree__item--status { cursor: default; color: var(--ink-200); font-size: 12px; line-height: 16px; }
 .lr-tree__item--ancestor { cursor: default; color: var(--ink-200); font-style: italic; }
 .lr-tree__item--failed { color: var(--status-crit); cursor: pointer; }
@@ -120,7 +121,10 @@
 .lr-backdrop { position: fixed; inset: 0; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; padding: var(--space-12) var(--space-4); background: color-mix(in srgb, var(--bg-000) 70%, transparent); z-index: 10; }
 .lr-dialog { display: flex; flex-direction: column; gap: var(--space-4); width: 100%; max-width: 28rem; padding: var(--space-6); background: var(--bg-100); color: var(--ink-100); border: 1px solid var(--border-100); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); }
 .lr-dialog--wide { max-width: 44rem; }
-.lr-dialog__title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.lr-dialog__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.lr-dialog__close { flex: none; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) 0 0; }
+.lr-dialog__discard { display: flex; flex-direction: column; gap: var(--space-2); }
+.lr-dialog__title { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 16px; line-height: 24px; font-weight: 600; }
 .lr-dialog__body { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 20px; }
 .lr-dialog__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .lr-dialog__form { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -158,3 +162,34 @@
 .lr-status--warn { color: var(--status-warn); }
 .lr-status--crit { color: var(--status-crit); }
 .lr-status--unknown { color: var(--status-unknown); }
+
+/* Page header: icon, name and description; page-wide controls; the main action last, on the right. */
+.lr-pagehead { display: flex; flex-wrap: wrap; flex: none; align-self: stretch; align-items: flex-end; gap: var(--space-3) var(--space-4); font-family: var(--font-sans); }
+.lr-pagehead__title { display: flex; flex: 1 1 16rem; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.lr-pagehead__icon { display: inline-flex; flex: none; padding-top: var(--space-1); color: var(--ink-200); }
+.lr-pagehead__icon svg { width: 20px; height: 20px; }
+.lr-pagehead__text { min-width: 0; overflow-wrap: anywhere; }
+.lr-pagehead h1 { margin: 0; }
+.lr-pagehead__description { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 20px; }
+.lr-pagehead__action { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; }
+.lr-pagehead--compact { align-items: center; padding: var(--space-1) var(--space-3); background: var(--bg-100); border-bottom: 1px solid var(--border-100); }
+.lr-pagehead--compact .lr-pagehead__title { align-items: center; gap: var(--space-2); flex-basis: auto; }
+.lr-pagehead--compact .lr-pagehead__icon { padding-top: 0; }
+.lr-pagehead--compact h1 { color: var(--ink-200); }
+
+/* Empty state: what is empty, what to do next, and the button for it. */
+.lr-empty { display: flex; flex-direction: column; flex: none; align-items: center; align-self: stretch; gap: var(--space-2); padding: var(--space-6) var(--space-4); text-align: center; color: var(--ink-100); font-family: var(--font-sans); }
+.lr-empty__icon { display: inline-flex; color: var(--ink-200); }
+.lr-empty__icon svg { width: 20px; height: 20px; }
+.lr-empty .lr-empty__title { margin: 0; overflow-wrap: anywhere; }
+.lr-empty .lr-empty__hint { margin: 0; max-width: 32rem; color: var(--ink-200); font-size: 14px; line-height: 20px; }
+
+/* A menu item's or palette option's icon. */
+.lr-menu__item { gap: var(--space-2); }
+.lr-menu__item svg, .lr-palette__option svg { flex: none; width: 16px; height: 16px; color: var(--ink-200); }
+.lr-menu__item--danger svg { color: inherit; }
+
+/* Nothing in the palette is cut off: long names wrap. */
+.lr-palette__option { flex-wrap: wrap; padding-block: var(--space-1); }
+.lr-palette__label { white-space: normal; overflow-wrap: anywhere; }
+.lr-palette__detail { white-space: normal; overflow-wrap: anywhere; }

@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { settingsContext, UserSettings } from '../settings/store.svelte';
 import { settingKeys } from './api';
 import NewHostDialog from './NewHostDialog.svelte';
 
@@ -122,6 +123,9 @@ describe('NewHostDialog', () => {
     const ssh = field(dialog, 'SSH key or password');
     expect(ssh).toHaveAttribute('readonly');
     expect(ssh).toHaveValue('DC1 root key');
+    // The BMC login appears with a BMC endpoint.
+    expect(within(dialog).queryByLabelText('BMC login')).toBeNull();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add BMC' }));
     expect(field(dialog, 'BMC login')).toHaveValue('None');
     expect(within(dialog).getAllByText(/Only workspace admins can change credential profiles\./)).toHaveLength(2);
     await type(field(dialog, 'Name'), 'web-01');
@@ -237,5 +241,52 @@ describe('NewHostDialog Telnet targets (T9.7)', () => {
     ({ dialog } = await show('admin', {}, 'off'));
     expect(within(dialog).queryByRole('button', { name: 'Add Telnet target' })).toBeNull();
     expect(within(dialog).getByText(/Telnet is off in this workspace/)).toBeInTheDocument();
+  });
+});
+
+describe('NewHostDialog, the simpler form (R0.10)', () => {
+  it('warns about a taken name and adds it as a copy', async () => {
+    const { server, dialog } = await show('admin', { [`POST ${ws}/hosts`]: created({ name: 'bastion (copy)' }) });
+    await type(field(dialog, 'Name'), 'Bastion');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add as copy' }));
+    await waitFor(() => expect(server.writes()).toHaveLength(1));
+    expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({ name: 'Bastion', folderId: 'f1', asCopy: true });
+  });
+
+  it('tests an address with no credential and shows the key it offered', async () => {
+    const { server, dialog } = await show('admin', {
+      [`POST ${ws}/connection-test`]: { status: 200, body: { fingerprint: 'SHA256:abc', keyType: 'ssh-ed25519', otherKeyThan: ['db1'] } },
+    });
+    await type(field(dialog, 'ssh address'), '10.0.0.5');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Test connection of endpoint 1' }));
+    expect(await within(dialog).findByText('SHA256:abc')).toBeInTheDocument();
+    expect(server.bodyOf('POST', `${ws}/connection-test`)).toEqual({ kind: 'ssh', address: '10.0.0.5', port: 22, jumpHostId: '' });
+    expect(within(dialog).getByText('db1 at this address has another key.')).toBeInTheDocument();
+    // A changed address drops the answer.
+    await type(field(dialog, 'ssh address'), '10.0.0.6');
+    expect(within(dialog).queryByText('SHA256:abc')).toBeNull();
+  });
+});
+
+describe('the user’s defaults for a new host', () => {
+  it('takes the environment, and the folder when none is selected', async () => {
+    fakeServer({ [`GET ${ws}/credential-profiles`]: profiles, [`GET ${ws}/folders/f1/settings`]: folderSettings });
+    const settings = new UserSettings(null);
+    settings.values = { newHostEnvironment: 'lab', newHostFolders: { w1: 'f1' } };
+    render(NewHostDialog, {
+      context: new Map<symbol, unknown>([...apiContext(new Api(() => {})), ...settingsContext(settings)]),
+      props: {
+        workspace: { id: 'w1', role: 'operator' },
+        folders: [{ id: 'f1', path: ['Frankfurt'] }],
+        folderId: null,
+        hosts: [],
+        hostName: () => undefined,
+        onCreated: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    const dialog = screen.getByRole('dialog', { name: 'New host' });
+    expect(field(dialog, 'Folder')).toHaveDisplayValue('Frankfurt');
+    expect(field(dialog, 'Environment')).toHaveDisplayValue('lab');
   });
 });

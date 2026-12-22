@@ -778,6 +778,9 @@ func TestClientAfterAddressChange(t *testing.T) {
 func TestEndpointChangedDuringScan(t *testing.T) {
 	t.Parallel()
 	e := newPinEnv(t)
+	// The handshake waits while the test changes the endpoint, which under
+	// a loaded test run can outlast the usual bound.
+	e.s.handshake = time.Minute
 	dialed, release := make(chan struct{}), make(chan struct{})
 	srv := (&tlsServer{}).handler(serverConfig(selfSigned(t, edKey(t), 1), "tls13"))
 	e.net.serve(bmcAddr+":443", func(c net.Conn) {

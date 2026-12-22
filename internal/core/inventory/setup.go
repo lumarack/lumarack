@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -18,6 +19,11 @@ type HostSetup struct {
 	Endpoints []NewEndpoint
 	Tags      []string
 	Settings  *org.Settings
+	// AsCopy takes the next free copy name, "name (copy)", when the name
+	// is taken ("Add as copy"); From is the host this one duplicates, for
+	// the audit event.
+	AsCopy bool
+	From   string
 }
 
 // CreatedHost is what CreateHostSetup created.
@@ -46,10 +52,14 @@ func (e *PartError) Unwrap() error { return e.Err }
 // else. Any refusal rolls back every part and is audited as one
 // host.create failure whose error names the part.
 func (s *Service) CreateHostSetup(ctx context.Context, actorID, workspaceID string, in HostSetup) (CreatedHost, error) {
-	out := CreatedHost{Host: Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.Host.FolderID, Notes: in.Host.Notes}}
+	out := CreatedHost{Host: Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.Host.FolderID, Notes: in.Host.Notes,
+		Icon: in.Host.Icon}}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+out.Host.ID)
 	ev.Details["folder"] = auditID(out.Host.FolderID)
 	ev.Details["endpoints"] = len(in.Endpoints)
+	if in.From != "" {
+		ev.Details["duplicated_from"] = auditID(in.From)
+	}
 	if in.Settings != nil {
 		ev.Details["settings"] = true
 	}
@@ -104,8 +114,15 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 			return &PartError{Part: "settings", Err: err}
 		}
 	}
+	name := in.Host.Name
+	if in.AsCopy {
+		var err error
+		if name, err = freeName(ctx, tx, workspaceID, name); err != nil {
+			return err
+		}
+	}
 	// createHost records the name in the failure event's details too.
-	if err := createHost(ctx, tx, &out.Host, in.Host.Name, ev.Details); err != nil {
+	if err := createHost(ctx, tx, &out.Host, name, ev.Details); err != nil {
 		return err
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
@@ -138,4 +155,46 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 		out.Endpoints = append(out.Endpoints, created)
 	}
 	return nil
+}
+
+// freeName is name if the workspace has no host of it, else its next free
+// copy name.
+func freeName(ctx context.Context, tx *sql.Tx, workspaceID, name string) (string, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return "", err
+	}
+	switch err := hostNameFree(ctx, tx, workspaceID, "", name); {
+	case err == nil:
+		return name, nil
+	case !errors.Is(err, ErrNameTaken):
+		return "", err
+	}
+	// The names are read once: the transaction holds the write lock.
+	names, err := nameSet(ctx, tx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return org.CopyName(name, func(n string) (bool, error) { return names[strings.ToLower(n)], nil })
+}
+
+// nameSet is the workspace's host names, in lower case.
+func nameSet(ctx context.Context, tx *sql.Tx, workspaceID string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM hosts WHERE workspace_id = ?`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("reading host names: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	names := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("reading host names: %w", err)
+		}
+		names[strings.ToLower(n)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading host names: %w", err)
+	}
+	return names, nil
 }

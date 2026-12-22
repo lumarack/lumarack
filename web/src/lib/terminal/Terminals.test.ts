@@ -18,6 +18,9 @@ interface FakeXterm {
   size: number;
   dispose: () => void;
   setHighlighting: ReturnType<typeof vi.fn>;
+  lineFeed?: () => void;
+  /** What the screen shows after the prompt. */
+  screen: string;
 }
 const xt = vi.hoisted(() => ({ all: [] as FakeXterm[], webgl: true }));
 vi.mock('./xterm', () => ({
@@ -38,6 +41,19 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      setOptions() {},
+      onBell() {},
+      selection: () => '',
+      search: () => [],
+      showMatch() {},
+      onLink() {},
+      screen: '',
+      lineFeed: undefined as (() => void) | undefined,
+      onLineFeed(f: () => void) {
+        t.lineFeed = f;
+      },
+      altScreen: () => false,
+      mark: () => ({ read: () => ({ before: '$ ', previous: '', after: t.screen, following: [] }), dispose() {} }),
       onKey(f: (e: KeyboardEvent) => boolean) {
         t.key = f;
       },
@@ -385,7 +401,8 @@ describe('terminal tabs', () => {
     await within(pane('lab-01')).findByText('Connected');
     const big = 'echo x\n'.repeat(10_000);
     paste('lab-01', big);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // More than one line asks on every host (R0.10, T101).
+    await fireEvent.click(within(await screen.findByRole('dialog', { name: 'Paste into lab-01?' })).getByRole('button', { name: 'Paste' }));
     expect(lab.sent.filter((d) => typeof d !== 'string')).toHaveLength(3);
     expect(lab.input()).toBe(big);
   });
@@ -481,7 +498,7 @@ describe('split panes', () => {
     expect(within(pane('lab-01')).queryByRole('button', { name: /Close pane/ })).not.toBeInTheDocument();
   });
 
-  it('splits, moves the focus, resizes and closes panes by keyboard, up to four panes', async () => {
+  it('splits, moves the focus, resizes and closes panes by keyboard, up to eight panes', async () => {
     await start();
     const first = await openFromDetail('10.0.0.5');
     await shortcut('Equal');
@@ -498,10 +515,14 @@ describe('split panes', () => {
     expect(focusedIndex('db-01')).toBe(0);
     await fireEvent.click(within(panes('db-01')[0]).getByRole('button', { name: 'Split right: terminal on db-01' }));
     await waitFor(() => expect(FakeSocket.all).toHaveLength(4));
-    // At four panes, no split by button or shortcut.
+    for (let n = 5; n <= 8; n++) {
+      await fireEvent.click(within(panes('db-01')[0]).getByRole('button', { name: 'Split right: terminal on db-01' }));
+      await waitFor(() => expect(FakeSocket.all).toHaveLength(n));
+    }
+    // At eight panes, no split by button or shortcut.
     expect(screen.queryAllByRole('button', { name: /^Split/ })).toHaveLength(0);
     await shortcut('Equal');
-    expect(FakeSocket.all).toHaveLength(4);
+    expect(FakeSocket.all).toHaveLength(8);
 
     const slider = screen.getAllByRole('slider', { name: 'Resize panes side by side' })[0];
     expect(slider).toHaveValue('50');
@@ -512,12 +533,12 @@ describe('split panes', () => {
     expect(screen.getByRole('slider', { name: 'Resize panes above and below' })).toHaveValue('50');
 
     // Alt+Shift+W closes the focused pane only.
-    const focused = FakeSocket.all[3];
+    const focused = FakeSocket.all[7];
     await shortcut('KeyW');
     expect(focused.closedWith).toBe(1000);
     expect(FakeSocket.all.filter((s) => s.closedWith !== undefined)).toEqual([focused]);
-    expect(panes('db-01')).toHaveLength(3);
-    expect(screen.getAllByRole('button', { name: /^Split right/ })).toHaveLength(3);
+    expect(panes('db-01')).toHaveLength(7);
+    expect(screen.getAllByRole('button', { name: /^Split right/ })).toHaveLength(7);
     expect(first.closedWith).toBeUndefined();
   });
 
@@ -675,7 +696,7 @@ describe('host statistics bar (T9.1)', () => {
     // Hiding the bar turns statistics off everywhere.
     await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Hide host statistics' }));
     await waitFor(() => expect(statsSent(second).at(-1)).toEqual({ type: 'stats', on: false }));
-    expect(within(statsBar()).getByText('Statistics are hidden on this device.')).toBeInTheDocument();
+    expect(within(statsBar()).getByText('Statistics are hidden.')).toBeInTheDocument();
   });
 
   it('works when storage is unavailable', async () => {
@@ -760,7 +781,7 @@ describe('pop-out windows (T9.2b)', () => {
     await start();
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(open).toHaveBeenCalledTimes(1);
     const url = String((open.mock.calls[0] as unknown[])[0]);
     expect(url).toMatch(/^\/popout\?w=[a-z0-9]{16}$/);
@@ -832,7 +853,7 @@ describe('pop-out windows (T9.2b)', () => {
     await start();
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(await screen.findByText(/blocked the new window/)).toBeInTheDocument();
     expect(sock.controls()).not.toContainEqual({ type: 'detach' });
   });
@@ -842,7 +863,7 @@ describe('pop-out windows (T9.2b)', () => {
     routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
     await openFromDetail('10.0.0.5');
     await screen.findByText(/Connecting/);
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
   });
 });
 
@@ -861,7 +882,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('asks Go for the window, hands the ticket to it through the handoff, and never calls window.open', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 201 };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
     const asked = server.bodyOf('POST', '/api/desktop/windows');
     expect(asked).toEqual({ view: 'popout', window: expect.stringMatching(/^[a-z0-9]{16}$/) });
@@ -881,7 +902,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('says why when Go opens no window, and detaches nothing', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 429, body: { error: 'Lumarack has 8 windows open. Close one, then try again.' } };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(await screen.findByText(/8 windows open/)).toBeInTheDocument();
     expect(sock.controls()).not.toContainEqual({ type: 'detach' });
   });
@@ -889,7 +910,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('keeps the terminal and closes the empty window when the handoff is refused', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 201 };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
     const w = server.bodyOf('POST', '/api/desktop/windows').window;
     routes[`POST /api/desktop/windows/${w}/handoff`] = { status: 404, body: { error: 'That window is not open.' } };
@@ -1137,7 +1158,7 @@ describe('Telnet panes (T9.7)', () => {
     expect(await within(p).findByText('Through the SSH jump host: the unencrypted leg starts at the jump host.')).toBeInTheDocument();
     // The banner stays: it has no dismiss control.
     expect(within(within(p).getByRole('note')).queryByRole('button')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
 
     xt.all[0].data!('ls\r');
@@ -1149,7 +1170,7 @@ describe('Telnet panes (T9.7)', () => {
     FakeSocket.all[1].receive('{"type":"connected","path":"direct"}');
     expect(await screen.findByText('Direct from the Lumarack server.')).toBeInTheDocument();
     // Two panes, still no Pop out and no Broadcast on either.
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
     // Only resize and active ever go out: no stats, detach, group or live.
     for (const s of FakeSocket.all) for (const c of s.controls()) expect(['resize', 'active']).toContain(c.type);
@@ -1230,5 +1251,131 @@ describe('Telnet panes (T9.7)', () => {
     expect(await within(telnetPane('lab-01')).findByRole('alert')).toHaveTextContent(
       'The Telnet connection was closed after 15 minutes without traffic.',
     );
+  });
+});
+
+describe('recording a macro (R0.10, T102)', () => {
+  it('records from the screen, and saves only when the user says so', async () => {
+    await start('operator', {
+      more: {
+        [`GET ${ws}/macros`]: { status: 200, body: { macros: [] } },
+        [`GET ${ws}/macros-prefs`]: { status: 200, body: { sent: {}, shortcuts: {}, pinned: [] } },
+      },
+    });
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    const t = xt.all[0];
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Record macro' }));
+    expect(screen.getByText('Recording a macro in db-01')).toBeInTheDocument();
+    const enter = async (text: string, echoed: boolean) => {
+      for (const ch of text) {
+        t.key!(new KeyboardEvent('keydown', { key: ch }));
+        t.data!(ch);
+        await Promise.resolve();
+      }
+      if (echoed) t.screen += text;
+      t.key!(new KeyboardEvent('keydown', { key: 'Enter' }));
+      t.data!('\r');
+      t.lineFeed!();
+      t.screen = '';
+      await Promise.resolve();
+    };
+    await enter('uptime', true);
+    await enter('hunter2', false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Save the recorded macro' });
+    expect(within(dialog).getByLabelText('Command')).toHaveValue('uptime');
+    expect(dialog).toHaveTextContent('1 line was left out: nothing was shown on screen, maybe a password.');
+    expect(dialog).not.toHaveTextContent('hunter2');
+    expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard recording' }));
+    expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
+  });
+});
+
+describe('split layouts (R0.10)', () => {
+  it('opens a grid from open panes and empty ones without reconnecting, and fills an empty pane', async () => {
+    await start('operator', {
+      more: { [`POST ${ws}/hosts/filter?limit=1000`]: { status: 200, body: { hosts: [host('h3', 'lab-01', 'lab')], next: null } } },
+    });
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Layout' });
+    await fireEvent.click(within(dialog).getByLabelText('Open panes'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open 4 panes' }));
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(3));
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(FakeSocket.all[0].closedWith).toBeUndefined();
+
+    await fireEvent.click(within(screen.getAllByRole('region', { name: 'Empty pane' })[0]).getByRole('button', { name: 'Choose host' }));
+    const chooser = await screen.findByRole('dialog', { name: 'Choose a host' });
+    await fireEvent.click(await within(chooser).findByRole('radio', { name: /lab-01/ }));
+    await fireEvent.click(within(chooser).getByRole('button', { name: 'Open' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(pane('lab-01')).toBeInTheDocument();
+    expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(2);
+  });
+});
+
+describe('full screen (R0.10)', () => {
+  it('maximizes a pane by shortcut and button, keeps Escape for the terminal and never remounts', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await shortcut('Equal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await shortcut('KeyF');
+    expect(document.body.dataset.maximized).toBe('');
+    expect(document.querySelectorAll('.slot.max')).toHaveLength(1);
+    // Escape and the shortcut's key are the terminal's and the app's: Escape goes to xterm.
+    expect(xt.all[1].key!(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }))).toBe(true);
+    expect(xt.all[1].key!(new KeyboardEvent('keydown', { code: 'KeyF', altKey: true, shiftKey: true }))).toBe(false);
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.dataset.maximized).toBe('');
+    await fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }));
+    expect(document.body.dataset.maximized).toBeUndefined();
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all.every((s) => s.closedWith === undefined)).toBe(true);
+  });
+});
+
+describe('terminal comforts (R0.10)', () => {
+  async function connected() {
+    await start('operator');
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    return sock;
+  }
+
+  it('reconnects a lost terminal into the same xterm, and Stop ends it', async () => {
+    const sock = await connected();
+    sock.end(1006, 'keepalive');
+    const p = pane('db-01');
+    await within(p).findByText(/Reconnecting in 2 s \(attempt 1 of 5\)/);
+    await fireEvent.click(within(p).getByRole('button', { name: 'Reconnect now' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(xt.all).toHaveLength(1);
+    FakeSocket.all[1].receive('{"type":"connected"}');
+    await within(p).findByText('Connected');
+    expect(new TextDecoder().decode(xt.all[0].written.at(-1))).toContain('Reconnected by Lumarack');
+    xt.all[0].data!('x');
+    expect(FakeSocket.all[1].input()).toBe('x');
+    // Another automatic reconnect only once the pane was used.
+    await fireEvent.pointerDown(p.querySelector('.screen')!);
+
+    FakeSocket.all[1].end(1006);
+    await fireEvent.click(await within(p).findByRole('button', { name: 'Stop' }));
+    expect(within(p).queryByText(/Reconnecting in/)).toBeNull();
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+
+  it('never reconnects a shell that ended', async () => {
+    const sock = await connected();
+    sock.end(1000, 'remote_exit');
+    await within(pane('db-01')).findByText('The shell on the host ended.');
+    expect(within(pane('db-01')).queryByText(/Reconnecting/)).toBeNull();
   });
 });

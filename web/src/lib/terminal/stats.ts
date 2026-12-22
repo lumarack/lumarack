@@ -20,6 +20,17 @@ export interface HostStats {
   tx: number | null;
 }
 
+/** How many samples a pane keeps for its graphs, in memory only (R0.10). */
+export const samples = 60;
+
+/** "CPU over the last 12 samples: lowest 3%, highest 80%". */
+export function historyText(what: string, values: (number | null)[], text: (v: number) => string): string {
+  const known = values.filter((v) => v !== null);
+  if (known.length === 0) return `${what}: no history yet`;
+  const n = known.length;
+  return `${what} over the last ${n} sample${n === 1 ? '' : 's'}: lowest ${text(Math.min(...known))}, highest ${text(Math.max(...known))}`;
+}
+
 /** Why there is no sample (sshx.StatsState); anything unknown is 'unavailable'. */
 export type StatsState = 'unsupported' | 'unparsable' | 'refused' | 'disabled' | 'backoff' | 'limit' | 'error' | 'unavailable';
 

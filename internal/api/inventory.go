@@ -21,6 +21,11 @@ type Inventory interface {
 	UpdateHost(ctx context.Context, actorID, workspaceID, hostID string, u inventory.HostUpdate) (inventory.Host, error)
 	MoveHost(ctx context.Context, actorID, workspaceID, hostID, folderID string) (inventory.Host, error)
 	DeleteHost(ctx context.Context, actorID, workspaceID, hostID string) error
+	HostsByIDs(ctx context.Context, vis rbac.VisibleSet, ids []string) ([]inventory.HostView, error)
+	BulkPreview(ctx context.Context, actorID, workspaceID string, hostIDs []string, e inventory.BulkEdit) ([]inventory.BulkHost, error)
+	BulkApply(ctx context.Context, actorID, workspaceID string, hostIDs []string, e inventory.BulkEdit) ([]inventory.BulkHost, error)
+	DetectIcon(ctx context.Context, workspaceID, hostID, banner string) error
+	DuplicateHost(ctx context.Context, actorID, workspaceID, hostID string) (inventory.Duplicate, error)
 	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
 	Hosts(ctx context.Context, vis rbac.VisibleSet, q inventory.HostQuery) (inventory.HostPage, error)
 	FilterHosts(ctx context.Context, vis rbac.VisibleSet, f inventory.Filter, q inventory.HostQuery) (inventory.HostPage, error)
@@ -62,10 +67,15 @@ func (h *inventoryHandlers) register(rt *router) {
 	rt.handle("GET "+base, view.scopedList(), h.with(h.hosts))
 	rt.handle("POST "+base, edit.scopedCreate(), h.with(h.createHost))
 	rt.handle("POST "+base+"/filter", view.scopedQuery(), h.with(h.filterHosts))
+	// Editing several hosts (R0.10): the service checks every host and the
+	// destination, as for single changes; a hidden host answers as missing.
+	rt.handle("POST "+base+"/bulk/preview", edit.scopedCreate(), h.with(h.bulk(false)))
+	rt.handle("POST "+base+"/bulk/apply", edit.scopedCreate(), h.with(h.bulk(true)))
 	rt.handle("GET "+base+"/{host}", viewHost, h.with(h.host))
 	rt.handle("PATCH "+base+"/{host}", editHost, h.with(h.updateHost))
 	rt.handle("DELETE "+base+"/{host}", editHost, h.with(h.deleteHost))
 	rt.handle("POST "+base+"/{host}/move", editHost, h.with(h.moveHost))
+	rt.handle("POST "+base+"/{host}/duplicate", editHost, h.with(h.duplicateHost))
 	rt.handle("GET "+base+"/{host}/settings", viewHost, h.with(h.hostSettings))
 	rt.handle("PUT "+base+"/{host}/settings", editHost, h.with(h.setHostSettings))
 	rt.handle("PUT "+base+"/{host}/tags", editHost, h.with(h.setHostTags))
@@ -97,12 +107,16 @@ func (h *inventoryHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
 const msgNoHost = "No such host, endpoint or folder."
 
 type hostJSON struct {
-	ID          string        `json:"id"`
-	FolderID    *string       `json:"folderId"`
-	Name        string        `json:"name"`
-	Notes       *string       `json:"notes,omitempty"`
-	Environment *resolvedJSON `json:"environment,omitempty"`
-	Tags        *hostTagsJSON `json:"tags,omitempty"`
+	ID       string  `json:"id"`
+	FolderID *string `json:"folderId"`
+	Name     string  `json:"name"`
+	Notes    *string `json:"notes,omitempty"`
+	// Icon is the user's choice and DetectedIcon what a connection
+	// suggested; names of a fixed list.
+	Icon         string        `json:"icon,omitempty"`
+	DetectedIcon string        `json:"detectedIcon,omitempty"`
+	Environment  *resolvedJSON `json:"environment,omitempty"`
+	Tags         *hostTagsJSON `json:"tags,omitempty"`
 	// Endpoints is set in the host lists only.
 	Endpoints []inventory.EndpointRef `json:"endpoints,omitempty"`
 }
@@ -139,7 +153,7 @@ func toHostJSON(x inventory.Host) hostJSON {
 }
 
 func listHostJSON(x inventory.Host) hostJSON {
-	out := hostJSON{ID: x.ID, Name: x.Name}
+	out := hostJSON{ID: x.ID, Name: x.Name, Icon: x.Icon, DetectedIcon: x.DetectedIcon}
 	if x.FolderID != "" {
 		f := x.FolderID
 		out.FolderID = &f
@@ -373,6 +387,9 @@ func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 		Endpoints *[]endpointBody `json:"endpoints"`
 		Tags      *[]string       `json:"tags"`
 		Settings  json.RawMessage `json:"settings"`
+		Icon      string          `json:"icon"`
+		// AsCopy takes "name (copy)" when the name is taken.
+		AsCopy bool `json:"asCopy"`
 	}
 	if !decodeJSONMax(w, r, &body, maxCreateHostBodyBytes) {
 		return
@@ -381,8 +398,8 @@ func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in := inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes}
-	if body.Endpoints == nil && body.Tags == nil && (body.Settings == nil || string(body.Settings) == "null") {
+	in := inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes, Icon: body.Icon}
+	if !body.AsCopy && body.Endpoints == nil && body.Tags == nil && (body.Settings == nil || string(body.Settings) == "null") {
 		x, err := h.inv.CreateHost(r.Context(), actor(r), ws, in)
 		if err != nil {
 			h.inventoryError(w, "creating host", err)
@@ -391,7 +408,7 @@ func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, toHostJSON(x))
 		return
 	}
-	setup := inventory.HostSetup{Host: in}
+	setup := inventory.HostSetup{Host: in, AsCopy: body.AsCopy}
 	if body.Settings != nil && string(body.Settings) != "null" {
 		st, err := org.DecodeSettings(body.Settings)
 		if err != nil {
@@ -450,16 +467,39 @@ func (h *inventoryHandlers) updateHost(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name  *string `json:"name"`
 		Notes *string `json:"notes"`
+		Icon  *string `json:"icon"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	x, err := h.inv.UpdateHost(r.Context(), actor(r), ws, id, inventory.HostUpdate{Name: body.Name, Notes: body.Notes})
+	x, err := h.inv.UpdateHost(r.Context(), actor(r), ws, id, inventory.HostUpdate{Name: body.Name, Notes: body.Notes, Icon: body.Icon})
 	if err != nil {
 		h.inventoryError(w, "updating host", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toHostJSON(x))
+}
+
+// duplicateHost copies a host in place (R0.10). The request has no body:
+// everything comes from the source, which the service reads.
+func (h *inventoryHandlers) duplicateHost(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := hostPath(w, r)
+	if !ok {
+		return
+	}
+	d, err := h.inv.DuplicateHost(r.Context(), actor(r), ws, id)
+	if err != nil {
+		h.inventoryError(w, "duplicating host", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, duplicateHostJSON{
+		createdHostJSON: createdHostJSON{hostJSON: toHostJSON(d.Host), Endpoints: toEndpointsJSON(d.Endpoints), Tags: d.Tags},
+		SkippedProfiles: d.SkippedProfiles})
+}
+
+type duplicateHostJSON struct {
+	createdHostJSON
+	SkippedProfiles bool `json:"skippedProfiles,omitempty"`
 }
 
 func (h *inventoryHandlers) moveHost(w http.ResponseWriter, r *http.Request) {
@@ -658,6 +698,8 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		fail(http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
 	case errors.Is(err, inventory.ErrInvalidNotes):
 		fail(http.StatusBadRequest, "Notes are at most 4096 bytes of text.")
+	case errors.Is(err, inventory.ErrInvalidIcon):
+		fail(http.StatusBadRequest, "That icon is not one of the listed ones.")
 	case errors.Is(err, inventory.ErrNameTaken):
 		fail(http.StatusConflict, "A host with that name already exists in this workspace.")
 	case errors.Is(err, inventory.ErrTooManyHosts):

@@ -3,6 +3,7 @@
   import '../../../design/components.css';
   import favicon from '../../../assets/logo/favicon.svg';
   import AppShell from '../lib/auth/AppShell.svelte';
+  import HostsScreen from '../lib/workspace/HostsScreen.svelte';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
@@ -13,7 +14,10 @@
   <link rel="icon" href={favicon} type="image/svg+xml" />
 </svelte:head>
 
-<AppShell>{@render children()}</AppShell>
+<AppShell>
+  <HostsScreen />
+  {@render children()}
+</AppShell>
 
 <style>
   :global(html, body) {

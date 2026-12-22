@@ -38,6 +38,9 @@ type tokens struct {
 	Color struct {
 		Themes []struct {
 			ID string `json:"id"`
+			// Scheme is light or dark: the theme whose values it takes for
+			// every token it does not set itself.
+			Scheme string `json:"scheme"`
 		} `json:"themes"`
 		Tokens []colorToken `json:"tokens"`
 	} `json:"color"`
@@ -63,6 +66,16 @@ type tokens struct {
 	Shadow struct {
 		Tokens []colorToken `json:"tokens"`
 	} `json:"shadow"`
+	Terminal struct {
+		Schemes []terminalScheme `json:"schemes"`
+	} `json:"terminal"`
+}
+
+// terminalScheme is a terminal colour scheme the user may choose whatever
+// the app theme is.
+type terminalScheme struct {
+	ID     string         `json:"id"`
+	Colors orderedStrings `json:"colors"`
 }
 
 // orderedStrings is a JSON object of strings that keeps its key order.
@@ -74,18 +87,18 @@ type orderedStrings struct {
 func (o *orderedStrings) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return errors.New("families: want a JSON object")
+		return errors.New("want a JSON object of strings")
 	}
 	o.values = map[string]string{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return fmt.Errorf("families: %w", err)
+			return fmt.Errorf("reading object: %w", err)
 		}
 		key, _ := t.(string)
 		var value string
 		if err := dec.Decode(&value); err != nil {
-			return fmt.Errorf("families.%s: %w", key, err)
+			return fmt.Errorf("reading %s: %w", key, err)
 		}
 		o.keys = append(o.keys, key)
 		o.values[key] = value
@@ -103,8 +116,14 @@ func generate(src []byte) ([]byte, error) {
 	if err := json.Unmarshal(src, &t); err != nil {
 		return nil, fmt.Errorf("parsing tokens: %w", err)
 	}
-	if len(t.Color.Themes) != 2 || t.Color.Themes[0].ID != lightTheme || t.Color.Themes[1].ID != darkTheme {
-		return nil, errors.New("color.themes must be [light, dark]")
+	themes := t.Color.Themes
+	if len(themes) < 2 || themes[0].ID != lightTheme || themes[1].ID != darkTheme {
+		return nil, errors.New("color.themes must begin with light and dark")
+	}
+	for i, th := range themes {
+		if i >= 2 && th.Scheme != lightTheme && th.Scheme != darkTheme {
+			return nil, fmt.Errorf("theme %s: scheme must be light or dark", th.ID)
+		}
 	}
 
 	themedTokens := append(append([]colorToken{}, t.Color.Tokens...), t.Shadow.Tokens...)
@@ -122,18 +141,37 @@ func generate(src []byte) ([]byte, error) {
 	}
 	b.WriteString("\n")
 
-	writeVars := func(indent, theme string) {
+	writeVars := func(indent, theme, scheme string) {
+		fmt.Fprintf(&b, "%scolor-scheme: %s;\n", indent, scheme)
 		for _, tok := range themedTokens {
-			fmt.Fprintf(&b, "%s--%s: %s;\n", indent, tok.Name, tok.Value[theme])
+			value := tok.Value[theme]
+			if value == "" {
+				value = tok.Value[scheme]
+			}
+			fmt.Fprintf(&b, "%s--%s: %s;\n", indent, tok.Name, value)
 		}
 	}
 	b.WriteString(":root, [data-theme=\"light\"] {\n")
-	writeVars("  ", lightTheme)
+	writeVars("  ", lightTheme, lightTheme)
 	b.WriteString("}\n[data-theme=\"dark\"] {\n")
-	writeVars("  ", darkTheme)
-	b.WriteString("}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) {\n")
-	writeVars("    ", darkTheme)
+	writeVars("  ", darkTheme, darkTheme)
+	for _, th := range themes[2:] {
+		fmt.Fprintf(&b, "}\n[data-theme=%q] {\n", th.ID)
+		writeVars("  ", th.ID, th.Scheme)
+	}
+	// Without a chosen theme the system's light or dark applies.
+	b.WriteString("}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme]) {\n")
+	writeVars("    ", darkTheme, darkTheme)
 	b.WriteString("  }\n}\n")
+
+	// After the themes, and more specific than any of them.
+	for _, s := range t.Terminal.Schemes {
+		fmt.Fprintf(&b, ":root[data-terminal-theme=%q] {\n", s.ID)
+		for _, key := range s.Colors.keys {
+			fmt.Fprintf(&b, "  --terminal-%s: %s;\n", key, s.Colors.values[key])
+		}
+		b.WriteString("}\n")
+	}
 
 	b.WriteString(":root {\n")
 	for _, tok := range append(append([]plainToken{}, t.Spacing.Tokens...), t.Radius.Tokens...) {

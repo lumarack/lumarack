@@ -5,6 +5,10 @@
   No state here holds a secret: reveals live in RevealDialog only.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import Plus from '@lucide/svelte/icons/plus';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -16,6 +20,7 @@
   import { listWorkspaces, type Workspace } from '../workspace/api';
   import { deleteProfile, listProfiles, profileUsage, type Profile, type Usage } from './api';
   import ProfileDialog from './ProfileDialog.svelte';
+  import PublicKeyDialog from './PublicKeyDialog.svelte';
   import RevealDialog from './RevealDialog.svelte';
   import TotpNotice from '../totp/Notice.svelte';
 
@@ -23,7 +28,8 @@
     | { mode: 'new' }
     | { mode: 'edit'; profile: Profile }
     | { mode: 'delete'; profile: Profile }
-    | { mode: 'reveal'; profile: Profile };
+    | { mode: 'reveal'; profile: Profile }
+    | { mode: 'public'; profile: Profile };
 
   const api = getApi();
 
@@ -116,8 +122,9 @@
     if (!busy) dialog = null;
   }
 
-  async function done() {
-    dialog = null;
+  async function done(generated?: Profile) {
+    // A new key is of no use until a server has its public half, so show it at once.
+    dialog = generated ? { mode: 'public', profile: generated } : null;
     usage = {};
     await reload();
   }
@@ -174,8 +181,11 @@
 {/snippet}
 
 <main class="credentials">
-  <header class="head">
-    <h1 class="heading-1">Credential profiles</h1>
+  <PageHeader
+    title={pages.credentials.label}
+    icon={pages.credentials.icon}
+    description="The logins hosts and BMCs are reached with. Folders and hosts name the profile to use."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="cred-workspace">Workspace</label>
@@ -186,10 +196,12 @@
         </select>
       </div>
     {/if}
-    {#if admin && profiles}
-      <Button variant="primary" onclick={() => show({ mode: 'new' })}>New profile</Button>
-    {/if}
-  </header>
+    {#snippet action()}
+      {#if admin && profiles}
+        <Button variant="primary" onclick={() => show({ mode: 'new' })}>{#snippet icon()}<Plus />{/snippet}New profile</Button>
+      {/if}
+    {/snippet}
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
 
@@ -199,14 +211,16 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted"><NoWorkspace ask /></p>
+    <EmptyState icon={pages.credentials.icon} text="No workspace yet"><NoWorkspace ask /></EmptyState>
   {:else if error}
     <p class="lr-field__error" role="alert">{error}</p>
     {#if current}{@const ws = current}<Button onclick={() => open(ws)}>Try again</Button>{/if}
   {:else if !profiles}
     <p class="small muted" role="status">Loading profiles…</p>
   {:else if profiles.length === 0}
-    <p class="small muted">This workspace has no credential profiles yet.</p>
+    <EmptyState icon={pages.credentials.icon} text="This workspace has no credential profiles yet.">
+      {admin ? 'Add one with New profile, then assign it to a folder or a host.' : 'A workspace admin adds them.'}
+    </EmptyState>
   {:else}
     <p class="small muted">
       Usage lists the folders and hosts that set a profile themselves; those that inherit it are not listed.
@@ -247,6 +261,9 @@
             <td>{@render when(p.rotatedAt, 'Never')}</td>
             {#if admin}
               <td class="actions">
+                {#if p.secretType === 'private_key'}
+                  <Button variant="ghost" onclick={() => show({ mode: 'public', profile: p })}>Public key</Button>
+                {/if}
                 <Button variant="ghost" onclick={() => show({ mode: 'reveal', profile: p })}>Reveal</Button>
                 <Button variant="ghost" onclick={() => show({ mode: 'edit', profile: p })}>Change</Button>
                 <Button variant="ghost" onclick={() => show({ mode: 'delete', profile: p })}>Delete</Button>
@@ -277,6 +294,8 @@
   {@const ws = current.id}
   {#if dialog.mode === 'reveal'}
     <RevealDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
+  {:else if dialog.mode === 'public'}
+    <PublicKeyDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
   {:else if dialog.mode === 'delete'}
     {@const p = dialog.profile}
     <Dialog title="Delete credential profile {p.name}?" onClose={closeDialog}>
@@ -316,18 +335,6 @@
 
   .credentials p {
     margin: 0;
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    margin: 0;
-    flex: 1;
   }
 
   .muted {

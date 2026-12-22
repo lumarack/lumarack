@@ -22,6 +22,7 @@ type HostKeys interface {
 	ConfirmHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID, fingerprint string) error
 	ResetHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 	ScanHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (sshx.ScanResult, error)
+	TestConnection(ctx context.Context, actorID, workspaceID string, req sshx.TestRequest) (sshx.TestResult, error)
 }
 
 // Fetch key limits: each fetch dials, and through a jump chain
@@ -71,6 +72,8 @@ func (h *hostKeyHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/confirm", trust, h.with(h.confirm))
 	rt.handle("DELETE "+base, trust, h.with(h.reset))
 	rt.handle("POST "+base+"/scan", workspace(rbac.PermConnect), h.with(h.scan))
+	// The service also requires connect (T107).
+	rt.handle("POST /api/workspaces/{workspace}/connection-test", workspace(rbac.PermEdit), h.with(h.testConnection))
 }
 
 // with answers 500 when the server was built without an sshx service

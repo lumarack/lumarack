@@ -57,6 +57,14 @@ func OpenBrowser(u string) error {
 	return openURL(u)
 }
 
+// OpenLink opens a terminal's link in the default browser (R0.10).
+func OpenLink(u string) error {
+	if err := checkLinkURL(u); err != nil {
+		return err
+	}
+	return openURL(u)
+}
+
 // OpenReleasePage opens a Lumarack release page in the default browser.
 func OpenReleasePage(u string) error {
 	if err := checkReleaseURL(u); err != nil {

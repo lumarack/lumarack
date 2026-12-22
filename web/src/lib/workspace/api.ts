@@ -30,6 +30,9 @@ export interface Host {
   name: string;
   /** The resolved environment; null when no level sets one. */
   environment: Environment | null;
+  /** The icon the user chose and the one detected from the SSH server (host-icons.ts). */
+  icon?: string;
+  detectedIcon?: string;
   /** How the host can be reached, from a list; absent otherwise (a host just written). */
   endpoints?: EndpointRef[];
 }
@@ -110,6 +113,8 @@ function hostOf(v: unknown): Host | null {
     environment = value as Environment | null;
   }
   const out: Host = { id: v.id, folderId: v.folderId, name: v.name, environment };
+  if (isStr(v.icon) && v.icon) out.icon = v.icon;
+  if (isStr(v.detectedIcon) && v.detectedIcon) out.detectedIcon = v.detectedIcon;
   if (v.endpoints !== undefined) {
     if (!Array.isArray(v.endpoints)) return null;
     const refs = v.endpoints.map(endpointRefOf);
@@ -223,6 +228,10 @@ export interface HostSetup {
   tags: string[];
   /** Only the keys the host sets itself; an absent key inherits. */
   settings: OwnSettings;
+  /** Take "name (copy)" when the name is taken. */
+  asCopy?: boolean;
+  /** An ID of host-icons.ts; absent for the detected or default icon. */
+  icon?: string;
 }
 
 export interface CreatedHost {
@@ -249,14 +258,111 @@ function createdHostOf(v: unknown): CreatedHost | null {
 export async function createHostSetup(api: Api, ws: string, s: HostSetup) {
   const body: Record<string, unknown> = { name: s.name, folderId: s.folderId };
   if (s.notes) body.notes = s.notes;
+  if (s.asCopy) body.asCopy = true;
+  if (s.icon) body.icon = s.icon;
   if (s.endpoints.length > 0) body.endpoints = s.endpoints;
   if (s.tags.length > 0) body.tags = s.tags;
   if (Object.keys(s.settings).length > 0) body.settings = s.settings;
   return mapped(await api.send('POST', `${base(ws)}/hosts`, body, single(createdHostOf)), (d) => createdHostOf(d)!);
 }
 
+/** What trying an endpoint found: for SSH, the host key it offered, which is not saved. */
+export interface ConnectionTest {
+  fingerprint: string;
+  keyType: string;
+  /** Hosts whose confirmed key is this one, or whose address this is under another key. */
+  sameKeyAs: string[];
+  otherKeyThan: string[];
+}
+
+/** Connects to an endpoint that is not saved yet, without credentials or pins (R0.10). */
+export async function testConnection(
+  api: Api,
+  ws: string,
+  input: { kind: EndpointKind; address: string; port: number; jumpHostId: string },
+): Promise<ApiResult<ConnectionTest>> {
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter(isStr).slice(0, 20) : []);
+  return mapped(await api.send('POST', `${base(ws)}/connection-test`, input, isObj), (d) => ({
+    fingerprint: isStr(d.fingerprint) ? d.fingerprint : '',
+    keyType: isStr(d.keyType) ? d.keyType : '',
+    sameKeyAs: names(d.sameKeyAs),
+    otherKeyThan: names(d.otherKeyThan),
+  }));
+}
+
 export async function renameHost(api: Api, ws: string, id: string, name: string) {
   return mapped(await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { name }, single(hostOf)), (d) => hostOf(d)!);
+}
+
+/** A duplicated host; skippedProfiles when credential profiles were not copied (only admins may assign them). */
+export interface DuplicatedHost extends CreatedHost {
+  skippedProfiles: boolean;
+}
+
+export type BulkAction = 'move' | 'tags' | 'environment' | 'sshProfile' | 'bmcProfile' | 'delete';
+
+/** One change to apply to every listed host (R0.10). */
+export interface BulkRequest {
+  hosts: string[];
+  action: BulkAction;
+  /** move: a folder ID, or null for outside any folder. */
+  folderId?: string | null;
+  addTags?: string[];
+  removeTags?: string[];
+  /** environment and profiles: '' inherits. */
+  value?: string;
+  /** "prod" when prod hosts are deleted. */
+  confirm?: string;
+}
+
+/** One host of a preview or a result; name is '' for a host the caller cannot see. */
+export interface BulkHost {
+  id: string;
+  name: string;
+  environment: string;
+  /** Why it is, or would be, left as it is. */
+  error: string;
+}
+
+function bulkHostOf(v: unknown): BulkHost | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.name)) return null;
+  return { id: v.id, name: v.name, environment: isStr(v.environment) ? v.environment : '', error: isStr(v.error) ? v.error : '' };
+}
+
+export async function bulkHosts(api: Api, ws: string, step: 'preview' | 'apply', body: BulkRequest): Promise<ApiResult<BulkHost[]>> {
+  const res = await api.send('POST', `${base(ws)}/hosts/bulk/${step}`, body, listOf('hosts', bulkHostOf));
+  return mapped(res, (d) => (d.hosts as unknown[]).map((v) => bulkHostOf(v)!));
+}
+
+/** The caller's own favourite and recently opened hosts, those still visible. */
+export interface Shortcuts {
+  favorites: Host[];
+  recent: Host[];
+}
+
+export async function listShortcuts(api: Api, ws: string): Promise<ApiResult<Shortcuts>> {
+  const favorites = listOf('favorites', hostOf);
+  const recent = listOf('recent', hostOf);
+  const ok = (d: unknown): d is { favorites: unknown[]; recent: unknown[] } => favorites(d) && recent(d);
+  const res = await api.send('GET', `${base(ws)}/favorites`, undefined, ok);
+  return mapped(res, (d) => ({ favorites: d.favorites.map((v) => hostOf(v)!), recent: d.recent.map((v) => hostOf(v)!) }));
+}
+
+export function setFavorite(api: Api, ws: string, id: string, on: boolean) {
+  return api.send<undefined>(on ? 'PUT' : 'DELETE', `${base(ws)}/favorites/${enc(id)}`);
+}
+
+export function addRecent(api: Api, ws: string, id: string) {
+  return api.send<undefined>('POST', `${base(ws)}/recent`, { hostId: id });
+}
+
+/** Copies a host in place as "name (copy)", with its endpoints, tags and settings but no host key or TLS pin. */
+export async function duplicateHost(api: Api, ws: string, id: string) {
+  const path = `${base(ws)}/hosts/${enc(id)}/duplicate`;
+  return mapped(await api.send('POST', path, undefined, single(createdHostOf)), (d): DuplicatedHost => ({
+    ...createdHostOf(d)!,
+    skippedProfiles: (d as { skippedProfiles?: unknown }).skippedProfiles === true,
+  }));
 }
 
 export function deleteHost(api: Api, ws: string, id: string) {
@@ -442,6 +548,12 @@ export async function getHost(api: Api, ws: string, id: string) {
 
 export async function setHostNotes(api: Api, ws: string, id: string, notes: string) {
   const res = await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { notes }, single(hostOf));
+  return mapped(res, (d) => hostOf(d)!);
+}
+
+/** Sets the host's icon; '' goes back to the detected or default one. */
+export async function setHostIcon(api: Api, ws: string, id: string, icon: string) {
+  const res = await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { icon }, single(hostOf));
   return mapped(res, (d) => hostOf(d)!);
 }
 

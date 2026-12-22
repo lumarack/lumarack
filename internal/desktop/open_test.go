@@ -21,3 +21,25 @@ func TestOpenerURLChecks(t *testing.T) {
 		t.Errorf("release URL refused: %v", err)
 	}
 }
+
+func TestCheckLinkURL(t *testing.T) {
+	t.Parallel()
+	for u, ok := range map[string]bool{
+		"https://example.com/a?b=c#d": true,
+		"http://10.0.0.1:8080/":       true,
+		"ftp://example.com/":          false,
+		"file:///etc/passwd":          false,
+		"javascript:alert(1)":         false,
+		"https://user@example.com/":   false,
+		"https:///path":               false,
+		"https://example.com/a b":     false,
+		"https://example.com/\"x":     false,
+		`https://example.com\evil`:    false,
+		"https://exämple.com/":        false,
+		"ms-msdt:/id":                 false,
+	} {
+		if err := checkLinkURL(u); (err == nil) != ok {
+			t.Errorf("checkLinkURL(%q) = %v, want ok %v", u, err, ok)
+		}
+	}
+}

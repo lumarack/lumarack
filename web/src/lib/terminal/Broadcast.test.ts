@@ -26,6 +26,15 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      setOptions() {},
+      onBell() {},
+      selection: () => '',
+      search: () => [],
+      showMatch() {},
+      onLink() {},
+      onLineFeed() {},
+      altScreen: () => false,
+      mark: () => null,
       onKey(f: (e: KeyboardEvent) => boolean) {
         t.key = f;
       },
@@ -338,6 +347,24 @@ describe('Broadcast UI', () => {
     await fireEvent.click(within(bar).getByRole('button', { name: 'Stop broadcast' }));
     expect(sockets[1].controls().at(-1)).toEqual({ type: 'group', group: null });
     expect(screen.queryByRole('region', { name: 'Broadcast' })).toBeNull();
+  });
+
+  it('starts MultiExec from the toolbar with the front tab chosen, prod still typed (R0.10)', async () => {
+    await setup([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'MultiExec…' }));
+    const picker = await screen.findByRole('dialog', { name: 'Broadcast to terminals' });
+    // The front tab is web-01, the one opened last.
+    expect(within(picker).getAllByRole('checkbox').map((c) => (c as HTMLInputElement).checked)).toEqual([false, true]);
+    await fireEvent.click(within(picker).getAllByRole('checkbox')[0]);
+    expect(within(picker).getByRole('button', { name: 'Broadcast to 2 terminals' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('explains why MultiExec is off without a connected terminal', async () => {
+    const { tabs } = await setup([]);
+    for (const s of sockets) s.end(1006);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'MultiExec…' })).toHaveAttribute('aria-disabled', 'true'));
+    await fireEvent.click(screen.getByRole('button', { name: 'MultiExec…' }));
+    expect(tabs.broadcast.picking).toBeNull();
   });
 
   it('shows why a member left, as fixed text', async () => {

@@ -3,6 +3,9 @@
   who reaches the URL sees no section and the server refuses its routes.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
   import { getShell } from '../shell';
   import Backups from './Backups.svelte';
   import Keychain from './Keychain.svelte';
@@ -16,7 +19,11 @@
 </script>
 
 <main class="admin">
-  <h1 class="heading-2">Administration</h1>
+  <PageHeader
+    title={pages.admin.label}
+    icon={pages.admin.icon}
+    description={desktop ? 'Keychain, updates and backups of this computer.' : 'Users, workspaces and backups of this server.'}
+  />
   {#if admin}
     {#if desktop}<Keychain />{/if}
     {#if desktop}<Updates />{/if}
@@ -24,7 +31,9 @@
     {#if !desktop}<Workspaces />{/if}
     <Backups />
   {:else}
-    <p class="body">Only instance admins can use this page.</p>
+    <EmptyState icon={pages.admin.icon} text="Only instance admins can use this page.">
+      Ask an instance admin to make the change.
+    </EmptyState>
   {/if}
 </main>
 
@@ -35,12 +44,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-6) var(--space-4);
+    padding: var(--space-6);
     max-width: 64rem;
-  }
-
-  h1,
-  p {
-    margin: 0;
   }
 </style>

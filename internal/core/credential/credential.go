@@ -55,7 +55,7 @@ var ErrNotAudited = errors.New("failure event not written")
 // a write while sealed is a refusal, not a fault.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrNameTaken, ErrInvalidKind, ErrInvalidUsername,
 	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable,
-	vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrInvalidGenerate, ErrInvalidComment, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 func refused(err error) bool {
 	for _, r := range refusals {

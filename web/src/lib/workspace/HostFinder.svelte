@@ -1,7 +1,8 @@
 <!--
   Find a host by name, above the tree. While the field holds a query, the
   server's matches replace the tree (which stays as it was underneath). A
-  click or Enter on a match selects and opens it, as in the tree; Down and Up
+  click on a match selects it; Enter or a double click also opens it, and so
+  does a single click where the user's settings say so, as in the tree. Down and Up
   move between the field and the matches, and Escape clears.
 -->
 <script lang="ts">
@@ -9,17 +10,21 @@
   import { getApi } from '../api';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Host } from './api';
+  import HostIcon from './HostIcon.svelte';
   import { cleanQuery, HostSearch, maxQuery } from './palette-search.svelte';
   import type { TreeModel } from './tree-model.svelte';
 
   interface Props {
     model: TreeModel;
     onOpen: (host: Host) => void;
+    /** Selects a match without opening it. */
+    onPick: (host: Host) => void;
+    openOnClick?: boolean;
     /** The tree, shown while nothing is searched. */
     children: Snippet;
   }
 
-  let { model, onOpen, children }: Props = $props();
+  let { model, onOpen, onPick, openOnClick = false, children }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
@@ -46,6 +51,13 @@
   });
 
   const rows = () => [...(list?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+
+  /** A click event without a count comes from the keyboard. */
+  function click(event: MouseEvent, h: Host) {
+    const keyboard = event.detail === 0;
+    if (keyboard || (openOnClick ? event.detail === 1 : event.detail === 2)) onOpen(h);
+    else if (event.detail === 1) onPick(h);
+  }
 
   async function clear() {
     text = '';
@@ -79,7 +91,8 @@
     <ul bind:this={list} class="results" aria-label="Matching hosts">
       {#each found as h (h.id)}
         <li>
-          <button type="button" class="result" onclick={(e) => e.detail <= 1 && onOpen(h)}>
+          <button type="button" class="result" onclick={(e) => click(e, h)}>
+            <HostIcon icon={h.icon} detected={h.detectedIcon} />
             <span class="mono-small name">{h.name}</span>
             <EnvironmentTag environment={h.environment} />
             <span class="small path">{h.folderId ? model.pathOf(h.folderId).join(' / ') : 'Unfiled'}</span>

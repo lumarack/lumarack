@@ -617,19 +617,21 @@ describe('password change', () => {
       'POST /api/password': { status: 200, body: operator },
     });
     start();
-    await screen.findByText('Workspace content');
+    const content = await screen.findByText('Workspace content');
     await chooseItem('oper', 'Change password');
     expect(await screen.findByRole('heading', { name: 'Change password' })).toBeInTheDocument();
-    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+    // Kept mounted, hidden: terminals must survive the form.
+    expect(content).not.toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(content).toBeVisible();
     expect(srv.writes()).toHaveLength(0);
 
     await chooseItem('oper', 'Change password');
     await screen.findByRole('heading', { name: 'Change password' });
     await change('old password 12', 'Current password');
-    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Your other sessions were signed out.');
+    // The content stays mounted behind the form, so wait for the outcome.
+    expect(await screen.findByRole('status')).toHaveTextContent('Your other sessions were signed out.');
+    expect(screen.getByText('Workspace content')).toBeVisible();
     expect(srv.bodyOf('POST', '/api/password')).toEqual({
       currentPassword: 'old password 12',
       newPassword: 'new password 12',
@@ -849,7 +851,7 @@ describe('user menu', () => {
     fakeServer(signedIn(operator, 'operator'));
     start();
     const menu = await menuOf('oper');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme']);
     expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
     expect(sections()).toEqual(links);
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
@@ -860,7 +862,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
     expect(sections()).toEqual(links);
@@ -874,7 +876,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Highlighting', 'Toggle light and dark theme', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Toggle light and dark theme', 'Administration']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 

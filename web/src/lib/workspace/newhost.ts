@@ -104,6 +104,8 @@ export interface HostForm {
   /** host_stats (T9.1): '' inherits, 'on' or 'off' sets it. */
   hostStats: '' | 'on' | 'off';
   tags: string;
+  /** An ID of host-icons.ts, or '' for the detected or default icon. */
+  icon?: string;
 }
 
 /** The rows that are sent, in order: a row left empty is not an endpoint (SSH and BMC are optional). */
@@ -171,7 +173,7 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
   const badTag = tags.find((t) => !/^[A-Za-z0-9._-]{1,64}:\S/.test(t));
   if (badTag !== undefined) errors.tags = 'Each tag is key:value, one per line.';
   if (Object.keys(errors).length > 0) return { errors };
-  return { setup: { name, folderId: f.folderId, endpoints, tags, settings } };
+  return { setup: { name, folderId: f.folderId, endpoints, tags, settings, ...(f.icon ? { icon: f.icon } : {}) } };
 }
 
 /**

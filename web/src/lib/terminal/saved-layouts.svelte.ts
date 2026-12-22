@@ -13,6 +13,7 @@ import {
   snapshot,
   updateLayout,
   type LayoutSummary,
+  type Placement,
   type SavedLayout,
   type SavedTab,
   type SavedWindow,
@@ -32,9 +33,8 @@ export class SavedLayouts {
    * The web (T9.2 Decision 7): a page opens one window per click, so a
    * restored layout's other windows wait for their own click.
    */
-  pending = $state<SavedTab[][]>([]);
+  pending = $state<{ workspace: string; tabs: SavedTab[]; connect?: boolean }[]>([]);
   pendingTotal = $state(0);
-  #pendingWorkspace = '';
   #api: Api;
   #tabs: TerminalTabs;
   #windows: MainWindows | DesktopWindows;
@@ -128,8 +128,7 @@ export class SavedLayouts {
         const windows = this.#windows as DesktopWindows;
         for (const w of rest) if (!(await windows.openRestored(ws, w.tabs, w.place))) break;
       } else if (rest.length) {
-        this.#pendingWorkspace = ws;
-        this.pending = rest.map((w) => w.tabs);
+        this.pending = rest.map((w) => ({ workspace: ws, tabs: w.tabs }));
         this.pendingTotal = rest.length + 1;
       }
       return '';
@@ -145,14 +144,34 @@ export class SavedLayouts {
 
   /** Web: opens the next waiting window of a restored layout, from the user's click. */
   openNext() {
-    const tabs = this.pending[0];
-    if (!tabs) return;
-    if ((this.#windows as MainWindows).openRestored(this.#pendingWorkspace, tabs)) this.pending = this.pending.slice(1);
+    const next = this.pending[0];
+    if (!next) return;
+    if ((this.#windows as MainWindows).openRestored(next.workspace, next.tabs, next.connect)) this.pending = this.pending.slice(1);
   }
 
-  /** Drops the windows still waiting for a click. */
-  skipPending() {
-    this.pending = [];
+  /**
+   * The last session's pop-outs (R0.10), which connect. The desktop opens
+   * them at once; a browser opens one per click, so the first is tried now.
+   */
+  async openRecovered(windows: { workspace: string; tabs: SavedTab[]; place?: Placement }[]) {
+    if (this.#desktop) {
+      const desktop = this.#windows as DesktopWindows;
+      for (const w of windows) if (!(await desktop.openRestored(w.workspace, w.tabs, w.place, true))) break;
+      return;
+    }
+    this.pending = windows.map((w) => ({ workspace: w.workspace, tabs: w.tabs, connect: true }));
+    this.pendingTotal = windows.length + 1;
+    this.openNext();
+  }
+
+  /** The windows' places, for the last session. */
+  placements() {
+    return this.#windows.placements();
+  }
+
+  /** Drops the windows still waiting for a click; on a workspace switch, only a layout's. */
+  skipPending(recovered = true) {
+    this.pending = recovered ? [] : this.pending.filter((w) => w.connect);
   }
 
   /**

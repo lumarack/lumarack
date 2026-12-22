@@ -120,7 +120,7 @@ func run() error {
 	log.Info("starting lumarack desktop", "version", appVersion(), "data_dir", dir, "loopback_port", ln.Port())
 
 	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
-		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser,
+		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
 		OpenRelease: desktop.OpenReleasePage, Windows: windows}
 	platformCore(app, &opts)
 	// The WebView's isolation beyond the window options (T59, T91); the app

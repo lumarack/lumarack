@@ -31,6 +31,8 @@
     type Scope,
   } from './macro';
   import type { MacroStore } from './store.svelte';
+  import { recordingNotes, type Recording } from './recorder.svelte';
+  import { untrack } from 'svelte';
 
   interface Props {
     store: MacroStore;
@@ -40,9 +42,13 @@
     canShared: boolean;
     onSend: (m: Macro) => void;
     onClose: () => void;
+    /** A recording (R0.10) to review and save; the panel then opens in the editor. */
+    recorded?: Recording | null;
+    /** The recording was saved or set aside. */
+    onRecordedDone?: () => void;
   }
 
-  let { store, canPersonal, canShared, onSend, onClose }: Props = $props();
+  let { store, canPersonal, canShared, onSend, onClose, recorded = null, onRecordedDone }: Props = $props();
 
   const uid = $props.id();
   let query = $state('');
@@ -61,6 +67,22 @@
     shortcut: string;
   }
   let draft = $state<Draft | null>(null);
+  /** The recording under review, while its draft is open. */
+  let recording = $state.raw(untrack(() => recorded));
+  untrack(() => {
+    if (!recorded) return;
+    const body = recorded.lines.map((l) => l.text).join('\n');
+    draft = { macro: null, scope: 'personal', name: '', body, params: paramsFor(body, []), choices: {}, shortcut: '' };
+  });
+  const toReview = $derived(recording?.lines.flatMap((l, i) => (l.review ? [{ n: i + 1, text: l.text }] : [])) ?? []);
+
+  function leaveDraft() {
+    draft = null;
+    if (recording) {
+      recording = null;
+      onRecordedDone?.();
+    }
+  }
   let saving = $state(false);
   let saveError = $state('');
 
@@ -150,7 +172,7 @@
       return;
     }
     notice = `Saved ${d.name}.`;
-    draft = null;
+    leaveDraft();
   }
 
   async function togglePin(m: Macro) {
@@ -183,7 +205,12 @@
     </div>
   </Dialog>
 {:else}
-  <Dialog title={draft ? (draft.macro ? `Edit macro ${draft.macro.name}` : `New ${draft.scope} macro`) : 'Macros'} wide {onClose}>
+  <Dialog
+    title={draft ? (draft.macro ? `Edit macro ${draft.macro.name}` : recording ? 'Save the recorded macro' : `New ${draft.scope} macro`) : 'Macros'}
+    wide
+    dirty={recording ? true : undefined}
+    {onClose}
+  >
     {#if draft}
       {@const d = draft}
       <form class="editor" onsubmit={save}>
@@ -192,6 +219,34 @@
             ? 'A shared macro: every member of the workspace can send it, and each change is audited. Members see what changed before they send it again.'
             : 'A personal macro: only you see it.'}
         </p>
+        {#if recording}
+          <div class="recorded" role="group" aria-label="Recording review">
+            <p class="small">
+              These are the lines the screen showed while you typed. Nothing is saved until you press Save.
+              {#if recording.lines.length === 0}No line was recorded.{/if}
+            </p>
+            {#each recordingNotes(recording) as note (note)}
+              <p class="small strong">{note}</p>
+            {/each}
+            {#if toReview.length > 0}
+              <p class="small">Review these lines: history, completion or other keys changed them, or the screen differs from what was typed.</p>
+              <ul class="small">
+                {#each toReview as l (l.n)}
+                  <li>Line {l.n}, review this line: <span class="mono-small">{escapeControls(l.text)}</span></li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          {#if canShared}
+            <div class="lr-field">
+              <label class="lr-field__label" for="{uid}-scope">Save as</label>
+              <select id="{uid}-scope" class="lr-input" bind:value={d.scope}>
+                <option value="personal">Personal: only you see it</option>
+                <option value="shared">Shared: every member of the workspace</option>
+              </select>
+            </div>
+          {/if}
+        {/if}
         {#if !editable}
           <p class="small">Only workspace admins change a shared macro. You can choose your own shortcut for it.</p>
         {/if}
@@ -252,7 +307,7 @@
         </div>
         {#if saveError}<p class="lr-field__error" role="alert">{saveError}</p>{/if}
         <div class="lr-dialog__actions">
-          <Button onclick={() => (draft = null)}>Back</Button>
+          <Button onclick={leaveDraft}>{recording ? 'Discard recording' : 'Back'}</Button>
           <Button type="submit" variant="primary" disabled={!draftOk || saving}>{saving ? 'Saving…' : 'Save'}</Button>
         </div>
       </form>
@@ -393,5 +448,17 @@
 
   .muted {
     color: var(--ink-200);
+  }
+
+  .recorded {
+    padding: var(--space-2) var(--space-3);
+    background: var(--bg-200);
+    border-left: 4px solid var(--status-warn);
+    overflow-wrap: anywhere;
+  }
+
+  .recorded p,
+  .recorded ul {
+    margin: 0;
   }
 </style>

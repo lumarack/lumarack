@@ -14,6 +14,15 @@ vi.mock('./xterm', () => ({
     write() {},
     onData() {},
     onBinary() {},
+    setOptions() {},
+    onBell() {},
+    selection: () => '',
+    search: () => [],
+    showMatch() {},
+    onLink() {},
+    onLineFeed() {},
+    altScreen: () => false,
+    mark: () => null,
     onKey() {},
     onResize() {},
     onLost() {},
@@ -167,7 +176,7 @@ describe('serial pane (T10.5b2)', () => {
     const p = pane(/^Serial console on COM3/);
     expect(within(p).queryByRole('button', { name: /^Split/ })).toBeNull();
     expect(within(p).queryByRole('button', { name: /^Broadcast/ })).toBeNull();
-    expect(within(p).queryByRole('button', { name: /^Pop out/ })).toBeNull();
+    expect(within(p).queryByRole('button', { name: /^Move to new window/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
     await new Promise((r) => setTimeout(r, 0));
     expect(FakeSocket.all[0].controls().some((c) => c.type === 'stats' || c.type === 'group')).toBe(false);

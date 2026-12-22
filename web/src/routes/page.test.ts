@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../lib/api';
 import { fakeServer } from '../lib/fake-server.test-util';
-import Page from './+page.svelte';
+import Page from '../lib/workspace/Workspace.svelte';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn() }));
 

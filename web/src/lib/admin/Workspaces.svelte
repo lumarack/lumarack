@@ -5,6 +5,8 @@
   they also join as its admin, so hosts can be added to it.
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
+  import Folder from '@lucide/svelte/icons/folder';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -104,7 +106,9 @@
           <RequireSetting route="admin" workspace={w.id} name={w.name} />
         </li>
       {:else}
-        <li class="body">There are no workspaces yet.</li>
+        <li>
+          <EmptyState icon={Folder} text="There are no workspaces yet.">Enter a name above and choose Create workspace.</EmptyState>
+        </li>
       {/each}
     </ul>
   {/if}

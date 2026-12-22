@@ -17,7 +17,7 @@ export const frameMirror = 0x01;
 export const activeEveryMs = 15_000;
 
 import { isGroupId, groupStates, liveReasons, leaveReasons, joinCodes, type GroupState } from './multiexec';
-import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
+import { finalStates, samples, statsOf, type HostStats, type StatsState } from './stats';
 import { settingsOf, type SerialSettings } from '../serial/serial';
 import { isTicket } from './windows';
 
@@ -46,7 +46,7 @@ const endTexts: Record<string, string> = {
   keepalive: 'The host stopped answering.',
   shutdown: 'The server is shutting down.',
   pin_revoked: 'The host key pin was reset or removed.',
-  error: 'Something went wrong on the server. Check the server log.',
+  error: 'The connection was lost or the server failed. If it happens again, check the server log.',
   recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',
   detach_expired: 'The terminal was not moved to another window in time and was closed.',
@@ -126,12 +126,21 @@ export class TerminalSession {
   recording = $state(false);
   /** The latest host statistics sample (T9.1), numbers checked again here. */
   stats = $state<HostStats | null>(null);
+  /** The latest samples, for the graphs (R0.10): memory only, gone with the pane. */
+  history = $state.raw<HostStats[]>([]);
   /** Why there is no sample, if the server said. */
   statsState = $state<StatsState | null>(null);
   /** This terminal's MultiExec group (T9.4), as the server last said; null outside any. */
   group = $state<GroupState | null>(null);
   /** The last output line looks like a password prompt (a boolean, never the output). */
   passwordPrompt = $state(false);
+  /**
+   * A connected terminal that dropped with no reason, or for keepalive or a
+   * server error (R0.10): the only ending automatic reconnect follows.
+   */
+  lost = false;
+  /** An attempt that failed only because the server or host could not be reached. */
+  unreached = false;
   /** A Telnet terminal's path once connected (T9.7); null for SSH or before. */
   path = $state<TelnetPath | null>(null);
   /**
@@ -230,6 +239,7 @@ export class TerminalSession {
       if (!st || !this.#statsSent) return;
       if ('sample' in st) {
         this.stats = st.sample;
+        this.history = [...this.history.slice(1 - samples), st.sample];
         this.statsState = null;
       } else {
         this.stats = null;
@@ -270,6 +280,10 @@ export class TerminalSession {
 
   #closed(e: CloseEvent) {
     const reason = typeof e.reason === 'string' ? e.reason : '';
+    const code = this.#error?.code;
+    const dropped = ['', 'keepalive', 'error'].includes(reason) && (code === undefined || code === reason);
+    this.lost = this.phase === 'connected' && dropped;
+    this.unreached = this.phase === 'connecting' && (dropped || code === 'unreachable' || code === 'timeout');
     this.#end(this.#error ?? { code: reason, message: endText(reason, this.phase === 'connected') });
   }
 

@@ -119,6 +119,11 @@ type Config struct {
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
+	// UserPrefs keeps each user's settings and last session (R0.10).
+	UserPrefs UserPrefs
+	// DesktopOpenLink opens an http or https link from a terminal in the
+	// default browser, after the user confirmed it; nil on the server.
+	DesktopOpenLink func(url string) error
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -426,6 +431,7 @@ func (s *Server) routes() http.Handler {
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
+	th.icons = s.cfg.Inventory
 	th.rec = s.cfg.Recordings
 	th.mx.authz, th.mx.audit, th.mx.macros = s.cfg.RBAC, s.cfg.Audit, s.cfg.Macros
 	if s.cfg.Inventory != nil {
@@ -438,6 +444,10 @@ func (s *Server) routes() http.Handler {
 	(&runbookHandlers{runbooks: s.cfg.Runbooks, logger: s.logger}).register(rt)
 	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
+	(&userPrefHandlers{prefs: s.cfg.UserPrefs, hosts: s.cfg.Inventory, logger: s.logger}).register(rt)
+	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
+		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
+	}
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}

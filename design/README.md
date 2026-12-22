@@ -53,6 +53,7 @@ All three fonts are under the SIL Open Font License and are included in `fonts/`
 - Lucide icons, outline style, 16px in tables and toolbars and 20px in navigation, stroke width as shipped.
 - Icons take the colour of their text (`ink-100` or `ink-200`). Only status dots carry status colour.
 - Icon-only buttons always carry an accessible name ("Open BMC panel").
+- Host icons sit beside the environment tag and never replace it. System marks are two-letter monograms drawn for Lumarack; device kinds are Lucide icons (ISC). System names are trademarks of their owners. No vendor logos are used and nothing is fetched from the network.
 
 ## Logo
 

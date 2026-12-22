@@ -8,19 +8,30 @@
   there still connected; a host dragged from the tree opens there.
 -->
 <script lang="ts">
-  import ExternalLink from '@lucide/svelte/icons/external-link';
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
+  import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import HostIcon from '../workspace/HostIcon.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
   import BroadcastBar from './BroadcastBar.svelte';
   import BroadcastPicker from './BroadcastPicker.svelte';
-  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
+  import { getUserSettings, UserSettings } from '../settings/store.svelte';
+  import EmptyPane from './EmptyPane.svelte';
+  import { columnsFor, type GridSize } from './grid';
+  import LayoutPicker from './LayoutPicker.svelte';
+  import type { PaneHosts } from './pane-hosts';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import Minimize from '@lucide/svelte/icons/minimize';
+  import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
+  import { WindowFullscreen } from './fullscreen.svelte';
+  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
   import StatsBar from './StatsBar.svelte';
@@ -29,6 +40,8 @@
 
   interface Props {
     tabs: TerminalTabs;
+    /** False while another page or the fleet view covers the terminals. */
+    shown?: boolean;
     isShortcut: (e: KeyboardEvent) => boolean;
     onShowHostKey: (pane: Pane) => void;
     /** Opens a terminal on the pane's host at its edge; absent where panes do not split. */
@@ -57,9 +70,15 @@
      * a serial pane offers no reconnect at all.
      */
     onReconnectSerial?: (pane: Pane) => void;
+    /** The hosts a new pane can open on; absent where none can be chosen. */
+    hosts?: PaneHosts;
+    /** More buttons for the terminal area's toolbar. */
+    tools?: Snippet;
+    /** A host's chosen and detected icons, where the screen knows them. */
+    iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, hosts, tools, iconOf }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -70,8 +89,58 @@
   }
 
   const broadcast = $derived(tabs.broadcast);
+  const recorder = $derived(tabs.recorder);
   /** The connected terminal panes of this window: what a group can hold. */
   const connected = $derived(tabs.panes.filter((p) => p.kind === 'terminal' && sessions.get(p.id)?.phase === 'connected'));
+  /** MultiExec (T9.4) with the front tab's connected terminals chosen; the picker keeps every safeguard. */
+  function startMultiExec() {
+    const here = new Set(front ? paneIds(front.layout) : []);
+    broadcast.pick(connected.filter((p) => here.has(p.id)).map((p) => p.id));
+  }
+
+  /** The Layout dialog is open, or an empty pane is choosing its host. */
+  let layout = $state<{ fill: number | null } | null>(null);
+  const movable = $derived(tabs.panes.filter((p) => p.kind !== 'empty'));
+  /** The front tab's panes, chosen to start with in the Layout dialog. */
+  const frontIds = () => (front ? tabs.panesOf(front).filter((p) => p.kind !== 'empty').map((p) => p.id) : []);
+
+  /** Opens the chosen layout; hosts are read now, and ones that cannot open leave their pane empty. */
+  async function applyLayout(choice: { size: GridSize; hosts: string[]; panes: number[] }) {
+    const fill = layout?.fill ?? null;
+    layout = null;
+    tabs.notice = '';
+    const got = await Promise.all(choice.hosts.map((id) => hosts!.target(id)));
+    const failed = got.filter((t) => typeof t === 'string');
+    const targets = got.filter((t) => typeof t !== 'string');
+    if (failed.length) tabs.notice = failed.join(' ');
+    if (fill !== null) {
+      if (targets[0]) tabs.fill(fill, targets[0]);
+      return;
+    }
+    const items: GridItem[] = [...choice.panes.map((pane) => ({ pane })), ...targets.map((target) => ({ target, kind: 'terminal' as const }))];
+    while (items.length < choice.size) items.push(null);
+    const w = area?.clientWidth ?? 0;
+    tabs.openGrid(items, columnsFor(choice.size, w, area?.clientHeight ?? 0));
+  }
+
+  const screenMode = new WindowFullscreen();
+  $effect(() => screenMode.watch());
+
+  // The maximized pane follows the focus within its tab, and ends with its tab or pane.
+  $effect(() => {
+    const id = tabs.maximized;
+    if (id === null) return;
+    const tab = tabs.tabOf(id);
+    if (!tab || tab.id !== tabs.active) tabs.maximized = null;
+    else if (tab.focused !== id) tabs.maximized = tab.focused;
+  });
+  // Everything else is hidden, never removed, while a pane fills the window.
+  $effect(() => {
+    if (!shown || tabs.maximized === null) return;
+    document.body.dataset.maximized = '';
+    return () => delete document.body.dataset.maximized;
+  });
+
   // A group whose panes all closed ends.
   $effect(() => {
     const b = broadcast;
@@ -97,11 +166,17 @@
     else tabs.sessions.delete(id);
   }
 
-  /** The bar's switch and place: per device, never workspace data. */
-  let prefs = $state<BarPrefs>(loadPrefs());
+  /**
+   * The bar's switch and place: the user's settings (R0.10), else what this
+   * device last chose. Never workspace data.
+   */
+  const settings = getUserSettings() ?? new UserSettings(null);
+  let device = $state<BarPrefs>(loadPrefs());
+  const prefs = $derived<BarPrefs>({ on: settings.values.statsBar ?? device.on, place: settings.values.statsPlacement ?? device.place });
   function setPrefs(p: BarPrefs) {
-    prefs = p;
+    device = p;
     savePrefs(p);
+    void settings.update({ statsBar: p.on, statsPlacement: p.place });
   }
   let pageVisible = $state(typeof document === 'undefined' || document.visibilityState !== 'hidden');
   $effect(() => {
@@ -120,7 +195,7 @@
   // Statistics run only for the focused pane, while the bar is on and the
   // page visible; every other terminal is told off.
   $effect(() => {
-    const target = prefs.on && pageVisible ? (statsPane?.id ?? null) : null;
+    const target = prefs.on && pageVisible && shown ? (statsPane?.id ?? null) : null;
     const all = [...sessions];
     // A session sends its switch once it connects; only the target and the
     // set of sessions are this effect's to follow.
@@ -132,10 +207,16 @@
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
   const envsOf = (t: TerminalTab) => {
-    const present = new Set(tabs.panesOf(t).map((p) => p.environment));
+    const present = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.environment));
     return order.filter((e) => present.has(e));
   };
-  const namesOf = (t: TerminalTab) => [...new Set(tabs.panesOf(t).map((p) => p.hostName))].join(', ');
+  /** The host of a tab whose panes are all on one, else ''. */
+  const oneHost = (t: TerminalTab) => {
+    const ids = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostId));
+    return ids.size === 1 ? [...ids][0] : '';
+  };
+  const namesOf = (t: TerminalTab) =>
+    [...new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostName))].join(', ') || 'Empty pane';
 
   const front = $derived(tabs.tab(tabs.active));
   const layouts = $derived(new Map(tabs.tabs.map((t) => [t.id, place(t.layout).panes])));
@@ -172,7 +253,8 @@
   function dropKind(e: DragEvent, id: number): 'host' | 'tab' | null {
     const types = Array.from(e.dataTransfer?.types ?? []);
     const dst = tabs.tabOf(id);
-    if (!tabs.canSplit(dst)) return null;
+    // An empty pane takes a dropped host in its place, even in a full tab.
+    if (!tabs.canSplit(dst) && !(tabs.pane(id)?.kind === 'empty' && types.includes(hostType))) return null;
     if (types.includes(tabType)) {
       const src = tabs.tab(dragTab);
       return src && src !== dst && paneIds(src.layout).length === 1 ? 'tab' : null;
@@ -252,6 +334,32 @@
 </script>
 
 <div class="terminals">
+  <div class="tools" role="group" aria-label="Terminal tools">
+    {#if canBroadcast}
+      <Button
+        variant="ghost"
+        disabled={connected.length === 0}
+        disabledReason="Connect a terminal first: MultiExec types into connected terminals."
+        title="Type once into several terminals"
+        onclick={startMultiExec}
+      >
+        {#snippet icon()}<Radio />{/snippet}MultiExec…
+      </Button>
+    {/if}
+    {#if onSplit}
+      <Button variant="ghost" title="Split the screen into 2, 4, 6 or 8 panes" onclick={() => (layout = { fill: null })}>
+        {#snippet icon()}<LayoutDashboard />{/snippet}Layout
+      </Button>
+    {/if}
+    {@render tools?.()}
+    {#if screenMode.supported}
+      <span class="push"></span>
+      {@render screenButton()}
+      {#if screenMode.active && !screenMode.escapeStays}
+        <span class="small" role="status">Escape leaves full screen in this browser.</span>
+      {/if}
+    {/if}
+  </div>
   <ul class="bar" aria-label="Terminals">
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
@@ -272,6 +380,10 @@
         >
           {#if tabs.panesOf(t).some((p) => p.kind === 'sftp')}
             <FolderOpen size={16} aria-hidden="true" /><span class="lr-visually-hidden">Files:</span>
+          {/if}
+          {#if oneHost(t)}
+            {@const marks = iconOf?.(oneHost(t))}
+            <HostIcon icon={marks?.icon} detected={marks?.detectedIcon} />
           {/if}
           <span class="name">{names}</span>
           {#each envs as env (env)}
@@ -302,11 +414,11 @@
           <button
             type="button"
             class="close"
-            aria-label="{move.kind === 'out' ? 'Pop out' : 'Move back'}: {names}"
-            title={move.kind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
+            aria-label="{move.kind === 'out' ? 'Move to new window' : 'Move back'}: {names}"
+            title={move.kind === 'out' ? 'Move to new window' : 'Move back to the main window'}
             onclick={() => move.run(paneIds(t.layout))}
           >
-            {#if move.kind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+            {#if move.kind === 'out'}<PictureInPicture size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
           </button>
         {/if}
         <button
@@ -323,6 +435,17 @@
   </ul>
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
+  {/if}
+  {#if recorder.pane !== null}
+    <div class="recordbar">
+      <span class="dot" aria-hidden="true"></span>
+      <span role="status">Recording a macro in {tabs.pane(recorder.pane)?.hostName}</span>
+      <span class="small">{recorder.count} line{recorder.count === 1 ? '' : 's'} so far. Only what the screen shows is recorded.</span>
+      <Button variant="primary" onclick={() => recorder.stop()}>Stop recording</Button>
+      <Button onclick={() => recorder.cancel()}>Cancel</Button>
+    </div>
+  {:else if recorder.notice}
+    <p class="notice small" role="status">{recorder.notice}</p>
   {/if}
   {#if broadcast.id !== null}
     <BroadcastBar {broadcast} pane={(id) => tabs.pane(id)} />
@@ -341,6 +464,7 @@
         <div
           class="slot"
           class:hidden={!visible}
+          class:max={tabs.maximized === p.id}
           role="presentation"
           {@attach boxVars(box)}
           onfocusin={() => (tab.focused = p.id)}
@@ -348,7 +472,17 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
-          {#if p.kind === 'sftp'}
+          {#if tabs.maximized === p.id}
+            <div class="maxbar">
+              <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
+                {#snippet icon()}<Minimize />{/snippet}Exit full screen
+              </Button>
+              {#if screenMode.active}{@render screenButton()}{/if}
+            </div>
+          {/if}
+          {#if p.kind === 'empty'}
+            <EmptyPane onChoose={hosts ? () => (layout = { fill: p.id }) : undefined} onClose={() => tabs.closePane(p.id)} />
+          {:else if p.kind === 'sftp'}
           {#key p.generation}
             <FilesPane
               pane={p}
@@ -382,6 +516,8 @@
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}
               onTyped={p.kind === 'terminal' ? (d) => broadcast.mirror(p.id, d) : undefined}
+              onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
+              recorder={tabs.recorder}
             />
           {/key}
           {/if}
@@ -418,6 +554,17 @@
   {/if}
 </div>
 
+{#if layout}
+  <LayoutPicker
+    {hosts}
+    panes={movable}
+    front={frontIds()}
+    only={layout.fill !== null}
+    onApply={(c) => void applyLayout(c)}
+    onClose={() => (layout = null)}
+  />
+{/if}
+
 {#if broadcast.picking !== null}
   <BroadcastPicker
     panes={connected}
@@ -426,6 +573,13 @@
     onClose={() => (broadcast.picking = null)}
   />
 {/if}
+
+{#snippet screenButton()}
+  <Button variant="ghost" onclick={() => void screenMode.toggle()}>
+    {#snippet icon()}{#if screenMode.active}<Minimize />{:else}<Maximize />{/if}{/snippet}
+    {screenMode.active ? 'Exit window full screen' : 'Full screen window'}
+  </Button>
+{/snippet}
 
 {#snippet bar()}
   <StatsBar
@@ -446,6 +600,38 @@
     flex: 1;
     min-width: 0;
     min-height: 0;
+  }
+
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-2);
+    background: var(--bg-100);
+  }
+
+  .tools:not(:empty) {
+    padding-block: var(--space-1);
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  .recordbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    background: var(--bg-200);
+    color: var(--ink-100);
+    border-left: 4px solid var(--status-crit);
+  }
+
+  .dot {
+    width: var(--space-3);
+    height: var(--space-3);
+    border-radius: var(--radius-full);
+    background: var(--status-crit);
   }
 
   .bar {
@@ -543,6 +729,39 @@
 
   .slot.hidden {
     display: none;
+  }
+
+  /* A maximized pane covers the window; the rest stays mounted, unseen. */
+  :global(body[data-maximized] .topbar),
+  :global(body[data-maximized] .workspace),
+  :global(body[data-maximized] .popout) {
+    visibility: hidden;
+  }
+
+  .slot.max {
+    visibility: visible;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 5;
+    flex-direction: column;
+    background: var(--bg-000);
+  }
+
+  .maxbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--bg-100);
+    color: var(--ink-100);
+  }
+
+  .push {
+    margin-left: auto;
   }
 
   /* Where a dropped terminal goes: the half of the pane at that edge. */

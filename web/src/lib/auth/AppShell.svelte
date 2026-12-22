@@ -12,6 +12,12 @@
   vault) replaces Log out and the password change.
 -->
 <script lang="ts">
+  import { pages } from '../pages';
+  import Highlighter from '@lucide/svelte/icons/highlighter';
+  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import RectangleEllipsis from '@lucide/svelte/icons/rectangle-ellipsis';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Lock from '@lucide/svelte/icons/lock';
   import { onDestroy, type Snippet } from 'svelte';
   import { Api, errorText, setApi, type DesktopStatus, type Session, type VaultState } from '../api';
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
@@ -22,7 +28,9 @@
   import MenuButton from '../components/MenuButton.svelte';
   import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
-  import { applyStoredTheme, setShell, toggleTheme } from '../shell';
+  import { setChannelUser } from '../terminal/windows';
+  import { sessionChannel } from './session-channel';
+  import { applyStoredTheme, applyTerminalTheme, applyTheme, setShell, toggleTheme } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
@@ -30,8 +38,11 @@
   import SetupForm from './SetupForm.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
   import VaultBanner from './VaultBanner.svelte';
+  import { page } from '$app/state';
+  import { forgetHandoff } from '../macros/handoff';
   import HighlightDialog from '../terminal/HighlightDialog.svelte';
   import { HighlightRules, setHighlightRules } from '../terminal/highlight-rules.svelte';
+  import { setUserSettings, UserSettings } from '../settings/store.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -41,9 +52,15 @@
    */
   const popout = typeof location !== 'undefined' && location.pathname === '/popout';
 
+  /** Open terminal and files panes, shown in the top bar on other pages. */
+  let openTerminals = $state(0);
+  /** Changes on desktop Lock, so that the screens, and their terminals, are destroyed. */
+  let epoch = $state(0);
+
   type View = 'loading' | 'failed' | 'setup' | 'desktop-setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
+  const path = $derived(page.url?.pathname ?? '/');
   let session = $state<Session | null>(null);
   let vault = $state<VaultState | null>(null);
   let error = $state('');
@@ -78,7 +95,11 @@
   /** message, if any, is shown above the login form. */
   function signedOut(message = '') {
     highlightRules.forget();
+    userSettings.forget();
     highlightOpen = false;
+    forgetHandoff();
+    setChannelUser('');
+    openTerminals = 0;
     if (desktop) {
       // No login on desktop: the next call gets a new local session.
       generation++;
@@ -114,6 +135,8 @@
   /** The user's terminal highlighting rules (T9.6), read when a terminal or the dialog first needs them. */
   const highlightRules = setHighlightRules(new HighlightRules(api));
   let highlightOpen = $state(false);
+  /** The user's own settings (R0.10), read once and shared by every screen. */
+  const userSettings = setUserSettings(new UserSettings(api));
   setShell({
     holdLeave: (message) => {
       held = message;
@@ -124,9 +147,16 @@
     userId: () => session?.user.id ?? null,
     username: () => session?.user.username ?? null,
     membershipChanged: () => void refreshDiscover(),
+    terminalsOpen: (n) => (openTerminals = n),
     desktop: () => desktop !== null,
   });
   applyStoredTheme();
+  // The user's own choice wins over what this device last showed.
+  $effect(() => {
+    const { theme, terminalTheme } = userSettings.values;
+    if (theme) applyTheme(theme);
+    if (terminalTheme) applyTerminalTheme(terminalTheme);
+  });
 
   /**
    * A session that must change its password gets only the password form:
@@ -134,8 +164,17 @@
    * is asked.
    */
   function signedIn(s: Session, recoveryCodesLeft?: number) {
+    // Another user's session: nothing of the one before stays.
+    if (session && session.user.id !== s.user.id) {
+      highlightRules.forget();
+      userSettings.forget();
+      highlightOpen = false;
+      forgetHandoff();
+      openTerminals = 0;
+    }
     generation++;
     session = s;
+    setChannelUser(s.user.id);
     error = '';
     notice = '';
     vault = null;
@@ -150,6 +189,7 @@
     }
     void refreshVault();
     void refreshDiscover();
+    void userSettings.load();
   }
 
   /** Why leaving would lose something shown once, or null. */
@@ -240,7 +280,7 @@
       const res = await api.session();
       if (gen !== generation) return;
       if (!res.ok) signedOut();
-      else if (view === 'password' && !res.data.passwordChangeRequired) {
+      else if (view === 'password' && !res.data.passwordChangeRequired && res.data.user.id === session?.user.id) {
         // Keep an open password form (and what was typed) as it is.
         session = res.data;
         scheduleExpiry(res.data.expiresAt);
@@ -310,9 +350,16 @@
     if (loggingOut) return;
     loggingOut = true;
     error = '';
+    // Said first: the Lock closes the other windows.
+    others.say('lock');
     const res = await api.desktopLock();
     loggingOut = false;
     if (!res.ok) error = `The vault could not be locked. ${errorText(res)}`;
+    else {
+      // Lock ends the terminals; their scrollback goes too.
+      forgetHandoff();
+      epoch++;
+    }
     void refreshVault();
   }
 
@@ -322,11 +369,48 @@
     error = '';
     const res = await api.logout();
     loggingOut = false;
-    if (res.ok) signedOut();
-    else error = `You are still signed in. ${errorText(res)}`;
+    if (res.ok) {
+      others.say('signed-out');
+      signedOut();
+    } else error = `You are still signed in. ${errorText(res)}`;
   }
 
+  /**
+   * Another tab may have signed out and in again, as the same or another
+   * user; the cookie then answers without a 401. Coming back to this tab
+   * asks who the session belongs to.
+   */
+  async function recheckUser() {
+    if (document.visibilityState !== 'visible' || !session || desktop) return;
+    const gen = generation;
+    const res = await api.session();
+    if (gen !== generation || !session) return;
+    if (res.ok && res.data.user.id !== session.user.id) signedIn(res.data);
+  }
+  document.addEventListener('visibilitychange', recheckUser);
+  window.addEventListener('focus', recheckUser);
+
+  let lockHeard: ReturnType<typeof setTimeout> | undefined;
+  const others = sessionChannel((m) => {
+    if (!session) return;
+    if (m === 'signed-out') {
+      if (!desktop) signedOut();
+      return;
+    }
+    if (!desktop) return;
+    // Another window pressed Lock: this one's scrollback goes too.
+    forgetHandoff();
+    openTerminals = 0;
+    epoch++;
+    clearTimeout(lockHeard);
+    lockHeard = setTimeout(() => void refreshVault(), 1000);
+  });
+
   onDestroy(() => {
+    document.removeEventListener('visibilitychange', recheckUser);
+    window.removeEventListener('focus', recheckUser);
+    clearTimeout(lockHeard);
+    others.close();
     clearTimeout(expiryTimer);
     clearInterval(badgeTimer);
     window.removeEventListener('lumarack:discovery-seen', onSeen);
@@ -340,14 +424,15 @@
     const link = (href: string) => (w ? `${href}?${new URLSearchParams({ w })}` : href);
     const out: MenuItem[] = [];
     if (!desktop) {
-      out.push({ id: 'account', label: 'Account', href: '/account' });
-      out.push({ id: 'password', label: 'Change password', run: openPasswordForm });
+      out.push({ id: 'account', label: pages.account.label, icon: pages.account.icon, href: pages.account.href });
+      out.push({ id: 'password', label: 'Change password', icon: RectangleEllipsis, run: openPasswordForm });
     }
-    out.push({ id: 'highlighting', label: 'Highlighting', separator: out.length > 0, run: () => (highlightOpen = true) });
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void toggleTheme() });
-    if (canManageMembers && !desktop) out.push({ id: 'members', label: 'Members', href: link('/members'), separator: true });
+    out.push({ id: 'settings', label: pages.settings.label, icon: pages.settings.icon, href: link('/settings'), separator: out.length > 0 });
+    out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void userSettings.update({ theme: toggleTheme() }) });
+    if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members'), separator: true });
     if (s.user.instanceAdmin) {
-      out.push({ id: 'admin', label: 'Administration', href: link('/admin'), separator: !(canManageMembers && !desktop) });
+      out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin'), separator: !(canManageMembers && !desktop) });
     }
     return out;
   }
@@ -372,9 +457,13 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings']] as [href, text] (href)}
+        {#each [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings] as { href, label, icon: Icon } (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
-            >{text}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
+            >
+            <Icon size={16} aria-hidden="true" />{label}{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
+                status="ok"
+                label="{openTerminals} terminal{openTerminals === 1 ? '' : 's'} open"
+              />{/if}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
           >
         {/each}
       </nav>
@@ -387,9 +476,9 @@
           <span class="small">{session.user.username}</span>
         {/if}
         {#if desktop}
-          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
+          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>{#snippet icon()}<Lock />{/snippet}Lock</Button>
         {:else}
-          <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
+          <Button variant="ghost" disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}Log out</Button>
         {/if}
       </div>
     {/if}
@@ -426,14 +515,24 @@
         onCancel={closePasswordForm}
       />
     </main>
-  {:else if session}
-    {#if vault === 'sealed'}
-      <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
-    {/if}
-    {#if desktop && session.user.instanceAdmin && view === 'workspace'}
-      <UpdateNotice />
-    {/if}
-    {@render children()}
+  {/if}
+  <!--
+    The screens stay mounted, hidden, under a password change the user chose,
+    so that terminals survive it. A forced change, a sign-out, another user
+    and desktop Lock destroy them.
+  -->
+  {#if session && (view === 'workspace' || (view === 'password' && !session.passwordChangeRequired))}
+    {#key `${session.user.id}:${epoch}`}
+      <div class="screens" hidden={view !== 'workspace'}>
+        {#if vault === 'sealed'}
+          <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
+        {/if}
+        {#if desktop && session.user.instanceAdmin && view === 'workspace'}
+          <UpdateNotice />
+        {/if}
+        {@render children()}
+      </div>
+    {/key}
   {/if}
 </div>
 
@@ -466,20 +565,24 @@
   }
 
   .lockup--dark,
-  :global([data-theme='dark']) .lockup--light {
+  :global([data-theme='dark']) .lockup--light,
+  :global([data-theme='midnight']) .lockup--light,
+  :global([data-theme='contrast']) .lockup--light {
     display: none;
   }
 
-  :global([data-theme='dark']) .lockup--dark {
+  :global([data-theme='dark']) .lockup--dark,
+  :global([data-theme='midnight']) .lockup--dark,
+  :global([data-theme='contrast']) .lockup--dark {
     display: block;
   }
 
   @media (prefers-color-scheme: dark) {
-    :global(:root:not([data-theme='light'])) .lockup--light {
+    :global(:root:not([data-theme])) .lockup--light {
       display: none;
     }
 
-    :global(:root:not([data-theme='light'])) .lockup--dark {
+    :global(:root:not([data-theme])) .lockup--dark {
       display: block;
     }
   }
@@ -503,6 +606,14 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--ink-200);
+  }
+
+  .screens {
+    display: contents;
+  }
+
+  .screens[hidden] {
+    display: none;
   }
 
   .notice {

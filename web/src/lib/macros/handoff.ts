@@ -23,3 +23,8 @@ export function takeHandoff(workspace: string): Handoff | null {
   pending = null;
   return h && h.workspace === workspace ? h : null;
 }
+
+/** Forgets a pending text: at sign-out, so nothing of one user reaches the next. */
+export function forgetHandoff() {
+  pending = null;
+}

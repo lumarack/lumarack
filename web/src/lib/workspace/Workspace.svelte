@@ -1,14 +1,45 @@
 <!--
   The workspace: on the left a workspace picker, Add and Tools, a find field
   and the organization tree, in a pane that can be resized; the tab area in
-  the middle; and the selection's detail on the right. Opening a host (a
-  click in the tree) connects it. Controls a role cannot use are hidden; the
+  the middle; and the selection's detail on the right. Opening a host (Enter,
+  a double click, or a click if the settings say so) connects it. Controls a role cannot use are hidden; the
   server still decides every write.
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import Server from '@lucide/svelte/icons/server';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import Upload from '@lucide/svelte/icons/upload';
+  import Download from '@lucide/svelte/icons/download';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Cable from '@lucide/svelte/icons/cable';
+  import Eye from '@lucide/svelte/icons/eye';
+  import Terminal from '@lucide/svelte/icons/terminal';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import Monitor from '@lucide/svelte/icons/monitor';
+  import Star from '@lucide/svelte/icons/star';
+  import StarOff from '@lucide/svelte/icons/star-off';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Copy from '@lucide/svelte/icons/copy';
+  import FolderInput from '@lucide/svelte/icons/folder-input';
+  import SquareCheck from '@lucide/svelte/icons/square-check';
+  import Trash from '@lucide/svelte/icons/trash';
+  import Unplug from '@lucide/svelte/icons/unplug';
+  import Columns2 from '@lucide/svelte/icons/columns-2';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
+  import KeyRound from '@lucide/svelte/icons/key-round';
+  import Radar from '@lucide/svelte/icons/radar';
+  import Radio from '@lucide/svelte/icons/radio';
+  import Send from '@lucide/svelte/icons/send';
+  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Lock from '@lucide/svelte/icons/lock';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import PanelBottom from '@lucide/svelte/icons/panel-bottom';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Wrench from '@lucide/svelte/icons/wrench';
   import X from '@lucide/svelte/icons/x';
@@ -23,7 +54,8 @@
   import MenuButton from '../components/MenuButton.svelte';
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
-  import { getShell, toggleTheme } from '../shell';
+  import { getShell, storeCollapsed, storedCollapsed, toggleTheme, type PaneSide } from '../shell';
+  import { SvelteMap } from 'svelte/reactivity';
   import {
     canEdit,
     createFolder,
@@ -34,6 +66,7 @@
     listHosts,
     subtreeHosts,
     deleteHost,
+    duplicateHost,
     listWorkspaces,
     moveFolder,
     moveHost,
@@ -52,8 +85,11 @@
   import Detail from './Detail.svelte';
   import { inheritedChanges, sameChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
+  import BulkBar from './BulkBar.svelte';
+  import BulkEditDialog from './BulkEditDialog.svelte';
+  import { Chosen } from './chosen.svelte';
   import NewHostDialog from './NewHostDialog.svelte';
-  import type { CreatedHost } from './api';
+  import type { BulkAction, BulkHost, CreatedHost } from './api';
   import Palette from './Palette.svelte';
   import { blankTab, openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
@@ -70,6 +106,10 @@
   import { TerminalTabs, type Edge, type Pane, type PaneKind, type TerminalTarget } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
+  import { sessionTabs } from '../terminal/last-session';
+  import { Recovery } from '../terminal/recovery.svelte';
+  import RecoveryOffer from '../terminal/RecoveryOffer.svelte';
+  import type { HostOption, PaneHosts } from '../terminal/pane-hosts';
   import { canMove, DesktopWindows, MainWindows } from '../terminal/moves.svelte';
   import LayoutBar from '../terminal/LayoutBar.svelte';
   import { SavedLayouts } from '../terminal/saved-layouts.svelte';
@@ -82,6 +122,9 @@
   import TotpNotice from '../totp/Notice.svelte';
   import { MacroStore } from '../macros/store.svelte';
   import type { SendTargets } from '../macros/targets';
+  import { getUserSettings, UserSettings } from '../settings/store.svelte';
+  import Braces from '@lucide/svelte/icons/braces';
+  import CircleDot from '@lucide/svelte/icons/circle-dot';
   import { sendLine } from '../terminal/multiexec';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -91,8 +134,21 @@
     | { mode: 'rename'; row: Row }
     | { mode: 'delete'; row: Row };
 
+  interface Props {
+    /**
+     * Whether this screen is on show. It stays mounted while the user is on
+     * another page, hidden, so that terminals, files panes, MultiExec and
+     * pop-out links stay as they were; it must then leave the URL and the
+     * keyboard alone.
+     */
+    active?: boolean;
+  }
+  let { active = true }: Props = $props();
+
   const api = getApi();
   const shell = getShell();
+  /** The user's settings (R0.10); the defaults outside the app shell. */
+  const settings = getUserSettings() ?? new UserSettings(null);
   /** The desktop app opens BMC panels in the default browser (T8.D2). */
   const desktop = shell?.desktop?.() ?? false;
 
@@ -113,8 +169,8 @@
   let opening: TreeModel | null = null;
 
   let edit = $state<Edit | null>(null);
-  /** The host just created with the New host dialog, for its next steps; cleared on dismiss. */
-  let created = $state<CreatedHost | null>(null);
+  /** The host just created or duplicated, for its next steps; cleared on dismiss. */
+  let created = $state<(CreatedHost & { copyOf?: string; skippedProfiles?: boolean }) | null>(null);
   let name = $state('');
   let editError = $state('');
   let busy = $state(false);
@@ -124,6 +180,35 @@
   let moveBusy = $state(false);
   let moveError = $state('');
   let moveAlert = $state<HTMLParagraphElement>();
+  let duplicating = $state(false);
+
+  /** Which side panes are hidden, remembered on this device (R0.10). */
+  let hidden = $state({ tree: storedCollapsed('tree'), detail: storedCollapsed('detail') });
+  function hide(side: PaneSide, collapsed: boolean) {
+    hidden[side] = collapsed;
+    storeCollapsed(side, collapsed);
+  }
+  /** Something in the detail panel is about to be shown: it must be on screen. */
+  const showDetail = () => hide('detail', false);
+
+  /** The hosts chosen for editing together (R0.10), and the dialog with them. */
+  const chosen = new Chosen();
+  let bulk = $state<string[] | null>(null);
+  function editChosen() {
+    if (chosen.size > 0) bulk = [...chosen.ids];
+  }
+
+  /** After a bulk edit: nothing stays chosen, and the tree and detail are read again. */
+  async function bulkApplied(action: BulkAction, results: BulkHost[]) {
+    const m = model;
+    chosen.clear();
+    if (!m) return;
+    if (action === 'delete' && results.some((r) => !r.error && r.id === selected?.host?.id)) choose(null);
+    await refresh(m);
+    if (model !== m) return;
+    if (selected?.kind === 'host') selected = m.rows.find((r) => r.key === selected?.key) ?? selected;
+    visit++;
+  }
 
   // A refused move may come from a drop deep in a long tree; bring its message into view.
   $effect(() => {
@@ -183,6 +268,8 @@
    * a history entry; opening a workspace or restoring one replaces it.
    */
   function writeURL(ws: string, row: Row | null, push = false) {
+    // On another page the address is that page's.
+    if (!active) return;
     const url = new URL(location.href);
     url.searchParams.set('w', ws);
     url.searchParams.delete('host');
@@ -201,8 +288,27 @@
   /** Counts selections; a URL restore that a newer selection overtook is dropped. */
   let selectGen = 0;
 
+  /**
+   * The icons of the hosts read so far, for the terminal tabs: tabs outlive
+   * the tree they were opened from.
+   */
+  const icons = new SvelteMap<string, { icon?: string; detectedIcon?: string }>();
+  $effect(() => {
+    const lists = Object.values(model?.lists ?? {}).map((l) => l.hosts);
+    for (const hosts of [...lists, model?.favorites ?? [], model?.recent ?? []]) {
+      for (const h of hosts) {
+        const marks = { icon: h.icon, detectedIcon: h.detectedIcon };
+        const known = untrack(() => icons.get(h.id));
+        if (known?.icon !== marks.icon || known?.detectedIcon !== marks.detectedIcon) icons.set(h.id, marks);
+      }
+    }
+  });
+
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
+  // The top bar says on other pages that terminals are open.
+  $effect(() => shell?.terminalsOpen?.(tabs.panes.filter((p) => p.kind !== 'empty').length));
+  onDestroy(() => shell?.terminalsOpen?.(0));
   /**
    * Pop-out windows: browser windows on the web (T9.2b); on the desktop,
    * native windows that Go opens, since the desktop never calls
@@ -212,6 +318,31 @@
   onMount(() => windows?.start());
   /** Saved layouts (T9.2d): restored panes wait disconnected for Connect. */
   const saved = new SavedLayouts(api, tabs, windows, desktop);
+  /**
+   * The last session (R0.10, T103): saved as panes change, offered at the
+   * next start. Only in the app shell, where the user's settings are.
+   */
+  const recovery = getUserSettings()
+    ? new Recovery(api, settings, {
+        desktop,
+        tabs,
+        reconnectTelnet: (p) => void reconnectTelnet(p),
+        reconnectSerial: (p) => void reconnectSerial(p),
+        openWindows: (w) => void saved.openRecovered(w),
+        placements: () => saved.placements(),
+      })
+    : null;
+  onMount(() => void recovery?.check());
+  onDestroy(() => recovery?.stop());
+  $effect(() => {
+    if (!recovery) return;
+    const main = sessionTabs(tabs);
+    const others = [...(windows?.layouts.sessions ?? [])];
+    const touched = tabs.panes.some((p) => p.kind !== 'empty' && !(p.restored === 'layout' && p.disconnected));
+    // Turning recovery off deletes what is stored.
+    void settings.recover;
+    untrack(() => recovery.changed(main, others, touched));
+  });
   const popOut = windows
     ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }
     : undefined;
@@ -262,6 +393,7 @@
     panel = null;
     lastPanel = { id: t.endpoint.id, at: Date.now() };
     const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
+    if (res.ok === true) noteRecent(t.ws, t.hostId);
     if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
     else if (!res.ok) {
       lastPanel = { id: '', at: 0 };
@@ -272,11 +404,25 @@
 
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
+  /** Records a host as recently opened in the open workspace. */
+  function noteRecent(ws: string, hostId: string) {
+    if (model?.workspace === ws) void model.noteRecent(hostId);
+  }
+
+  async function toggleFavorite(h: Host) {
+    const m = model;
+    if (!m) return;
+    moveError = '';
+    const err = await m.setFavorite(h.id, !m.isFavorite(h.id));
+    if (model === m) moveError = err;
+  }
+
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
     if (!current || !canConnect) return;
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
+    noteRecent(current.id, h.id);
   }
 
   /** The open terminal of a host of this workspace, if any. */
@@ -337,7 +483,7 @@
     } finally {
       connecting.delete(key);
     }
-    if (destroyed || current?.id !== ws.id) return drop();
+    if (destroyed || !active || current?.id !== ws.id) return drop();
     // The user has moved on: another host was opened, or a dialog is up.
     // Opening now would take the keyboard, or swap a confirmation.
     if (wanted !== key || document.querySelector('[role="dialog"]')) return drop();
@@ -380,6 +526,7 @@
 
   async function addEndpoint(h: Host) {
     notice = null;
+    showDetail();
     if (selected?.host?.id !== h.id) await goToHost(h);
     addEndpointFor = h.id;
   }
@@ -387,8 +534,9 @@
   /** The tree's row buttons and menus follow the endpoints the detail panel read. */
   function endpointsRead(hostId: string, endpoints: Endpoint[]) {
     untrack(() => {
-      for (const list of Object.values(model?.lists ?? {})) {
-        for (const h of list.hosts) if (h.id === hostId) h.endpoints = endpoints;
+      const lists = Object.values(model?.lists ?? {}).map((l) => l.hosts);
+      for (const hosts of [...lists, model?.favorites ?? [], model?.recent ?? []]) {
+        for (const h of hosts) if (h.id === hostId) h.endpoints = endpoints;
       }
     });
   }
@@ -411,23 +559,31 @@
       const panels = refs.filter((e) => e.kind !== 'ssh');
       const which = (list: typeof refs, e: (typeof refs)[number]) => (list.length > 1 ? ` (${e.address}:${e.port})` : '');
       const pane = paneOf(h.id);
-      if (pane) add('show', 'Show open terminal', () => showPane(pane));
-      for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }));
-      for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }));
-      for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }));
+      if (pane) add('show', 'Show open terminal', () => showPane(pane), { icon: Eye });
+      for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }), { icon: Terminal });
+      for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }), { icon: FolderOpen });
+      for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }), { icon: Monitor });
+    }
+    if (h) {
+      add('favorite', model?.isFavorite(h.id) ? 'Remove from favourites' : 'Add to favourites', () => void toggleFavorite(h), {
+        separator: out.length > 0,
+        icon: model?.isFavorite(h.id) ? StarOff : Star,
+      });
     }
     const own = r.kind === 'folder' && !r.folder?.ancestorOnly ? r.folder : undefined;
     if (editable && own) {
-      add('new-host', 'New host here', () => begin({ mode: 'new-host', parent: own.id }), { separator: out.length > 0 });
-      add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }));
+      add('new-host', 'New host here', () => begin({ mode: 'new-host', parent: own.id }), { separator: out.length > 0, icon: Server });
+      add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }), { icon: FolderPlus });
     }
     const src = fleetSourceOf(r);
-    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0 });
-    if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0 });
+    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0, icon: Activity });
+    if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0, icon: SquareTerminal });
     if (editable && (h || own)) {
-      add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0 });
-      add('move', 'Move to…', () => startMove(r));
-      add('delete', 'Delete…', () => deleteRow(r), { danger: true });
+      add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0, icon: Pencil });
+      if (h) add('duplicate', 'Duplicate', () => void duplicate(h), { icon: Copy });
+      add('move', 'Move to…', () => startMove(r), { icon: FolderInput });
+      if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id), { icon: SquareCheck });
+      add('delete', 'Delete…', () => deleteRow(r), { danger: true, icon: Trash });
     }
     return out;
   }
@@ -439,20 +595,20 @@
   /** What Add offers: a host or folder beside the selection, or an import. */
   function addItems(): MenuItem[] {
     return [
-      { id: 'host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
-      { id: 'folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
-      { id: 'import', label: 'Import hosts…', separator: true, run: () => (transfer = 'import') },
+      { id: 'host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
+      { id: 'folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
+      { id: 'import', label: 'Import hosts…', icon: Upload, separator: true, run: () => (transfer = 'import') },
     ];
   }
 
   function toolItems(): MenuItem[] {
     const out: MenuItem[] = [];
     if (canRunFleet) {
-      out.push({ id: 'run', label: selected && ['host', 'folder', 'smart'].includes(selected.kind) ? `Run command on ${selected.label}…` : 'Run command…', run: () => runCommand() });
-      out.push({ id: 'runbooks', label: 'Runbooks', run: openRunbooks });
+      out.push({ id: 'run', icon: SquareTerminal, label: selected && ['host', 'folder', 'smart'].includes(selected.kind) ? `Run command on ${selected.label}…` : 'Run command…', run: () => runCommand() });
+      out.push({ id: 'runbooks', label: 'Runbooks', icon: BookOpen, run: openRunbooks });
     }
-    if (desktop && canConnect) out.push({ id: 'serial', label: 'Serial console…', run: () => (serialPicker = true) });
-    out.push({ id: 'export', label: 'Export workspace…', separator: out.length > 0, run: () => (transfer = 'export') });
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Serial console…', icon: Cable, run: () => (serialPicker = true) });
+    out.push({ id: 'export', label: 'Export workspace…', icon: Download, separator: out.length > 0, run: () => (transfer = 'export') });
     return out;
   }
 
@@ -483,6 +639,7 @@
     requestTelnet(target, () => {
       fleet = null;
       tabs.open(target, 'telnet');
+      noteRecent(ws, h.id);
     });
   }
 
@@ -515,6 +672,53 @@
       return { hosts: [], complete: false };
     }
   }
+
+  /** The hosts a new pane can open on (R0.10): the workspace's hosts with an SSH endpoint. */
+  const paneHosts: PaneHosts = {
+    async load() {
+      const ws = current;
+      if (!ws || !model) return { hosts: [], complete: false };
+      try {
+        const pages = await Promise.all([
+          listHosts(api, ws.id, { unfiled: true }, null),
+          ...model.childFolders(null).map((f) => subtreeHosts(api, ws.id, f.id)),
+        ]);
+        const out = new Map<string, HostOption>();
+        let complete = true;
+        for (const page of pages) {
+          if (!page.ok) complete = false;
+          else {
+            if (page.data.next !== null || page.data.hosts.length >= fleetLimit) complete = false;
+            for (const h of page.data.hosts) {
+              if (h.endpoints && !h.endpoints.some((e) => e.kind === 'ssh')) continue;
+              out.set(h.id, { id: h.id, name: h.name, environment: h.environment });
+            }
+          }
+        }
+        return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+      } catch {
+        return { hosts: [], complete: false };
+      }
+    },
+    async target(hostId) {
+      const ws = current;
+      if (!ws || !canConnect) return 'You cannot connect in this workspace.';
+      let detail, hostSettings;
+      try {
+        [detail, hostSettings] = await Promise.all([getHost(api, ws.id, hostId), resolvedSettings(api, ws.id, { host: hostId })]);
+      } catch {
+        return 'That host cannot be opened.';
+      }
+      if (!detail.ok) return errorText(detail);
+      if (!hostSettings.ok) return errorText(hostSettings);
+      const e = detail.data.endpoints.find((x) => x.kind === 'ssh');
+      const name = detail.data.host.name;
+      if (!e) return `${name} has no SSH endpoint.`;
+      const environment = (hostSettings.data.environment.value as Environment | null) ?? null;
+      noteRecent(ws.id, hostId);
+      return { workspace: ws.id, hostId, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
+    },
+  };
 
   /**
    * Opens the port the picker chose. The tied host's environment is read
@@ -642,6 +846,7 @@
     }
     // The pane may have closed, or the workspace changed, meanwhile.
     if (!tabs.pane(at) || current?.id !== ws.id) return;
+    const empty = tabs.pane(at)?.kind === 'empty';
     const failed = !detail.ok ? detail : !settings.ok ? settings : null;
     if (failed || !detail.ok || !settings.ok) {
       if (failed) tabs.notice = errorText(failed);
@@ -657,8 +862,9 @@
     }
     const environment = (settings.data.environment.value as Environment | null) ?? null;
     const e = eps[0];
-    if (!tabs.split(at, edge, { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) }))
-      tabs.notice = 'A tab holds at most 4 panes.';
+    const target = { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
+    if (empty ? tabs.fill(at, target) : tabs.split(at, edge, target)) noteRecent(ws.id, h.id);
+    else tabs.notice = 'A tab holds at most 8 panes.';
   }
 
   /**
@@ -670,7 +876,8 @@
     if (!tabs.canSplit(tabs.tabOf(p.id))) return;
     tabs.notice = '';
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
-    if (p.kind === 'serial') return;
+    // An empty pane has no host to split onto (R0.10).
+    if (p.kind === 'serial' || p.kind === 'empty') return;
     let res;
     try {
       res = await resolvedSettings(api, p.workspace, { host: p.hostId });
@@ -688,7 +895,7 @@
     if (p.kind === 'telnet') {
       const target = { ...p, environment };
       requestTelnet(target, () => {
-        if (tabs.pane(p.id) && !tabs.split(p.id, edge, target, 'telnet')) tabs.notice = 'A tab holds at most 4 panes.';
+        if (tabs.pane(p.id) && !tabs.split(p.id, edge, target, 'telnet')) tabs.notice = 'A tab holds at most 8 panes.';
       });
     } else tabs.split(p.id, edge, { ...p, environment });
   }
@@ -734,6 +941,7 @@
     }
     if (current?.id === ws.id && model) await restore(model);
     else await open(ws, true);
+    showDetail();
     focusEndpoint = t.endpointId;
   }
 
@@ -741,6 +949,7 @@
   async function showPin(t: PanelTarget) {
     panel = null;
     if (!model) return;
+    showDetail();
     await goToHost({ id: t.hostId, name: t.hostName, folderId: hostFolder(t.hostId), environment: t.environment }, false);
     focusEndpoint = null;
     await tick();
@@ -762,9 +971,11 @@
    * tab with its last pane), Alt+Shift+Right and Left switch tabs, and
    * Alt+Shift+Up leaves the terminal for its tab (Tab goes to the shell
    * there). Alt+Shift+= splits the focused pane right and Alt+Shift+- down;
-   * Alt+Shift+] and [ move the focus to the next and previous pane.
+   * Alt+Shift+] and [ move the focus to the next and previous pane, and
+   * Alt+Shift+F makes the focused pane fill the window (and back). Escape is
+   * never taken: it reaches the terminal.
    */
-  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft'];
+  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft', 'KeyF'];
   const isTabShortcut = (e: KeyboardEvent) =>
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
   /** A macro shortcut the user bound (T9.5); any other Ctrl+Alt key goes to the terminal. */
@@ -773,6 +984,7 @@
     return key && macros?.phase === 'ready' ? macros.byShortcut(key) : undefined;
   };
   const isShortcut = (e: KeyboardEvent) => isTabShortcut(e) || !!macroOfKey(e);
+  onDestroy(() => tabs.recorder.cancel());
 
   const focusedPane = $derived(tabs.pane(tabs.tab(tabs.active)?.focused ?? -1));
 
@@ -784,7 +996,10 @@
     else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
     else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
       void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
-    else if (event.code === 'BracketRight') tabs.focusNext(1);
+    else if (event.code === 'KeyF' && focusedPane) {
+      tabs.maximized = tabs.maximized === null ? focusedPane.id : null;
+      tabs.focusAsks++;
+    } else if (event.code === 'BracketRight') tabs.focusNext(1);
     else if (event.code === 'BracketLeft') tabs.focusNext(-1);
     else if (event.code === 'ArrowRight') tabs.move(1);
     else if (event.code === 'ArrowLeft') tabs.move(-1);
@@ -845,6 +1060,8 @@
   // Back and forward: a new workspace opens; otherwise the selection follows the URL.
   onMount(() => {
     const onPop = () => {
+      // Coming back from another page is resume's work.
+      if (!active || location.pathname !== '/') return;
       const w = new URL(location.href).searchParams.get('w');
       const ws = workspaces.find((x) => x.id === w);
       if (ws && ws.id !== current?.id) void open(ws, true);
@@ -875,6 +1092,7 @@
 
   /** Opens a workspace; with keep, the selection in the URL is restored. */
   async function open(ws: Workspace, keep = false) {
+    if (current && current.id !== ws.id) tabs.recorder.cancel();
     current = ws;
     selectGen++;
     selected = null;
@@ -888,12 +1106,14 @@
     notice = null;
     addEndpointFor = null;
     fleet = null;
+    chosen.clear();
+    bulk = null;
     telnetPolicy = null;
     telnet = null;
     void getTelnetPolicy(api, ws.id).then((res) => {
       if (current?.id === ws.id) telnetPolicy = res.ok ? res.data : null;
     });
-    saved.skipPending();
+    saved.skipPending(false);
     saved.notice = '';
     if (!keep) writeURL(ws.id, null);
     model = null;
@@ -918,6 +1138,74 @@
     // The layout marked "open at start", disconnected, once per workspace (T9.2d).
     if (model === m) void saved.openAtStart(ws.id);
   }
+
+  /** Leaving for another page: dialogs and menus of this one close, polling stops. */
+  function suspend() {
+    paletteOpen = false;
+    menu = null;
+    edit = null;
+    moving = null;
+    macroPanel = false;
+    sendingMacro = null;
+    panel = null;
+    telnetConfirm = null;
+    serialConfirm = null;
+    serialPicker = false;
+    transfer = null;
+    bulk = null;
+    wanted = '';
+    redfish?.stop();
+  }
+
+  /** Bumped on every return, so that the detail panel reads again. */
+  let visit = $state(0);
+
+  /**
+   * Back on this page: what other pages may have changed (workspaces, rights,
+   * hosts, profiles, macros) is read again, and the address is honoured.
+   * Open terminals are not touched.
+   */
+  async function resume() {
+    if (phase !== 'ready') {
+      void start();
+      return;
+    }
+    const res = await listWorkspaces(api);
+    if (destroyed || !active) return;
+    if (res.ok) workspaces = res.data;
+    const q = new URL(location.href).searchParams;
+    const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces.find((w) => w.id === current?.id) ?? workspaces[0];
+    if (!ws) return;
+    if (ws.id !== current?.id || !model) {
+      await open(ws, ws.id === q.get('w'));
+      return;
+    }
+    current = ws;
+    const m = model;
+    redfish?.stop();
+    redfish = new RedfishStatus(api, ws.id);
+    redfish.start();
+    void macros?.load();
+    void getTelnetPolicy(api, ws.id).then((r) => {
+      if (current?.id === ws.id) telnetPolicy = r.ok ? r.data : null;
+    });
+    await refresh(m);
+    if (destroyed || !active || model !== m) return;
+    if (q.has('host') || q.has('folder')) await restore(m);
+    else writeURL(ws.id, selected);
+    visit++;
+  }
+
+  let wasActive = true;
+  $effect(() => {
+    const now = active;
+    untrack(() => {
+      if (now === wasActive) return;
+      wasActive = now;
+      if (now) void resume();
+      else suspend();
+    });
+  });
 
   function pick(event: Event) {
     const ws = workspaces.find((w) => w.id === (event.currentTarget as HTMLSelectElement).value);
@@ -992,6 +1280,26 @@
     return '';
   }
 
+  /** Copies a host, then selects the copy and says what is left to do. */
+  async function duplicate(h: Host) {
+    const m = model;
+    const ws = current;
+    if (!m || !ws || !editable || moveBusy) return;
+    moveError = '';
+    moveBusy = true;
+    duplicating = true;
+    const res = await duplicateHost(api, ws.id, h.id);
+    duplicating = false;
+    moveBusy = false;
+    if (model !== m) return;
+    if (!res.ok) {
+      moveError = errorText(res);
+      return;
+    }
+    await hostCreated(res.data, false);
+    created = { ...res.data, copyOf: h.name };
+  }
+
   /** After the New host dialog created a host: show it in the tree, select it, and list its next steps. */
   async function hostCreated(h: CreatedHost, another: boolean) {
     const m = model;
@@ -1002,6 +1310,7 @@
     await m.loadHosts(group);
     selectKey(m, hostKey(group, h.id));
     created = h;
+    showDetail();
     if (!another) edit = null;
   }
 
@@ -1200,6 +1509,29 @@
     return { pane, group, run, openTerminals: tabs.panes.length };
   });
 
+  /** The macros the bar shows: none while it is hidden or there are none. */
+  const macroBarStore = $derived(
+    canConnect && settings.macroBar && macros?.phase === 'ready' && macros.macros.length > 0 ? macros : null,
+  );
+
+  /** The terminal a recording would start in: the focused one, connected. */
+  const recordable = $derived.by(() => {
+    const p = focusedPane;
+    if (!canConnect || macros?.phase !== 'ready' || !p || (p.kind !== 'terminal' && p.kind !== 'telnet')) return null;
+    // A recording is saved as this workspace's macro, so it is of its terminals only.
+    if (p.workspace !== current?.id) return null;
+    return tabs.recorder.pane === null && tabs.sessions.get(p.id)?.phase === 'connected' ? p : null;
+  });
+  function record() {
+    const p = recordable;
+    if (!p || !tabs.recorder.start(p.id)) return;
+    showPane(p);
+  }
+  // Stop opens the editor with what was recorded.
+  $effect(() => {
+    if (tabs.recorder.result && active) untrack(() => (macroPanel = true));
+  });
+
   /**
    * A shortcut or a pinned button (Decision 7): it never runs a macro. A
    * one-line snippet the user need not review again is typed into the
@@ -1214,19 +1546,22 @@
   let transfer = $state<'export' | 'import' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
+  /** Whether something lies over the terminals: a dialog, or the password form. */
+  const covered = () => !!grid?.closest('[hidden]') || !!document.querySelector('[role="dialog"], [role="alertdialog"]');
   function globalKey(event: KeyboardEvent) {
+    if (!active) return;
     const m = macroOfKey(event);
     if (m) {
       event.preventDefault();
-      if (!edit && !moving && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
       return;
     }
     if (isTabShortcut(event)) {
-      if (!edit && !moving && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || edit || moving || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
+    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -1243,17 +1578,17 @@
     if (h && canConnect) {
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
-        out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+        out.push({ id: `terminal:${e.id}`, label, icon: Terminal, run: () => openTerminal(h, env, e) });
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
-        out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
+        out.push({ id: `files:${e.id}`, label: files, icon: FolderOpen, run: () => openTerminal(h, env, e, 'sftp') });
       }
       // Telnet (T9.7): every label says it is unencrypted; prod asks first.
       for (const t of envKnown ? selectedTelnet : []) {
-        out.push({ id: `telnet:${t.id}`, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
+        out.push({ id: `telnet:${t.id}`, icon: Unplug, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
       }
       for (const e of selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
-        out.push({ id: `panel:${e.id}`, label, run: () => requestPanel(h, env, e) });
+        out.push({ id: `panel:${e.id}`, label, icon: Monitor, run: () => requestPanel(h, env, e) });
       }
       // The keyboard way to put another host beside the focused pane.
       const at = focusedPane;
@@ -1264,48 +1599,54 @@
           const target = { workspace: ws, hostId: h.id, hostName: h.name, environment: env, endpointId: e.id, endpoint: addr(e) };
           out.push({
             id: `split:${e.id}`,
+            icon: Columns2,
             label,
             run: () => {
               fleet = null;
-              void tabs.split(at.id, 'right', target);
+              if (tabs.split(at.id, 'right', target)) noteRecent(ws, h.id);
             },
           });
         }
       }
     }
-    if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', run: () => (serialPicker = true) });
+    if (h) {
+      out.push({ id: 'favorite', icon: model?.isFavorite(h.id) ? StarOff : Star, label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
+    }
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', icon: Cable, run: () => (serialPicker = true) });
     if (editable) {
-      out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
-      out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
+      out.push({ id: 'new-host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
+      out.push({ id: 'new-folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
       const r = selected;
-      if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
+      if (h) out.push({ id: 'duplicate', icon: Copy, label: `Duplicate host ${h.name}`, run: () => void duplicate(h) });
+      if (chosen.size > 0) out.push({ id: 'bulk', icon: ListChecks, label: `Edit ${chosen.size} chosen hosts…`, run: editChosen });
+      if (r && renamable) out.push({ id: 'move', icon: FolderInput, label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
     const src = selectedFleet;
-    if (src) out.push({ id: 'fleet', label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
+    if (src) out.push({ id: 'fleet', icon: Activity, label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
-    if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
-    if (ws) out.push({ id: 'export', label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
-    if (ws && editable) out.push({ id: 'import', label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
-    if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', icon: KeyRound, run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
+    if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
+    if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', icon: Radar, run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     if (ws && canRunFleet) {
       const r = selected;
       const on = r && (r.kind === 'host' || r.kind === 'folder' || r.kind === 'smart') ? ` on ${r.label}` : '';
-      out.push({ id: 'run-command', label: `Run command${on}…`, run: () => runCommand(r) });
-      out.push({ id: 'runbooks', label: 'Open runbooks', run: openRunbooks });
+      out.push({ id: 'run-command', icon: SquareTerminal, label: `Run command${on}…`, run: () => runCommand(r) });
+      out.push({ id: 'runbooks', label: 'Open runbooks', icon: BookOpen, run: openRunbooks });
       // MultiExec (T9.4): the picker starts with the focused pane chosen.
       if (tabs.panes.some((p) => p.kind === 'terminal')) {
         const at = focusedPane;
-        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at?.kind === 'terminal' ? [at.id] : []) });
+        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', icon: Radio, run: () => tabs.broadcast.pick(at?.kind === 'terminal' ? [at.id] : []) });
       }
     }
     if (ws && macros?.phase === 'ready') {
-      out.push({ id: 'macros', label: 'Macros…', run: () => (macroPanel = true) });
-      for (const m of macros.macros) out.push({ id: `macro:${m.id}`, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
+      out.push({ id: 'macros', label: 'Macros…', icon: Braces, run: () => (macroPanel = true) });
+      for (const m of macros.macros) out.push({ id: `macro:${m.id}`, icon: Send, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => toggleTheme() });
-    if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void settings.update({ theme: toggleTheme() }) });
+    if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', icon: desktop ? Lock : LogOut, run: shell.logout });
     for (const w of workspaces) {
-      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
+      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, icon: ArrowLeftRight, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
     }
     return out;
   });
@@ -1368,10 +1709,35 @@
   void start();
 </script>
 
+{#snippet macroBar(store: MacroStore)}
+  <ButtonBar
+    {store}
+    onUse={useMacro}
+    onPanel={() => (macroPanel = true)}
+    place={settings.macroBarPlacement}
+    onMove={(place) => void settings.update({ macroBarPlacement: place })}
+    onHide={() => void settings.update({ macroBar: false })}
+    onRecord={recordable ? record : undefined}
+  />
+{/snippet}
+
+{#snippet macroTools()}
+  <!-- The macro bar has its own Record button. -->
+  {#if recordable && !macroBarStore}
+    <Button variant="ghost" onclick={record}>{#snippet icon()}<CircleDot />{/snippet}Record macro</Button>
+  {/if}
+  {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
+    <Button variant="ghost" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
+    {#if !settings.macroBar && macros.macros.length > 0}
+      <Button variant="ghost" onclick={() => void settings.update({ macroBar: true })}>{#snippet icon()}<PanelBottom />{/snippet}Show macro bar</Button>
+    {/if}
+  {/if}
+{/snippet}
+
 <!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
 <svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
-<main class="workspace" bind:this={grid}>
+<main class="workspace" class:tree-closed={hidden.tree} class:detail-closed={hidden.detail} bind:this={grid}>
   <nav class="pane tree" aria-label="Organization">
     {#if phase === 'loading'}
       <p class="empty small" role="status">Loading workspaces…</p>
@@ -1413,7 +1779,7 @@
 
       {#if moveError}
         <p bind:this={moveAlert} class="lr-field__error" role="alert">{moveError}</p>
-      {:else if moveBusy && !moving}
+      {:else if moveBusy && !moving && !duplicating}
         <p class="empty small" role="status">Checking what the move changes…</p>
       {/if}
 
@@ -1421,12 +1787,14 @@
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
         {#key model}
-          <HostFinder {model} onOpen={openFound}>
+          {@const openOnClick = settings.values.hostClick !== 'details'}
+          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
             <Tree
               {model}
               selected={selected?.key ?? null}
               onSelect={choose}
               onOpen={(r) => r.host && void connect(r.host)}
+              {openOnClick}
               hasMenu={(r) => rowMenu(r).length > 0}
               onMenu={openMenu}
               {hasPanelButton}
@@ -1437,13 +1805,20 @@
               onDrop={editable ? dropMove : undefined}
               onDragHost={canConnect ? (h) => (dragHost = h && tabs.tabs.length > 0 ? h : null) : undefined}
               status={redfish ? (id) => redfish!.byHost(id) : undefined}
+              chosen={editable ? chosen : undefined}
             />
           </HostFinder>
         {/key}
+        <!-- Below the tree: a bar above it would move the rows between two Ctrl+clicks. -->
+        {#if editable}<BulkBar {chosen} onEdit={editChosen} />{/if}
       {/if}
     {/if}
   </nav>
-  <PaneSeparator onWidth={(w) => grid?.style.setProperty('--tree-user', String(w))} />
+  <PaneSeparator
+    collapsed={hidden.tree}
+    onCollapsed={(c) => hide('tree', c)}
+    onWidth={(w) => grid?.style.setProperty('--tree-user', String(w))}
+  />
 
   {#if fleet && current}
     {@const src = fleet}
@@ -1456,6 +1831,8 @@
           currentHost={selected?.kind === 'host' ? (selected.host?.id ?? null) : null}
           onSelect={(h) => void goToHost(h)}
           onBack={backToTabs}
+          chosen={editable ? chosen : undefined}
+          onEditChosen={editChosen}
         />
       {/key}
     </section>
@@ -1470,15 +1847,19 @@
         <Button variant="ghost" aria-label="Dismiss" title="Dismiss" onclick={() => (notice = null)}>{#snippet icon()}<X />{/snippet}</Button>
       </div>
     {/if}
+    {#if recovery}<RecoveryOffer {recovery} />{/if}
     {#if windows}<OtherWindows {windows} />{/if}
     {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}
-      {#if macros?.phase === 'ready' && canConnect}
-        {@const store = macros}
-        <ButtonBar {store} onUse={useMacro} onPanel={() => (macroPanel = true)} />
+      {#if macroBarStore && settings.macroBarPlacement === 'top'}
+        {@render macroBar(macroBarStore)}
       {/if}
       <Terminals
+        tools={macroTools}
+        iconOf={(id) => icons.get(id)}
+        hosts={canConnect ? paneHosts : undefined}
         {tabs}
+        shown={active && !fleet}
         {isShortcut}
         onShowHostKey={showHostKey}
         onSplit={splitPane}
@@ -1490,16 +1871,31 @@
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
         onReconnectSerial={(p) => void reconnectSerial(p)}
       />
+      {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
+        {@render macroBar(macroBarStore)}
+      {/if}
     {:else}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
-        <h1 class="heading-2">No host open</h1>
-        <p class="body">
-          {canConnect ? 'Click a host in the tree to open its terminal or BMC panel.' : 'Select a host in the tree to see its details.'}
-        </p>
+        <EmptyState icon={pages.hosts.icon} text="No host open" heading>
+          {#if !canConnect}
+            Select a host in the tree to see its details.
+          {:else if settings.values.hostClick !== 'details'}
+            Click a host in the tree to open its terminal or BMC panel.
+          {:else}
+            Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
+          {/if}
+        </EmptyState>
       </div>
     {/if}
   </section>
+
+  <PaneSeparator
+    side="detail"
+    collapsed={hidden.detail}
+    onCollapsed={(c) => hide('detail', c)}
+    onWidth={(w) => grid?.style.setProperty('--detail-user', String(w))}
+  />
 
   <aside class="pane detail" aria-label="Detail">
     {#if (selected?.kind === 'host' || selected?.kind === 'folder') && model && current}
@@ -1508,6 +1904,12 @@
         {@const c = created}
         <section class="next" aria-label="Next steps for {c.name}">
           <h2 class="label">Next steps for {c.name}</h2>
+          {#if c.copyOf}
+            <p class="small" role="status">
+              Duplicated {c.copyOf}. Host keys and TLS pins are not copied: they must be confirmed again.
+              {#if c.skippedProfiles}Credential profiles were not assigned, because only admins may assign them.{/if}
+            </p>
+          {/if}
           <ul class="small">
             {#if c.endpoints.length === 0}
               <li>Add an endpoint below to reach the host.</li>
@@ -1523,12 +1925,15 @@
           <Button variant="ghost" onclick={() => (created = null)}>Dismiss</Button>
         </section>
       {/if}
-      {#key `${current.id}:${selected.key}`}
+      {#key `${current.id}:${selected.key}:${visit}`}
         <Detail
           model={m}
           workspace={current}
           row={selected}
           onRename={renameRow}
+          onDuplicate={editable && selected.host ? () => void duplicate(selected!.host!) : undefined}
+          favorite={!!selected.host && m.isFavorite(selected.host.id)}
+          onFavorite={selected.host ? () => void toggleFavorite(selected!.host!) : undefined}
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
@@ -1580,11 +1985,16 @@
     store={macros}
     canPersonal={canConnect}
     canShared={current?.role === 'admin'}
+    recorded={tabs.recorder.result}
+    onRecordedDone={() => tabs.recorder.cancel()}
     onSend={(m) => {
       macroPanel = false;
       sendingMacro = m;
     }}
-    onClose={() => (macroPanel = false)}
+    onClose={() => {
+      tabs.recorder.cancel();
+      macroPanel = false;
+    }}
   />
 {/if}
 
@@ -1673,6 +2083,16 @@
   />
 {/if}
 
+{#if bulk && current}
+  <BulkEditDialog
+    workspace={current}
+    ids={bulk}
+    folders={folderChoices.filter((f) => !model?.folder(f.id)?.ancestorOnly)}
+    onApplied={(a, r) => void bulkApplied(a, r)}
+    onClose={() => (bulk = null)}
+  />
+{/if}
+
 {#if edit}
   {#if edit.mode === 'new-host' && current}
     <NewHostDialog
@@ -1731,7 +2151,8 @@
     border-left: 4px solid var(--accent);
     border-radius: var(--radius-sm);
   }
-  .next h2 {
+  .next h2,
+  .next p {
     margin: 0;
   }
   .next ul {
@@ -1740,13 +2161,13 @@
   }
   /* Pane widths are layout dimensions, kept here in one place. */
   .workspace {
-    --detail-width: minmax(16rem, 22rem);
-
     flex: 1;
     min-height: 0;
     display: grid;
-    /* The left pane's width is the separator's, never over 40 % of the window. */
-    grid-template-columns: min(calc(var(--tree-user, 320) * 1px), 40vw) auto minmax(0, 1fr) var(--detail-width);
+    /* Side widths are the separators', never over 40 % and 35 % of the window. */
+    grid-template-columns:
+      var(--tree-col, min(calc(var(--tree-user, 320) * 1px), 40vw)) auto minmax(0, 1fr) auto
+      var(--detail-col, min(calc(var(--detail-user, 352) * 1px), 35vw));
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -1755,6 +2176,23 @@
     overflow: auto;
     background: var(--bg-100);
     padding: var(--space-4);
+  }
+
+  .tree-closed {
+    --tree-col: 0;
+  }
+
+  .detail-closed {
+    --detail-col: 0;
+  }
+
+  /* A hidden pane stays as it is, out of sight and out of the tab order. */
+  .tree-closed .tree,
+  .detail-closed .detail {
+    visibility: hidden;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
   }
 
   .tree {
@@ -1802,10 +2240,6 @@
     width: 100%;
   }
 
-  .detail {
-    border-left: 1px solid var(--border-100);
-  }
-
   .detail-name {
     margin: 0 0 var(--space-2);
     overflow-wrap: anywhere;
@@ -1846,17 +2280,7 @@
   .empty-state {
     /* Centred in the space under the bars. */
     margin: auto;
-    text-align: center;
-    padding: var(--space-12);
-  }
-
-  .empty-state h1 {
-    margin: 0 0 var(--space-2);
-  }
-
-  .empty-state p {
-    margin: 0;
-    color: var(--ink-200);
+    padding: var(--space-6);
   }
 
   .dialog-form {

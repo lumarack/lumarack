@@ -268,6 +268,22 @@ The T9 features ship in 0.9.0-rc.1; where a row still says planned, its brief in
 | T99 | The second factor is removed or bypassed by someone else (X2, X3): a hijacked session disables it or enrols the attacker's device, an admin reset is abused, a password door stays open next to single sign-on in a requiring workspace | Enrolment needs the password; disabling, new codes and linking an identity need password and code; all CSRF-protected and throttled; enrolment ends every other session; resets are instance-admin only, never oneself, end the target's sessions and are audited; the requirement applies to every account with a password, linked or not. Residual: an instance admin can reset another user's factor and password, or link an identity to another account, visible in the audit log | T1.8 | done |
 
 
+### 6.15 Daily use (release 0.10)
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T100 | A hostile host's output (X4) triggers a paste, a link or a reconnect, or shows a link whose text differs from its target | Output never calls paste, open or connect: links open only from a user's click, after a dialog showing the real target, and only `http` and `https`; no clipboard escape sequence is handled; reconnect follows only a lost connection reported by the server, a bounded number of times, with a stop button; after an automatic reconnect the user must use the pane before another follows, and a host that closes the connection in order (a logout) is not a loss | R0.10 | done |
+| T101 | Copy on select or right-click paste runs text the user did not mean to run | Every paste path shares one filter: ESC and C1 bytes removed, size bounded, a line break or any other control character asks first; right-click paste and copy on select are user settings | R0.10 | done |
+| T102 | A recorded macro captures a password or token | Only text the terminal shows is recorded (unechoed input cannot be read); lines after a password prompt are left out; unsure lines are left out or marked; nothing is stored or sent before the user saves; the secret warning stays | R0.10 | done |
+| T103 | Session recovery connects without consent, or shows one user another's hosts, or keeps secrets | IDs and arrangement only, per user on the server, strictly validated; nothing connects before a click; hosts and rights are read again; prod keeps its confirmations | R0.10 | done |
+| T104 | A bulk edit reaches hosts the user may not change, or deletes many by mistake | One permission check and one audit event per host, a preview, the same checks again for every host when the change is applied, bounds, and a typed confirmation to delete prod hosts | R0.10 | done |
+| T105 | Duplicating or copying a host carries a credential assignment or pin to a new address (T44, T45) | No pin or secret is copied; an assignment is copied by reference only for a caller with `manage_credentials` | R0.10 | done |
+| T106 | A hostile or huge PuTTY or MobaXterm file, or one holding passwords | Size, line and count bounds, fuzzed parsers, files only; password fields are never read into the plan and the preview says they were left out | R0.10 | done |
+| T107 | "Test connection" probes the network or sends a credential to an unverified device (G7, T26) | No credential, no pin, the address guard of endpoints, `edit` and `connect`, rate limits, audit | R0.10 | done |
+| T108 | A generated key is weak or its private half leaves the server (G1) | `crypto/rand`, Ed25519 or RSA 3072 and 4096 only, stored straight in the vault, returned only by the audited reveal | R0.10 | done |
+| T109 | A host's banner injects markup or an unexpected value through icon detection (X4) | The banner is matched against a fixed list and only the list's name is stored and drawn | R0.10 | done |
+| T110 | State of one user (terminals, scrollback, macros, recordings in progress) stays for the next now that screens stay mounted | The screens are destroyed at sign-out, session end, another user and desktop Lock; module-level memory is cleared | R0.10 | done |
+
 ## 7. Review of merged work
 
 Before T1.2c starts, verify these against the merged code and record the result in the T1.2c pull request:

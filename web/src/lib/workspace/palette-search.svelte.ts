@@ -1,6 +1,7 @@
 // The command palette's sources: hosts searched on the server (debounced,
 // bounded, stale answers dropped), folders and smart folders matched in the
 // browser from the loaded tree, and the actions the screen offers.
+import type { Component } from 'svelte';
 import { errorText, type Api } from '../api';
 import { searchHosts, type Folder, type Host, type SmartFolder } from './api';
 
@@ -41,6 +42,7 @@ export function matchNames<T extends Folder | SmartFolder>(items: T[], q: string
 export interface Action {
   id: string;
   label: string;
+  icon?: Component<{ 'aria-hidden'?: 'true' }>;
   run: () => void;
 }
 

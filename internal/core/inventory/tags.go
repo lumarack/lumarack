@@ -93,6 +93,25 @@ func (s *Service) SetHostTags(ctx context.Context, actorID, workspaceID, hostID 
 	return own, nil
 }
 
+// changeHostTags changes a host's own tags as they are inside the
+// transaction, so that a tag added meanwhile is not lost. It checks and
+// audits as SetHostTags does.
+func (s *Service) changeHostTags(ctx context.Context, actorID, workspaceID, hostID string,
+	change func([]string) []string) error {
+	ev := newEvent(ActionHostTags, actorID, workspaceID, "host:"+auditID(hostID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
+		tags, err := ownTags(ctx, tx, workspaceID, hostID)
+		if err != nil {
+			return err
+		}
+		_, err = setHostTags(ctx, tx, workspaceID, hostID, change(tags), ev.Details)
+		return err
+	})
+}
+
 // SetHostTagsTx is SetHostTags inside tx (T6.1b): the same checks, and its
 // event appended in tx with details added. A refusal is returned, not
 // audited.

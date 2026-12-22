@@ -125,8 +125,8 @@ type Options struct {
 }
 
 func (o Options) valid() bool {
-	return slices.Contains([]string{FormatCSV, FormatJSON, FormatSSHConfig}, o.Format) &&
-		(o.OnConflict == OnConflictSkip || o.OnConflict == OnConflictFail) && len(o.FolderID) <= 64 && printable(o.FolderID)
+	return slices.Contains([]string{FormatCSV, FormatJSON, FormatSSHConfig, FormatPuTTY, FormatMobaXterm}, o.Format) &&
+		(o.OnConflict == OnConflictSkip || o.OnConflict == OnConflictFail || o.OnConflict == OnConflictCopy) && len(o.FolderID) <= 64 && printable(o.FolderID)
 }
 
 // Preview is the outcome of planning a file. PlanHash is empty when the
@@ -177,6 +177,10 @@ func (s *Service) prepare(ctx context.Context, workspaceID string, o Options, bo
 		d, err = ReadCSV(bytes.NewReader(data), s.cfg.Limits)
 	case FormatJSON:
 		d, err = ReadJSON(bytes.NewReader(data), s.cfg.Limits)
+	case FormatPuTTY:
+		d, err = ReadPuTTY(bytes.NewReader(data), s.cfg.Limits)
+	case FormatMobaXterm:
+		d, err = ReadMobaXterm(bytes.NewReader(data), s.cfg.Limits)
 	default:
 		d, err = ReadSSHConfig(bytes.NewReader(data), s.cfg.Limits)
 	}
@@ -273,6 +277,7 @@ func refusal(err error) bool {
 
 func counts(details map[string]any, pv Preview) {
 	details["folders_created"], details["hosts_created"], details["hosts_skipped"] = pv.FoldersCreated, pv.HostsCreated, pv.HostsSkipped
+	details["hosts_copied"] = pv.HostsCopied
 	details["endpoints"], details["warnings"], details["errors"] = pv.Endpoints, pv.WarningCount, pv.ErrorCount
 }
 

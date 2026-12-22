@@ -118,8 +118,8 @@ type Issue struct {
 	Line  int
 	Field string
 	Code  string
-	// Ref is the cleaned IdentityFile path for CodeIdentityFile; empty
-	// otherwise.
+	// Ref is the cleaned IdentityFile path for CodeIdentityFile, or the new
+	// name for CodeHostCopied; empty otherwise.
 	Ref string
 }
 

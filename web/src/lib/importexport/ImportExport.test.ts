@@ -4,7 +4,7 @@ import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
 import { chooseItem, itemNames, openMenu } from '../menu.test-util';
 import Workspace from '../workspace/Workspace.svelte';
-import { parsePreview } from './api';
+import { guessFormat, parsePreview } from './api';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn(), pushState: vi.fn(), goto: vi.fn() }));
 
@@ -239,5 +239,21 @@ describe('parsePreview', () => {
     expect(p.warnings).toEqual([{ line: 1, field: '', code: 'keyword_ignored', ref: '' }]);
     const many = parsePreview({ ...preview(), warnings: Array.from({ length: 500 }, () => ({ line: 1, code: 'keyword_ignored' })) })!;
     expect(many.warnings).toHaveLength(200);
+  });
+});
+
+describe('import formats and keeping both (R0.10)', () => {
+  it('guesses a PuTTY or MobaXterm file from its name', () => {
+    expect(guessFormat('putty.reg')).toBe('putty');
+    expect(guessFormat('All.mxtsessions')).toBe('mobaxterm');
+    expect(guessFormat('config')).toBe('ssh_config');
+  });
+
+  it('reads how many hosts are added under a new name', () => {
+    const body = {
+      folders_created: 0, hosts_created: 1, hosts_skipped: 0, hosts_copied: 1, endpoints: 1, error_count: 0,
+      warning_count: 1, errors: [], warnings: [{ line: 2, field: 'name', code: 'host_copied', ref: 'web (copy)' }],
+    };
+    expect(parsePreview(body)).toMatchObject({ hostsCopied: 1, warnings: [{ ref: 'web (copy)' }] });
   });
 });

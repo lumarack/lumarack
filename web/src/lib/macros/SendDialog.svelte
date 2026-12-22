@@ -265,7 +265,7 @@
       <p class="small">
         Opens Run command with this text, where you choose the hosts and see them before anything runs.
         {#if targets.openTerminals > 0}
-          Run command is another page: the {targets.openTerminals} terminal{targets.openTerminals === 1 ? '' : 's'} open here will close.
+          Your {targets.openTerminals} open terminal{targets.openTerminals === 1 ? ' stays' : 's stay'} connected on the Hosts page.
         {/if}
       </p>
       <div class="lr-dialog__actions">

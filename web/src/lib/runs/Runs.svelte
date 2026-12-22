@@ -7,6 +7,9 @@
   the confirmations, and who may read a run.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { onDestroy, tick } from 'svelte';
@@ -278,8 +281,11 @@
 {/snippet}
 
 <main class="runs">
-  <header class="head">
-    <h1 class="heading-1">Run command</h1>
+  <PageHeader
+    title={pages.runs.label}
+    icon={pages.runs.icon}
+    description="Run one command on many hosts and read each result."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="runs-workspace">Workspace</label>
@@ -288,7 +294,7 @@
         </select>
       </div>
     {/if}
-  </header>
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
 
@@ -298,7 +304,7 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if !current}
-    <p class="small muted"><NoWorkspace /></p>
+    <EmptyState icon={pages.runs.icon} text="No workspace yet"><NoWorkspace /></EmptyState>
   {:else}
     {#if canRun}
       <section class="composer" aria-labelledby="runs-new" bind:this={composer}>
@@ -434,7 +440,9 @@
       {#if runsError}
         <p class="lr-field__error" role="alert">{runsError}</p>
       {:else if runs.length === 0}
-        <p class="small muted">No run that you can see in this workspace.</p>
+        <EmptyState icon={pages.runs.icon} text="No run that you can see in this workspace.">
+          {canRun ? 'Choose hosts and a command above, then Preview hosts.' : 'Your own runs appear here.'}
+        </EmptyState>
       {:else}
         <table class="lr-hosttable">
           <thead>
@@ -507,18 +515,6 @@
     padding: var(--space-4);
     border: 1px solid var(--border-200);
     border-radius: var(--radius-md);
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    margin: 0;
-    flex: 1;
   }
 
   .muted {

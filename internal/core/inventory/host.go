@@ -22,6 +22,10 @@ type Host struct {
 	FolderID    string
 	Name        string
 	Notes       string
+	// Icon is the user's choice and DetectedIcon what a connection
+	// suggested; both are names of Icons, or empty.
+	Icon         string
+	DetectedIcon string
 }
 
 // NewHost describes a host to create.
@@ -29,12 +33,14 @@ type NewHost struct {
 	FolderID string
 	Name     string
 	Notes    string
+	Icon     string
 }
 
 // HostUpdate holds the fields to change; nil leaves a field as it is.
 type HostUpdate struct {
 	Name  *string
 	Notes *string
+	Icon  *string
 }
 
 // Audit actions for hosts.
@@ -78,7 +84,7 @@ func validNotes(notes string) bool {
 // folder-scoped member creates hosts only in a folder they may edit
 // (T10.1).
 func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, in NewHost) (Host, error) {
-	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
+	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes, Icon: in.Icon}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+h.ID)
 	ev.Details["folder"] = auditID(h.FolderID)
 	if err := s.write(ctx, &ev, func(tx *sql.Tx) error {
@@ -101,7 +107,7 @@ func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, i
 // its failure.
 func (s *Service) CreateHostTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, in NewHost,
 	details map[string]any) (Host, error) {
-	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes}
+	h := Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.FolderID, Notes: in.Notes, Icon: in.Icon}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+h.ID)
 	ev.Details["folder"] = auditID(h.FolderID)
 	maps.Copy(ev.Details, details)
@@ -124,6 +130,9 @@ func createHost(ctx context.Context, tx *sql.Tx, h *Host, name string, details m
 	if !validNotes(h.Notes) {
 		return ErrInvalidNotes
 	}
+	if !validIcon(h.Icon) {
+		return ErrInvalidIcon
+	}
 	if err := workspaceExists(ctx, tx, h.WorkspaceID); err != nil {
 		return err
 	}
@@ -141,8 +150,8 @@ func createHost(ctx context.Context, tx *sql.Tx, h *Host, name string, details m
 	if err := hostNameFree(ctx, tx, h.WorkspaceID, h.ID, h.Name); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO hosts (id, workspace_id, folder_id, name, notes) VALUES (?, ?, ?, ?, ?)`,
-		h.ID, h.WorkspaceID, nullable(h.FolderID), h.Name, h.Notes); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO hosts (id, workspace_id, folder_id, name, notes, icon) VALUES (?, ?, ?, ?, ?, ?)`,
+		h.ID, h.WorkspaceID, nullable(h.FolderID), h.Name, h.Notes, h.Icon); err != nil {
 		return fmt.Errorf("creating host: %w", err)
 	}
 	return nil
@@ -179,8 +188,15 @@ func (s *Service) UpdateHost(ctx context.Context, actorID, workspaceID, hostID s
 			ev.Details["notes_bytes"] = len(*u.Notes)
 			h.Notes = *u.Notes
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET name = ?, notes = ? WHERE workspace_id = ? AND id = ?`,
-			h.Name, h.Notes, workspaceID, h.ID); err != nil {
+		if u.Icon != nil {
+			if !validIcon(*u.Icon) {
+				return ErrInvalidIcon
+			}
+			ev.Details["icon"] = *u.Icon
+			h.Icon = *u.Icon
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET name = ?, notes = ?, icon = ? WHERE workspace_id = ? AND id = ?`,
+			h.Name, h.Notes, h.Icon, workspaceID, h.ID); err != nil {
 			return fmt.Errorf("updating host: %w", err)
 		}
 		return nil
@@ -206,6 +222,11 @@ func (s *Service) MoveHost(ctx context.Context, actorID, workspaceID, hostID, fo
 		// The destination first: a hidden one answers as a missing one
 		// before anything reads it.
 		if err := org.AuthorizeFolderEdit(ctx, s.authz, actorID, workspaceID, folderID, ErrNotFound); err != nil {
+			return err
+		}
+		// Then the host: the bulk routes check none, and a hidden one
+		// must answer as a missing one (G12).
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
 			return err
 		}
 		var raw string
@@ -378,6 +399,39 @@ func (s *Service) setHostSettings(ctx context.Context, tx *sql.Tx, actorID, work
 	return nil
 }
 
+// changeHostSettings changes a host's own settings as they are inside the
+// transaction, so that a change made meanwhile is not undone. It checks and
+// audits as SetHostSettings does.
+func (s *Service) changeHostSettings(ctx context.Context, actorID, workspaceID, hostID string,
+	change func(*org.Settings)) error {
+	ev := newEvent(ActionHostSettings, actorID, workspaceID, "host:"+auditID(hostID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
+			return err
+		}
+		_, raw, err := host(ctx, tx, workspaceID, hostID)
+		if err != nil {
+			return err
+		}
+		st, err := storedOverrides(raw)
+		if err != nil {
+			return err
+		}
+		// A jump host the caller may not view is not one they name: leave
+		// it out, and setHostSettings keeps it.
+		if st.JumpHost != nil {
+			probe := st
+			probe.JumpHost = nil
+			org.KeepHiddenJumpHost(ctx, s.authz, actorID, workspaceID, st, &probe)
+			if probe.JumpHost != nil {
+				st.JumpHost = nil
+			}
+		}
+		change(&st)
+		return s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details)
+	})
+}
+
 // HostSettings returns a host's own overrides and its resolved settings
 // with their sources.
 func (s *Service) HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error) {
@@ -435,9 +489,9 @@ type queryRower interface {
 func host(ctx context.Context, q queryRower, workspaceID, hostID string) (Host, string, error) {
 	h := Host{WorkspaceID: workspaceID}
 	var raw string
-	err := q.QueryRowContext(ctx, `SELECT id, coalesce(folder_id, ''), name, notes, setting_overrides
+	err := q.QueryRowContext(ctx, `SELECT id, coalesce(folder_id, ''), name, notes, icon, detected_icon, setting_overrides
 		FROM hosts WHERE workspace_id = ? AND id = ?`, workspaceID, hostID).
-		Scan(&h.ID, &h.FolderID, &h.Name, &h.Notes, &raw)
+		Scan(&h.ID, &h.FolderID, &h.Name, &h.Notes, &h.Icon, &h.DetectedIcon, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, "", ErrNotFound
 	}
