@@ -696,7 +696,7 @@ describe('host statistics bar (T9.1)', () => {
     // Hiding the bar turns statistics off everywhere.
     await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Hide host statistics' }));
     await waitFor(() => expect(statsSent(second).at(-1)).toEqual({ type: 'stats', on: false }));
-    expect(within(statsBar()).getByText('Statistics are hidden on this device.')).toBeInTheDocument();
+    expect(within(statsBar()).getByText('Statistics are hidden.')).toBeInTheDocument();
   });
 
   it('works when storage is unavailable', async () => {

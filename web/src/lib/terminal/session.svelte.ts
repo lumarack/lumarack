@@ -17,7 +17,7 @@ export const frameMirror = 0x01;
 export const activeEveryMs = 15_000;
 
 import { isGroupId, groupStates, liveReasons, leaveReasons, joinCodes, type GroupState } from './multiexec';
-import { finalStates, statsOf, type HostStats, type StatsState } from './stats';
+import { finalStates, samples, statsOf, type HostStats, type StatsState } from './stats';
 import { settingsOf, type SerialSettings } from '../serial/serial';
 import { isTicket } from './windows';
 
@@ -126,6 +126,8 @@ export class TerminalSession {
   recording = $state(false);
   /** The latest host statistics sample (T9.1), numbers checked again here. */
   stats = $state<HostStats | null>(null);
+  /** The latest samples, for the graphs (R0.10): memory only, gone with the pane. */
+  history = $state.raw<HostStats[]>([]);
   /** Why there is no sample, if the server said. */
   statsState = $state<StatsState | null>(null);
   /** This terminal's MultiExec group (T9.4), as the server last said; null outside any. */
@@ -237,6 +239,7 @@ export class TerminalSession {
       if (!st || !this.#statsSent) return;
       if ('sample' in st) {
         this.stats = st.sample;
+        this.history = [...this.history.slice(1 - samples), st.sample];
         this.statsState = null;
       } else {
         this.stats = null;

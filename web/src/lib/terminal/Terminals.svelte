@@ -20,6 +20,7 @@
   import { boxVars } from './box';
   import BroadcastBar from './BroadcastBar.svelte';
   import BroadcastPicker from './BroadcastPicker.svelte';
+  import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import EmptyPane from './EmptyPane.svelte';
   import { columnsFor, type GridSize } from './grid';
   import LayoutPicker from './LayoutPicker.svelte';
@@ -162,11 +163,17 @@
     else tabs.sessions.delete(id);
   }
 
-  /** The bar's switch and place: per device, never workspace data. */
-  let prefs = $state<BarPrefs>(loadPrefs());
+  /**
+   * The bar's switch and place: the user's settings (R0.10), else what this
+   * device last chose. Never workspace data.
+   */
+  const settings = getUserSettings() ?? new UserSettings(null);
+  let device = $state<BarPrefs>(loadPrefs());
+  const prefs = $derived<BarPrefs>({ on: settings.values.statsBar ?? device.on, place: settings.values.statsPlacement ?? device.place });
   function setPrefs(p: BarPrefs) {
-    prefs = p;
+    device = p;
     savePrefs(p);
+    void settings.update({ statsBar: p.on, statsPlacement: p.place });
   }
   let pageVisible = $state(typeof document === 'undefined' || document.visibilityState !== 'hidden');
   $effect(() => {

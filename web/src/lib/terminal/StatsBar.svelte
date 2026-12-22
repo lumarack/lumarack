@@ -18,7 +18,8 @@
   import { relativeTime } from '../time';
   import { getHost } from '../workspace/api';
   import type { TerminalSession } from './session.svelte';
-  import { percent, rateText, sizeText, stateTexts, uptimeText, type Hardware, type Place } from './stats';
+  import Sparkline from './Sparkline.svelte';
+  import { historyText, percent, rateText, sizeText, stateTexts, uptimeText, type Hardware, type Place } from './stats';
   import type { Pane } from './tabs.svelte';
 
   interface Props {
@@ -88,6 +89,12 @@
 
   const st = $derived(session?.stats ?? null);
   const waiting = $derived(!st && !session?.statsState);
+  const history = $derived(session?.history ?? []);
+  const cpu = $derived(history.map((s) => s.cpu));
+  const mem = $derived(history.map((s) => (s.mem ? percent(s.mem) : null)));
+  const rx = $derived(history.map((s) => s.rx));
+  const tx = $derived(history.map((s) => s.tx));
+  const whole = (v: number) => `${v.toFixed(0)}%`;
   const una = 'unavailable';
 </script>
 
@@ -100,7 +107,7 @@
     {#if !pane}
       <span class="muted msg">No terminal in focus.</span>
     {:else if !on}
-      <span class="muted msg">Statistics are hidden on this device.</span>
+      <span class="muted msg">Statistics are hidden.</span>
     {:else if session?.statsState}
       <span class="muted msg" role="status">{stateTexts[session.statsState]}</span>
     {:else if waiting}
@@ -111,21 +118,33 @@
         {#if st.cpu !== null}
           <meter min="0" max="100" low={70} high={90} optimum={0} value={st.cpu} aria-label="CPU {st.cpu}%"></meter>
           {st.cpu.toFixed(0)}%
+          <Sparkline tone="cpu" max={100} values={cpu} label={historyText('CPU', cpu, whole)} />
         {:else}…{/if}
       </span>
       <span class="item" title={st.mem ? `${sizeText(st.mem.used)} of ${sizeText(st.mem.total)}` : undefined}>
         Mem {st.mem ? `${sizeText(st.mem.used)} / ${sizeText(st.mem.total)}` : una}
+        {#if st.mem}<Sparkline tone="memory" max={100} values={mem} label={historyText('Memory in use', mem, whole)} />{/if}
       </span>
       {#if st.swap && st.swap.total > 0}
         <span class="item">Swap {percent(st.swap)}%</span>
       {/if}
       <span class="item" title={st.disk ? `/ ${sizeText(st.disk.used)} of ${sizeText(st.disk.total)}` : undefined}>
         Disk / {st.disk ? `${percent(st.disk)}%` : una}
+        {#if st.disk}
+          <meter min="0" max="100" low={70} high={90} optimum={0} value={percent(st.disk)} aria-label="Disk / {percent(st.disk)}%"></meter>
+        {/if}
       </span>
       <span class="item">Load {st.load ? st.load.map((l) => l.toFixed(2)).join(' ') : una}</span>
       <span class="item">Up {st.uptime !== null ? uptimeText(st.uptime) : una}</span>
       <span class="item">
         Net ↓ {st.rx !== null ? rateText(st.rx) : '…'} ↑ {st.tx !== null ? rateText(st.tx) : '…'}
+        <Sparkline
+          tone="network"
+          values={rx}
+          second={tx}
+          label="{historyText('Received', rx, rateText)}. {historyText('Sent', tx, rateText)}"
+        />
+        <span class="legend">solid ↓, dashed ↑</span>
       </span>
     {/if}
   </span>
@@ -162,7 +181,21 @@
 </section>
 
 <style>
+  .legend {
+    color: var(--ink-200);
+    font-family: var(--font-sans);
+  }
+
+  /* A narrow bar keeps the numbers and leaves the graphs out. */
+  @container (max-width: 48rem) {
+    .values :global(.spark),
+    .legend {
+      display: none;
+    }
+  }
+
   .bar {
+    container-type: inline-size;
     display: flex;
     align-items: center;
     gap: var(--space-2);
