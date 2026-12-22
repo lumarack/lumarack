@@ -392,7 +392,8 @@
       out.push({ id: 'account', label: 'Account', href: '/account' });
       out.push({ id: 'password', label: 'Change password', run: openPasswordForm });
     }
-    out.push({ id: 'highlighting', label: 'Highlighting', separator: out.length > 0, run: () => (highlightOpen = true) });
+    out.push({ id: 'settings', label: 'Settings', href: link('/settings'), separator: out.length > 0 });
+    out.push({ id: 'highlighting', label: 'Highlighting', run: () => (highlightOpen = true) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void userSettings.update({ theme: toggleTheme() }) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: 'Members', href: link('/members'), separator: true });
     if (s.user.instanceAdmin) {

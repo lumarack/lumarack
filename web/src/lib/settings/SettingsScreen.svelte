@@ -1,0 +1,431 @@
+<!--
+  The user's own settings (R0.10): how the app looks and behaves for this
+  user. Each change is saved at once. What a workspace or the instance
+  decides is set elsewhere, linked below, and wins over anything here.
+-->
+<script lang="ts">
+  import { errorText, getApi } from '../api';
+  import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import { applyTerminalTheme, applyTheme, type ThemeChoice } from '../shell';
+  import { listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
+  import {
+    defaultScrollback,
+    getUserSettings,
+    maxFontSize,
+    maxScrollback,
+    minFontSize,
+    minScrollback,
+    UserSettings,
+    type Settings,
+  } from './store.svelte';
+
+  const api = getApi();
+  const settings = getUserSettings() ?? new UserSettings(api);
+  const uid = $props.id();
+
+  const themeNames: [ThemeChoice, string][] = [
+    ['system', 'Follow the system'],
+    ['light', 'Light'],
+    ['dark', 'Dark'],
+    ['midnight', 'Midnight (dark)'],
+    ['paper', 'Paper (light)'],
+    ['contrast', 'High contrast (dark)'],
+  ];
+  const terminalNames = [
+    ['app', 'Same as the app theme'],
+    ['dracula', 'Dracula'],
+    ['nord', 'Nord'],
+    ['gruvbox-dark', 'Gruvbox dark'],
+    ['gruvbox-light', 'Gruvbox light'],
+    ['tomorrow', 'Tomorrow'],
+    ['tomorrow-night', 'Tomorrow Night'],
+  ] as const;
+  const shortcuts = [
+    ['Ctrl+K', 'Command palette: find a host or an action'],
+    ['Alt+Shift+T', 'Open a terminal on the selected host'],
+    ['Alt+Shift+W', 'Close the focused pane'],
+    ['Alt+Shift+Left or Right', 'Switch terminal tabs'],
+    ['Alt+Shift+Up', 'Leave the terminal for its tab'],
+    ['Alt+Shift+= or -', 'Split the focused pane right or down'],
+    ['Alt+Shift+[ or ]', 'Move to the previous or next pane'],
+    ['Alt+Shift+F', 'Make the focused pane fill the window, and back'],
+    ['Ctrl+Shift+M', 'Move the selected hosts or folder in the tree'],
+    ['F2 and Delete', 'Rename or delete the selected item in the tree'],
+    ['Ctrl+Alt+letter or digit', 'Run the macro that has this shortcut'],
+  ];
+
+  const v = $derived(settings.values);
+  let error = $state('');
+  let saved = $state('');
+  let confirmReset = $state(false);
+  let workspaces = $state<Workspace[]>([]);
+  let workspace = $state('');
+  let folders = $state<Folder[]>([]);
+  let gen = 0;
+
+  async function save(patch: Settings) {
+    saved = '';
+    error = await settings.update(patch);
+    if (!error) saved = 'Saved.';
+  }
+
+  async function pickTheme(choice: ThemeChoice) {
+    applyTheme(choice);
+    await save({ theme: choice });
+  }
+
+  async function pickTerminal(id: NonNullable<Settings['terminalTheme']>) {
+    applyTerminalTheme(id);
+    await save({ terminalTheme: id });
+  }
+
+  /** A number field saves only a whole number within its bounds. */
+  async function number(input: HTMLInputElement, key: 'fontSize' | 'scrollback', lo: number, hi: number) {
+    const n = Number(input.value);
+    if (input.value.trim() === '' || !Number.isInteger(n) || n < lo || n > hi) {
+      saved = '';
+      error = `Give a whole number from ${lo} to ${hi}.`;
+      return;
+    }
+    await save({ [key]: n });
+  }
+
+  async function reset() {
+    confirmReset = false;
+    saved = '';
+    applyTheme('system');
+    applyTerminalTheme('app');
+    error = await settings.reset();
+    if (!error) saved = 'Every setting is back to its default.';
+  }
+
+  async function pickWorkspace(id: string) {
+    workspace = id;
+    folders = [];
+    const at = ++gen;
+    if (!id) return;
+    const res = await listFolders(api, id);
+    if (at !== gen) return;
+    if (res.ok) folders = res.data;
+    else error = errorText(res);
+  }
+
+  async function pickFolder(id: string) {
+    const next = { ...(v.newHostFolders ?? {}) };
+    if (id) next[workspace] = id;
+    else delete next[workspace];
+    await save({ newHostFolders: next });
+  }
+
+  /** A folder with its parents' names, so that two of the same name differ. */
+  function folderPath(f: Folder): string {
+    const names = [f.name];
+    const seen = new Set([f.id]);
+    let parent = f.parentId;
+    while (parent && !seen.has(parent)) {
+      seen.add(parent);
+      const up = folders.find((x) => x.id === parent);
+      if (!up) break;
+      names.unshift(up.name);
+      parent = up.parentId;
+    }
+    return names.join(' / ');
+  }
+
+  async function start() {
+    await settings.load();
+    const res = await listWorkspaces(api);
+    if (!res.ok) {
+      error = errorText(res);
+      return;
+    }
+    workspaces = res.data;
+    if (workspaces[0]) await pickWorkspace(workspaces[0].id);
+  }
+
+  void start();
+</script>
+
+{#snippet select(id: string, label: string, value: string, options: readonly (readonly [string, string])[], change: (v: string) => void, help = '')}
+  <div class="lr-field">
+    <label class="lr-field__label" for="{uid}-{id}">{label}</label>
+    <select
+      id="{uid}-{id}"
+      class="lr-input"
+      {value}
+      disabled={!settings.loaded}
+      aria-describedby={help ? `${uid}-${id}-help` : undefined}
+      onchange={(e) => change(e.currentTarget.value)}
+    >
+      {#each options as [option, text] (option)}
+        <option value={option}>{text}</option>
+      {/each}
+    </select>
+    {#if help}<p id="{uid}-{id}-help" class="lr-field__help">{help}</p>{/if}
+  </div>
+{/snippet}
+
+{#snippet check(id: string, label: string, checked: boolean, change: (v: boolean) => void)}
+  <label class="check body" for="{uid}-{id}">
+    <input id="{uid}-{id}" type="checkbox" {checked} disabled={!settings.loaded} onchange={(e) => change(e.currentTarget.checked)} />
+    <span>{label}</span>
+  </label>
+{/snippet}
+
+<main class="settings">
+  <header class="head">
+    <h1 class="heading-1">Settings</h1>
+    <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>Reset to defaults</Button>
+  </header>
+  <p class="small muted">These settings are yours. A workspace or instance rule always wins over them.</p>
+  <p class="small muted" role="status">{saved}</p>
+  {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+
+  <section aria-labelledby="{uid}-look">
+    <h2 id="{uid}-look" class="heading-2">Appearance</h2>
+    {@render select('theme', 'Theme', v.theme ?? 'system', themeNames, (x) => pickTheme(x as ThemeChoice))}
+    {@render select('terminal-theme', 'Terminal colours', v.terminalTheme ?? 'app', terminalNames, (x) =>
+      pickTerminal(x as NonNullable<Settings['terminalTheme']>),
+    )}
+  </section>
+
+  <section aria-labelledby="{uid}-terminal">
+    <h2 id="{uid}-terminal" class="heading-2">Terminal</h2>
+    <div class="lr-field">
+      <label class="lr-field__label" for="{uid}-font">Font size</label>
+      <input
+        id="{uid}-font"
+        class="lr-input"
+        type="number"
+        min={minFontSize}
+        max={maxFontSize}
+        value={v.fontSize ?? 14}
+        disabled={!settings.loaded}
+        data-transient
+        onchange={(e) => number(e.currentTarget, 'fontSize', minFontSize, maxFontSize)}
+      />
+      <p class="lr-field__help">A size set on a host or folder wins over this one.</p>
+    </div>
+    <div class="lr-field">
+      <label class="lr-field__label" for="{uid}-scrollback">Scrollback lines</label>
+      <input
+        id="{uid}-scrollback"
+        class="lr-input"
+        type="number"
+        min={minScrollback}
+        max={maxScrollback}
+        value={v.scrollback ?? defaultScrollback}
+        disabled={!settings.loaded}
+        data-transient
+        onchange={(e) => number(e.currentTarget, 'scrollback', minScrollback, maxScrollback)}
+      />
+    </div>
+    {@render select(
+      'cursor',
+      'Cursor',
+      v.cursorStyle ?? 'block',
+      [
+        ['block', 'Block'],
+        ['bar', 'Bar'],
+        ['underline', 'Underline'],
+      ],
+      (x) => save({ cursorStyle: x as Settings['cursorStyle'] }),
+    )}
+    {@render check('blink', 'Blink the cursor', settings.cursorBlink, (x) => save({ cursorBlink: x }))}
+    {@render check('copy', 'Copy what you select', settings.copyOnSelect, (x) => save({ copyOnSelect: x }))}
+    {@render check('paste', 'Paste with the right mouse button', settings.rightClickPaste, (x) => save({ rightClickPaste: x }))}
+    {@render select(
+      'bell',
+      'Bell',
+      settings.bell,
+      [
+        ['off', 'Off'],
+        ['visual', 'Flash the pane'],
+        ['sound', 'Play a sound'],
+      ],
+      (x) => save({ bell: x as Settings['bell'] }),
+    )}
+  </section>
+
+  <section aria-labelledby="{uid}-hosts">
+    <h2 id="{uid}-hosts" class="heading-2">Hosts</h2>
+    {@render select(
+      'click',
+      'A click on a host',
+      v.hostClick ?? 'details',
+      [
+        ['details', 'Shows its details'],
+        ['terminal', 'Opens a terminal'],
+      ],
+      (x) => save({ hostClick: x as Settings['hostClick'] }),
+    )}
+    {@render select(
+      'environment',
+      'Environment of a new host',
+      v.newHostEnvironment ?? '',
+      [
+        ['', 'The folder decides'],
+        ['lab', 'lab'],
+        ['staging', 'staging'],
+        ['prod', 'prod'],
+      ],
+      (x) => save({ newHostEnvironment: (x || undefined) as Settings['newHostEnvironment'] }),
+    )}
+    {#if workspaces.length > 0}
+      {#if workspaces.length > 1}
+        {@render select(
+          'workspace',
+          'Workspace for the default folder',
+          workspace,
+          workspaces.map((w) => [w.id, w.name] as const),
+          (x) => pickWorkspace(x),
+        )}
+      {/if}
+      {@render select(
+        'folder',
+        'Folder of a new host',
+        v.newHostFolders?.[workspace] ?? '',
+        [['', 'The selected folder'] as const, ...folders.map((f) => [f.id, folderPath(f)] as const)],
+        (x) => pickFolder(x),
+      )}
+    {/if}
+  </section>
+
+  <section aria-labelledby="{uid}-sessions">
+    <h2 id="{uid}-sessions" class="heading-2">Sessions</h2>
+    {@render check('recover', 'Offer to recover the previous session', settings.recover, (x) => save({ recover: x }))}
+    {@render check('reconnect', 'Reconnect SSH after a lost connection', settings.reconnect, (x) => save({ reconnect: x }))}
+  </section>
+
+  <section aria-labelledby="{uid}-bars">
+    <h2 id="{uid}-bars" class="heading-2">Macro bar and statistics</h2>
+    {@render check('macros', 'Show the macro bar', settings.macroBar, (x) => save({ macroBar: x }))}
+    {@render select(
+      'macros-place',
+      'Macro bar position',
+      settings.macroBarPlacement,
+      [
+        ['top', 'Top'],
+        ['bottom', 'Bottom'],
+      ],
+      (x) => save({ macroBarPlacement: x as Settings['macroBarPlacement'] }),
+    )}
+    {@render check('stats', 'Show host statistics', v.statsBar ?? true, (x) => save({ statsBar: x }))}
+    {@render select(
+      'stats-place',
+      'Statistics position',
+      v.statsPlacement ?? 'bottom',
+      [
+        ['top', 'Top'],
+        ['bottom', 'Bottom'],
+      ],
+      (x) => save({ statsPlacement: x as Settings['statsPlacement'] }),
+    )}
+  </section>
+
+  <section aria-labelledby="{uid}-keys">
+    <h2 id="{uid}-keys" class="heading-2">Keyboard shortcuts</h2>
+    <dl>
+      {#each shortcuts as [keys, what] (keys)}
+        <dt class="mono-small">{keys}</dt>
+        <dd class="body">{what}</dd>
+      {/each}
+    </dl>
+  </section>
+
+  <section aria-labelledby="{uid}-elsewhere">
+    <h2 id="{uid}-elsewhere" class="heading-2">Set elsewhere</h2>
+    <ul>
+      <li><a href="/account">Password and two-factor sign-in</a> (web only)</li>
+      <li><a href="/">Terminal type, font size and jump host of a host or folder</a>: its settings on the Hosts page</li>
+      <li>Highlighting of terminal output: your user menu, Highlighting</li>
+      <li>Macros: the Macros button above the terminals</li>
+      <li><a href="/members">Members and roles of a workspace</a></li>
+    </ul>
+  </section>
+</main>
+
+{#if confirmReset}
+  <Dialog title="Reset every setting?" onClose={() => (confirmReset = false)}>
+    <p class="lr-dialog__body">Your settings go back to their defaults. Hosts, profiles and macros are not touched.</p>
+    <div class="lr-dialog__actions">
+      <Button onclick={() => (confirmReset = false)}>Cancel</Button>
+      <Button variant="primary" onclick={reset}>Reset</Button>
+    </div>
+  </Dialog>
+{/if}
+
+<style>
+  .settings {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-6);
+    background: var(--bg-000);
+    color: var(--ink-100);
+  }
+
+  .settings p,
+  .settings h1,
+  .settings h2 {
+    margin: 0;
+  }
+
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .head h1 {
+    flex: 1;
+  }
+
+  .muted {
+    color: var(--ink-200);
+  }
+
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    max-width: 40rem;
+    padding: var(--space-4);
+    background: var(--bg-100);
+    border: 1px solid var(--border-100);
+    border-radius: var(--radius-lg);
+    /* Sections keep their height; the page scrolls. */
+    flex: none;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: var(--space-2) var(--space-4);
+    margin: 0;
+  }
+
+  dd {
+    margin: 0;
+  }
+
+  ul {
+    margin: 0;
+    padding-left: var(--space-6);
+  }
+
+  a {
+    color: var(--accent-text);
+  }
+</style>

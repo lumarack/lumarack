@@ -850,7 +850,7 @@ describe('user menu', () => {
     fakeServer(signedIn(operator, 'operator'));
     start();
     const menu = await menuOf('oper');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme']);
     expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
     expect(sections()).toEqual(links);
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
@@ -861,7 +861,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
     expect(sections()).toEqual(links);
@@ -875,7 +875,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Highlighting', 'Toggle light and dark theme', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Toggle light and dark theme', 'Administration']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 

@@ -136,6 +136,26 @@ export class UserSettings {
     return send;
   }
 
+  /** Puts every setting back to its default, on the server too; '' on success. */
+  async reset(): Promise<string> {
+    const api = this.#api;
+    this.#changed = {};
+    this.values = {};
+    if (!api) return '';
+    const gen = this.#generation;
+    // A load that has not answered must not bring the old values back.
+    await this.load();
+    if (gen !== this.#generation) return '';
+    this.values = { ...this.#changed };
+    const send = this.#saving.then(async () => {
+      if (gen !== this.#generation) return '';
+      const res = await api.send<undefined>('DELETE', path);
+      return res.ok ? '' : errorText(res);
+    });
+    this.#saving = send;
+    return send;
+  }
+
   /** Forgets the user's settings on sign-out; the next load reads them again. */
   forget() {
     this.#generation++;
