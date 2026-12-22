@@ -32,6 +32,14 @@ func OpenReleasePage(u string) error {
 	return shellOpen(u)
 }
 
+// OpenLink opens a terminal's link in the default browser (R0.10).
+func OpenLink(u string) error {
+	if err := checkLinkURL(u); err != nil {
+		return err
+	}
+	return shellOpen(u)
+}
+
 // shellOpen hands u to ShellExecuteW's "open" verb.
 func shellOpen(u string) error {
 	verb, err := windows.UTF16PtrFromString("open")

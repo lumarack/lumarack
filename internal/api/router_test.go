@@ -114,6 +114,15 @@ var reviewedRoutes = map[string]string{
 	"GET /api/prefs/highlight-rules":    "authenticated",
 	"PUT /api/prefs/highlight-rules":    "authenticated",
 	"DELETE /api/prefs/highlight-rules": "authenticated",
+	// The caller's own settings and last session (R0.10): the user comes
+	// from the session, the keys are global, the values are choices and
+	// IDs, strictly validated; nothing else is read or written.
+	"GET /api/prefs/settings":        "authenticated",
+	"PUT /api/prefs/settings":        "authenticated",
+	"DELETE /api/prefs/settings":     "authenticated",
+	"GET /api/prefs/last-session":    "authenticated",
+	"PUT /api/prefs/last-session":    "authenticated",
+	"DELETE /api/prefs/last-session": "authenticated",
 }
 
 func TestUncheckedRoutesAreReviewed(t *testing.T) {

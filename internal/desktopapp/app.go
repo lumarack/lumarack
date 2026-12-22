@@ -80,6 +80,9 @@ type Options struct {
 	// OpenURL opens a BMC panel's URL in the default browser
 	// (desktop.OpenBrowser).
 	OpenURL func(string) error
+	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
+	// the route out.
+	OpenLink func(string) error
 	// OpenRelease opens a release page in the default browser for the
 	// update notice (desktop.OpenReleasePage, T8.D6); nil leaves the
 	// notice without its button.
@@ -301,23 +304,25 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:      ssh,
-		Telnet:         telnet,
-		Recordings:     recordings,
-		Runs:           runs,
-		Layouts:        userPrefs,
-		Macros:         macro.New(db.DB, auditLog),
-		MacroPrefs:     userPrefs,
-		HighlightRules: userPrefs,
-		Files:          ssh,
-		Users:          users,
-		Members:        authz,
-		Audit:          auditLog,
-		UsernameKey:    userKey,
-		Desktop:        a.desktop,
-		DesktopOpen:    opts.OpenURL,
-		DesktopWindows: opts.Windows,
-		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
+		Terminals:       ssh,
+		Telnet:          telnet,
+		Recordings:      recordings,
+		Runs:            runs,
+		Layouts:         userPrefs,
+		Macros:          macro.New(db.DB, auditLog),
+		MacroPrefs:      userPrefs,
+		HighlightRules:  userPrefs,
+		UserPrefs:       userPrefs,
+		Files:           ssh,
+		Users:           users,
+		Members:         authz,
+		Audit:           auditLog,
+		UsernameKey:     userKey,
+		Desktop:         a.desktop,
+		DesktopOpen:     opts.OpenURL,
+		DesktopOpenLink: opts.OpenLink,
+		DesktopWindows:  opts.Windows,
+		DesktopOrigin:   opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
 		BMC:         bmc,
 		Forwards:    ssh,
 		Serial:      serial,

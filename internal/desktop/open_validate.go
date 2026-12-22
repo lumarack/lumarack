@@ -29,3 +29,28 @@ func checkReleaseURL(u string) error {
 	}
 	return nil
 }
+
+// maxLink bounds a link opened from a terminal.
+const maxLink = 2048
+
+// checkLinkURL accepts an http or https URL with a host and no user
+// information, in printable ASCII: a link a terminal showed, which the user
+// confirmed (R0.10, T100). Nothing else reaches the system's opener, so no
+// file, program or other protocol handler can be started from a host's
+// output.
+func checkLinkURL(u string) error {
+	refused := errors.New("only plain http and https links are opened")
+	if len(u) > maxLink {
+		return refused
+	}
+	for _, r := range u {
+		if r <= ' ' || r >= 0x7f || r == '\\' || r == '"' {
+			return refused
+		}
+	}
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Hostname() == "" || p.User != nil {
+		return refused
+	}
+	return nil
+}

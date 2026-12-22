@@ -30,7 +30,7 @@ const (
 	// MaxTabs bounds one window's tabs.
 	MaxTabs = 32
 	// MaxTabPanes is how many panes one tab holds (the page's maxPanes).
-	MaxTabPanes = 4
+	MaxTabPanes = 8
 	// MaxPanes bounds a layout's panes in all.
 	MaxPanes = 64
 	// MinRatio and MaxRatio bound a split's ratio, as the page does.

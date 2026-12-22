@@ -364,6 +364,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		RunbookRuns:    runs,
 		MacroPrefs:     userPrefs,
 		HighlightRules: userPrefs,
+		UserPrefs:      userPrefs,
 		Files:          ssh,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,

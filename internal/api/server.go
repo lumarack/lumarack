@@ -119,6 +119,11 @@ type Config struct {
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
+	// UserPrefs keeps each user's settings and last session (R0.10).
+	UserPrefs UserPrefs
+	// DesktopOpenLink opens an http or https link from a terminal in the
+	// default browser, after the user confirmed it; nil on the server.
+	DesktopOpenLink func(url string) error
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -438,6 +443,10 @@ func (s *Server) routes() http.Handler {
 	(&runbookHandlers{runbooks: s.cfg.Runbooks, logger: s.logger}).register(rt)
 	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
+	(&userPrefHandlers{prefs: s.cfg.UserPrefs, logger: s.logger}).register(rt)
+	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
+		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
+	}
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval
 	}

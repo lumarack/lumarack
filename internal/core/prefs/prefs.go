@@ -25,6 +25,10 @@ const (
 	// KeySerialPorts is the user's remembered serial ports in one
 	// workspace (T10.5): line settings and an optional host tie per port.
 	KeySerialPorts Key = "serial_ports"
+	// KeySettings is the user's own settings (R0.10), global.
+	KeySettings Key = "settings"
+	// KeyLastSession is what the user had open (R0.10), global.
+	KeyLastSession Key = "last_session"
 )
 
 // keySpec says where a key lives, how large its value may be and how it
@@ -47,6 +51,10 @@ func spec(k Key) (keySpec, bool) {
 		return keySpec{maxBytes: maxHighlightValue, validate: validHighlightValue}, true
 	case KeySerialPorts:
 		return keySpec{workspace: true, maxBytes: maxSerialValue, validate: validSerialValue}, true
+	case KeySettings:
+		return keySpec{maxBytes: maxSettingsValue, validate: validSettingsValue}, true
+	case KeyLastSession:
+		return keySpec{maxBytes: maxSessionBytes, validate: validLastSessionValue}, true
 	default:
 		return keySpec{}, false
 	}

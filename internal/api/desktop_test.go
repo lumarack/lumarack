@@ -105,6 +105,7 @@ func newDesktopHarness(t *testing.T, opts ...func(*Config)) desktopHarness {
 	cfg := testConfig(fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
 	cfg.Auth = fa
 	cfg.Desktop = d
+	cfg.DesktopOpenLink = func(string) error { return nil }
 	cfg.RBAC = &fakeRBAC{grants: map[string]map[string]bool{
 		"u-" + auth.LocalUsername: {string(rbac.PermManageVault): true},
 	}}
@@ -151,6 +152,7 @@ func (h desktopHarness) csrf(t *testing.T) http.Header {
 func desktopPatterns() []string {
 	return []string{"GET /api/desktop", "POST /api/desktop/setup", "POST /api/desktop/lock", "PUT /api/desktop/keychain",
 		"POST /api/desktop/socket-ticket", "POST /api/workspaces/{workspace}/export/dialog",
+		"POST /api/desktop/open-link",
 		"POST /api/desktop/windows", "DELETE /api/desktop/windows/{window}",
 		"POST /api/desktop/windows/{window}/handoff", "DELETE /api/desktop/windows/{window}/handoff",
 		"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/forwards",
@@ -210,6 +212,18 @@ func TestDesktopRoutes(t *testing.T) {
 		"GET /api/prefs/highlight-rules":    "authenticated",
 		"PUT /api/prefs/highlight-rules":    "authenticated",
 		"DELETE /api/prefs/highlight-rules": "authenticated",
+		// The caller's own settings and last session (R0.10): the user comes
+		// from the session, the keys are global, the values are choices and
+		// IDs, strictly validated; nothing else is read or written.
+		"GET /api/prefs/settings":        "authenticated",
+		"PUT /api/prefs/settings":        "authenticated",
+		"DELETE /api/prefs/settings":     "authenticated",
+		"GET /api/prefs/last-session":    "authenticated",
+		"PUT /api/prefs/last-session":    "authenticated",
+		"DELETE /api/prefs/last-session": "authenticated",
+		// Opens a confirmed http or https link from a terminal in the
+		// default browser; the opener refuses every other scheme (T100).
+		"POST /api/desktop/open-link": "authenticated",
 		// Secondary windows (T9.2c): a listed view and a window ID only, Go
 		// builds the URL; the handoff relays reattach tickets, whose attach
 		// route checks the user, session and terminal (T71, T72). In
