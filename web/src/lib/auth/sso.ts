@@ -123,6 +123,29 @@ export const linkIdentity = (api: Api, id: string, provider: string, subject: st
 
 export const unlinkIdentity = (api: Api, id: string) => api.send('DELETE', `${userPath(id)}/identity`);
 
+/** A new or reset account and its one-time password, which the server sends only this once. */
+export interface OneTimePassword {
+  username: string;
+  password: string;
+}
+
+const isOneTime = (data: unknown): data is { user: unknown; password: string } =>
+  isObj(data) && typeof data.password === 'string' && data.password !== '' && data.password.length <= 256 && userOf(data.user) !== null;
+
+async function oneTime(api: Api, path: string, body: unknown): Promise<ApiResult<OneTimePassword>> {
+  const res = await api.send('POST', path, body, isOneTime);
+  return res.ok ? { ...res, data: { username: userOf(res.data.user)!.username, password: res.data.password } } : res;
+}
+
+export const createUser = (api: Api, username: string) => oneTime(api, '/api/admin/users', { username });
+
+/** Ends the user's sessions; they must change the one-time password at sign-in. */
+export const resetPassword = (api: Api, id: string) => oneTime(api, `${userPath(id)}/reset-password`, {});
+
+/** Removing instance admin rights ends the user's sessions. */
+export const setInstanceAdmin = (api: Api, id: string, instanceAdmin: boolean) =>
+  api.send('PUT', `${userPath(id)}/instance-admin`, { instanceAdmin });
+
 /** Removes another user's second factor and ends their sessions (T1.8). */
 export const resetTotp = (api: Api, id: string) => api.send('DELETE', `${userPath(id)}/totp`);
 

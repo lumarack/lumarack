@@ -7,6 +7,7 @@
   the confirmations, and who may read a run.
 -->
 <script lang="ts">
+  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { onDestroy, tick } from 'svelte';
   import { errorText, getApi, type ApiError } from '../api';
@@ -297,7 +298,7 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if !current}
-    <p class="small muted">You are not a member of any workspace yet.</p>
+    <p class="small muted"><NoWorkspace /></p>
   {:else}
     {#if canRun}
       <section class="composer" aria-labelledby="runs-new" bind:this={composer}>

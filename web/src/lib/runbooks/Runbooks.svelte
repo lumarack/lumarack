@@ -7,6 +7,7 @@
   when and what. The server decides every permission.
 -->
 <script lang="ts">
+  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -274,7 +275,7 @@ steps:
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if !current}
-    <p class="small muted">You are not a member of any workspace yet.</p>
+    <p class="small muted"><NoWorkspace /></p>
   {:else}
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <section aria-labelledby="rb-list">

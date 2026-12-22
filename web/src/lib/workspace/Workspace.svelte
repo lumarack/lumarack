@@ -5,6 +5,7 @@
   the server still decides every write.
 -->
 <script lang="ts">
+  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
   import { onMount, tick } from 'svelte';
   import FolderInput from '@lucide/svelte/icons/folder-input';
@@ -1158,7 +1159,7 @@
       <Button onclick={start}>Try again</Button>
     {:else if workspaces.length === 0}
       <h2 class="pane-title label">Organization</h2>
-      <p class="empty small">You are not a member of any workspace yet. Ask an instance admin to add you to one.</p>
+      <p class="empty small"><NoWorkspace ask /></p>
     {:else}
       <div class="lr-field picker">
         <label class="lr-field__label" for="workspace-picker">Workspace</label>
