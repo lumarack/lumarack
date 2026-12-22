@@ -188,6 +188,9 @@ func (s *Service) AuthorizeSomeHost(ctx context.Context, userID string, perm Per
 	if scope != ScopeFolders {
 		return s.Authorize(ctx, userID, perm, workspaceID)
 	}
+	if err := s.secondFactor(ctx, userID, workspaceID); err != nil {
+		return err
+	}
 	if !rolePermissions[RoleOperator][perm] {
 		return ErrNotVisible
 	}
@@ -249,6 +252,9 @@ func (s *Service) authorizeObject(ctx context.Context, kind objectKind, userID s
 	}
 	if !member {
 		return ErrNotMember
+	}
+	if err := s.secondFactor(ctx, userID, workspaceID); err != nil {
+		return err
 	}
 	switch scope {
 	case ScopeWorkspace:
@@ -397,6 +403,9 @@ func (s *Service) Visible(ctx context.Context, userID, workspaceID string) (Visi
 	}
 	if !member {
 		return VisibleSet{}, ErrNotMember
+	}
+	if err := s.secondFactor(ctx, userID, workspaceID); err != nil {
+		return VisibleSet{}, err
 	}
 	switch scope {
 	case ScopeWorkspace:

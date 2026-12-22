@@ -169,7 +169,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		return err
 	}
 	vlt := vault.New(db.DB)
-	users := auth.New(db.DB, vlt.SetupWithPassphrase, auditLog)
+	users := auth.New(db.DB, vlt.SetupWithPassphrase, auditLog, auth.WithVault(vlt))
 	if err := prepareSetup(ctx, users, cfg, logger, console); err != nil {
 		return err
 	}
@@ -369,9 +369,13 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		BMCCertificate: bmcCert,
 		Users:          users,
 		Members:        authz,
-		Audit:          auditLog,
-		UsernameKey:    userKey,
-		Requests:       requests,
+		TwoFactor:      users,
+		TOTPPolicy:     authz,
+		// Off until the web UI can complete a two-factor login (T1.8b).
+		TOTPEnrolment: false,
+		Audit:         auditLog,
+		UsernameKey:   userKey,
+		Requests:      requests,
 	}).Run(ctx)
 }
 

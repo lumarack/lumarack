@@ -93,6 +93,18 @@ var reviewedRoutes = map[string]string{
 	"GET /api/session": "authenticated",
 	// Checks the current password, throttled like login (T1.6).
 	"POST /api/password": "authenticated",
+	// The second step of a login (T1.8): the pending login's cookie, made
+	// only by a right password; the unseal also needs the passphrase and
+	// manage_vault through rbac.
+	"POST /api/login/totp":        "public",
+	"POST /api/login/totp/unseal": "public",
+	// The caller's own second factor (T1.8), with the password for every
+	// change.
+	"GET /api/totp":                 "authenticated",
+	"POST /api/totp/enrol":          "authenticated",
+	"POST /api/totp/confirm":        "authenticated",
+	"POST /api/totp/disable":        "authenticated",
+	"POST /api/totp/recovery-codes": "authenticated",
 	// The state only, so the UI can say connections are disabled.
 	"GET /api/vault/status": "authenticated",
 	// The caller's own memberships only (T2.1a).

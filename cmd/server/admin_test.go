@@ -409,3 +409,44 @@ func privateDir(t *testing.T) string {
 	}
 	return dir
 }
+
+func TestAdminResetTOTP(t *testing.T) {
+	t.Parallel()
+	dir := privateDir(t)
+	db, users := openData(t, dir) // stays open, like a running server
+	ctx := t.Context()
+	admin, err := users.Setup(ctx, auth.SetupInput{Username: "admin", Password: []byte(cliPassword),
+		VaultPassphrase: []byte(cliPassphrase)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runAdmin(t, &fakeConsole{}, "reset-totp", "admin", "--data-dir", dir); code != exitFailed ||
+		!strings.Contains(stderr, "no two-factor login") {
+		t.Fatalf("not enrolled: %d %q", code, stderr)
+	}
+	for _, q := range []string{
+		`INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES ('totp', x'00', zeroblob(12), 't')`,
+		`UPDATE users SET totp_secret_ref = 'totp'`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr := runAdmin(t, &fakeConsole{}, "reset-totp", "admin", "--data-dir", dir)
+	if code != exitOK || !strings.Contains(stdout, "removed") {
+		t.Fatalf("reset: %d %q", code, stderr)
+	}
+	if u, err := users.User(ctx, admin.ID); err != nil || u.TOTPEnabled {
+		t.Fatalf("still enrolled: %v", err)
+	}
+	events := auditEvents(t, db, auth.ActionTOTPReset)
+	if len(events) != 2 || !strings.Contains(events[1], `"actor":"cli"`) {
+		t.Errorf("events %v", events)
+	}
+	if code, _, _ := runAdmin(t, &fakeConsole{}, "reset-totp", "nobody", "--data-dir", dir); code != exitFailed {
+		t.Errorf("unknown user: %d", code)
+	}
+	if code, _, _ := runAdmin(t, &fakeConsole{}, "reset-totp", "--data-dir", dir); code != exitUsage {
+		t.Errorf("no user: %d", code)
+	}
+}

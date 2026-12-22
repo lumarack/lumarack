@@ -139,7 +139,7 @@ type Config struct {
 type Accounts interface {
 	LoginExternal(ctx context.Context, identity auth.Identity, ip string) (string, auth.Session, error)
 	ProvisionExternal(ctx context.Context, identity auth.Identity, username string) (auth.User, error)
-	LinkOwnIdentity(ctx context.Context, userID string, identity auth.Identity) error
+	LinkOwnIdentity(ctx context.Context, userID, sessionRef string, identity auth.Identity) error
 	VerifyPassword(ctx context.Context, userID string, password []byte) error
 	Revoke(ctx context.Context, token string) error
 }
@@ -713,7 +713,7 @@ func (s *Service) ConfirmLink(ctx context.Context, handle, sessionRef, userID st
 	if !ok || p.cfg.Issuer != a.pending.Issuer {
 		return ErrNoPendingLink
 	}
-	return s.accounts.LinkOwnIdentity(ctx, userID, *a.pending)
+	return s.accounts.LinkOwnIdentity(ctx, userID, sessionRef, *a.pending)
 }
 
 // provisionCap bounds the users each provider may create per hour, so that a

@@ -152,12 +152,14 @@ func (s *Service) VerifyPassword(ctx context.Context, userID string, password []
 	return nil
 }
 
-// LinkOwnIdentity links userID, who confirmed it themself, to identity. It
+// LinkOwnIdentity links userID, who confirmed it themself in the session
+// sessionRef, to identity. That session must still exist in the transaction,
+// so an enrolment that ended it wins. It
 // never replaces a link (ErrAlreadyLinked; an admin relinks) and never moves
 // an identity linked to another user (ErrIdentityTaken); a disabled user
 // links nothing (ErrDisabled). The link and its user.link event (self) commit
 // together; refusals are audited.
-func (s *Service) LinkOwnIdentity(ctx context.Context, userID string, identity Identity) error {
+func (s *Service) LinkOwnIdentity(ctx context.Context, userID, sessionRef string, identity Identity) error {
 	ev := userEvent(ActionUserLink, userID, userID)
 	if err := identity.Validate(); err != nil {
 		return s.failed(ctx, ev, "invalid_identity", err)
@@ -165,10 +167,10 @@ func (s *Service) LinkOwnIdentity(ctx context.Context, userID string, identity I
 	ev.Details["provider"] = identity.Provider
 	ev.Details["subject"] = identity.Subject
 	ev.Details["self"] = true
-	return s.internal(ctx, ev, s.linkOwn(ctx, &ev, userID, identity))
+	return s.internal(ctx, ev, s.linkOwn(ctx, &ev, userID, sessionRef, identity))
 }
 
-func (s *Service) linkOwn(ctx context.Context, ev *audit.Event, userID string, identity Identity) error {
+func (s *Service) linkOwn(ctx context.Context, ev *audit.Event, userID, sessionRef string, identity Identity) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("linking identity: %w", err)
@@ -182,16 +184,20 @@ func (s *Service) linkOwn(ctx context.Context, ev *audit.Event, userID string, i
 	if err != nil {
 		return err
 	}
-	var disabled, other int
+	var disabled, other, live int
 	if err := tx.QueryRowContext(ctx, `SELECT u.disabled, (SELECT count(*) FROM users
-		WHERE external_provider = ? AND external_subject = ?) FROM users u WHERE u.id = ?`,
-		identity.Provider, identity.Subject, userID).Scan(&disabled, &other); err != nil {
+		WHERE external_provider = ? AND external_subject = ?),
+		(SELECT count(*) FROM sessions WHERE id = ? AND user_id = u.id) FROM users u WHERE u.id = ?`,
+		identity.Provider, identity.Subject, sessionRef, userID).Scan(&disabled, &other, &live); err != nil {
 		return fmt.Errorf("linking identity: %w", err)
 	}
 	switch {
 	case disabled == 1:
 		_ = tx.Rollback()
 		return s.failed(ctx, *ev, "disabled", ErrDisabled)
+	case live == 0:
+		_ = tx.Rollback()
+		return s.failed(ctx, *ev, "session_ended", ErrSessionInvalid)
 	case t.external != nil:
 		_ = tx.Rollback()
 		return s.failed(ctx, *ev, "already_linked", ErrAlreadyLinked)

@@ -53,6 +53,8 @@ type oidcHandlers struct {
 	startNet *limiter // per IPv6 /48
 	startAll *limiter // overall
 	callback *limiter // callbacks per client, refunded on success
+	// totp checks the second factor of an enrolled user who links.
+	totp *totpHandlers
 	// throttled bounds the events of refused callbacks: one per client and
 	// window, and one shared by all clients past failureEventKeys.
 	throttled *refusalGate
@@ -253,6 +255,9 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 // logs redacted.
 type linkBody struct {
 	Password string `json:"password"`
+	// Code is a current TOTP or recovery code, required of an account with
+	// two-factor login (T1.8).
+	Code string `json:"code"`
 }
 
 func (b linkBody) String() string   { return "api.linkBody{Password:" + redacted + "}" }
@@ -285,6 +290,13 @@ func (h *oidcHandlers) link(w http.ResponseWriter, r *http.Request) {
 	authURL, handle, err := h.svc.StartLink(ctx, r.PathValue("provider"), sess.User.ID, live.key, []byte(req.Password))
 	switch {
 	case err == nil:
+		// A linked identity signs in without the second factor, so an
+		// enrolled user proves it first (T99). Asked only once the attempt
+		// exists, so that a provider failure costs no code; on refusal the
+		// attempt is dropped unused, as its handle never leaves the server.
+		if sess.User.TOTPEnabled && !h.totp.verifyForLink(w, r, ev, pairTry, userTry, req) {
+			return
+		}
 		ah.byIP.refund(ip)
 		ah.byPair.reset(ip + "\x00" + uh)
 		ah.byUser.refund(userTry)
@@ -375,6 +387,8 @@ func (h *oidcHandlers) confirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "That identity is linked to another user.")
 	case errors.Is(err, auth.ErrAlreadyLinked):
 		writeError(w, http.StatusConflict, "Your account is linked already. Ask an admin to change it.")
+	case errors.Is(err, auth.ErrSessionInvalid):
+		writeError(w, http.StatusUnauthorized, "Log in to continue.")
 	case errors.Is(err, auth.ErrDisabled):
 		writeError(w, http.StatusForbidden, "Your account is disabled.")
 	default:

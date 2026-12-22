@@ -23,7 +23,9 @@ type Auth interface {
 	SetupComplete(ctx context.Context) (bool, error)
 	CheckSetupToken(token string) bool
 	CompleteSetup(ctx context.Context, req auth.SetupRequest) (string, auth.Session, error)
-	Login(ctx context.Context, username string, password []byte, ip string) (string, auth.Session, error)
+	// LoginStep checks the password: a session, or for an account with a
+	// second factor a challenge and no session (T1.8).
+	LoginStep(ctx context.Context, username string, password []byte, ip string) (auth.LoginResult, error)
 	Authenticate(ctx context.Context, token string) (auth.Session, error)
 	// Check is Authenticate without marking the session active.
 	Check(ctx context.Context, token string) (auth.Session, error)
@@ -95,19 +97,21 @@ type authHandlers struct {
 	// onLogout, when set, ends what belongs to the session named by its
 	// token's hash (its terminals).
 	onLogout func(sessionRef string)
-	logger   authLogger
-	events   AuthEvents
-	gate     *refusalGate // limits refusal events per client and username
-	failGate *refusalGate // limits failure events per client and username
-	users    userHasher
-	byPair   *backoff // failed logins per IP and username
-	byUser   *backoff // failed logins per username, all IPs
-	byIP     *limiter // login attempts per IP
-	setupIP  *limiter // wrong setup tokens per IP
-	setupTry *limiter // setup attempts with a valid token, per IP
-	setupBad *backoff // wrong setup tokens per IP
-	setupAll *backoff // wrong setup tokens from all IPs
-	inFlight chan struct{}
+	// secondFactor answers a login that needs its second step.
+	secondFactor func(ctx context.Context, w http.ResponseWriter, c *auth.Challenge)
+	logger       authLogger
+	events       AuthEvents
+	gate         *refusalGate // limits refusal events per client and username
+	failGate     *refusalGate // limits failure events per client and username
+	users        userHasher
+	byPair       *backoff // failed logins per IP and username
+	byUser       *backoff // failed logins per username, all IPs
+	byIP         *limiter // login attempts per IP
+	setupIP      *limiter // wrong setup tokens per IP
+	setupTry     *limiter // setup attempts with a valid token, per IP
+	setupBad     *backoff // wrong setup tokens per IP
+	setupAll     *backoff // wrong setup tokens from all IPs
+	inFlight     chan struct{}
 }
 
 // authLogger is the log the auth handlers write to.
@@ -399,8 +403,25 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 	defer h.leave()
 	giveBack := func() { h.giveBack(pairTry, userTry) }
 
-	token, sess, err := h.auth.Login(ctx, req.Username, []byte(req.Password), ip)
+	res, err := h.auth.LoginStep(ctx, req.Username, []byte(req.Password), ip)
+	token, sess := res.Token, res.Session
 	switch {
+	case err == nil && res.Challenge != nil:
+		// The password was right: the username's counters are given back,
+		// the per-IP attempt is not until the code succeeds (T1.8).
+		h.byPair.reset(pair)
+		h.byUser.refund(userTry)
+		ev.Result, ev.UserID = ResultSecondFactor, res.Challenge.UserID
+		if err := h.events.AuthEvent(ctx, ev); err != nil {
+			h.internalError(w, "logging in: audit event not written", err)
+			return
+		}
+		h.secondFactor(ctx, w, res.Challenge)
+	case errors.Is(err, auth.ErrTooManyPending):
+		giveBack()
+		h.report(ctx, ev, ResultBusy)
+		w.Header().Set("Retry-After", "30")
+		writeError(w, http.StatusServiceUnavailable, "Too many sign-ins are pending. Try again in a minute.")
 	case err == nil:
 		h.byIP.refund(ip)
 		// A success clears this IP's failures for the username, but not the

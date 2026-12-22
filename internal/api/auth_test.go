@@ -105,7 +105,7 @@ func (f *fakeAuth) CompleteSetup(_ context.Context, req auth.SetupRequest) (stri
 
 func (f *fakeAuth) CheckSetupToken(token string) bool { return token == "setup-token" }
 
-func (f *fakeAuth) Login(_ context.Context, username string, password []byte, ip string) (string, auth.Session, error) {
+func (f *fakeAuth) LoginStep(_ context.Context, username string, password []byte, ip string) (auth.LoginResult, error) {
 	if f.block != nil {
 		f.mu.Lock()
 		f.waiting++
@@ -117,10 +117,10 @@ func (f *fakeAuth) Login(_ context.Context, username string, password []byte, ip
 	f.logins++
 	f.lastIP = ip
 	if username != "admin" || string(password) != f.password || f.password == "" {
-		return "", auth.Session{}, auth.ErrInvalidCredentials
+		return auth.LoginResult{}, auth.ErrInvalidCredentials
 	}
 	token, s := f.newSession(username, true)
-	return token, s, nil
+	return auth.LoginResult{Token: token, Session: s}, nil
 }
 
 func (f *fakeAuth) Authenticate(_ context.Context, token string) (auth.Session, error) {

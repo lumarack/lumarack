@@ -22,6 +22,7 @@ import (
 
 const adminUsage = `usage: lumarack admin setup [--data-dir DIR]
        lumarack admin reset-password [--data-dir DIR] <username>
+       lumarack admin reset-totp [--data-dir DIR] <username>
        lumarack admin backup [--data-dir DIR] [--out FILE]
        lumarack admin backup --encrypted [--data-dir DIR] [--key-file F] [--out FILE]
        lumarack admin restore --data-dir NEWDIR [--keep-unseal | --key-file F] FILE
@@ -30,6 +31,8 @@ setup           completes first-run setup from the server's shell: creates
                 the first admin and sets the vault unseal passphrase.
 reset-password  gives <username> a one-time password, printed once, and ends
                 their sessions; they must choose a new password after login.
+reset-totp      removes <username>'s two-factor login and recovery codes and
+                ends their sessions; their password stays.
 backup          writes a copy of the database to FILE, which must not exist,
                 or to DIR/backups. It holds only wrapped keys: restoring it
                 needs the same unseal passphrase or key file. With
@@ -91,6 +94,8 @@ func adminCommand(ctx context.Context, args []string, aio adminIO) int {
 		return adminSetup(ctx, args[1:], aio)
 	case "reset-password":
 		return adminResetPassword(ctx, args[1:], aio)
+	case "reset-totp":
+		return adminResetTOTP(ctx, args[1:], aio)
 	case "backup":
 		return adminBackup(ctx, args[1:], aio)
 	case "restore":
@@ -311,25 +316,11 @@ func adminResetPassword(ctx context.Context, args []string, aio adminIO) int {
 		_, _ = io.WriteString(aio.stderr, adminUsage)
 		return exitUsage
 	}
-	if err := refuseWidePermissions(dataDir); err != nil {
-		return failf(aio.stderr, "%v", err)
-	}
-	path := filepath.Join(dataDir, dbFileName)
-	if _, err := os.Stat(path); err != nil {
-		return failf(aio.stderr, "no database at %s: %v", path, err)
-	}
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		return failf(aio.stderr, "%s", storeError(err))
+	db := openForReset(ctx, dataDir, aio)
+	if db == nil {
+		return exitFailed
 	}
 	defer func() { _ = db.Close() }()
-	pm, err := migrateStore(ctx, db, "cli")
-	if err != nil {
-		return failf(aio.stderr, "%s", storeError(err))
-	}
-	printPreMigration(aio, pm)
-
-	_, _ = fmt.Fprintf(aio.stderr, "Database: %s\n", dbPath(dataDir))
 	users := auth.New(db.DB, noVaultSetup, audit.New(db.DB))
 	otp, user, err := users.ResetPassword(ctx, rest[0])
 	switch {
@@ -346,6 +337,68 @@ func adminResetPassword(ctx context.Context, args []string, aio adminIO) int {
 	}
 	_, _ = fmt.Fprintf(aio.stdout, resetBanner, user.Username, otp)
 	return exitOK
+}
+
+// adminResetTOTP runs `lumarack admin reset-totp`, the way back in for the
+// last admin who lost their device and recovery codes (T1.8).
+func adminResetTOTP(ctx context.Context, args []string, aio adminIO) int {
+	dataDir, rest, code, ok := parseAdminArgs("lumarack admin reset-totp", args, aio)
+	if !ok {
+		return code
+	}
+	if len(rest) != 1 {
+		_, _ = io.WriteString(aio.stderr, adminUsage)
+		return exitUsage
+	}
+	db := openForReset(ctx, dataDir, aio)
+	if db == nil {
+		return exitFailed
+	}
+	defer func() { _ = db.Close() }()
+	user, err := auth.New(db.DB, noVaultSetup, audit.New(db.DB)).ResetTOTP(ctx, rest[0])
+	switch {
+	case errors.Is(err, auth.ErrNotFound):
+		return failf(aio.stderr, "no user named %q; nothing was changed", rest[0])
+	case errors.Is(err, auth.ErrInvalidUsername):
+		return failf(aio.stderr, "%v; nothing was changed", auth.ErrInvalidUsername)
+	case errors.Is(err, auth.ErrTOTPNotEnabled):
+		return failf(aio.stderr, "%q has no two-factor login; nothing was changed", rest[0])
+	case err != nil:
+		return failf(aio.stderr, "resetting two-factor login: %s", storeError(err))
+	}
+	_, _ = fmt.Fprintf(aio.stdout, "Two-factor login of %q removed. All of their sessions have ended; "+
+		"they sign in with their password.\n", user.Username)
+	return exitOK
+}
+
+// openForReset opens the existing database in dataDir for a reset command,
+// without a running server or an unsealed vault. It returns nil after
+// reporting why not.
+func openForReset(ctx context.Context, dataDir string, aio adminIO) *store.DB {
+	if err := refuseWidePermissions(dataDir); err != nil {
+		failf(aio.stderr, "%v", err)
+		return nil
+	}
+	path := filepath.Join(dataDir, dbFileName)
+	if _, err := os.Stat(path); err != nil {
+		failf(aio.stderr, "no database at %s: %v", path, err)
+		return nil
+	}
+	db, err := store.Open(ctx, path)
+	if err != nil {
+		failf(aio.stderr, "%s", storeError(err))
+		return nil
+	}
+	pm, err := migrateStore(ctx, db, "cli")
+	if err != nil {
+		_ = db.Close()
+		failf(aio.stderr, "%s", storeError(err))
+		return nil
+	}
+	printPreMigration(aio, pm)
+
+	_, _ = fmt.Fprintf(aio.stderr, "Database: %s\n", dbPath(dataDir))
+	return db
 }
 
 // resetBanner carries the one-time password on stdout, the only place it
