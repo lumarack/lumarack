@@ -13,6 +13,8 @@ export interface Profile {
   kind: Kind;
   secretType: SecretType;
   username: string;
+  /** Written after the public key of a private key profile. */
+  comment: string;
   createdAt: string | null;
   rotatedAt: string | null;
 }
@@ -45,6 +47,7 @@ function profileOf(v: unknown): Profile | null {
     kind: v.kind,
     secretType: v.secretType,
     username: v.username,
+    comment: isStr(v.comment) ? v.comment : '',
     createdAt: v.createdAt ?? null,
     rotatedAt: v.rotatedAt ?? null,
   };
@@ -85,8 +88,13 @@ export interface NewProfile {
   kind: Kind;
   secretType: SecretType;
   username: string;
-  secret: string;
+  /** Empty when the server generates the key. */
+  secret?: string;
+  generate?: Generate;
+  comment?: string;
 }
+
+export type Generate = 'ed25519' | 'rsa3072' | 'rsa4096';
 
 export async function createProfile(api: Api, ws: string, input: NewProfile) {
   return mapped(await api.send('POST', base(ws), input, single(profileOf)), (d) => profileOf(d)!);
@@ -97,7 +105,7 @@ export async function updateProfile(
   api: Api,
   ws: string,
   id: string,
-  change: { name?: string; username?: string; secret?: string },
+  change: { name?: string; username?: string; secret?: string; comment?: string },
 ) {
   return mapped(await api.send('PATCH', one(ws, id), change, single(profileOf)), (d) => profileOf(d)!);
 }
@@ -108,6 +116,12 @@ export function deleteProfile(api: Api, ws: string, id: string) {
 
 export async function profileUsage(api: Api, ws: string, id: string) {
   return mapped(await api.send('GET', `${one(ws, id)}/usage`, undefined, single(usageOf)), (d) => usageOf(d)!);
+}
+
+/** The authorized_keys line of a key profile; audited as credential.public_key. */
+export async function publicKey(api: Api, ws: string, id: string): Promise<ApiResult<string>> {
+  const ok = (d: unknown): d is { publicKey: string } => isObj(d) && isStr(d.publicKey);
+  return mapped(await api.send('POST', `${one(ws, id)}/public-key`, {}, ok), (d) => d.publicKey);
 }
 
 /** The profile's secret; audited by the server as credential.reveal (T15). */

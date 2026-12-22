@@ -16,6 +16,7 @@
   import { listWorkspaces, type Workspace } from '../workspace/api';
   import { deleteProfile, listProfiles, profileUsage, type Profile, type Usage } from './api';
   import ProfileDialog from './ProfileDialog.svelte';
+  import PublicKeyDialog from './PublicKeyDialog.svelte';
   import RevealDialog from './RevealDialog.svelte';
   import TotpNotice from '../totp/Notice.svelte';
 
@@ -23,7 +24,8 @@
     | { mode: 'new' }
     | { mode: 'edit'; profile: Profile }
     | { mode: 'delete'; profile: Profile }
-    | { mode: 'reveal'; profile: Profile };
+    | { mode: 'reveal'; profile: Profile }
+    | { mode: 'public'; profile: Profile };
 
   const api = getApi();
 
@@ -116,8 +118,9 @@
     if (!busy) dialog = null;
   }
 
-  async function done() {
-    dialog = null;
+  async function done(generated?: Profile) {
+    // A new key is of no use until a server has its public half, so show it at once.
+    dialog = generated ? { mode: 'public', profile: generated } : null;
     usage = {};
     await reload();
   }
@@ -247,6 +250,9 @@
             <td>{@render when(p.rotatedAt, 'Never')}</td>
             {#if admin}
               <td class="actions">
+                {#if p.secretType === 'private_key'}
+                  <Button variant="ghost" onclick={() => show({ mode: 'public', profile: p })}>Public key</Button>
+                {/if}
                 <Button variant="ghost" onclick={() => show({ mode: 'reveal', profile: p })}>Reveal</Button>
                 <Button variant="ghost" onclick={() => show({ mode: 'edit', profile: p })}>Change</Button>
                 <Button variant="ghost" onclick={() => show({ mode: 'delete', profile: p })}>Delete</Button>
@@ -277,6 +283,8 @@
   {@const ws = current.id}
   {#if dialog.mode === 'reveal'}
     <RevealDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
+  {:else if dialog.mode === 'public'}
+    <PublicKeyDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
   {:else if dialog.mode === 'delete'}
     {@const p = dialog.profile}
     <Dialog title="Delete credential profile {p.name}?" onClose={closeDialog}>
