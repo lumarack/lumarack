@@ -65,6 +65,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # The release's text. Checked here, before anything is built or
+      # published.
+      - name: Release notes exist for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -s "docs/releases/$TAG.md" || { echo "::error::docs/releases/$TAG.md is missing: write the release notes and tag again with a new version"; exit 1; }
+
+      # A release must tell people how to report a vulnerability.
+      - name: SECURITY.md is filled in
+        run: |
+          if grep -nE '\[SECURITY CONTACT EMAIL\]|no supported releases' SECURITY.md; then
+            echo "::error::SECURITY.md still has its placeholder contact or says there are no releases"; exit 1
+          fi
+
       # No caches: a cache written by another run must not feed a release.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -358,7 +373,9 @@ jobs:
         with:
           distribution: goreleaser
           version: v2.20.3
-          args: release --clean
+          # The notes replace GoReleaser's commit list. The tag is one the
+          # web job accepted: SemVer characters only.
+          args: release --clean --release-notes=docs/releases/${{ github.ref_name }}.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
