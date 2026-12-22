@@ -82,6 +82,8 @@
   import TotpNotice from '../totp/Notice.svelte';
   import { MacroStore } from '../macros/store.svelte';
   import type { SendTargets } from '../macros/targets';
+  import { getUserSettings, UserSettings } from '../settings/store.svelte';
+  import Braces from '@lucide/svelte/icons/braces';
   import { sendLine } from '../terminal/multiexec';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -104,6 +106,8 @@
 
   const api = getApi();
   const shell = getShell();
+  /** The user's settings (R0.10); the defaults outside the app shell. */
+  const settings = getUserSettings() ?? new UserSettings(null);
   /** The desktop app opens BMC panels in the default browser (T8.D2). */
   const desktop = shell?.desktop?.() ?? false;
 
@@ -1285,6 +1289,11 @@
     return { pane, group, run, openTerminals: tabs.panes.length };
   });
 
+  /** The macros the bar shows: none while it is hidden or there are none. */
+  const macroBarStore = $derived(
+    canConnect && settings.macroBar && macros?.phase === 'ready' && macros.macros.length > 0 ? macros : null,
+  );
+
   /**
    * A shortcut or a pinned button (Decision 7): it never runs a macro. A
    * one-line snippet the user need not review again is typed into the
@@ -1454,6 +1463,26 @@
   void start();
 </script>
 
+{#snippet macroBar(store: MacroStore)}
+  <ButtonBar
+    {store}
+    onUse={useMacro}
+    onPanel={() => (macroPanel = true)}
+    place={settings.macroBarPlacement}
+    onMove={(place) => void settings.update({ macroBarPlacement: place })}
+    onHide={() => void settings.update({ macroBar: false })}
+  />
+{/snippet}
+
+{#snippet macroTools()}
+  {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
+    <Button variant="ghost" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
+    {#if !settings.macroBar && macros.macros.length > 0}
+      <Button variant="ghost" onclick={() => void settings.update({ macroBar: true })}>Show macro bar</Button>
+    {/if}
+  {/if}
+{/snippet}
+
 <!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
 <svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
@@ -1559,11 +1588,11 @@
     {#if windows}<OtherWindows {windows} />{/if}
     {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
     {#if tabs.tabs.length > 0}
-      {#if macros?.phase === 'ready' && canConnect}
-        {@const store = macros}
-        <ButtonBar {store} onUse={useMacro} onPanel={() => (macroPanel = true)} />
+      {#if macroBarStore && settings.macroBarPlacement === 'top'}
+        {@render macroBar(macroBarStore)}
       {/if}
       <Terminals
+        tools={macroTools}
         {tabs}
         shown={active && !fleet}
         {isShortcut}
@@ -1577,6 +1606,9 @@
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
         onReconnectSerial={(p) => void reconnectSerial(p)}
       />
+      {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
+        {@render macroBar(macroBarStore)}
+      {/if}
     {:else}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}

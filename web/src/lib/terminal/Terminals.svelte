@@ -12,7 +12,7 @@
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -59,9 +59,11 @@
      * a serial pane offers no reconnect at all.
      */
     onReconnectSerial?: (pane: Pane) => void;
+    /** More buttons for the terminal area's toolbar. */
+    tools?: Snippet;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, tools }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -254,6 +256,9 @@
 </script>
 
 <div class="terminals">
+  <div class="tools" role="group" aria-label="Terminal tools">
+    {@render tools?.()}
+  </div>
   <ul class="bar" aria-label="Terminals">
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
@@ -448,6 +453,20 @@
     flex: 1;
     min-width: 0;
     min-height: 0;
+  }
+
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-2);
+    background: var(--bg-100);
+  }
+
+  .tools:not(:empty) {
+    padding-block: var(--space-1);
+    border-bottom: 1px solid var(--border-100);
   }
 
   .bar {
