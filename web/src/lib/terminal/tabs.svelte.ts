@@ -163,6 +163,8 @@ export class TerminalTabs {
   readonly sessions = new SvelteMap<number, TerminalSession>();
   /** Each connected terminal pane's way to take a macro's text (T9.5). */
   readonly inserters = new SvelteMap<number, Inserter>();
+  /** The pane filling the app window (R0.10), or null. */
+  maximized = $state<number | null>(null);
   /** Records a macro from one terminal of this window (R0.10, T102); memory only. */
   readonly recorder = new MacroRecorder();
   /** The window's MultiExec group (T9.4). */

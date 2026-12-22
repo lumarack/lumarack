@@ -69,7 +69,7 @@
   });
 
   /** The workspace's tab shortcuts that make sense here (Alt+Shift). */
-  const keys = ['KeyW', 'BracketRight', 'BracketLeft', 'ArrowRight', 'ArrowLeft'];
+  const keys = ['KeyW', 'BracketRight', 'BracketLeft', 'ArrowRight', 'ArrowLeft', 'KeyF'];
   const isShortcut = (e: KeyboardEvent) => e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && keys.includes(e.code);
 
   function onKey(e: KeyboardEvent) {
@@ -77,7 +77,10 @@
     e.preventDefault();
     const focused = tabs.pane(tabs.tab(tabs.active)?.focused ?? -1);
     if (e.code === 'KeyW' && focused) tabs.closePane(focused.id);
-    else if (e.code === 'BracketRight') tabs.focusNext(1);
+    else if (e.code === 'KeyF' && focused) {
+      tabs.maximized = tabs.maximized === null ? focused.id : null;
+      tabs.focusAsks++;
+    } else if (e.code === 'BracketRight') tabs.focusNext(1);
     else if (e.code === 'BracketLeft') tabs.focusNext(-1);
     else if (e.code === 'ArrowRight') tabs.move(1);
     else if (e.code === 'ArrowLeft') tabs.move(-1);

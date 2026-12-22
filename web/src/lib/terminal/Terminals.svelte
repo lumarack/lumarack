@@ -8,7 +8,6 @@
   there still connected; a host dragged from the tree opens there.
 -->
 <script lang="ts">
-  import ExternalLink from '@lucide/svelte/icons/external-link';
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -26,6 +25,10 @@
   import LayoutPicker from './LayoutPicker.svelte';
   import type { PaneHosts } from './pane-hosts';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import Minimize from '@lucide/svelte/icons/minimize';
+  import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
+  import { WindowFullscreen } from './fullscreen.svelte';
   import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
@@ -115,6 +118,24 @@
     const w = area?.clientWidth ?? 0;
     tabs.openGrid(items, columnsFor(choice.size, w, area?.clientHeight ?? 0));
   }
+
+  const screenMode = new WindowFullscreen();
+  $effect(() => screenMode.watch());
+
+  // The maximized pane follows the focus within its tab, and ends with its tab or pane.
+  $effect(() => {
+    const id = tabs.maximized;
+    if (id === null) return;
+    const tab = tabs.tabOf(id);
+    if (!tab || tab.id !== tabs.active) tabs.maximized = null;
+    else if (tab.focused !== id) tabs.maximized = tab.focused;
+  });
+  // Everything else is hidden, never removed, while a pane fills the window.
+  $effect(() => {
+    if (!shown || tabs.maximized === null) return;
+    document.body.dataset.maximized = '';
+    return () => delete document.body.dataset.maximized;
+  });
 
   // A group whose panes all closed ends.
   $effect(() => {
@@ -316,6 +337,13 @@
       </Button>
     {/if}
     {@render tools?.()}
+    {#if screenMode.supported}
+      <span class="push"></span>
+      {@render screenButton()}
+      {#if screenMode.active && !screenMode.escapeStays}
+        <span class="small" role="status">Escape leaves full screen in this browser.</span>
+      {/if}
+    {/if}
   </div>
   <ul class="bar" aria-label="Terminals">
     {#each tabs.tabs as t (t.id)}
@@ -367,11 +395,11 @@
           <button
             type="button"
             class="close"
-            aria-label="{move.kind === 'out' ? 'Pop out' : 'Move back'}: {names}"
-            title={move.kind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
+            aria-label="{move.kind === 'out' ? 'Move to new window' : 'Move back'}: {names}"
+            title={move.kind === 'out' ? 'Move to new window' : 'Move back to the main window'}
             onclick={() => move.run(paneIds(t.layout))}
           >
-            {#if move.kind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+            {#if move.kind === 'out'}<PictureInPicture size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
           </button>
         {/if}
         <button
@@ -417,6 +445,7 @@
         <div
           class="slot"
           class:hidden={!visible}
+          class:max={tabs.maximized === p.id}
           role="presentation"
           {@attach boxVars(box)}
           onfocusin={() => (tab.focused = p.id)}
@@ -424,6 +453,14 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
+          {#if tabs.maximized === p.id}
+            <div class="maxbar">
+              <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
+                {#snippet icon()}<Minimize />{/snippet}Exit full screen
+              </Button>
+              {#if screenMode.active}{@render screenButton()}{/if}
+            </div>
+          {/if}
           {#if p.kind === 'empty'}
             <EmptyPane onChoose={hosts ? () => (layout = { fill: p.id }) : undefined} onClose={() => tabs.closePane(p.id)} />
           {:else if p.kind === 'sftp'}
@@ -460,6 +497,7 @@
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}
               onTyped={p.kind === 'terminal' ? (d) => broadcast.mirror(p.id, d) : undefined}
+              onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
               recorder={tabs.recorder}
             />
           {/key}
@@ -516,6 +554,13 @@
     onClose={() => (broadcast.picking = null)}
   />
 {/if}
+
+{#snippet screenButton()}
+  <Button variant="ghost" onclick={() => void screenMode.toggle()}>
+    {#snippet icon()}{#if screenMode.active}<Minimize />{:else}<Maximize />{/if}{/snippet}
+    {screenMode.active ? 'Exit window full screen' : 'Full screen window'}
+  </Button>
+{/snippet}
 
 {#snippet bar()}
   <StatsBar
@@ -665,6 +710,39 @@
 
   .slot.hidden {
     display: none;
+  }
+
+  /* A maximized pane covers the window; the rest stays mounted, unseen. */
+  :global(body[data-maximized] .topbar),
+  :global(body[data-maximized] .workspace),
+  :global(body[data-maximized] .popout) {
+    visibility: hidden;
+  }
+
+  .slot.max {
+    visibility: visible;
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 5;
+    flex-direction: column;
+    background: var(--bg-000);
+  }
+
+  .maxbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    background: var(--bg-100);
+    color: var(--ink-100);
+  }
+
+  .push {
+    margin-left: auto;
   }
 
   /* Where a dropped terminal goes: the half of the pane at that edge. */

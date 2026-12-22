@@ -774,7 +774,7 @@ describe('pop-out windows (T9.2b)', () => {
     await start();
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(open).toHaveBeenCalledTimes(1);
     const url = String((open.mock.calls[0] as unknown[])[0]);
     expect(url).toMatch(/^\/popout\?w=[a-z0-9]{16}$/);
@@ -846,7 +846,7 @@ describe('pop-out windows (T9.2b)', () => {
     await start();
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(await screen.findByText(/blocked the new window/)).toBeInTheDocument();
     expect(sock.controls()).not.toContainEqual({ type: 'detach' });
   });
@@ -856,7 +856,7 @@ describe('pop-out windows (T9.2b)', () => {
     routes['POST /api/desktop/socket-ticket'] = { status: 200, body: { ticket } };
     await openFromDetail('10.0.0.5');
     await screen.findByText(/Connecting/);
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
   });
 });
 
@@ -875,7 +875,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('asks Go for the window, hands the ticket to it through the handoff, and never calls window.open', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 201 };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
     const asked = server.bodyOf('POST', '/api/desktop/windows');
     expect(asked).toEqual({ view: 'popout', window: expect.stringMatching(/^[a-z0-9]{16}$/) });
@@ -895,7 +895,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('says why when Go opens no window, and detaches nothing', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 429, body: { error: 'Lumarack has 8 windows open. Close one, then try again.' } };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     expect(await screen.findByText(/8 windows open/)).toBeInTheDocument();
     expect(sock.controls()).not.toContainEqual({ type: 'detach' });
   });
@@ -903,7 +903,7 @@ describe('desktop pop-out windows (T9.2c)', () => {
   it('keeps the terminal and closes the empty window when the handoff is refused', async () => {
     const sock = await connected();
     routes['POST /api/desktop/windows'] = { status: 201 };
-    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Pop out: db-01' }));
+    await fireEvent.click(await within(bar()).findByRole('button', { name: 'Move to new window: db-01' }));
     await waitFor(() => expect(sock.controls().at(-1)).toEqual({ type: 'detach' }));
     const w = server.bodyOf('POST', '/api/desktop/windows').window;
     routes[`POST /api/desktop/windows/${w}/handoff`] = { status: 404, body: { error: 'That window is not open.' } };
@@ -1151,7 +1151,7 @@ describe('Telnet panes (T9.7)', () => {
     expect(await within(p).findByText('Through the SSH jump host: the unencrypted leg starts at the jump host.')).toBeInTheDocument();
     // The banner stays: it has no dismiss control.
     expect(within(within(p).getByRole('note')).queryByRole('button')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
 
     xt.all[0].data!('ls\r');
@@ -1163,7 +1163,7 @@ describe('Telnet panes (T9.7)', () => {
     FakeSocket.all[1].receive('{"type":"connected","path":"direct"}');
     expect(await screen.findByText('Direct from the Lumarack server.')).toBeInTheDocument();
     // Two panes, still no Pop out and no Broadcast on either.
-    expect(screen.queryByRole('button', { name: /Pop out/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Move to new window/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Broadcast to/ })).toBeNull();
     // Only resize and active ever go out: no stats, detach, group or live.
     for (const s of FakeSocket.all) for (const c of s.controls()) expect(['resize', 'active']).toContain(c.type);
@@ -1310,5 +1310,26 @@ describe('split layouts (R0.10)', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
     expect(pane('lab-01')).toBeInTheDocument();
     expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(2);
+  });
+});
+
+describe('full screen (R0.10)', () => {
+  it('maximizes a pane by shortcut and button, keeps Escape for the terminal and never remounts', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await shortcut('Equal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await shortcut('KeyF');
+    expect(document.body.dataset.maximized).toBe('');
+    expect(document.querySelectorAll('.slot.max')).toHaveLength(1);
+    // Escape and the shortcut's key are the terminal's and the app's: Escape goes to xterm.
+    expect(xt.all[1].key!(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }))).toBe(true);
+    expect(xt.all[1].key!(new KeyboardEvent('keydown', { code: 'KeyF', altKey: true, shiftKey: true }))).toBe(false);
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.dataset.maximized).toBe('');
+    await fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }));
+    expect(document.body.dataset.maximized).toBeUndefined();
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all.every((s) => s.closedWith === undefined)).toBe(true);
   });
 });

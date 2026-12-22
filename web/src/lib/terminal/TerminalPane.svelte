@@ -14,7 +14,8 @@
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Maximize2 from '@lucide/svelte/icons/maximize-2';
+  import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import Highlighter from '@lucide/svelte/icons/highlighter';
   import Radio from '@lucide/svelte/icons/radio';
   import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -71,7 +72,7 @@
     onInserter?: (inserter: Inserter | null) => void;
     /** The pane's reattach ticket, if it takes over a detached terminal (T9.2b); asked once. */
     takeTicket?: () => string | undefined;
-    /** Moves this pane to another window (Pop out, or Move back in a pop-out); absent when it cannot. */
+    /** Moves this pane to another window (Move to new window, or Move back in a pop-out); absent when it cannot. */
     onMove?: () => void;
     moveKind?: 'out' | 'back';
     /** The terminal moved to another window: the pane can go. */
@@ -84,6 +85,8 @@
     onTyped?: (data: string | Uint8Array<ArrayBuffer>) => void;
     /** Records a macro from what the user types here (R0.10, T102). */
     recorder?: MacroRecorder;
+    /** Fills the app window with this pane (Alt+Shift+F); absent while it already does. */
+    onMaximize?: () => void;
   }
 
   let {
@@ -107,6 +110,7 @@
     onBroadcast,
     onTyped,
     recorder,
+    onMaximize,
   }: Props = $props();
 
   /**
@@ -476,15 +480,20 @@
       </button>
     {/if}
     {#if move}
-      {@const label = moveKind === 'out' ? 'Pop out' : 'Move back'}
+      {@const label = moveKind === 'out' ? 'Move to new window' : 'Move back'}
       <button
         type="button"
         class="act"
         aria-label="{label}: terminal on {tab.hostName}"
-        title={moveKind === 'out' ? 'Pop out into a new window' : 'Move back to the main window'}
+        title={moveKind === 'out' ? 'Move to new window' : 'Move back to the main window'}
         onclick={move}
       >
-        {#if moveKind === 'out'}<ExternalLink size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+        {#if moveKind === 'out'}<PictureInPicture size={16} aria-hidden="true" />{:else}<Undo2 size={16} aria-hidden="true" />{/if}
+      </button>
+    {/if}
+    {#if onMaximize}
+      <button type="button" class="act" aria-label="Maximize pane: {tab.hostName}" title="Maximize pane (Alt+Shift+F)" onclick={onMaximize}>
+        <Maximize2 size={16} aria-hidden="true" />
       </button>
     {/if}
     {#if split}

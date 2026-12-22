@@ -833,9 +833,11 @@
    * tab with its last pane), Alt+Shift+Right and Left switch tabs, and
    * Alt+Shift+Up leaves the terminal for its tab (Tab goes to the shell
    * there). Alt+Shift+= splits the focused pane right and Alt+Shift+- down;
-   * Alt+Shift+] and [ move the focus to the next and previous pane.
+   * Alt+Shift+] and [ move the focus to the next and previous pane, and
+   * Alt+Shift+F makes the focused pane fill the window (and back). Escape is
+   * never taken: it reaches the terminal.
    */
-  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft'];
+  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft', 'KeyF'];
   const isTabShortcut = (e: KeyboardEvent) =>
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
   /** A macro shortcut the user bound (T9.5); any other Ctrl+Alt key goes to the terminal. */
@@ -856,7 +858,10 @@
     else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
     else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
       void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
-    else if (event.code === 'BracketRight') tabs.focusNext(1);
+    else if (event.code === 'KeyF' && focusedPane) {
+      tabs.maximized = tabs.maximized === null ? focusedPane.id : null;
+      tabs.focusAsks++;
+    } else if (event.code === 'BracketRight') tabs.focusNext(1);
     else if (event.code === 'BracketLeft') tabs.focusNext(-1);
     else if (event.code === 'ArrowRight') tabs.move(1);
     else if (event.code === 'ArrowLeft') tabs.move(-1);
