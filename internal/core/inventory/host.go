@@ -417,6 +417,16 @@ func (s *Service) changeHostSettings(ctx context.Context, actorID, workspaceID, 
 		if err != nil {
 			return err
 		}
+		// A jump host the caller may not view is not one they name: leave
+		// it out, and setHostSettings keeps it.
+		if st.JumpHost != nil {
+			probe := st
+			probe.JumpHost = nil
+			org.KeepHiddenJumpHost(ctx, s.authz, actorID, workspaceID, st, &probe)
+			if probe.JumpHost != nil {
+				st.JumpHost = nil
+			}
+		}
 		change(&st)
 		return s.setHostSettings(ctx, tx, actorID, workspaceID, hostID, st, ev.Details)
 	})

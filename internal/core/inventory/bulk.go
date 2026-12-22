@@ -204,21 +204,24 @@ func (s *Service) bulkOne(ctx context.Context, actorID, workspaceID, hostID stri
 			// Nothing is written over what could not be read.
 			return s.bulkRefused(ctx, ActionHostTags, actorID, workspaceID, hostID, readErr)
 		}
+		change := func(tags []string) []string {
+			next := slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return slices.Contains(e.Remove, t) })
+			for _, t := range e.Add {
+				if !slices.Contains(next, t) {
+					next = append(next, t)
+				}
+			}
+			return next
+		}
+		// A host whose tags would not change is left alone.
 		tags, err := ownTags(ctx, s.db, workspaceID, hostID)
 		if err != nil {
 			return err
 		}
-		next := slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return slices.Contains(e.Remove, t) })
-		for _, t := range e.Add {
-			if !slices.Contains(next, t) {
-				next = append(next, t)
-			}
-		}
-		if slices.Equal(next, tags) {
+		if slices.Equal(change(tags), tags) {
 			return nil
 		}
-		_, err = s.SetHostTags(ctx, actorID, workspaceID, hostID, next)
-		return err
+		return s.changeHostTags(ctx, actorID, workspaceID, hostID, change)
 	default:
 		if readErr != nil {
 			return s.bulkRefused(ctx, ActionHostSettings, actorID, workspaceID, hostID, readErr)
