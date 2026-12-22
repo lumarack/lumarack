@@ -27,12 +27,16 @@ const (
 	CodeFolderSettingsIgnored = "folder_settings_ignored" // warning
 	CodeTooManyHosts          = "too_many_hosts"
 	CodeTooManyFolders        = "too_many_folders"
+	CodeHostCopied            = "host_copied" // warning; Ref is the new name
 )
 
 // Conflict modes for a host whose name already exists.
 const (
 	OnConflictSkip = "skip"
 	OnConflictFail = "fail"
+	// OnConflictCopy keeps both: the file's host is added as
+	// "name (copy)", then "(copy 2)" and so on (R0.10).
+	OnConflictCopy = "copy"
 )
 
 // ErrNotFound means the target folder is not in the workspace (T12).
@@ -43,6 +47,7 @@ type Summary struct {
 	FoldersCreated int
 	HostsCreated   int
 	HostsSkipped   int
+	HostsCopied    int
 	Endpoints      int
 }
 
@@ -147,6 +152,9 @@ type planner struct {
 	newFolders map[string]int
 	// newHosts maps a lower-cased host name to its position in plan.Hosts.
 	newHosts map[string]int
+	// reserved holds the lower-cased names a copy must avoid: the file's
+	// own and the copies already planned.
+	reserved map[string]bool
 	// docHosts are the file records of plan.Hosts.
 	docHosts []*Host
 	// folderJumps are the file's jump host names of new folders.
@@ -192,6 +200,12 @@ func (s *Service) plan(ctx context.Context, workspaceID, folderID string, d *Doc
 	}
 	for i := range d.Folders {
 		p.folderRecord(&d.Folders[i])
+	}
+	if mode == OnConflictCopy {
+		p.reserved = make(map[string]bool, len(d.Hosts))
+		for i := range d.Hosts {
+			p.reserved[asciiLower(d.Hosts[i].Name)] = true
+		}
 	}
 	for i := range d.Hosts {
 		p.host(&d.Hosts[i], mode)
@@ -324,23 +338,42 @@ func orgSettings(s Settings) org.Settings {
 	return st
 }
 
-// host plans one host, or skips or refuses a name already in use.
+// host plans one host, or skips, refuses or renames a name already in use.
 func (p *planner) host(h *Host, mode string) {
+	name, copied := h.Name, false
 	if _, taken := p.snap.byName[asciiLower(h.Name)]; taken {
-		if mode == OnConflictFail {
+		switch mode {
+		case OnConflictFail:
 			p.doc.addError(h.Line, "name", CodeHostConflict)
-		} else {
+			return
+		case OnConflictCopy:
+			var err error
+			name, err = org.CopyName(h.Name, func(n string) (bool, error) {
+				_, used := p.snap.byName[asciiLower(n)]
+				return used || p.reserved[asciiLower(n)], nil
+			})
+			if err != nil {
+				p.doc.addError(h.Line, "name", CodeInvalidName)
+				return
+			}
+			p.reserved[asciiLower(name)] = true
+			copied = true
+		default:
 			p.doc.addWarning(Issue{Line: h.Line, Field: "name", Code: CodeHostConflict})
 			p.sum.HostsSkipped++
+			return
 		}
-		return
 	}
 	folder, ok := p.folderRef(h.Folder)
 	if !ok {
 		p.doc.addError(h.Line, "folder", CodeInvalidFolder)
 		return
 	}
-	ih := inventory.ImportHost{Folder: folder, Name: h.Name, Notes: h.Notes, Tags: slices.Clone(h.Tags),
+	if copied {
+		p.doc.addWarning(Issue{Line: h.Line, Field: "name", Code: CodeHostCopied, Ref: name})
+		p.sum.HostsCopied++
+	}
+	ih := inventory.ImportHost{Folder: folder, Name: name, Notes: h.Notes, Tags: slices.Clone(h.Tags),
 		Settings: orgSettings(h.Settings)}
 	n := len(p.plan.Hosts)
 	for _, e := range h.Endpoints {

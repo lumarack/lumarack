@@ -126,7 +126,7 @@ type Options struct {
 
 func (o Options) valid() bool {
 	return slices.Contains([]string{FormatCSV, FormatJSON, FormatSSHConfig}, o.Format) &&
-		(o.OnConflict == OnConflictSkip || o.OnConflict == OnConflictFail) && len(o.FolderID) <= 64 && printable(o.FolderID)
+		(o.OnConflict == OnConflictSkip || o.OnConflict == OnConflictFail || o.OnConflict == OnConflictCopy) && len(o.FolderID) <= 64 && printable(o.FolderID)
 }
 
 // Preview is the outcome of planning a file. PlanHash is empty when the
@@ -273,6 +273,7 @@ func refusal(err error) bool {
 
 func counts(details map[string]any, pv Preview) {
 	details["folders_created"], details["hosts_created"], details["hosts_skipped"] = pv.FoldersCreated, pv.HostsCreated, pv.HostsSkipped
+	details["hosts_copied"] = pv.HostsCopied
 	details["endpoints"], details["warnings"], details["errors"] = pv.Endpoints, pv.WarningCount, pv.ErrorCount
 }
 

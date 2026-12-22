@@ -165,6 +165,7 @@ type previewJSON struct {
 	FoldersCreated int         `json:"folders_created"`
 	HostsCreated   int         `json:"hosts_created"`
 	HostsSkipped   int         `json:"hosts_skipped"`
+	HostsCopied    int         `json:"hosts_copied"`
 	Endpoints      int         `json:"endpoints"`
 	ErrorCount     int         `json:"error_count"`
 	WarningCount   int         `json:"warning_count"`
@@ -185,7 +186,7 @@ func issues(in []ie.Issue) []issueJSON {
 }
 
 func toPreviewJSON(p ie.Preview) previewJSON {
-	return previewJSON{FoldersCreated: p.FoldersCreated, HostsCreated: p.HostsCreated, HostsSkipped: p.HostsSkipped,
+	return previewJSON{FoldersCreated: p.FoldersCreated, HostsCreated: p.HostsCreated, HostsSkipped: p.HostsSkipped, HostsCopied: p.HostsCopied,
 		Endpoints: p.Endpoints, ErrorCount: p.ErrorCount, WarningCount: p.WarningCount, Errors: issues(p.Errors),
 		Warnings: issues(p.Warnings), PlanHash: p.PlanHash}
 }

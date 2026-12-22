@@ -585,3 +585,39 @@ func TestExportLimits(t *testing.T) {
 		t.Fatalf("export after unlock: %s", out)
 	}
 }
+
+// TestImportKeepBoth: in copy mode an existing name gets the next free copy
+// name, references inside the file follow the copy, and the plan hash
+// covers the mode and the names (R0.10).
+func TestImportKeepBoth(t *testing.T) {
+	t.Parallel()
+	e := newSvcEnv(t)
+	ws := e.workspace(t, "W")
+	o := Options{Format: FormatJSON, OnConflict: OnConflictSkip}
+	e.importFile(t, ws, o, sampleJSON)
+	o.OnConflict = OnConflictCopy
+	pv := e.importFile(t, ws, o, sampleJSON)
+	if pv.HostsCreated != 2 || pv.HostsCopied != 2 || pv.HostsSkipped != 0 {
+		t.Fatalf("preview %+v", pv)
+	}
+	again := e.importFile(t, ws, o, sampleJSON)
+	if again.HostsCopied != 2 || again.PlanHash == pv.PlanHash {
+		t.Fatalf("second copy %+v", again)
+	}
+	recs, _, err := e.inv.HostRecords(t.Context(), ws, "", inventory.MaxPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]inventory.HostRecord{}
+	for _, r := range recs {
+		byName[r.Name] = r
+	}
+	for _, n := range []string{"h1", "h2", "h1 (copy)", "h2 (copy)", "h1 (copy 2)", "h2 (copy 2)"} {
+		if _, ok := byName[n]; !ok {
+			t.Fatalf("missing %q in %v", n, byName)
+		}
+	}
+	if j := byName["h2 (copy)"].Overrides.JumpHost; j == nil || *j != byName["h1 (copy)"].ID {
+		t.Fatalf("copy jumps through %v, want h1 (copy)", j)
+	}
+}
