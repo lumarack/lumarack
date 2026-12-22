@@ -432,7 +432,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json \
 sha256sum --ignore-missing -c checksums.txt
 ```
 
-Both must succeed, and `sha256sum` must print `lumarack_…: OK` for your file: the signature proves that `checksums.txt` came from the release workflow at that tag, and the checksum that your file is the one it lists. On Windows, after `cosign verify-blob`, compare `(Get-FileHash lumarack_<version>_windows_amd64.zip).Hash` with the line in `checksums.txt`.
+Both must succeed, and `sha256sum` must print `lumarack_…: OK` for your file: the signature proves that `checksums.txt` came from the release workflow at that tag, and the checksum that your file is the one it lists. On Windows, after `cosign verify-blob`, compare `(Get-FileHash lumarack_<version>_windows_amd64.zip).Hash` with the line in `checksums.txt`. `winget install sigstore.cosign` installs cosign under the name `cosign-windows-amd64`: open a new terminal and run `Set-Alias cosign cosign-windows-amd64` first.
 
 The archives also carry GitHub build-provenance attestations, which name the workflow run, commit and runner:
 
@@ -472,7 +472,7 @@ The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 co
 
 **The installer and the app are not Authenticode-signed yet.** When you start the installer, Windows SmartScreen shows "Windows protected your PC" and "Unknown publisher". That means only that Windows cannot tell who made the file. It is not a malware finding, and it is not proof that the file is genuine either. Until releases are signed, the check below is what tells you the file came from this repository's release workflow and was not changed. Do it before you click **More info → Run anyway**, and never run an installer that fails it.
 
-In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`:
+In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`. `winget install sigstore.cosign` installs cosign under the name `cosign-windows-amd64`: open a new terminal and run `Set-Alias cosign cosign-windows-amd64` first.
 
 ```powershell
 $Version = '0.9.0-rc.1'

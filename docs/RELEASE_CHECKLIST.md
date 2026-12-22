@@ -37,7 +37,12 @@ git push origin v0.9.0-rc.1
 - [ ] The **draft** release is marked **Pre-release** and holds: three server archives (linux amd64 and arm64, windows amd64) with their `.sbom.json`, the Windows app and `_setup.exe`, the app's SBOM, the Linux `.deb`, `.rpm`, `.tar.gz` and the tarball's SBOM, `checksums.txt` and `checksums.txt.sigstore.json`.
 - [ ] Its text is the release notes file. `latest` on the releases page has not moved.
 - [ ] First release only: make the package `lumarack` public (organisation, **Packages**, package settings).
-- [ ] Run every command in [INSTALL.md, Verifying a release](INSTALL.md#verifying-a-release), from a machine that is not logged in to ghcr.io. The package has the tag `0.9.0-rc.1`, and no `latest` or `0.9`.
+- [ ] Verify the draft as in [INSTALL.md, Verifying a release](INSTALL.md#verifying-a-release). Check the image from a machine that is not logged in to ghcr.io. The package has the tag `0.9.0-rc.1`, and no `latest` or `0.9`.
+  A draft's files have no public download link, so the download commands there fail until you publish. Before that, fetch the files with the GitHub CLI, in an empty folder outside the repository, and skip those commands:
+
+  ```powershell
+  gh release download v0.9.0-rc.1 --repo lumarack/lumarack
+  ```
 - [ ] Publish the draft.
 - [ ] Install the image by digest and the Windows installer from the published files (the installer has not been installed on your computer by hand yet).
 
