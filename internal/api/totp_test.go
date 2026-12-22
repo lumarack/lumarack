@@ -249,7 +249,10 @@ func TestTOTPLoginRoutes(t *testing.T) {
 // reset them (T96).
 func TestTOTPThrottling(t *testing.T) {
 	t.Parallel()
-	h := newTOTPHarness(t, true)
+	// The clock stands still: the first delay is 1 s, which a slow password
+	// step would otherwise outlast.
+	start := time.Now()
+	h := newTOTPHarness(t, true, func(c *Config) { c.Now = func() time.Time { return start } })
 	secret, _, _ := h.enrol(t, "alice")
 	var throttled *httptest.ResponseRecorder
 	for range pairPolicy.lockAfter + 1 {
