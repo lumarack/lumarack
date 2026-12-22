@@ -404,6 +404,19 @@ func (s *Service) linkIdentity(ctx context.Context, ev *audit.Event, userID stri
 			`UPDATE users SET password_hash = '', password_change_required = 0 WHERE id = ?`, userID); err != nil {
 			return fmt.Errorf("removing password: %w", err)
 		}
+		// The second factor belongs to the password; the identity provider
+		// owns it from here (T1.8 Decision 11).
+		var enrolled int
+		if err := tx.QueryRowContext(ctx, `SELECT totp_secret_ref IS NOT NULL FROM users WHERE id = ?`, userID).
+			Scan(&enrolled); err != nil {
+			return fmt.Errorf("linking identity: %w", err)
+		}
+		if enrolled == 1 {
+			ev.Details["totp_removed"] = true
+			if err := removeTOTP(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
 	}
 	if removePassword || relinked {
 		if err := endSessions(ctx, tx, ev, userID); err != nil {
