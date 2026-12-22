@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # A branch with a pull request runs once, for the pull request; pushes to
+  # main run on their own.
   push:
+    branches: [main]
   pull_request:
   # Weekly, so newly published vulnerabilities are reported without a push.
   schedule:
@@ -9,6 +12,12 @@ on:
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels the run it supersedes. Every other run
+# has a group of its own, so nothing on main is cancelled, running or queued.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
