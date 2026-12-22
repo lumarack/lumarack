@@ -61,12 +61,27 @@ describe('Matcher', () => {
   });
 
   it('stays linear on hostile input', () => {
+    // Every term matches at nearly every position.
     const terms = Array.from({ length: 64 }, (_, i) => rule('a'.repeat(i + 1)));
     const m = new Matcher(terms);
-    const line = 'a'.repeat(1 << 20);
-    const t0 = performance.now();
-    for (let i = 0; i < 20; i++) m.find(line);
-    expect(performance.now() - t0).toBeLessThan(500);
+    const time = (line: string) => {
+      const t0 = performance.now();
+      for (let i = 0; i < 5; i++) m.find(line);
+      return performance.now() - t0;
+    };
+    // A ratio, not a time limit, so a slow machine does not fail it. The
+    // long line has 8 times the characters and about 10 times the matches;
+    // quadratic cost would give 64 or more. The fastest of several samples,
+    // taken in turns, leaves out pauses from other load.
+    const short = 'a'.repeat(maxLineChars / 8);
+    const long = 'a'.repeat(maxLineChars);
+    let fastShort = Infinity;
+    let fastLong = Infinity;
+    for (let i = 0; i < 7; i++) {
+      fastShort = Math.min(fastShort, time(short));
+      fastLong = Math.min(fastLong, time(long));
+    }
+    expect(fastLong / fastShort).toBeLessThan(30);
   });
 });
 
