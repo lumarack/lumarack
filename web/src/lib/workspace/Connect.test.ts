@@ -377,7 +377,8 @@ describe('what never connects', () => {
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'db-02' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await press(item(/^db-02/), 'M', { ctrlKey: true, shiftKey: true });
+    // The tree reloads after the dialog has closed.
+    await press(await screen.findByRole('treeitem', { name: /^db-02/ }), 'M', { ctrlKey: true, shiftKey: true });
     expect(screen.getByRole('dialog', { name: 'Move host db-02' })).toBeInTheDocument();
     await settle();
     expect(open).not.toHaveBeenCalled();
