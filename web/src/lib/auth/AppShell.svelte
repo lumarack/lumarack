@@ -12,6 +12,12 @@
   vault) replaces Log out and the password change.
 -->
 <script lang="ts">
+  import { pages } from '../pages';
+  import Highlighter from '@lucide/svelte/icons/highlighter';
+  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import RectangleEllipsis from '@lucide/svelte/icons/rectangle-ellipsis';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Lock from '@lucide/svelte/icons/lock';
   import { onDestroy, type Snippet } from 'svelte';
   import { Api, errorText, setApi, type DesktopStatus, type Session, type VaultState } from '../api';
   import lockupDark from '../../../../assets/logo/lumarack-lockup-dark.svg';
@@ -389,15 +395,15 @@
     const link = (href: string) => (w ? `${href}?${new URLSearchParams({ w })}` : href);
     const out: MenuItem[] = [];
     if (!desktop) {
-      out.push({ id: 'account', label: 'Account', href: '/account' });
-      out.push({ id: 'password', label: 'Change password', run: openPasswordForm });
+      out.push({ id: 'account', label: pages.account.label, icon: pages.account.icon, href: pages.account.href });
+      out.push({ id: 'password', label: 'Change password', icon: RectangleEllipsis, run: openPasswordForm });
     }
-    out.push({ id: 'settings', label: 'Settings', href: link('/settings'), separator: out.length > 0 });
-    out.push({ id: 'highlighting', label: 'Highlighting', run: () => (highlightOpen = true) });
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void userSettings.update({ theme: toggleTheme() }) });
-    if (canManageMembers && !desktop) out.push({ id: 'members', label: 'Members', href: link('/members'), separator: true });
+    out.push({ id: 'settings', label: pages.settings.label, icon: pages.settings.icon, href: link('/settings'), separator: out.length > 0 });
+    out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void userSettings.update({ theme: toggleTheme() }) });
+    if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members'), separator: true });
     if (s.user.instanceAdmin) {
-      out.push({ id: 'admin', label: 'Administration', href: link('/admin'), separator: !(canManageMembers && !desktop) });
+      out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin'), separator: !(canManageMembers && !desktop) });
     }
     return out;
   }
@@ -422,9 +428,10 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
-        {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings']] as [href, text] (href)}
+        {#each [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings] as { href, label, icon: Icon } (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
-            >{text}{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
+            >
+            <Icon size={16} aria-hidden="true" />{label}{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
                 status="ok"
                 label="{openTerminals} terminal{openTerminals === 1 ? '' : 's'} open"
               />{/if}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
@@ -440,9 +447,9 @@
           <span class="small">{session.user.username}</span>
         {/if}
         {#if desktop}
-          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>Lock</Button>
+          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>{#snippet icon()}<Lock />{/snippet}Lock</Button>
         {:else}
-          <Button variant="ghost" disabled={loggingOut} onclick={logout}>Log out</Button>
+          <Button variant="ghost" disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}Log out</Button>
         {/if}
       </div>
     {/if}

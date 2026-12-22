@@ -8,3 +8,4 @@ A list of actions that opens from a button (`MenuButton`) or at a point (a row's
 - An action that asks for more (a dialog) ends in "…". A destructive item is last, set apart by a separator and marked `danger`; it still asks before it acts.
 - Name the button by what is inside ("Add", "Tools", the user's name). The label is visible text, not an icon alone, except for a row's "…" button, which carries an accessible name.
 - The position is set through CSSOM (`--x`, `--y`); the page's CSP blocks inline styles.
+- Every item starts with its own 16px Lucide icon (`aria-hidden`), so the name stays the label alone.

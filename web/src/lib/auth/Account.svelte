@@ -7,6 +7,10 @@
   an admin action (Administration, Users).
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import Link from '@lucide/svelte/icons/link';
   import { onMount } from 'svelte';
   import { errorText, getApi } from '../api';
   import { getShell } from '../shell';
@@ -90,10 +94,13 @@
 </script>
 
 <main class="account">
-  <h1 class="heading-2">Account</h1>
-  {#if !shell?.desktop?.()}
+  <PageHeader title={pages.account.label} icon={pages.account.icon} description="How you sign in." />
+  {#if shell?.desktop?.()}
+    <EmptyState icon={pages.account.icon} text="The desktop app has no account to manage.">
+      You unlock it with the vault passphrase. Your own choices are under <a href="/settings">Settings</a>.
+    </EmptyState>
+  {:else}
     <TwoFactor {status} loadError={statusError} {username} reload={readStatus} />
-  {/if}
   <section aria-labelledby="sso-title">
     <h2 id="sso-title" class="heading-2">Linked sign-in</h2>
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
@@ -117,7 +124,9 @@
     {:else if providers === null}
       <p class="body" role="status">Loading…</p>
     {:else if providers.length === 0}
-      <p class="body">No single sign-in provider is set up on this server.</p>
+      <EmptyState icon={Link} text="No single sign-in provider is set up on this server.">
+        Sign in with your password. An instance admin sets providers up on the server.
+      </EmptyState>
     {:else}
       <p class="body">
         Link your account to a provider to sign in with it. This asks for your Lumarack password and then signs you in again
@@ -138,6 +147,7 @@
       </form>
     {/if}
   </section>
+  {/if}
 </main>
 
 <style>
@@ -147,7 +157,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-6) var(--space-4);
+    padding: var(--space-6);
     max-width: 48rem;
   }
 
@@ -158,7 +168,6 @@
     gap: var(--space-3);
   }
 
-  h1,
   h2,
   p,
   dl,

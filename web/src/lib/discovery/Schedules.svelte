@@ -5,6 +5,8 @@
   checks the range and the role on every write and again at every run.
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
+  import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -164,7 +166,9 @@
   {:else if !schedules}
     <p class="small muted" role="status">Loading schedules…</p>
   {:else if schedules.length === 0}
-    <p class="small muted">No scan is scheduled in this workspace.</p>
+    <EmptyState icon={CalendarClock} text="No scan is scheduled in this workspace.">
+      {admin ? 'Choose Schedule a scan to repeat one daily or weekly.' : 'A workspace admin schedules scans.'}
+    </EmptyState>
   {:else}
     <table class="lr-hosttable">
       <thead>

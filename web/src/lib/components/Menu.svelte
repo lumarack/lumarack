@@ -7,9 +7,13 @@
   CSP allows where inline styles are blocked.
 -->
 <script module lang="ts">
+  import type { Component } from 'svelte';
+
   export interface MenuItem {
     id: string;
     label: string;
+    /** Decoration only: the label alone names the item. */
+    icon?: Component<{ 'aria-hidden'?: 'true' }>;
     /** Runs inside the click, so it may open a browser tab. */
     run?: () => void;
     /** A link instead of an action. */
@@ -97,10 +101,12 @@
   {#each items as item (item.id)}
     {#if item.separator}<div class="lr-menu__separator" role="separator"></div>{/if}
     {#if item.href}
-      <a class="lr-menu__item" role="menuitem" tabindex="-1" href={item.href} onclick={() => choose(item)}>{item.label}</a>
+      <a class="lr-menu__item" role="menuitem" tabindex="-1" href={item.href} onclick={() => choose(item)}>
+        {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
+      </a>
     {:else}
       <button type="button" class="lr-menu__item" class:lr-menu__item--danger={item.danger} role="menuitem" tabindex="-1" onclick={() => choose(item)}>
-        {item.label}
+        {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
       </button>
     {/if}
   {/each}

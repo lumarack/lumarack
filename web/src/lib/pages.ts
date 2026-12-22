@@ -1,0 +1,27 @@
+// Every page's one name and icon: the top bar, the user menu and the page
+// header all read them here, so that they never differ.
+import BookOpen from '@lucide/svelte/icons/book-open';
+import CirclePlay from '@lucide/svelte/icons/circle-play';
+import CircleUser from '@lucide/svelte/icons/circle-user';
+import KeyRound from '@lucide/svelte/icons/key-round';
+import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
+import Radar from '@lucide/svelte/icons/radar';
+import Server from '@lucide/svelte/icons/server';
+import Settings from '@lucide/svelte/icons/settings';
+import ShieldCheck from '@lucide/svelte/icons/shield-check';
+import SquareTerminal from '@lucide/svelte/icons/square-terminal';
+import Users from '@lucide/svelte/icons/users';
+
+export const pages = {
+  hosts: { href: '/', label: 'Hosts', icon: Server },
+  credentials: { href: '/credentials', label: 'Credential profiles', icon: KeyRound },
+  discovery: { href: '/discovery', label: 'Discover devices', icon: Radar },
+  runs: { href: '/runs', label: 'Run command', icon: SquareTerminal },
+  recordings: { href: '/recordings', label: 'Recordings', icon: CirclePlay },
+  runbooks: { href: '/runbooks', label: 'Runbooks', icon: BookOpen },
+  members: { href: '/members', label: 'Members', icon: Users },
+  admin: { href: '/admin', label: 'Administration', icon: ShieldCheck },
+  account: { href: '/account', label: 'Account', icon: CircleUser },
+  settings: { href: '/settings', label: 'Settings', icon: Settings },
+  popout: { href: '/popout', label: 'Pop-out window', icon: PictureInPicture },
+} as const;

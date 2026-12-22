@@ -6,6 +6,7 @@
   own click ("Open window 2 of 3"). Connect all lists the hosts first.
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
   import LayoutGrid from '@lucide/svelte/icons/layout-grid';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -99,7 +100,7 @@
     {#if layouts.list === null}
       <p class="small muted" role="status">Loading layouts…</p>
     {:else if layouts.list.length === 0}
-      <p class="small muted">No saved layouts in this workspace.</p>
+      <EmptyState icon={LayoutGrid} text="No saved layouts in this workspace.">Name the current windows above and choose Save.</EmptyState>
     {:else}
       <ul class="list">
         {#each layouts.list as l (l.id)}

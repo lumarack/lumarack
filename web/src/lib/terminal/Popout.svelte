@@ -6,6 +6,10 @@
   pop-out whose opener is gone shows its panes disconnected, with Connect.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import X from '@lucide/svelte/icons/x';
   import { onMount, untrack } from 'svelte';
   import { getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -114,28 +118,31 @@
 <svelte:window onkeydown={onKey} onbeforeunload={beforeUnload} />
 
 <main class="popout">
-  <div class="head">
-    <h1 class="label">Pop-out window</h1>
-    <span class="spacer"></span>
-    <ConnectAll {tabs} />
-    <Button
-      variant="ghost"
-      disabled={pop.closing}
-      title="Moves every terminal back to the main window, if it is open, then closes this window"
-      onclick={() => void pop.close()}
-    >
-      Close window
-    </Button>
-  </div>
+  <PageHeader title={pages.popout.label} icon={pages.popout.icon} compact>
+    {#snippet action()}
+      <ConnectAll {tabs} />
+      <Button
+        variant="ghost"
+        disabled={pop.closing}
+        title="Moves every terminal back to the main window, if it is open, then closes this window"
+        onclick={() => void pop.close()}
+      >
+        {#snippet icon()}<X />{/snippet}Close window
+      </Button>
+    {/snippet}
+  </PageHeader>
   {#if pop.state === 'invalid'}
     <p class="body note" role="alert">This window was not opened from Lumarack. Close it.</p>
   {:else if pop.state === 'waiting'}
     <p class="body note" role="status">Waiting for the main window…</p>
   {:else if tabs.tabs.length === 0}
     {#if tabs.notice}<p class="body note" role="status">{tabs.notice}</p>{/if}
-    <p class="body note">
-      {pop.state === 'orphan' ? 'Nothing moved to this window: the main window did not answer.' : 'This window holds no terminals.'}
-    </p>
+    <EmptyState
+      icon={pages.popout.icon}
+      text={pop.state === 'orphan' ? 'Nothing moved to this window: the main window did not answer.' : 'This window holds no terminals.'}
+    >
+      Close this window, then move a terminal out of the main window.
+    </EmptyState>
   {:else}
     <Terminals {tabs} {isShortcut} onShowHostKey={showHostKey} move={moveBack} onMoved={(p) => pop.moved(p.id)} />
   {/if}
@@ -148,25 +155,6 @@
     flex: 1;
     min-height: 0;
     background: var(--bg-000);
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: var(--space-1) var(--space-3);
-    background: var(--bg-100);
-    border-bottom: 1px solid var(--border-100);
-  }
-
-  .spacer {
-    flex: 1;
-  }
-
-  h1 {
-    margin: 0;
-    color: var(--ink-200);
   }
 
   .note {

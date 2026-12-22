@@ -6,6 +6,9 @@
   member. The server decides and audits every change.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -209,8 +212,11 @@
 </script>
 
 <main class="members">
-  <header class="head">
-    <h1 class="heading-1">Members</h1>
+  <PageHeader
+    title={pages.members.label}
+    icon={pages.members.icon}
+    description="Who can use this workspace, and with which role."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="members-workspace">Workspace</label>
@@ -219,20 +225,22 @@
         </select>
       </div>
     {/if}
-  </header>
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
   {#if current}<RequireSetting route="workspace" workspace={current.id} />{/if}
 
   {#if desktop}
-    <p class="small muted">The desktop app has one local user, who is admin of every workspace.</p>
+    <EmptyState icon={pages.members.icon} text="The desktop app has one local user, who is admin of every workspace." />
   {:else if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>
   {:else if phase === 'failed'}
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted">Managing members needs the admin role in a workspace.</p>
+    <EmptyState icon={pages.members.icon} text="Managing members needs the admin role in a workspace.">
+      Ask a workspace admin to change members.
+    </EmptyState>
   {:else}
     {#if actionError}<p class="lr-field__error" role="alert">{actionError}</p>{/if}
     {#if listError}
@@ -370,19 +378,6 @@
 
   .members p {
     margin: 0;
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-    align-self: stretch;
-  }
-
-  .head h1 {
-    margin: 0;
-    flex: 1;
   }
 
   .muted,

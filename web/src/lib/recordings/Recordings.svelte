@@ -6,6 +6,9 @@
   workspace's Telnet policy (T9.7) is set here too, by workspace admins.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
@@ -196,8 +199,11 @@
 </script>
 
 <main class="recordings">
-  <header class="head">
-    <h1 class="heading-1">Terminal recordings</h1>
+  <PageHeader
+    title={pages.recordings.label}
+    icon={pages.recordings.icon}
+    description="Recorded terminal output, and what this workspace records."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="rec-workspace">Workspace</label>
@@ -208,7 +214,7 @@
         </select>
       </div>
     {/if}
-  </header>
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
 
@@ -218,7 +224,7 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted"><NoWorkspace ask /></p>
+    <EmptyState icon={pages.recordings.icon} text="No workspace yet"><NoWorkspace ask /></EmptyState>
   {:else}
     <section class="card" aria-labelledby="policy-title">
       <h2 class="heading-2" id="policy-title">Recording policy</h2>
@@ -288,7 +294,9 @@
       {:else if !recordings}
         <p class="small muted" role="status">Loading recordings…</p>
       {:else if recordings.length === 0}
-        <p class="small muted">No recordings.</p>
+        <EmptyState icon={pages.recordings.icon} text="No recordings.">
+          Open a terminal that the recording policy covers; its recording appears here.
+        </EmptyState>
       {:else}
         <table class="lr-hosttable">
           <thead>
@@ -362,18 +370,6 @@
 
   .recordings p {
     margin: 0;
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    margin: 0;
-    flex: 1;
   }
 
   .card {

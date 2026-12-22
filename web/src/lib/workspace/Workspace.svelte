@@ -6,6 +6,37 @@
   server still decides every write.
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import Server from '@lucide/svelte/icons/server';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import Upload from '@lucide/svelte/icons/upload';
+  import Download from '@lucide/svelte/icons/download';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Cable from '@lucide/svelte/icons/cable';
+  import Eye from '@lucide/svelte/icons/eye';
+  import Terminal from '@lucide/svelte/icons/terminal';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import Monitor from '@lucide/svelte/icons/monitor';
+  import Star from '@lucide/svelte/icons/star';
+  import StarOff from '@lucide/svelte/icons/star-off';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Copy from '@lucide/svelte/icons/copy';
+  import FolderInput from '@lucide/svelte/icons/folder-input';
+  import SquareCheck from '@lucide/svelte/icons/square-check';
+  import Trash from '@lucide/svelte/icons/trash';
+  import Unplug from '@lucide/svelte/icons/unplug';
+  import Columns2 from '@lucide/svelte/icons/columns-2';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
+  import KeyRound from '@lucide/svelte/icons/key-round';
+  import Radar from '@lucide/svelte/icons/radar';
+  import Radio from '@lucide/svelte/icons/radio';
+  import Send from '@lucide/svelte/icons/send';
+  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Lock from '@lucide/svelte/icons/lock';
+  import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import PanelBottom from '@lucide/svelte/icons/panel-bottom';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -528,28 +559,31 @@
       const panels = refs.filter((e) => e.kind !== 'ssh');
       const which = (list: typeof refs, e: (typeof refs)[number]) => (list.length > 1 ? ` (${e.address}:${e.port})` : '');
       const pane = paneOf(h.id);
-      if (pane) add('show', 'Show open terminal', () => showPane(pane));
-      for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }));
-      for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }));
-      for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }));
+      if (pane) add('show', 'Show open terminal', () => showPane(pane), { icon: Eye });
+      for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }), { icon: Terminal });
+      for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }), { icon: FolderOpen });
+      for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }), { icon: Monitor });
     }
     if (h) {
-      add('favorite', model?.isFavorite(h.id) ? 'Remove from favourites' : 'Add to favourites', () => void toggleFavorite(h), { separator: out.length > 0 });
+      add('favorite', model?.isFavorite(h.id) ? 'Remove from favourites' : 'Add to favourites', () => void toggleFavorite(h), {
+        separator: out.length > 0,
+        icon: model?.isFavorite(h.id) ? StarOff : Star,
+      });
     }
     const own = r.kind === 'folder' && !r.folder?.ancestorOnly ? r.folder : undefined;
     if (editable && own) {
-      add('new-host', 'New host here', () => begin({ mode: 'new-host', parent: own.id }), { separator: out.length > 0 });
-      add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }));
+      add('new-host', 'New host here', () => begin({ mode: 'new-host', parent: own.id }), { separator: out.length > 0, icon: Server });
+      add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }), { icon: FolderPlus });
     }
     const src = fleetSourceOf(r);
-    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0 });
-    if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0 });
+    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0, icon: Activity });
+    if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0, icon: SquareTerminal });
     if (editable && (h || own)) {
-      add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0 });
-      if (h) add('duplicate', 'Duplicate', () => void duplicate(h));
-      add('move', 'Move to…', () => startMove(r));
-      if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id));
-      add('delete', 'Delete…', () => deleteRow(r), { danger: true });
+      add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0, icon: Pencil });
+      if (h) add('duplicate', 'Duplicate', () => void duplicate(h), { icon: Copy });
+      add('move', 'Move to…', () => startMove(r), { icon: FolderInput });
+      if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id), { icon: SquareCheck });
+      add('delete', 'Delete…', () => deleteRow(r), { danger: true, icon: Trash });
     }
     return out;
   }
@@ -561,20 +595,20 @@
   /** What Add offers: a host or folder beside the selection, or an import. */
   function addItems(): MenuItem[] {
     return [
-      { id: 'host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
-      { id: 'folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
-      { id: 'import', label: 'Import hosts…', separator: true, run: () => (transfer = 'import') },
+      { id: 'host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
+      { id: 'folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
+      { id: 'import', label: 'Import hosts…', icon: Upload, separator: true, run: () => (transfer = 'import') },
     ];
   }
 
   function toolItems(): MenuItem[] {
     const out: MenuItem[] = [];
     if (canRunFleet) {
-      out.push({ id: 'run', label: selected && ['host', 'folder', 'smart'].includes(selected.kind) ? `Run command on ${selected.label}…` : 'Run command…', run: () => runCommand() });
-      out.push({ id: 'runbooks', label: 'Runbooks', run: openRunbooks });
+      out.push({ id: 'run', icon: SquareTerminal, label: selected && ['host', 'folder', 'smart'].includes(selected.kind) ? `Run command on ${selected.label}…` : 'Run command…', run: () => runCommand() });
+      out.push({ id: 'runbooks', label: 'Runbooks', icon: BookOpen, run: openRunbooks });
     }
-    if (desktop && canConnect) out.push({ id: 'serial', label: 'Serial console…', run: () => (serialPicker = true) });
-    out.push({ id: 'export', label: 'Export workspace…', separator: out.length > 0, run: () => (transfer = 'export') });
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Serial console…', icon: Cable, run: () => (serialPicker = true) });
+    out.push({ id: 'export', label: 'Export workspace…', icon: Download, separator: out.length > 0, run: () => (transfer = 'export') });
     return out;
   }
 
@@ -1539,17 +1573,17 @@
     if (h && canConnect) {
       for (const e of selectedSsh) {
         const label = selectedSsh.length === 1 ? `Open terminal on ${h.name}` : `Open terminal on ${h.name} (${addr(e)})`;
-        out.push({ id: `terminal:${e.id}`, label, run: () => openTerminal(h, env, e) });
+        out.push({ id: `terminal:${e.id}`, label, icon: Terminal, run: () => openTerminal(h, env, e) });
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
-        out.push({ id: `files:${e.id}`, label: files, run: () => openTerminal(h, env, e, 'sftp') });
+        out.push({ id: `files:${e.id}`, label: files, icon: FolderOpen, run: () => openTerminal(h, env, e, 'sftp') });
       }
       // Telnet (T9.7): every label says it is unencrypted; prod asks first.
       for (const t of envKnown ? selectedTelnet : []) {
-        out.push({ id: `telnet:${t.id}`, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
+        out.push({ id: `telnet:${t.id}`, icon: Unplug, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
       }
       for (const e of selectedPanels) {
         const label = selectedPanels.length === 1 ? `Open BMC panel of ${h.name}` : `Open BMC panel of ${h.name} (${addr(e)})`;
-        out.push({ id: `panel:${e.id}`, label, run: () => requestPanel(h, env, e) });
+        out.push({ id: `panel:${e.id}`, label, icon: Monitor, run: () => requestPanel(h, env, e) });
       }
       // The keyboard way to put another host beside the focused pane.
       const at = focusedPane;
@@ -1560,6 +1594,7 @@
           const target = { workspace: ws, hostId: h.id, hostName: h.name, environment: env, endpointId: e.id, endpoint: addr(e) };
           out.push({
             id: `split:${e.id}`,
+            icon: Columns2,
             label,
             run: () => {
               fleet = null;
@@ -1570,43 +1605,43 @@
       }
     }
     if (h) {
-      out.push({ id: 'favorite', label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
+      out.push({ id: 'favorite', icon: model?.isFavorite(h.id) ? StarOff : Star, label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
     }
-    if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', run: () => (serialPicker = true) });
+    if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', icon: Cable, run: () => (serialPicker = true) });
     if (editable) {
-      out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
-      out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
+      out.push({ id: 'new-host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
+      out.push({ id: 'new-folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
       const r = selected;
-      if (h) out.push({ id: 'duplicate', label: `Duplicate host ${h.name}`, run: () => void duplicate(h) });
-      if (chosen.size > 0) out.push({ id: 'bulk', label: `Edit ${chosen.size} chosen hosts…`, run: editChosen });
-      if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
+      if (h) out.push({ id: 'duplicate', icon: Copy, label: `Duplicate host ${h.name}`, run: () => void duplicate(h) });
+      if (chosen.size > 0) out.push({ id: 'bulk', icon: ListChecks, label: `Edit ${chosen.size} chosen hosts…`, run: editChosen });
+      if (r && renamable) out.push({ id: 'move', icon: FolderInput, label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
     const src = selectedFleet;
-    if (src) out.push({ id: 'fleet', label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
+    if (src) out.push({ id: 'fleet', icon: Activity, label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
-    if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
-    if (ws) out.push({ id: 'export', label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
-    if (ws && editable) out.push({ id: 'import', label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
-    if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', icon: KeyRound, run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
+    if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
+    if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', icon: Radar, run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     if (ws && canRunFleet) {
       const r = selected;
       const on = r && (r.kind === 'host' || r.kind === 'folder' || r.kind === 'smart') ? ` on ${r.label}` : '';
-      out.push({ id: 'run-command', label: `Run command${on}…`, run: () => runCommand(r) });
-      out.push({ id: 'runbooks', label: 'Open runbooks', run: openRunbooks });
+      out.push({ id: 'run-command', icon: SquareTerminal, label: `Run command${on}…`, run: () => runCommand(r) });
+      out.push({ id: 'runbooks', label: 'Open runbooks', icon: BookOpen, run: openRunbooks });
       // MultiExec (T9.4): the picker starts with the focused pane chosen.
       if (tabs.panes.some((p) => p.kind === 'terminal')) {
         const at = focusedPane;
-        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', run: () => tabs.broadcast.pick(at?.kind === 'terminal' ? [at.id] : []) });
+        out.push({ id: 'broadcast', label: 'Broadcast to terminals…', icon: Radio, run: () => tabs.broadcast.pick(at?.kind === 'terminal' ? [at.id] : []) });
       }
     }
     if (ws && macros?.phase === 'ready') {
-      out.push({ id: 'macros', label: 'Macros…', run: () => (macroPanel = true) });
-      for (const m of macros.macros) out.push({ id: `macro:${m.id}`, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
+      out.push({ id: 'macros', label: 'Macros…', icon: Braces, run: () => (macroPanel = true) });
+      for (const m of macros.macros) out.push({ id: `macro:${m.id}`, icon: Send, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', run: () => void settings.update({ theme: toggleTheme() }) });
-    if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', run: shell.logout });
+    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void settings.update({ theme: toggleTheme() }) });
+    if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', icon: desktop ? Lock : LogOut, run: shell.logout });
     for (const w of workspaces) {
-      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
+      if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, icon: ArrowLeftRight, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
     }
     return out;
   });
@@ -1688,7 +1723,7 @@
   {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
     <Button variant="ghost" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
     {#if !settings.macroBar && macros.macros.length > 0}
-      <Button variant="ghost" onclick={() => void settings.update({ macroBar: true })}>Show macro bar</Button>
+      <Button variant="ghost" onclick={() => void settings.update({ macroBar: true })}>{#snippet icon()}<PanelBottom />{/snippet}Show macro bar</Button>
     {/if}
   {/if}
 {/snippet}
@@ -1835,8 +1870,7 @@
     {:else}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
-        <h1 class="heading-2">No host open</h1>
-        <p class="body">
+        <EmptyState icon={pages.hosts.icon} text="No host open" heading>
           {#if !canConnect}
             Select a host in the tree to see its details.
           {:else if settings.values.hostClick !== 'details'}
@@ -1844,7 +1878,7 @@
           {:else}
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
           {/if}
-        </p>
+        </EmptyState>
       </div>
     {/if}
   </section>
@@ -2239,17 +2273,7 @@
   .empty-state {
     /* Centred in the space under the bars. */
     margin: auto;
-    text-align: center;
-    padding: var(--space-12);
-  }
-
-  .empty-state h1 {
-    margin: 0 0 var(--space-2);
-  }
-
-  .empty-state p {
-    margin: 0;
-    color: var(--ink-200);
+    padding: var(--space-6);
   }
 
   .dialog-form {

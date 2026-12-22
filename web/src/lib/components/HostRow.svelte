@@ -51,9 +51,9 @@
     <span class="lr-hostrow__host">
       <HostIcon icon={host.icon} detected={host.detectedIcon} />
       {#if onSelect}
-        <button type="button" class="lr-hostrow__name lr-hostrow__pick" onclick={() => onSelect(host)}>{host.name}</button>
+        <button type="button" class="lr-hostrow__name lr-hostrow__pick" title={host.name} onclick={() => onSelect(host)}>{host.name}</button>
       {:else}
-        <span class="lr-hostrow__name">{host.name}</span>
+        <span class="lr-hostrow__name" title={host.name}>{host.name}</span>
       {/if}
       <EnvironmentTag environment={host.environment} />
       {#if bmc && bmc.endpoints > 1}<span class="lr-hostrow__meta">{bmc.endpoints} BMCs</span>{/if}

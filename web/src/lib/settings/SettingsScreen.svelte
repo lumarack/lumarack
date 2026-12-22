@@ -4,6 +4,10 @@
   decides is set elsewhere, linked below, and wins over anything here.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import { pages } from '../pages';
+  import { getShell } from '../shell';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -23,6 +27,8 @@
   const api = getApi();
   const settings = getUserSettings() ?? new UserSettings(api);
   const uid = $props.id();
+  // Account and Members are web only.
+  const desktop = getShell()?.desktop?.() ?? false;
 
   const themeNames: [ThemeChoice, string][] = [
     ['system', 'Follow the system'],
@@ -174,11 +180,15 @@
 {/snippet}
 
 <main class="settings">
-  <header class="head">
-    <h1 class="heading-1">Settings</h1>
-    <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>Reset to defaults</Button>
-  </header>
-  <p class="small muted">These settings are yours. A workspace or instance rule always wins over them.</p>
+  <PageHeader
+    title={pages.settings.label}
+    icon={pages.settings.icon}
+    description="These settings are yours. A workspace or instance rule always wins over them."
+  >
+    {#snippet action()}
+      <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
+    {/snippet}
+  </PageHeader>
   <p class="small muted" role="status">{saved}</p>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
 
@@ -337,11 +347,11 @@
   <section aria-labelledby="{uid}-elsewhere">
     <h2 id="{uid}-elsewhere" class="heading-2">Set elsewhere</h2>
     <ul>
-      <li><a href="/account">Password and two-factor sign-in</a> (web only)</li>
+      {#if !desktop}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
       <li><a href="/">Terminal type, font size and jump host of a host or folder</a>: its settings on the Hosts page</li>
       <li>Highlighting of terminal output: your user menu, Highlighting</li>
       <li>Macros: the Macros button above the terminals</li>
-      <li><a href="/members">Members and roles of a workspace</a></li>
+      {#if !desktop}<li><a href="/members">Members and roles of a workspace</a> (workspace admins)</li>{/if}
     </ul>
   </section>
 </main>
@@ -370,20 +380,8 @@
   }
 
   .settings p,
-  .settings h1,
   .settings h2 {
     margin: 0;
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    flex: 1;
   }
 
   .muted {

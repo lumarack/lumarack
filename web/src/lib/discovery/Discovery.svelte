@@ -5,6 +5,9 @@
   removing ranges is shown to admins only. The server decides every one.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
   import { replaceState } from '$app/navigation';
   import { onDestroy } from 'svelte';
   import { errorText, getApi } from '../api';
@@ -255,8 +258,11 @@
 {/snippet}
 
 <main class="discovery">
-  <header class="head">
-    <h1 class="heading-1">Discover devices</h1>
+  <PageHeader
+    title={pages.discovery.label}
+    icon={pages.discovery.icon}
+    description="Scan an allowed address range and add what answers to the inventory."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="disc-workspace">Workspace</label>
@@ -265,7 +271,7 @@
         </select>
       </div>
     {/if}
-  </header>
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
 
@@ -275,7 +281,9 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted">Discovery needs the operator or admin role in a workspace.</p>
+    <EmptyState icon={pages.discovery.icon} text="Discovery needs the operator or admin role in a workspace.">
+      Ask a workspace admin for one of these roles.
+    </EmptyState>
   {:else}
     <section aria-labelledby="disc-ranges">
       <h2 id="disc-ranges" class="heading-2">Allowed ranges</h2>
@@ -284,7 +292,9 @@
       {:else if !ranges}
         <p class="small muted" role="status">Loading ranges…</p>
       {:else if ranges.length === 0}
-        <p class="small">An admin must allow a range for discovery first.</p>
+        <EmptyState icon={pages.discovery.icon} text="An admin must allow a range for discovery first.">
+          {admin ? 'Enter a range below and choose Allow range.' : 'Ask a workspace admin to allow one.'}
+        </EmptyState>
       {:else}
         <ul class="ranges">
           {#each ranges as r (r.cidr)}
@@ -367,7 +377,9 @@
       {#if runsError}
         <p class="lr-field__error" role="alert">{runsError}</p>
       {:else if runs.length === 0}
-        <p class="small muted">No scan has run in this workspace yet.</p>
+        <EmptyState icon={pages.discovery.icon} text="No scan has run in this workspace yet.">
+          Enter a range under Scan and choose Start scan.
+        </EmptyState>
       {:else}
         <table class="lr-hosttable">
           <thead>
@@ -430,18 +442,6 @@
     flex-direction: column;
     align-items: flex-start;
     gap: var(--space-3);
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    margin: 0;
-    flex: 1;
   }
 
   .muted {

@@ -1,0 +1,9 @@
+# Page header and empty state
+
+Styles: `lr-pagehead*` and `lr-empty*` in `components.css`. Components: `PageHeader` and `EmptyState`.
+
+- Every page starts with a page header: its icon, its name, one line saying what it is for, then page-wide controls (the workspace picker), and the main action last, on the right. A page's name and icon are the ones in the top bar and the user menu (`web/src/lib/pages.ts`).
+- A main action that submits a form stays with the form; the header does not repeat it.
+- The Hosts page has no header: its three panes use the whole window.
+- The pop-out window uses the compact header, to leave the room to terminals.
+- An empty list says what is empty and what to do next, with a button where the role has one.

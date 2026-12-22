@@ -8,6 +8,8 @@
   logged, and both are cleared as soon as a request is sent (T10).
 -->
 <script lang="ts">
+  import EmptyState from '../components/EmptyState.svelte';
+  import HardDriveDownload from '@lucide/svelte/icons/hard-drive-download';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -126,7 +128,7 @@
   {:else if backups === null}
     <p class="small" role="status">Loading backups…</p>
   {:else if backups.length === 0}
-    <p class="small">No backups yet.</p>
+    <EmptyState icon={HardDriveDownload} text="No backups yet.">Create one with the buttons above.</EmptyState>
   {:else}
     <p class="small">After downloading, check that the file's size matches the size listed here; a small file is an error message, not a backup.</p>
     <table class="lr-hosttable">

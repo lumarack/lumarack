@@ -7,6 +7,10 @@
   when and what. The server decides every permission.
 -->
 <script lang="ts">
+  import PageHeader from '../components/PageHeader.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { pages } from '../pages';
+  import Plus from '@lucide/svelte/icons/plus';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
@@ -255,8 +259,11 @@ steps:
 </script>
 
 <main class="runbooks">
-  <header class="head">
-    <h1 class="heading-1">Runbooks</h1>
+  <PageHeader
+    title={pages.runbooks.label}
+    icon={pages.runbooks.icon}
+    description="Repeatable YAML procedures that run on the hosts they name."
+  >
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="rb-workspace">Workspace</label>
@@ -265,7 +272,12 @@ steps:
         </select>
       </div>
     {/if}
-  </header>
+    {#snippet action()}
+      {#if admin}
+        <Button variant={opened || creating ? 'secondary' : 'primary'} onclick={begin}>{#snippet icon()}<Plus />{/snippet}New runbook</Button>
+      {/if}
+    {/snippet}
+  </PageHeader>
 
   <TotpNotice workspace={current?.id} />
 
@@ -275,14 +287,15 @@ steps:
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if !current}
-    <p class="small muted"><NoWorkspace /></p>
+    <EmptyState icon={pages.runbooks.icon} text="No workspace yet"><NoWorkspace /></EmptyState>
   {:else}
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <section aria-labelledby="rb-list">
       <h2 id="rb-list" class="heading-2">Runbooks in {current.name}</h2>
-      {#if admin}<Button onclick={begin}>New runbook</Button>{/if}
       {#if runbooks.length === 0}
-        <p class="small muted">No runbooks here yet.</p>
+        <EmptyState icon={pages.runbooks.icon} text="No runbooks here yet.">
+          {admin ? 'Choose New runbook to write the first one.' : 'A workspace admin writes them.'}
+        </EmptyState>
       {:else}
         <table class="lr-hosttable">
           <thead>
@@ -445,22 +458,10 @@ steps:
     min-width: 0;
   }
 
-  h1,
   h2,
   h3,
   p {
     margin: 0;
-  }
-
-  .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-4);
-  }
-
-  .head h1 {
-    flex: 1;
   }
 
   .muted {
