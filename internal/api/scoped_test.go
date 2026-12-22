@@ -46,6 +46,7 @@ var scopedRoutes = map[string]string{
 	"PATCH /api/workspaces/{workspace}/hosts/{host}":                       "workspace(edit).scoped(host {host})",
 	"DELETE /api/workspaces/{workspace}/hosts/{host}":                      "workspace(edit).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/move":                   "workspace(edit).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/duplicate":              "workspace(edit).scoped(host {host})",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/settings":                "workspace(edit).scoped(host {host})",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/tags":                    "workspace(edit).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints":              "workspace(edit).scoped(host {host})",

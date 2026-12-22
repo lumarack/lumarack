@@ -44,7 +44,7 @@ var ErrNotAudited = errors.New("failure event not written")
 
 // refusals are the errors audited with their text; settings refusals come
 // from org.
-var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrTooManyHosts,
+var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrInvalidIcon, ErrTooManyHosts,
 	ErrTooManyEndpoints, ErrInUse, ErrInvalidKind, ErrInvalidAddress, ErrInvalidPort, ErrInvalidDriver,
 	ErrInvalidTags, ErrTooManyTags, ErrInvalidFilter, ErrSmartFolderNotFound, ErrSmartFolderNameTaken,
 	ErrTooManySmartFolders, org.ErrInvalidSettings, org.ErrUnknownRef, org.ErrProfileAssignment,

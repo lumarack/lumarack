@@ -67,9 +67,14 @@ type terminalError struct {
 var errTerminalLimit = errors.New("terminal limit")
 
 // terminalHandlers serves browser terminals over WebSockets.
+type iconDetector interface {
+	DetectIcon(ctx context.Context, workspaceID, hostID, banner string) error
+}
+
 type terminalHandlers struct {
 	terms   Terminals
 	rec     Recordings // nil records nothing (tests)
+	icons   iconDetector
 	logger  *slog.Logger
 	now     func() time.Time
 	opens   *limiter
@@ -188,6 +193,12 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		}
 		h.refuse(ctx, conn, code, msg)
 		return
+	}
+	// How the host is drawn follows what its SSH server says it is.
+	if h.icons != nil {
+		if err := h.icons.DetectIcon(ctx, ws, hostID, term.ServerVersion()); err != nil {
+			h.logger.Warn("detecting host icon", "err", err)
+		}
 	}
 	var rec *recording.Recorder
 	if h.rec != nil {

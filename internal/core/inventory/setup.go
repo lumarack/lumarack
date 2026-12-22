@@ -18,6 +18,11 @@ type HostSetup struct {
 	Endpoints []NewEndpoint
 	Tags      []string
 	Settings  *org.Settings
+	// AsCopy takes the next free copy name, "name (copy)", when the name
+	// is taken ("Add as copy"); From is the host this one duplicates, for
+	// the audit event.
+	AsCopy bool
+	From   string
 }
 
 // CreatedHost is what CreateHostSetup created.
@@ -46,10 +51,14 @@ func (e *PartError) Unwrap() error { return e.Err }
 // else. Any refusal rolls back every part and is audited as one
 // host.create failure whose error names the part.
 func (s *Service) CreateHostSetup(ctx context.Context, actorID, workspaceID string, in HostSetup) (CreatedHost, error) {
-	out := CreatedHost{Host: Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.Host.FolderID, Notes: in.Host.Notes}}
+	out := CreatedHost{Host: Host{ID: id.New(), WorkspaceID: workspaceID, FolderID: in.Host.FolderID, Notes: in.Host.Notes,
+		Icon: in.Host.Icon}}
 	ev := newEvent(ActionHostCreate, actorID, workspaceID, "host:"+out.Host.ID)
 	ev.Details["folder"] = auditID(out.Host.FolderID)
 	ev.Details["endpoints"] = len(in.Endpoints)
+	if in.From != "" {
+		ev.Details["duplicated_from"] = auditID(in.From)
+	}
 	if in.Settings != nil {
 		ev.Details["settings"] = true
 	}
@@ -104,8 +113,15 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 			return &PartError{Part: "settings", Err: err}
 		}
 	}
+	name := in.Host.Name
+	if in.AsCopy {
+		var err error
+		if name, err = freeName(ctx, tx, workspaceID, name); err != nil {
+			return err
+		}
+	}
 	// createHost records the name in the failure event's details too.
-	if err := createHost(ctx, tx, &out.Host, in.Host.Name, ev.Details); err != nil {
+	if err := createHost(ctx, tx, &out.Host, name, ev.Details); err != nil {
 		return err
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
@@ -138,4 +154,25 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 		out.Endpoints = append(out.Endpoints, created)
 	}
 	return nil
+}
+
+// freeName is name if the workspace has no host of it, else its next free
+// copy name.
+func freeName(ctx context.Context, tx *sql.Tx, workspaceID, name string) (string, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return "", err
+	}
+	taken := func(n string) (bool, error) {
+		err := hostNameFree(ctx, tx, workspaceID, "", n)
+		if errors.Is(err, ErrNameTaken) {
+			return true, nil
+		}
+		return false, err
+	}
+	used, err := taken(name)
+	if err != nil || !used {
+		return name, err
+	}
+	return org.CopyName(name, taken)
 }

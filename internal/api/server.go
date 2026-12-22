@@ -431,6 +431,7 @@ func (s *Server) routes() http.Handler {
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
+	th.icons = s.cfg.Inventory
 	th.rec = s.cfg.Recordings
 	th.mx.authz, th.mx.audit, th.mx.macros = s.cfg.RBAC, s.cfg.Audit, s.cfg.Macros
 	if s.cfg.Inventory != nil {

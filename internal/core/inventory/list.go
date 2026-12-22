@@ -135,7 +135,7 @@ func hostsQuery(extra string) string {
 			SELECT f.id, t.depth + 1, t.visible OR ` + grantedSQL + `, ` + envChild + `, ` + tagsChild + `
 			FROM folders f JOIN tree t ON f.parent_id = t.id
 			WHERE f.workspace_id = ?1 AND t.depth < ?2)
-		SELECT h.id, coalesce(h.folder_id, ''), h.name, h.folder_id IS NULL OR t.id IS NOT NULL,
+		SELECT h.id, coalesce(h.folder_id, ''), h.name, h.icon, h.detected_icon, h.folder_id IS NULL OR t.id IS NOT NULL,
 			h.setting_overrides -> '$.environment', t.environment, t.environment_src,
 			h.setting_overrides -> '$.default_tags', t.default_tags, t.default_tags_src,
 			(SELECT json_group_array(tag) FROM (SELECT g.key || ':' || g.value AS tag FROM host_tags ht
@@ -248,7 +248,7 @@ func scanHostView(rows *sql.Rows, workspaceID string) (HostView, error) {
 	var inTree bool
 	var hostEnv, treeEnv, envSrc, hostTags, treeTags, tagsSrc sql.NullString
 	var own, eps string
-	if err := rows.Scan(&v.ID, &v.FolderID, &v.Name, &inTree, &hostEnv, &treeEnv, &envSrc,
+	if err := rows.Scan(&v.ID, &v.FolderID, &v.Name, &v.Icon, &v.DetectedIcon, &inTree, &hostEnv, &treeEnv, &envSrc,
 		&hostTags, &treeTags, &tagsSrc, &own, &eps); err != nil {
 		return HostView{}, fmt.Errorf("listing hosts: %w", err)
 	}

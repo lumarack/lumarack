@@ -217,6 +217,15 @@ func (t *Terminal) open(size TerminalSize) error {
 	return nil
 }
 
+// ServerVersion is the version banner of the terminal's host, as it sent
+// it: hostile text, only for matching against a fixed list (T109).
+func (t *Terminal) ServerVersion() string {
+	if t.client == nil || t.client.client == nil {
+		return ""
+	}
+	return string(t.client.client.ServerVersion())
+}
+
 // wait records the shell's exit status when it ends.
 func (t *Terminal) wait() {
 	err := t.sess.Wait()
