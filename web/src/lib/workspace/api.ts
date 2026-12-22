@@ -30,6 +30,9 @@ export interface Host {
   name: string;
   /** The resolved environment; null when no level sets one. */
   environment: Environment | null;
+  /** The icon the user chose and the one detected from the SSH server (host-icons.ts). */
+  icon?: string;
+  detectedIcon?: string;
   /** How the host can be reached, from a list; absent otherwise (a host just written). */
   endpoints?: EndpointRef[];
 }
@@ -110,6 +113,8 @@ function hostOf(v: unknown): Host | null {
     environment = value as Environment | null;
   }
   const out: Host = { id: v.id, folderId: v.folderId, name: v.name, environment };
+  if (isStr(v.icon) && v.icon) out.icon = v.icon;
+  if (isStr(v.detectedIcon) && v.detectedIcon) out.detectedIcon = v.detectedIcon;
   if (v.endpoints !== undefined) {
     if (!Array.isArray(v.endpoints)) return null;
     const refs = v.endpoints.map(endpointRefOf);
