@@ -617,12 +617,13 @@ describe('password change', () => {
       'POST /api/password': { status: 200, body: operator },
     });
     start();
-    await screen.findByText('Workspace content');
+    const content = await screen.findByText('Workspace content');
     await chooseItem('oper', 'Change password');
     expect(await screen.findByRole('heading', { name: 'Change password' })).toBeInTheDocument();
-    expect(screen.queryByText('Workspace content')).not.toBeInTheDocument();
+    // Kept mounted, hidden: terminals must survive the form.
+    expect(content).not.toBeVisible();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByText('Workspace content')).toBeInTheDocument();
+    expect(content).toBeVisible();
     expect(srv.writes()).toHaveLength(0);
 
     await chooseItem('oper', 'Change password');

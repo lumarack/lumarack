@@ -206,7 +206,7 @@ describe('send dialog', () => {
 
     render(SendDialog, { props: { store: s, macro: s.byId(ids[1])!, targets, onClose: () => {} }, context: apiContext(api) });
     await fireEvent.click(screen.getByRole('radio', { name: 'Run command' }));
-    expect(screen.getByText(/3 terminals open here will close/)).toBeInTheDocument();
+    expect(screen.getByText(/3 open terminals stay connected/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Open in Run command' }));
     expect(run).toHaveBeenCalledWith('cd /tmp\nls -l a', { id: ids[1], revision: 1 });
   });

@@ -10,7 +10,9 @@
 -->
 <script module lang="ts">
   // The open dialogs, the topmost last.
-  const stack: symbol[] = [];
+  const stack: { panel: () => HTMLElement | undefined }[] = [];
+  /** The topmost dialog that is on screen: one on a hidden page waits. */
+  const topmost = () => stack.findLast((d) => !d.panel()?.closest('[hidden]'));
 </script>
 
 <script lang="ts">
@@ -39,8 +41,8 @@
   const uid = $props.id();
   const titleId = `${uid}-title`;
   const focusable = 'input, select, textarea, button, a[href], [tabindex]:not([tabindex="-1"])';
-  const token = Symbol();
-  const top = () => stack[stack.length - 1] === token;
+  const token = { panel: () => panel };
+  const top = () => topmost() === token;
 
   /** The value each field had when the user first reached it, and the fields the user edited. */
   const initial = new Map<Element, string>();

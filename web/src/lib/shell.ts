@@ -14,6 +14,8 @@ export interface Shell {
   username?: () => string | null;
   /** Reads the user's workspaces again, after one was created or joined, for the top bar. */
   membershipChanged?: () => void;
+  /** The workspace screen says how many terminal and files panes are open. */
+  terminalsOpen?: (count: number) => void;
   /**
    * Whether this is the desktop app (T8.D1): one local user, no password
    * login; terminals take a socket ticket and BMC panels open in the

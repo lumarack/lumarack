@@ -29,6 +29,8 @@
 
   interface Props {
     tabs: TerminalTabs;
+    /** False while another page or the fleet view covers the terminals. */
+    shown?: boolean;
     isShortcut: (e: KeyboardEvent) => boolean;
     onShowHostKey: (pane: Pane) => void;
     /** Opens a terminal on the pane's host at its edge; absent where panes do not split. */
@@ -59,7 +61,7 @@
     onReconnectSerial?: (pane: Pane) => void;
   }
 
-  let { tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -120,7 +122,7 @@
   // Statistics run only for the focused pane, while the bar is on and the
   // page visible; every other terminal is told off.
   $effect(() => {
-    const target = prefs.on && pageVisible ? (statsPane?.id ?? null) : null;
+    const target = prefs.on && pageVisible && shown ? (statsPane?.id ?? null) : null;
     const all = [...sessions];
     // A session sends its switch once it connects; only the target and the
     // set of sessions are this effect's to follow.

@@ -397,3 +397,19 @@ describe('what never connects', () => {
     expect(hostRow('db-01')).toHaveAttribute('aria-selected', 'false');
   });
 });
+
+describe('leaving the Hosts page', () => {
+  it('keeps open terminals connected, leaves the address and the keyboard alone, and comes back', async () => {
+    const { rerender } = await ready();
+    await click('db-01');
+    const s = await socket(1);
+    await rerender({ active: false });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(s.readyState).not.toBe(FakeSocket.CLOSED);
+    await rerender({ active: true });
+    await settle();
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(s.readyState).not.toBe(FakeSocket.CLOSED);
+  });
+});

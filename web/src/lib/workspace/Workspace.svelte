@@ -8,7 +8,7 @@
 <script lang="ts">
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Wrench from '@lucide/svelte/icons/wrench';
   import X from '@lucide/svelte/icons/x';
@@ -90,6 +90,17 @@
     | { mode: 'new-host'; parent: string | null }
     | { mode: 'rename'; row: Row }
     | { mode: 'delete'; row: Row };
+
+  interface Props {
+    /**
+     * Whether this screen is on show. It stays mounted while the user is on
+     * another page, hidden, so that terminals, files panes, MultiExec and
+     * pop-out links stay as they were; it must then leave the URL and the
+     * keyboard alone.
+     */
+    active?: boolean;
+  }
+  let { active = true }: Props = $props();
 
   const api = getApi();
   const shell = getShell();
@@ -183,6 +194,8 @@
    * a history entry; opening a workspace or restoring one replaces it.
    */
   function writeURL(ws: string, row: Row | null, push = false) {
+    // On another page the address is that page's.
+    if (!active) return;
     const url = new URL(location.href);
     url.searchParams.set('w', ws);
     url.searchParams.delete('host');
@@ -203,6 +216,9 @@
 
   /** Terminal tabs: they outlive selections and workspace switches, not the page. */
   const tabs = new TerminalTabs();
+  // The top bar says on other pages that terminals are open.
+  $effect(() => shell?.terminalsOpen?.(tabs.panes.length));
+  onDestroy(() => shell?.terminalsOpen?.(0));
   /**
    * Pop-out windows: browser windows on the web (T9.2b); on the desktop,
    * native windows that Go opens, since the desktop never calls
@@ -337,7 +353,7 @@
     } finally {
       connecting.delete(key);
     }
-    if (destroyed || current?.id !== ws.id) return drop();
+    if (destroyed || !active || current?.id !== ws.id) return drop();
     // The user has moved on: another host was opened, or a dialog is up.
     // Opening now would take the keyboard, or swap a confirmation.
     if (wanted !== key || document.querySelector('[role="dialog"]')) return drop();
@@ -845,6 +861,8 @@
   // Back and forward: a new workspace opens; otherwise the selection follows the URL.
   onMount(() => {
     const onPop = () => {
+      // Coming back from another page is resume's work.
+      if (!active || location.pathname !== '/') return;
       const w = new URL(location.href).searchParams.get('w');
       const ws = workspaces.find((x) => x.id === w);
       if (ws && ws.id !== current?.id) void open(ws, true);
@@ -918,6 +936,73 @@
     // The layout marked "open at start", disconnected, once per workspace (T9.2d).
     if (model === m) void saved.openAtStart(ws.id);
   }
+
+  /** Leaving for another page: dialogs and menus of this one close, polling stops. */
+  function suspend() {
+    paletteOpen = false;
+    menu = null;
+    edit = null;
+    moving = null;
+    macroPanel = false;
+    sendingMacro = null;
+    panel = null;
+    telnetConfirm = null;
+    serialConfirm = null;
+    serialPicker = false;
+    transfer = null;
+    wanted = '';
+    redfish?.stop();
+  }
+
+  /** Bumped on every return, so that the detail panel reads again. */
+  let visit = $state(0);
+
+  /**
+   * Back on this page: what other pages may have changed (workspaces, rights,
+   * hosts, profiles, macros) is read again, and the address is honoured.
+   * Open terminals are not touched.
+   */
+  async function resume() {
+    if (phase !== 'ready') {
+      void start();
+      return;
+    }
+    const res = await listWorkspaces(api);
+    if (destroyed || !active) return;
+    if (res.ok) workspaces = res.data;
+    const q = new URL(location.href).searchParams;
+    const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces.find((w) => w.id === current?.id) ?? workspaces[0];
+    if (!ws) return;
+    if (ws.id !== current?.id || !model) {
+      await open(ws, ws.id === q.get('w'));
+      return;
+    }
+    current = ws;
+    const m = model;
+    redfish?.stop();
+    redfish = new RedfishStatus(api, ws.id);
+    redfish.start();
+    void macros?.load();
+    void getTelnetPolicy(api, ws.id).then((r) => {
+      if (current?.id === ws.id) telnetPolicy = r.ok ? r.data : null;
+    });
+    await refresh(m);
+    if (destroyed || !active || model !== m) return;
+    if (q.has('host') || q.has('folder')) await restore(m);
+    else writeURL(ws.id, selected);
+    visit++;
+  }
+
+  let wasActive = true;
+  $effect(() => {
+    const now = active;
+    untrack(() => {
+      if (now === wasActive) return;
+      wasActive = now;
+      if (now) void resume();
+      else suspend();
+    });
+  });
 
   function pick(event: Event) {
     const ws = workspaces.find((w) => w.id === (event.currentTarget as HTMLSelectElement).value);
@@ -1215,6 +1300,7 @@
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   function globalKey(event: KeyboardEvent) {
+    if (!active) return;
     const m = macroOfKey(event);
     if (m) {
       event.preventDefault();
@@ -1479,6 +1565,7 @@
       {/if}
       <Terminals
         {tabs}
+        shown={active && !fleet}
         {isShortcut}
         onShowHostKey={showHostKey}
         onSplit={splitPane}
@@ -1523,7 +1610,7 @@
           <Button variant="ghost" onclick={() => (created = null)}>Dismiss</Button>
         </section>
       {/if}
-      {#key `${current.id}:${selected.key}`}
+      {#key `${current.id}:${selected.key}:${visit}`}
         <Detail
           model={m}
           workspace={current}

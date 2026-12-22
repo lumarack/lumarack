@@ -30,6 +30,8 @@
   import SetupForm from './SetupForm.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
   import VaultBanner from './VaultBanner.svelte';
+  import { page } from '$app/state';
+  import { forgetHandoff } from '../macros/handoff';
   import HighlightDialog from '../terminal/HighlightDialog.svelte';
   import { HighlightRules, setHighlightRules } from '../terminal/highlight-rules.svelte';
 
@@ -41,9 +43,15 @@
    */
   const popout = typeof location !== 'undefined' && location.pathname === '/popout';
 
+  /** Open terminal and files panes, shown in the top bar on other pages. */
+  let openTerminals = $state(0);
+  /** Changes on desktop Lock, so that the screens, and their terminals, are destroyed. */
+  let epoch = $state(0);
+
   type View = 'loading' | 'failed' | 'setup' | 'desktop-setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
+  const path = $derived(page.url?.pathname ?? '/');
   let session = $state<Session | null>(null);
   let vault = $state<VaultState | null>(null);
   let error = $state('');
@@ -79,6 +87,8 @@
   function signedOut(message = '') {
     highlightRules.forget();
     highlightOpen = false;
+    forgetHandoff();
+    openTerminals = 0;
     if (desktop) {
       // No login on desktop: the next call gets a new local session.
       generation++;
@@ -124,6 +134,7 @@
     userId: () => session?.user.id ?? null,
     username: () => session?.user.username ?? null,
     membershipChanged: () => void refreshDiscover(),
+    terminalsOpen: (n) => (openTerminals = n),
     desktop: () => desktop !== null,
   });
   applyStoredTheme();
@@ -134,6 +145,12 @@
    * is asked.
    */
   function signedIn(s: Session, recoveryCodesLeft?: number) {
+    // Another user's session: nothing of the one before stays.
+    if (session && session.user.id !== s.user.id) {
+      highlightRules.forget();
+      forgetHandoff();
+      openTerminals = 0;
+    }
     generation++;
     session = s;
     error = '';
@@ -313,6 +330,11 @@
     const res = await api.desktopLock();
     loggingOut = false;
     if (!res.ok) error = `The vault could not be locked. ${errorText(res)}`;
+    else {
+      // Lock ends the terminals; their scrollback goes too.
+      forgetHandoff();
+      epoch++;
+    }
     void refreshVault();
   }
 
@@ -326,7 +348,22 @@
     else error = `You are still signed in. ${errorText(res)}`;
   }
 
+  /**
+   * Another tab may have signed out and in again, as the same or another
+   * user; the cookie then answers without a 401. Coming back to this tab
+   * asks who the session belongs to.
+   */
+  async function recheckUser() {
+    if (document.visibilityState !== 'visible' || !session || desktop) return;
+    const gen = generation;
+    const res = await api.session();
+    if (gen !== generation || !session) return;
+    if (res.ok && res.data.user.id !== session.user.id) signedIn(res.data);
+  }
+  document.addEventListener('visibilitychange', recheckUser);
+
   onDestroy(() => {
+    document.removeEventListener('visibilitychange', recheckUser);
     clearTimeout(expiryTimer);
     clearInterval(badgeTimer);
     window.removeEventListener('lumarack:discovery-seen', onSeen);
@@ -374,7 +411,10 @@
       <nav class="sections" aria-label="Sections">
         {#each [['/', 'Hosts'], ['/credentials', 'Credential profiles'], ...(canDiscover ? [['/discovery', 'Discover devices'], ['/runs', 'Run command']] : []), ['/recordings', 'Recordings']] as [href, text] (href)}
           <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
-            >{text}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
+            >{text}{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
+                status="ok"
+                label="{openTerminals} terminal{openTerminals === 1 ? '' : 's'} open"
+              />{/if}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
           >
         {/each}
       </nav>
@@ -426,14 +466,24 @@
         onCancel={closePasswordForm}
       />
     </main>
-  {:else if session}
-    {#if vault === 'sealed'}
-      <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
-    {/if}
-    {#if desktop && session.user.instanceAdmin && view === 'workspace'}
-      <UpdateNotice />
-    {/if}
-    {@render children()}
+  {/if}
+  <!--
+    The screens stay mounted, hidden, under a password change the user chose,
+    so that terminals survive it. A forced change, a sign-out, another user
+    and desktop Lock destroy them.
+  -->
+  {#if session && (view === 'workspace' || (view === 'password' && !session.passwordChangeRequired))}
+    {#key `${session.user.id}:${epoch}`}
+      <div class="screens" hidden={view !== 'workspace'}>
+        {#if vault === 'sealed'}
+          <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
+        {/if}
+        {#if desktop && session.user.instanceAdmin && view === 'workspace'}
+          <UpdateNotice />
+        {/if}
+        {@render children()}
+      </div>
+    {/key}
   {/if}
 </div>
 
@@ -503,6 +553,14 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--ink-200);
+  }
+
+  .screens {
+    display: contents;
+  }
+
+  .screens[hidden] {
+    display: none;
   }
 
   .notice {
