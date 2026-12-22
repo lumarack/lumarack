@@ -6,6 +6,7 @@
   workspace's Telnet policy (T9.7) is set here too, by workspace admins.
 -->
 <script lang="ts">
+  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -217,7 +218,7 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted">You are not a member of any workspace yet. Ask an instance admin to add you to one.</p>
+    <p class="small muted"><NoWorkspace ask /></p>
   {:else}
     <section class="card" aria-labelledby="policy-title">
       <h2 class="heading-2" id="policy-title">Recording policy</h2>

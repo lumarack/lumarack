@@ -8,7 +8,7 @@ Give the server's `--data-dir` unless the same `LUMARACK_DATA_DIR` or `LUMARACK_
 
 ## Completing first-run setup from the shell
 
-Until setup is complete, the server only listens on a loopback address. When the server will listen on a network address, complete setup from the shell instead of the web UI:
+Off a loopback address the server refuses plain HTTP, but with TLS or a trusted proxy the setup page is reachable over the network before setup is complete, protected by the one-time setup token. When the server listens on a network address, complete setup from the shell instead of the web UI:
 
 ```
 lumarack admin setup --data-dir /var/lib/lumarack
@@ -24,7 +24,7 @@ docker exec -it lumarack lumarack admin setup --data-dir /data
 
 The command asks for the first admin's username, password and the vault unseal passphrase. Passwords are typed twice and not shown. It reads them from a terminal only, so they never end up in a pipe or the shell history; without a terminal (for example `docker exec` without `-it`) it refuses. It creates the data directory and the database if they do not exist yet, and refuses if setup is already complete. The audit log records the new admin as `user.create_first_admin` with the actor `cli`.
 
-If the server is already running while you do this, its setup page closes. The vault stays sealed in the server: open the web UI, unseal it with the passphrase you just chose, and log in.
+If the server is already running while you do this, its setup page closes. The vault stays sealed in the server: open the web UI, log in, and unseal the vault with the passphrase you just chose.
 
 ## Resetting a password
 
@@ -66,7 +66,7 @@ lumarack admin backup --data-dir /var/lib/lumarack --out /secure/place/lumarack.
 
 The command writes a consistent copy of the live database with SQLite's `VACUUM INTO`. The server can keep running and the vault can be sealed. Without `--out` the copy goes to `DATA_DIR/backups/lumarack-<UTC time>-v<schema>.db`; with `--out` the file must not exist yet, and the command never overwrites one. The file is created with mode `0600` and the `backups` directory with `0700`; the command refuses a `backups` directory that group or others can write. The copy is written to `<file>.partial` and gets its final name only when it is complete, so a failed or interrupted backup never leaves a file under a backup name (a stale `.partial` in `backups` is deleted after an hour). Each backup, and each failed attempt, is recorded in the audit log as `backup.create` with the actor `cli`, its file name, size and SHA-256; a copy written with `--out` is marked `location: custom`.
 
-Instance admins can also create a backup in the web API (`POST /api/admin/backups` with `{"kind": "db"}`). The server names the file and writes it to `DATA_DIR/backups`, one backup at a time and at most one a minute; the API lists backups by name, size and time and never serves a `.db` file over HTTP. Copy it off the server yourself.
+Instance admins can also create a backup in the web UI (**Administration**, **Backups**) or in the web API (`POST /api/admin/backups` with `{"kind": "db"}`). The server names the file and writes it to `DATA_DIR/backups`, one backup at a time and at most one a minute; the API lists backups by name, size and time and never serves a `.db` file over HTTP. Copy it off the server yourself.
 
 **Every upgrade backs up first.** When a new version has a database migration to run, the server (and `lumarack admin setup` or `reset-password`) first writes `DATA_DIR/backups/pre-migrate-v<from>-to-v<to>-<UTC time>.db`, and only then migrates. If that backup fails, for example because the disk is full, nothing is migrated: the server does not start and says why. Free space in `DATA_DIR/backups` or move old backups away, then start again. There is no option to skip it. The newest three pre-migration backups are kept; older ones are deleted after a successful migration. Manual backups are never deleted automatically.
 
@@ -105,4 +105,4 @@ To avoid this:
 
 - Keep the unseal passphrase in a password manager or a sealed offline record, separate from the server and from database backups.
 - A backup of the database is only useful together with its passphrase. Test that you can unseal a restored copy.
-- Lumarack also supports unsealing with a key file. Setting one up as a second unseal method is not available yet; once it is, enable it as a backup and store the key file offline, separately from database backups.
+- Lumarack also supports unsealing with a key file. On the server, a key-file slot can today only be added with `lumarack admin restore --key-file` (see [Encrypted backup](#encrypted-backup)). If you add one, store the key file offline, separately from database backups.

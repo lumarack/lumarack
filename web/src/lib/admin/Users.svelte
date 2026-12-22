@@ -11,16 +11,21 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
+  import OneTimePasswordDialog from './OneTimePasswordDialog.svelte';
   import {
+    createUser,
     getPasswordLogin,
     linkIdentity,
     listProviders,
     listUsers,
+    resetPassword,
     resetTotp,
     setDisabled,
+    setInstanceAdmin,
     setPasswordLogin,
     unlinkIdentity,
     type AdminUser,
+    type OneTimePassword,
     type PasswordLogin,
     type SsoProvider,
   } from '../auth/sso';
@@ -41,6 +46,17 @@
   let provider = $state('');
   let subject = $state('');
   let ssoOnly = $state(false);
+  let newName = $state('');
+  /** The user whose password is about to be reset. */
+  let passwordFor = $state<AdminUser | null>(null);
+  /** The user whose instance admin rights are about to change. */
+  let adminFor = $state<AdminUser | null>(null);
+  /** A one-time password on screen; kept nowhere else and dropped when its dialog closes. */
+  let issued = $state<OneTimePassword | null>(null);
+
+  const isSelf = (u: AdminUser) => u.id === shell?.userId?.();
+  /** The server keeps at least one enabled instance admin, so the only one cannot step down. */
+  const lastAdmin = (u: AdminUser) => !u.disabled && !users?.some((o) => o.id !== u.id && o.instanceAdmin && !o.disabled);
 
   const nameOf = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 
@@ -61,6 +77,40 @@
     if (res.ok) notice = done;
     else error = errorText(res);
     await load();
+  }
+
+  async function issue(call: () => Promise<ApiResult<OneTimePassword>>) {
+    if (busy) return false;
+    busy = true;
+    error = notice = '';
+    const res = await call();
+    busy = false;
+    if (res.ok) issued = res.data;
+    else error = errorText(res);
+    await load();
+    return res.ok;
+  }
+
+  async function addUser(event: SubmitEvent) {
+    event.preventDefault();
+    const name = newName.trim();
+    if (!name) return;
+    if (await issue(() => createUser(api, name))) newName = '';
+  }
+
+  async function confirmReset() {
+    const u = passwordFor;
+    if (!u) return;
+    passwordFor = null;
+    await issue(() => resetPassword(api, u.id));
+  }
+
+  async function confirmAdmin() {
+    const u = adminFor;
+    if (!u) return;
+    adminFor = null;
+    const done = u.instanceAdmin ? `${u.username} is no longer an instance admin.` : `${u.username} is an instance admin.`;
+    await run(done, () => setInstanceAdmin(api, u.id, !u.instanceAdmin));
   }
 
   const toggle = (u: AdminUser) =>
@@ -124,6 +174,11 @@
     </div>
   {/if}
 
+  <form class="link" onsubmit={addUser} aria-label="Add user">
+    <Input label="New username" name="new-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength={64} required bind:value={newName} />
+    <Button type="submit" disabled={busy}>Add user</Button>
+  </form>
+
   {#if users === null}
     <p class="body" role="status">Loading…</p>
   {:else}
@@ -151,9 +206,19 @@
             </td>
             <td>{u.disabled ? 'Disabled' : 'Active'}</td>
             <td class="actions">
-              <Button variant="ghost" disabled={busy} aria-label="{u.disabled ? 'Enable' : 'Disable'} {u.username}" onclick={() => toggle(u)}>
-                {u.disabled ? 'Enable' : 'Disable'}
-              </Button>
+              {#if !isSelf(u)}
+                <Button variant="ghost" disabled={busy} aria-label="{u.disabled ? 'Enable' : 'Disable'} {u.username}" onclick={() => toggle(u)}>
+                  {u.disabled ? 'Enable' : 'Disable'}
+                </Button>
+              {/if}
+              {#if !isSelf(u) && !(u.identity && !u.hasPassword)}
+                <Button variant="ghost" disabled={busy} aria-label="Reset password of {u.username}" onclick={() => (passwordFor = u)}>Reset password…</Button>
+              {/if}
+              {#if !u.instanceAdmin}
+                <Button variant="ghost" disabled={busy} aria-label="Make {u.username} instance admin" onclick={() => (adminFor = u)}>Make instance admin</Button>
+              {:else if !(isSelf(u) && lastAdmin(u))}
+                <Button variant="ghost" disabled={busy} aria-label="Remove instance admin from {u.username}" onclick={() => (adminFor = u)}>Remove instance admin</Button>
+              {/if}
               {#if u.totpEnabled && u.id !== shell?.userId?.()}
                 <Button variant="ghost" disabled={busy} aria-label="Reset two-factor login of {u.username}" onclick={() => (resetting = u)}>Reset 2FA…</Button>
               {/if}
@@ -185,6 +250,46 @@
   {/if}
 </section>
 
+{#if issued}
+  <OneTimePasswordDialog username={issued.username} password={issued.password} onClose={() => (issued = null)} />
+{/if}
+
+{#if passwordFor}
+  <Dialog title="Reset password of {passwordFor.username}?" onClose={() => (passwordFor = null)}>
+    <p class="lr-dialog__body">
+      Every session of {passwordFor.username} ends and the old password stops working. You get a one-time password to give them, which
+      they must change when they sign in.
+    </p>
+    <div class="lr-dialog__actions">
+      <Button onclick={() => (passwordFor = null)}>Cancel</Button>
+      <Button variant="danger" disabled={busy} onclick={confirmReset}>Reset password</Button>
+    </div>
+  </Dialog>
+{/if}
+
+{#if adminFor}
+  <Dialog
+    title={adminFor.instanceAdmin ? `Remove instance admin from ${adminFor.username}?` : `Make ${adminFor.username} an instance admin?`}
+    onClose={() => (adminFor = null)}
+  >
+    <p class="lr-dialog__body">
+      {#if !adminFor.instanceAdmin}
+        Instance admins manage all users, workspaces and backups, and can join any workspace as its admin.
+      {:else if isSelf(adminFor)}
+        You are signed out and can no longer use Administration.
+      {:else}
+        Every session of {adminFor.username} ends. Their workspace memberships stay.
+      {/if}
+    </p>
+    <div class="lr-dialog__actions">
+      <Button onclick={() => (adminFor = null)}>Cancel</Button>
+      <Button variant={adminFor.instanceAdmin ? 'danger' : 'primary'} disabled={busy} onclick={confirmAdmin}>
+        {adminFor.instanceAdmin ? 'Remove instance admin' : 'Make instance admin'}
+      </Button>
+    </div>
+  </Dialog>
+{/if}
+
 {#if resetting}
   <Dialog title="Reset two-factor login of {resetting.username}?" onClose={() => (resetting = null)}>
     <p class="lr-dialog__body">
@@ -212,6 +317,7 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-1);
     justify-content: flex-end;
   }

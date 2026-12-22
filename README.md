@@ -9,12 +9,12 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
-  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange">
+  <img alt="Status: release candidate" src="https://img.shields.io/badge/status-release%20candidate-orange">
 </p>
 
 ---
 
-> **Status: pre-alpha.** Lumarack is being built in the open. It has not yet passed its acceptance test on real hardware, and no release is published. Do not trust it with production credentials yet. Star or watch the repository to follow along.
+> **Status: release candidate (0.9.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
@@ -34,16 +34,21 @@ Lumarack is built around three ideas:
 
 - Encrypted vault (AES-256-GCM envelope encryption, Argon2id) unsealed with a passphrase, or a key file
 - Inventory with workspaces, folders, environments (prod, staging, lab), tags and smart folders
-- Multi-user with per-workspace roles (admin, operator, viewer) and a hash-chained audit log of every connection, power action, credential view and change
+- Multi-user with per-workspace roles (admin, operator, viewer), folder permissions and a hash-chained audit log of every connection, power action, credential view and change, which can be exported to a file or syslog
+- TOTP two-factor login and OpenID Connect single sign-on
 - BMC panels in the browser through an isolating reverse proxy, on per-endpoint host names, with certificates pinned after an admin confirms them
 - Redfish health, temperatures, fans, alerts and power actions across the fleet
 - Network discovery of Redfish, IPMI, vendor web panels and SSH hosts
-- In-browser SSH terminal with tabs and split panes, SFTP, jump hosts
+- In-browser SSH terminal with tabs and split panes, SFTP, jump hosts, macros, host statistics and session recording; Telnet, off until an admin turns it on
+- Run command on many hosts, MultiExec (type into several terminals at once) and YAML runbooks
+- Virtual media over Redfish, and scheduled network scans
+- A desktop app for Windows and Linux, which adds port forwards and a serial console
+- Prometheus metrics
 - Import and export as CSV and JSON, import from `~/.ssh/config`, plain and encrypted backups with an offline restore
 
 **Not yet:** one-click auto-login to iDRAC, iLO and Supermicro panels. The vendor drivers wait for captures from real hardware; until then users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which controller.
 
-Later releases add a Windows desktop app, MultiExec and Run Command across selected hosts, macros, YAML runbooks, OIDC/SSO and an AI assistant that proposes (never runs) commands. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: the vendor auto-login drivers, a macOS desktop app, an AI assistant that proposes (never runs) commands, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Quick start
 
@@ -51,14 +56,14 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v1.0.0          # a release
+sudo git checkout v0.9.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d
 sudo docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: it cannot be recovered. Then open `https://lumarack.example.com`, unseal the vault and log in.
+Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: it cannot be recovered. Then open `https://lumarack.example.com`, log in and unseal the vault. Then create your first workspace under **Administration**.
 
 Releases are signed with cosign: check the image's signature and take its digest for `LUMARACK_IMAGE` as shown in [Verifying a release](docs/INSTALL.md#verifying-a-release). [docs/INSTALL.md](docs/INSTALL.md) also covers building from source, getting the certificate (a private CA, ACME DNS-01, or an existing reverse proxy), setup from the shell, unsealing after restarts, upgrades and backups.
 
@@ -94,11 +99,11 @@ Nothing has been verified on real hardware yet; that is the v1.0 acceptance test
 
 ## Built with
 
-Go, SQLite, SvelteKit, xterm.js. The desktop app (planned) uses Wails.
+Go, SQLite, SvelteKit, xterm.js. The desktop app uses Wails (WebView2 on Windows, WebKitGTK on Linux).
 
 ## Contributing
 
-Contributions are welcome once the foundation is in place. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. All contributors sign the [Contributor License Agreement](CLA.md) on their first pull request.
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you contribute. All contributors sign the [Contributor License Agreement](CLA.md) on their first pull request.
 
 ## Security
 

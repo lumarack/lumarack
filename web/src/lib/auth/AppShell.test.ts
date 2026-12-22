@@ -733,7 +733,7 @@ describe('desktop app', () => {
     expect(await screen.findByRole('heading', { name: 'Set up Lumarack' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Setup token')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Admin username')).not.toBeInTheDocument();
-    const box = screen.getByRole('checkbox', { name: /Unlock with Windows/ });
+    const box = screen.getByRole('checkbox', { name: /Unlock with the system keychain/ });
     expect(box).not.toBeChecked();
     await type('Vault passphrase', 'correct horse battery');
     await type('Repeat the vault passphrase', 'correct horse battery');
@@ -756,10 +756,13 @@ describe('desktop app', () => {
     expect(srv.writes()).toHaveLength(0);
   });
 
-  it('cannot turn on the keychain when Windows has none', async () => {
-    fakeServer({ 'GET /api/desktop': desktop({ setupRequired: true, keychainAvailable: false }) });
+  it.each([true, false])('names no keychain of one platform only (available: %s)', async (keychainAvailable) => {
+    fakeServer({ 'GET /api/desktop': desktop({ setupRequired: true, keychainAvailable }) });
     start();
-    expect(await screen.findByRole('checkbox', { name: /Unlock with Windows/ })).toBeDisabled();
+    const box = await screen.findByRole('checkbox', { name: /Unlock with the system keychain/ });
+    expect((box as HTMLInputElement).disabled).toBe(!keychainAvailable);
+    const text = document.body.textContent!.replace(/\s+/g, ' ');
+    expect(text.replaceAll('Windows Credential Manager, or the Secret Service on Linux', '')).not.toContain('Windows');
   });
 
   it('shows the warning when the keychain could not be turned on', async () => {
@@ -772,7 +775,8 @@ describe('desktop app', () => {
     await type('Vault passphrase', 'correct horse battery');
     await type('Repeat the vault passphrase', 'correct horse battery');
     await fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Windows could not store the key.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('the system keychain could not store the unseal key');
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Windows');
     expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument();
   });
 

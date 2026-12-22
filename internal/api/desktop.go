@@ -326,12 +326,12 @@ func (h *desktopHandlers) setup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, desktopSetupJSON{KeychainEnabled: body.Keychain})
 	case errors.Is(err, desktop.ErrKeychainFailed):
 		h.logger.Error("turning on the keychain at setup", "err", err)
-		writeJSON(w, http.StatusCreated, desktopSetupJSON{Warning: "The vault is set up, but Windows could not store " +
-			"the unseal key. Unseal with your passphrase, and try turning the keychain on again in Settings."})
+		writeJSON(w, http.StatusCreated, desktopSetupJSON{Warning: "The vault is set up, but the system keychain could not store " +
+			"the unseal key. Unseal with your passphrase, and try turning the keychain on again under Administration."})
 	case errors.Is(err, desktop.ErrSetupDone):
 		writeError(w, http.StatusConflict, "Setup is already complete.")
 	case errors.Is(err, desktop.ErrKeychainUnavailable):
-		writeError(w, http.StatusConflict, "The Windows Credential Manager is not available. Set up without it.")
+		writeError(w, http.StatusConflict, "The system keychain (Windows Credential Manager or Linux Secret Service) is not available. Set up without it.")
 	case errors.Is(err, vault.ErrEmptyPassphrase), errors.Is(err, vault.ErrWeakPassphrase):
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("The unseal passphrase must be at least %d bytes long.", vault.MinPassphraseLen))
 	case errors.Is(err, vault.ErrPassphraseTooLong):
@@ -402,7 +402,7 @@ func (h *desktopHandlers) keychain(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, vault.ErrSlotExists):
 		writeError(w, http.StatusConflict, "The keychain is already on.")
 	case errors.Is(err, desktop.ErrKeychainUnavailable):
-		writeError(w, http.StatusConflict, "The Windows Credential Manager is not available.")
+		writeError(w, http.StatusConflict, "The system keychain (Windows Credential Manager or Linux Secret Service) is not available.")
 	case errors.Is(err, desktop.ErrNotSetUp):
 		writeError(w, http.StatusConflict, "Complete setup first.")
 	default:

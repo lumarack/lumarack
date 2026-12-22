@@ -719,7 +719,7 @@ export class Api {
     return { ok: true, status: res.status, data: res.data };
   }
 
-  /** Desktop first-run setup: the vault passphrase and whether Windows keeps an unseal key. */
+  /** Desktop first-run setup: the vault passphrase and whether the system keychain keeps an unseal key. */
   async desktopSetup(passphrase: string, keychain: boolean): Promise<ApiResult<DesktopSetup>> {
     const res = await this.#request<unknown>('POST', '/api/desktop/setup', { passphrase, keychain }, false);
     if (!res.ok) return res;
@@ -772,7 +772,7 @@ export class Api {
     return this.#request('POST', '/api/desktop/lock', {}, true);
   }
 
-  /** Turns the Windows keychain on (with the vault passphrase) or off. */
+  /** Turns the system keychain on (with the vault passphrase) or off. */
   desktopKeychain(enabled: boolean, passphrase = ''): Promise<ApiResult<undefined>> {
     return this.#request('PUT', '/api/desktop/keychain', { enabled, passphrase }, true);
   }

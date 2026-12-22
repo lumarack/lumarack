@@ -1,9 +1,10 @@
 <!--
   Desktop first-run setup (T8.D1): the vault passphrase, typed twice, and
-  whether Windows keeps an unseal key in its Credential Manager so the
-  vault opens at launch. There is no account to create: the desktop has
-  one local user, signed in by Windows. The passphrase is cleared after
-  each submit.
+  whether the system keychain keeps an unseal key so the vault opens at
+  launch. There is no account to create: the desktop has one local user,
+  signed in by the operating system. The passphrase is cleared after each
+  submit. The page is not told the platform, so the wording names both
+  keychains.
 -->
 <script lang="ts">
   import { errorText, getApi } from '../api';
@@ -23,6 +24,10 @@
   let warning = $state('');
   let busy = $state(false);
 
+  const keychainFailed =
+    'The vault is set up, but the system keychain could not store the unseal key. Unseal with your passphrase, ' +
+    'and try turning the keychain on again under Administration.';
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
@@ -36,7 +41,9 @@
     const res = await api.desktopSetup(passphrase, keychain && keychainAvailable);
     passphrase = passphrase2 = '';
     busy = false;
-    if (res.ok && res.data.warning) warning = res.data.warning;
+    // The server's warning text names Windows on every platform, so the
+    // page words the one case it reports itself.
+    if (res.ok && res.data.warning) warning = keychainFailed;
     else if (res.ok || res.status === 409) onDone();
     else error = errorText(res);
   }
@@ -73,14 +80,15 @@
     <label class="check body">
       <input type="checkbox" name="keychain" bind:checked={keychain} disabled={!keychainAvailable} />
       <span>
-        Unlock with Windows
+        Unlock with the system keychain
         <span class="small help">
           {#if keychainAvailable}
-            Windows keeps an unseal key for your account in its Credential Manager, so the vault opens when you start
-            Lumarack. Anything running as you in Windows can then open it; leave this off to type the passphrase at
-            every start.
+            The system keychain (Windows Credential Manager, or the Secret Service on Linux) keeps an unseal key for your
+            account, so the vault opens when you start Lumarack. Anything running as you on this computer can then open
+            it; leave this off to type the passphrase at every start.
           {:else}
-            The Windows Credential Manager is not available, so the passphrase is needed at every start.
+            No system keychain is available (Windows Credential Manager, or the Secret Service on Linux), so the
+            passphrase is needed at every start.
           {/if}
         </span>
       </span>

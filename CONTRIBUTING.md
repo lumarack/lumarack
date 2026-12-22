@@ -1,6 +1,6 @@
 # Contributing to Lumarack
 
-Thank you for your interest in Lumarack. The project is in pre-alpha: the foundation is still being built, so large external changes are hard to accept right now. Bug reports, hardware reports and design feedback are very welcome.
+Thank you for your interest in Lumarack. The project is a pre-release candidate, not yet accepted on real hardware, so large external changes are hard to accept right now. Bug reports, hardware reports and design feedback are very welcome.
 
 ## Before you start
 

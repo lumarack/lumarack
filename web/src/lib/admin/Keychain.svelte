@@ -1,8 +1,10 @@
 <!--
-  Desktop only (T8.D1): whether Windows keeps an unseal key in its
-  Credential Manager so the vault opens at launch. Turning it on needs the
-  vault passphrase; turning it off removes the key from the vault and from
-  Windows. The passphrase is cleared after each submit.
+  Desktop only (T8.D1): whether the system keychain (Windows Credential
+  Manager or the Linux Secret Service) keeps an unseal key so the vault
+  opens at launch. Turning it on needs the vault passphrase; turning it off
+  removes the key from the vault and from the keychain. The passphrase is
+  cleared after each submit. The page is not told the platform, so the
+  wording names both.
 -->
 <script lang="ts">
   import { errorText, getApi, type DesktopStatus } from '../api';
@@ -39,18 +41,21 @@
 </script>
 
 <section class="keychain" aria-labelledby="keychain-title">
-  <h2 id="keychain-title" class="heading-2">Unlock with Windows</h2>
+  <h2 id="keychain-title" class="heading-2">Unlock with the system keychain</h2>
   {#if status && !status.keychainAvailable}
-    <p class="body">The Windows Credential Manager is not available, so the passphrase is needed at every start.</p>
+    <p class="body">
+      No system keychain is available (Windows Credential Manager, or the Secret Service on Linux), so the passphrase is
+      needed at every start.
+    </p>
   {:else if status?.keychainEnabled}
     <p class="body">
-      On. Windows keeps an unseal key for your account, and the vault opens when you start Lumarack. Anything running as you
-      in Windows can open it.
+      On. The system keychain keeps an unseal key for your account, and the vault opens when you start Lumarack. Anything
+      running as you on this computer can open it.
     </p>
     <div><Button disabled={busy} onclick={() => change(false)}>Turn off</Button></div>
   {:else if status}
     <p class="body">Off. The vault asks for its passphrase at every start.</p>
-    <form class="on" onsubmit={(e) => change(true, e)} aria-label="Turn on unlock with Windows">
+    <form class="on" onsubmit={(e) => change(true, e)} aria-label="Turn on unlock with the system keychain">
       <Input
         label="Vault passphrase"
         name="vault-passphrase"

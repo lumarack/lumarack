@@ -118,6 +118,8 @@
     logout: () => void (desktop ? lock() : logout()),
     instanceAdmin: () => session?.user.instanceAdmin ?? false,
     userId: () => session?.user.id ?? null,
+    username: () => session?.user.username ?? null,
+    membershipChanged: () => void refreshDiscover(),
     desktop: () => desktop !== null,
   });
   applyStoredTheme();

@@ -115,6 +115,7 @@ describe('backups', () => {
       'GET /api/admin/users': { status: 200, body: { users: [] } },
       'GET /api/admin/password-login': { status: 200, body: { mode: 'all' } },
       'GET /api/admin/workspaces': { status: 200, body: { workspaces: [] } },
+      'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
       'POST /api/admin/backups': [
         { status: 423, body: { error: 'Unseal the vault before creating an encrypted backup.', code: 'sealed' } },
         { status: 201, body: entry(lrbk, 'encrypted') },

@@ -5,6 +5,7 @@
   No state here holds a secret: reveals live in RevealDialog only.
 -->
 <script lang="ts">
+  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -198,7 +199,7 @@
     <p class="lr-field__error" role="alert">{error}</p>
     <Button onclick={start}>Try again</Button>
   {:else if workspaces.length === 0}
-    <p class="small muted">You are not a member of any workspace yet. Ask an instance admin to add you to one.</p>
+    <p class="small muted"><NoWorkspace ask /></p>
   {:else if error}
     <p class="lr-field__error" role="alert">{error}</p>
     {#if current}{@const ws = current}<Button onclick={() => open(ws)}>Try again</Button>{/if}

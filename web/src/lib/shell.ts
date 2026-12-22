@@ -10,6 +10,10 @@ export interface Shell {
   instanceAdmin: () => boolean;
   /** The signed-in user's ID; a pop-out binds what it remembers to it (T9.2b). */
   userId?: () => string | null;
+  /** The signed-in user's name, which the membership routes take in the path. */
+  username?: () => string | null;
+  /** Reads the user's workspaces again, after one was created or joined, for the top bar. */
+  membershipChanged?: () => void;
   /**
    * Whether this is the desktop app (T8.D1): one local user, no password
    * login; terminals take a socket ticket and BMC panels open in the
