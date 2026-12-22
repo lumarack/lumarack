@@ -109,14 +109,25 @@ func (e totpEnv) code(secret string, offset int64) string {
 // next moves to a fresh step, whose code has not been used.
 func (e totpEnv) next() { e.clock.advance(totpPeriod * time.Second) }
 
+// session starts a password session of u and returns its reference.
+func (e totpEnv) session(t *testing.T, u User) string {
+	t.Helper()
+	token, _, err := e.s.Login(t.Context(), u.Username, pw, "ip")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	return tokenHash(token)
+}
+
 func (e totpEnv) enrol(t *testing.T, u User) (secret string, codes []string) {
 	t.Helper()
 	ctx := t.Context()
-	s, err := e.s.BeginTOTPEnrolment(ctx, u.ID, "ref", pw)
+	ref := e.session(t, u)
+	s, err := e.s.BeginTOTPEnrolment(ctx, u.ID, ref, pw)
 	if err != nil {
 		t.Fatalf("enrol: %v", err)
 	}
-	done, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, "ref", e.code(s.Secret, 0), "ip")
+	done, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, ref, e.code(s.Secret, 0), "ip")
 	if err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
@@ -144,6 +155,33 @@ func (e totpEnv) count(t *testing.T, query string, args ...any) int {
 
 func (e totpEnv) sessions(t *testing.T) int { return e.count(t, `SELECT count(*) FROM sessions`) }
 
+// A confirmation whose session was logged out meanwhile starts no session
+// and turns nothing on (T4, T99).
+func TestConfirmAfterLogout(t *testing.T) {
+	t.Parallel()
+	e := newTOTPEnv(t)
+	ctx := t.Context()
+	u := mustUser(t, e.env, "alice", false)
+	token, _, err := e.s.Login(ctx, "alice", pw, "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := e.s.BeginTOTPEnrolment(ctx, u.ID, tokenHash(token), pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Logout(ctx, token, "ip"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.s.ConfirmTOTPEnrolment(ctx, u.ID, tokenHash(token), e.code(secret.Secret, 0), "ip")
+	if !errors.Is(err, ErrEnrolmentExpired) {
+		t.Fatalf("confirm after logout: %v", err)
+	}
+	if st, err := e.s.TOTPStatus(ctx, u.ID); err != nil || st.Enabled || e.sessions(t) != 0 {
+		t.Fatalf("status %+v %v, %d sessions", st, err, e.sessions(t))
+	}
+}
+
 func TestEnrolment(t *testing.T) {
 	t.Parallel()
 	e := newTOTPEnv(t)
@@ -157,7 +195,8 @@ func TestEnrolment(t *testing.T) {
 	if _, err := e.s.BeginTOTPEnrolment(ctx, u.ID, "ref", []byte("wrong password here")); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("wrong password: %v", err)
 	}
-	secret, err := e.s.BeginTOTPEnrolment(ctx, u.ID, "ref", pw)
+	ref := tokenHash(old)
+	secret, err := e.s.BeginTOTPEnrolment(ctx, u.ID, ref, pw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +210,10 @@ func TestEnrolment(t *testing.T) {
 	if _, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, "other-session", e.code(secret.Secret, 0), "ip"); !errors.Is(err, ErrEnrolmentExpired) {
 		t.Fatalf("another session: %v", err)
 	}
-	if _, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, "ref", e.code(secret.Secret, 5), "ip"); !errors.Is(err, ErrInvalidCode) {
+	if _, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, ref, e.code(secret.Secret, 5), "ip"); !errors.Is(err, ErrInvalidCode) {
 		t.Fatalf("wrong code: %v", err)
 	}
-	done, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, "ref", e.code(secret.Secret, 0), "ip")
+	done, err := e.s.ConfirmTOTPEnrolment(ctx, u.ID, ref, e.code(secret.Secret, 0), "ip")
 	if err != nil {
 		t.Fatal(err)
 	}

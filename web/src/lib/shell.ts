@@ -16,6 +16,11 @@ export interface Shell {
    * default browser (T8.D2). Absent means the web app.
    */
   desktop?: () => boolean;
+  /**
+   * While something shown once is on screen (recovery codes), Log out and
+   * the password form ask message first. Returns how to stop asking.
+   */
+  holdLeave?: (message: string) => () => void;
 }
 
 const key = Symbol('shell');

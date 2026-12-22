@@ -16,6 +16,7 @@
   import { deleteProfile, listProfiles, profileUsage, type Profile, type Usage } from './api';
   import ProfileDialog from './ProfileDialog.svelte';
   import RevealDialog from './RevealDialog.svelte';
+  import TotpNotice from '../totp/Notice.svelte';
 
   type Open =
     | { mode: 'new' }
@@ -188,6 +189,8 @@
       <Button variant="primary" onclick={() => show({ mode: 'new' })}>New profile</Button>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

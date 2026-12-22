@@ -40,6 +40,7 @@
   import TargetPicker, { type Initial } from './TargetPicker.svelte';
   import { byteLength, escapeControls } from './text';
   import { reasonText, rerunnable, runStatusText } from './words';
+  import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
 
@@ -287,6 +288,8 @@
       </div>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

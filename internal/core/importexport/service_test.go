@@ -16,6 +16,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 type svcEnv struct {
@@ -29,7 +30,7 @@ type svcEnv struct {
 // (operator of every workspace it makes) and u-view (viewer).
 func newSvcEnv(t *testing.T) svcEnv {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

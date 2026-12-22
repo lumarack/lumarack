@@ -15,6 +15,7 @@
   import { clockText, parseCast, type Cast } from './cast';
   import { downloadHref, fetchCast, getPolicy, listRecordings, setPolicy, type Mode, type Policy, type Recording } from './api';
   import Player from './Player.svelte';
+  import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
 
@@ -207,6 +208,8 @@
       </div>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

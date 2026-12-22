@@ -371,8 +371,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Members:        authz,
 		TwoFactor:      users,
 		TOTPPolicy:     authz,
-		// Off until the web UI can complete a two-factor login (T1.8b).
-		TOTPEnrolment: false,
+		// The web UI completes a two-factor login (T1.8b). Not a setting.
+		TOTPEnrolment: true,
 		Audit:         auditLog,
 		UsernameKey:   userKey,
 		Requests:      requests,

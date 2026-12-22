@@ -10,6 +10,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 type env struct {
@@ -19,7 +20,7 @@ type env struct {
 
 func newEnv(t *testing.T) env {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

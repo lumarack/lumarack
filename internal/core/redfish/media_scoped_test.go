@@ -9,6 +9,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // TestMediaImagesScoped (T10.1c): the image library lists for a
@@ -18,7 +19,7 @@ import (
 // error. The rbac service is real, so the visible sets are too.
 func TestMediaImagesScoped(t *testing.T) {
 	t.Parallel()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "media.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "media.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestMediaImagesScoped(t *testing.T) {
 // (T10.1b2b L4).
 func TestScopedStatusesOtherWorkspace(t *testing.T) {
 	t.Parallel()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "statuses.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "statuses.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

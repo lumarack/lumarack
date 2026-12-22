@@ -684,6 +684,16 @@ func (s *Service) ConfirmTOTPEnrolment(ctx context.Context, userID, sessionRef, 
 	if st.user.Disabled || subtle.ConstantTimeCompare([]byte(st.hash), []byte(cur.passwordHash)) != 1 {
 		return Enrolled{}, ErrEnrolmentExpired
 	}
+	// The session that asks must still exist: a logout that committed since
+	// the request was let in must not be answered with a new session (T4).
+	var live int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ? AND user_id = ?`,
+		sessionRef, userID).Scan(&live); err != nil {
+		return Enrolled{}, fmt.Errorf("enabling two-factor login: %w", err)
+	}
+	if live == 0 {
+		return Enrolled{}, ErrEnrolmentExpired
+	}
 	ref, err := s.vault.PutBoundSecretTx(ctx, tx, totpBinding(userID), cur.secret)
 	if err != nil {
 		return Enrolled{}, fmt.Errorf("storing TOTP secret: %w", err)

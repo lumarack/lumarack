@@ -31,6 +31,7 @@
   import { RunPoll } from './poll.svelte';
   import Results, { selectable } from './Results.svelte';
   import Schedules from './Schedules.svelte';
+  import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
 
@@ -265,6 +266,8 @@
       </div>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

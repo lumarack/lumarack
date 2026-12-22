@@ -24,6 +24,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // The T8.D4 cross-mode test: a server-mode and a desktop-mode instance,
@@ -128,7 +129,7 @@ const (
 func newServerInstance(t *testing.T) *serverInstance {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "server.db"))
+	db, err := store.Open(ctx, storetest.Seeded(t, filepath.Join(t.TempDir(), "server.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

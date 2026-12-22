@@ -15,6 +15,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 type recAudit struct {
@@ -51,7 +52,7 @@ func (c *counted) handler(w http.ResponseWriter, r *http.Request) {
 
 func newTestService(t *testing.T, current, body string) (*Service, *counted, *recAudit) {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

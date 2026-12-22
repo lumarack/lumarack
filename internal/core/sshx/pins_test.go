@@ -5,13 +5,14 @@ import (
 	"testing"
 
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // EndpointPinsTx reads both slots of an endpoint's row, and nothing for an
 // endpoint without one (inventory.PinReader, T18).
 func TestEndpointPinsTx(t *testing.T) {
 	t.Parallel()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(t.Context(), storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/id"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/store/storetest"
 )
 
 // bmcAddr is the test BMC's address; nothing listens on it. The pin
@@ -129,7 +130,7 @@ func (allowAll) Authorize(context.Context, string, rbac.Permission, string) erro
 func newBMCEnv(t *testing.T) *bmcEnv {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	db, err := store.Open(ctx, storetest.Seeded(t, filepath.Join(t.TempDir(), "test.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

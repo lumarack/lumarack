@@ -1,6 +1,7 @@
 <!--
-  The signed-in user's account page: linked sign-in (T10.3c). Linking asks
-  for the Lumarack password, sends the browser to the identity provider, and
+  The signed-in user's account page: two-factor login (T1.8b) and linked
+  sign-in (T10.3c). Linking asks for the Lumarack password, and a code from a
+  user with two-factor login, sends the browser to the identity provider, and
   on return shows the verified identity for a same-origin confirmation; the
   link is written only on that confirmation (T10.3 decision 3). Unlinking is
   an admin action (Administration, Users).
@@ -8,11 +9,25 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { errorText, getApi } from '../api';
+  import { getShell } from '../shell';
+  import { totpStatus, type TotpStatus } from '../totp/api';
+  import TwoFactor from '../totp/TwoFactor.svelte';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import { confirmLink, listProviders, pendingLink, startLink, type PendingLink, type SsoProvider } from './sso';
 
   const api = getApi();
+  const shell = getShell();
+  let status = $state<TotpStatus | null>(null);
+  let statusError = $state('');
+  let username = $state('');
+  let factor = $state('');
+
+  async function readStatus() {
+    const res = await totpStatus(api);
+    if (res.ok) [status, statusError] = [res.data, ''];
+    else statusError = `Two-factor login could not be read. ${errorText(res)}`;
+  }
   let providers = $state<SsoProvider[] | null>(null);
   let pending = $state<PendingLink | null>(null);
   let choice = $state('');
@@ -38,9 +53,9 @@
     if (busy || !choice) return;
     busy = true;
     error = notice = '';
-    const p = password;
-    password = '';
-    const res = await startLink(api, choice, p);
+    const [p, c] = [password, factor.trim()];
+    password = factor = '';
+    const res = await startLink(api, choice, p, status?.enabled ? c : undefined);
     busy = false;
     if (res.ok) location.assign(res.data.url);
     else error = errorText(res);
@@ -64,11 +79,21 @@
     notice = 'Nothing was linked.';
   }
 
-  onMount(() => void load());
+  onMount(() => {
+    void load();
+    void readStatus();
+    // The recovery codes file says whose they are.
+    void api.session().then((res) => {
+      if (res.ok) username = res.data.user.username;
+    });
+  });
 </script>
 
 <main class="account">
   <h1 class="heading-2">Account</h1>
+  {#if !shell?.desktop?.()}
+    <TwoFactor {status} loadError={statusError} {username} reload={readStatus} />
+  {/if}
   <section aria-labelledby="sso-title">
     <h2 id="sso-title" class="heading-2">Linked sign-in</h2>
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
@@ -106,6 +131,9 @@
           </select>
         </div>
         <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
+        {#if status?.enabled}
+          <Input label="Code or recovery code" name="one-time-code" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength={32} required bind:value={factor} />
+        {/if}
         <Button type="submit" variant="primary" disabled={busy}>Link to provider</Button>
       </form>
     {/if}
