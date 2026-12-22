@@ -5,7 +5,7 @@ DESKTOP_SYSO := cmd/desktop/rsrc_windows_amd64.syso
 DESKTOP_VERSION ?= 0.0.0-dev
 WEB_DEPS := web/node_modules/.package-lock.json
 
-.PHONY: keycloak-up keycloak-down test-keycloak build desktop desktop-linux test test-heavy test-rest check-static lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
+.PHONY: test-desktop-tag keycloak-up keycloak-down test-keycloak build desktop desktop-linux test test-heavy test-rest check-static lint vuln check clean web dev test-web lint-web tokens release-snapshot desktop-installer desktop-linux-packages
 
 build: web
 	go build -trimpath -o $(BIN) ./cmd/server
@@ -51,8 +51,14 @@ desktop-linux-packages: $(WEB_DEPS)
 desktop-installer: web
 	powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -Version $(DESKTOP_VERSION)
 
-test:
+test: test-desktop-tag
 	go test -race ./...
+
+# The local terminal (R0.11) is built only with the desktop tag, which the
+# run above leaves out.
+test-desktop-tag:
+	go test -race -tags desktop ./internal/localterm/ ./internal/desktopapp/
+	go test -race -tags desktop -run 'Local' ./internal/api/
 
 # CI runs `make test` as two jobs on separate runners. The first takes the
 # slowest packages and the second every other one, so a new package is never
@@ -62,11 +68,12 @@ TEST_HEAVY := ./cmd/server ./internal/api ./internal/bmc/redfish ./internal/bmc/
 test-heavy:
 	go test -race $(TEST_HEAVY)
 
-test-rest:
+test-rest: test-desktop-tag
 	set -e; heavy=$$(go list $(TEST_HEAVY)); rest=$$(go list ./... | grep -vxF "$$heavy"); go test -race $$rest
 
 lint:
 	golangci-lint run
+	golangci-lint run --build-tags desktop ./internal/localterm/... ./internal/api/... ./internal/desktopapp/...
 
 # Report known vulnerabilities in code the module can reach. govulncheck is
 # pinned as a tool in go.mod and needs network access to vuln.go.dev.

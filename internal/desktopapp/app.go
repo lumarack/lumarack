@@ -99,6 +99,12 @@ type Options struct {
 	// SaveDialog opens the native Save panel for exports where the
 	// WebView has no showSaveFilePicker; nil leaves the route at 503.
 	SaveDialog api.SaveDialog
+	// ConfirmLocalTerminal asks the user, in a dialog of the operating
+	// system, whether to turn local terminals on; nil refuses.
+	ConfirmLocalTerminal func(ctx context.Context) (bool, error)
+	// LaunchEnv is the environment the app was started with, before it set
+	// anything of its own: a local shell on Linux gets it.
+	LaunchEnv []string
 }
 
 // App is the assembled desktop app.
@@ -288,7 +294,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			logger.Error("closing serial ports", "err", err)
 		}
 	})
-	srv := api.NewServer(api.Config{
+	cfg := api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
 		Auth:         users,
@@ -331,7 +337,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},
-	})
+	}
+	closeLocal, err := addLocalTerminal(&cfg, opts, auditLog)
+	if err != nil {
+		return nil, err
+	}
+	a.closers = append(a.closers, closeLocal)
+	srv := api.NewServer(cfg)
 	a.handler = srv.Handler()
 	if opts.Listener != nil {
 		// Serve's shutdown ends the terminals, SFTP connections, BMC

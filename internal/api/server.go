@@ -206,6 +206,9 @@ type Config struct {
 	// Serial serves the serial console of this computer (desktop mode only,
 	// T10.5, T94); the server never sets it, and its routes are then absent.
 	Serial Serial
+	// LocalTerminal serves the shells of this computer (desktop build and
+	// mode only, R0.11); nil leaves the routes out.
+	LocalTerminal LocalTerminal
 	// SerialPrefs keeps each user's remembered serial ports (T10.5b2); nil
 	// answers 500 on its routes (tests).
 	SerialPrefs SerialPrefs
@@ -493,6 +496,7 @@ func (s *Server) routes() http.Handler {
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
+		s.registerLocalTerminal(rt, th)
 		if s.cfg.Serial != nil {
 			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, prefs: s.cfg.SerialPrefs, logger: s.logger}).register(rt)
 		}
@@ -575,6 +579,9 @@ func (s *Server) endLocal(ref string) {
 		if err := s.cfg.Serial.CloseAll(serialx.EndLocked); err != nil {
 			s.logger.Error("closing serial ports", "err", err)
 		}
+	}
+	if s.cfg.LocalTerminal != nil {
+		s.cfg.LocalTerminal.CloseAll("locked")
 	}
 	s.terminals.closeSession(ref)
 	if s.cfg.BMC != nil {

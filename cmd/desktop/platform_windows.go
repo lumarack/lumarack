@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -60,7 +62,37 @@ func startURL(rel string) string { return rel }
 
 // platformCore leaves the Windows defaults: origin http://wails.localhost,
 // the terminal's socket through the host mapping, the WebView's own Save As.
-func platformCore(*application.App, *desktopapp.Options) {}
+func platformCore(_ *application.App, o *desktopapp.Options) {
+	o.ConfirmLocalTerminal = confirmLocalTerminal
+}
+
+// confirmLocalTerminal asks in a Windows message box, which script in the
+// page cannot answer (T111). "No" is the default button.
+func confirmLocalTerminal(context.Context) (bool, error) {
+	title, err := syswin.UTF16PtrFromString(localTerminalTitle)
+	if err != nil {
+		return false, err
+	}
+	text, err := syswin.UTF16PtrFromString(localTerminalQuestion)
+	if err != nil {
+		return false, err
+	}
+	// The box belongs to the app's window when that is in front.
+	owner := syswin.GetForegroundWindow()
+	var pid uint32
+	if owner != 0 {
+		if _, err := syswin.GetWindowThreadProcessId(owner, &pid); err != nil || pid != syswin.GetCurrentProcessId() {
+			owner = 0
+		}
+	}
+	const idYes = 6
+	ret, err := syswin.MessageBox(owner, text, title,
+		syswin.MB_YESNO|syswin.MB_ICONWARNING|syswin.MB_DEFBUTTON2|syswin.MB_SETFOREGROUND|syswin.MB_TASKMODAL)
+	if ret == 0 {
+		return false, fmt.Errorf("showing the confirmation: %w", err)
+	}
+	return ret == idYes, nil
+}
 
 // platformMiddleware: WebView2 sends the Origin header itself.
 func platformMiddleware(next http.Handler) http.Handler { return next }

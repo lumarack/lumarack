@@ -35,6 +35,8 @@ type fakeDesktop struct {
 	tokenErr   error
 	// statusPanic, when set, is what Status panics with.
 	statusPanic any
+	// unsealed makes Status report an open vault.
+	unsealed bool
 }
 
 func (d *fakeDesktop) Status(context.Context) (desktop.Status, error) {
@@ -43,8 +45,12 @@ func (d *fakeDesktop) Status(context.Context) (desktop.Status, error) {
 	if d.statusPanic != nil {
 		panic(d.statusPanic)
 	}
+	state := vault.StateSealed
+	if d.unsealed {
+		state = vault.StateUnsealed
+	}
 	return desktop.Status{SetupRequired: !d.setUp, KeychainAvailable: true, KeychainEnabled: d.keychain,
-		Vault: vault.StateSealed}, nil
+		Vault: state}, nil
 }
 
 func (d *fakeDesktop) Setup(_ context.Context, passphrase []byte, keychain bool) error {

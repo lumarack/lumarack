@@ -99,6 +99,23 @@ func platformCore(app *application.App, o *desktopapp.Options) {
 	o.Origin = appOrigin
 	o.DirectSockets = true
 	o.SaveDialog = saveDialog(app)
+	o.ConfirmLocalTerminal = confirmLocalTerminal(app)
+}
+
+// confirmLocalTerminal asks in a GTK dialog, which script in the page cannot
+// answer (T111). "Cancel" is the default button.
+func confirmLocalTerminal(app *application.App) func(context.Context) (bool, error) {
+	return func(context.Context) (bool, error) {
+		answer := make(chan bool, 1)
+		d := app.Dialog.Question().SetTitle(localTerminalTitle).SetMessage(localTerminalQuestion)
+		yes := d.AddButton("Turn on")
+		yes.OnClick(func() { answer <- true })
+		no := d.AddButton("Cancel")
+		no.OnClick(func() { answer <- false })
+		d.SetDefaultButton(no).SetCancelButton(no)
+		d.Show()
+		return <-answer, nil
+	}
 }
 
 // savePanel is the native pieces of the Save panel, replaced in tests.

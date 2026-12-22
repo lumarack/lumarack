@@ -20,6 +20,7 @@ type Recordings interface {
 	SetPolicy(ctx context.Context, actorID, workspaceID string, p recording.Policy) (recording.Policy, error)
 	Plan(ctx context.Context, actorID, username, workspaceID, hostID string) (recording.Plan, error)
 	PlanSerial(ctx context.Context, actorID, username, workspaceID, hostID, portLabel string) (recording.Plan, error)
+	PlanLocal(ctx context.Context, actorID, username, workspaceID, shellLabel string) (recording.Plan, error)
 	Start(ctx context.Context, p recording.Plan, endpointID, connectionID string, size recording.Size) (*recording.Recorder, error)
 	List(ctx context.Context, actorID, workspaceID string) ([]recording.Info, error)
 	Read(ctx context.Context, actorID, workspaceID, recID string, download bool) (recording.Info, []byte, error)
