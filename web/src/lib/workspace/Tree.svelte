@@ -12,6 +12,8 @@
 -->
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Clock from '@lucide/svelte/icons/clock';
+  import Star from '@lucide/svelte/icons/star';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Monitor from '@lucide/svelte/icons/monitor';
@@ -302,6 +304,8 @@
       {#if r.kind !== 'status' && r.kind !== 'more'}
         <span class="lr-tree__icon" aria-hidden="true">
           {#if r.kind === 'host'}<HostIcon icon={r.host?.icon} detected={r.host?.detectedIcon} />
+          {:else if r.kind === 'favorites'}<Star />
+          {:else if r.kind === 'recent'}<Clock />
           {:else if r.kind === 'unfiled'}<Inbox />
           {:else if r.kind === 'smart' || r.kind === 'smart-root'}<ListFilter />
           {:else if r.expanded}<FolderOpen />

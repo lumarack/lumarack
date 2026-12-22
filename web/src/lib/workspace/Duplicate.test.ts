@@ -45,6 +45,7 @@ describe('duplicate a host', () => {
   it('is not offered to a viewer', async () => {
     await start({ role: 'viewer' });
     await openUnfiled();
-    expect(within(hostRow('db-01')).queryByRole('button', { name: 'Actions for db-01' })).not.toBeInTheDocument();
+    await press(hostRow('db-01'), 'F10', { shiftKey: true });
+    expect(screen.queryByRole('menuitem', { name: 'Duplicate' })).not.toBeInTheDocument();
   });
 });

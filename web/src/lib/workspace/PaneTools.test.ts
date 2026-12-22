@@ -84,8 +84,8 @@ describe('Add and Tools', () => {
 describe('row menu', () => {
   it('lists a host’s connections and changes to an operator', async () => {
     await ready({ runFleet: true });
-    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
-    expect(await names('Actions for none-01')).toEqual(['Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
+    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Add to favourites', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
+    expect(await names('Actions for none-01')).toEqual(['Add to favourites', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
   });
 
   it('offers the open terminal first once there is one', async () => {
@@ -101,13 +101,9 @@ describe('row menu', () => {
     expect(await names('Actions for Unfiled')).toEqual(['Fleet status']);
   });
 
-  it('gives a viewer no menu on a host and only Fleet status on a folder', async () => {
+  it('gives a viewer only the favourites toggle on a host and only Fleet status on a folder', async () => {
     await ready({ role: 'viewer' });
-    expect(within(hostRow('db-01')).queryByRole('button')).toBeNull();
-    expect(hostRow('db-01')).not.toHaveAttribute('aria-keyshortcuts');
-    await press(hostRow('db-01'), 'F10', { shiftKey: true });
-    await fireEvent.contextMenu(hostRow('db-01'));
-    expect(screen.queryByRole('menu')).toBeNull();
+    expect(await names('Actions for db-01')).toEqual(['Add to favourites']);
     expect(await names('Actions for Frankfurt')).toEqual(['Fleet status']);
   });
 

@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
   import Activity from '@lucide/svelte/icons/activity';
+  import Star from '@lucide/svelte/icons/star';
   import Copy from '@lucide/svelte/icons/copy';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
@@ -66,6 +67,9 @@
     onRename: (row: Row) => void;
     /** Copies the host; only for roles that edit. */
     onDuplicate?: () => void;
+    /** Whether the host is one of the user's favourites, and the toggle for it. */
+    favorite?: boolean;
+    onFavorite?: () => void;
     /** Something the tree shows (environment) may have changed. */
     onChanged: () => void;
     /** Opens a terminal on an SSH endpoint; only for roles with connect. */
@@ -99,6 +103,8 @@
     row,
     onRename,
     onDuplicate,
+    favorite = false,
+    onFavorite,
     onChanged,
     onOpenTerminal,
     onOpenFiles,
@@ -324,6 +330,11 @@
     <span class="small">Icon: {found ? found.label : 'Server'}{chosen ? '' : found ? ', detected' : ', default'}</span>
     {#if editable}<Button variant="ghost" aria-label="Change icon" onclick={() => begin({ kind: 'icon' })}>Change</Button>{/if}
   </p>
+{/if}
+{#if onFavorite}
+  <div class="actions">
+    <Button onclick={onFavorite}>{#snippet icon()}<Star />{/snippet}{favorite ? 'Remove from favourites' : 'Add to favourites'}</Button>
+  </div>
 {/if}
 {#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}
 {#if row.kind === 'folder'}<p class="small muted">{hostCount}</p>{/if}

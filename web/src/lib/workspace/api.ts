@@ -299,6 +299,28 @@ export interface DuplicatedHost extends CreatedHost {
   skippedProfiles: boolean;
 }
 
+/** The caller's own favourite and recently opened hosts, those still visible. */
+export interface Shortcuts {
+  favorites: Host[];
+  recent: Host[];
+}
+
+export async function listShortcuts(api: Api, ws: string): Promise<ApiResult<Shortcuts>> {
+  const favorites = listOf('favorites', hostOf);
+  const recent = listOf('recent', hostOf);
+  const ok = (d: unknown): d is { favorites: unknown[]; recent: unknown[] } => favorites(d) && recent(d);
+  const res = await api.send('GET', `${base(ws)}/favorites`, undefined, ok);
+  return mapped(res, (d) => ({ favorites: d.favorites.map((v) => hostOf(v)!), recent: d.recent.map((v) => hostOf(v)!) }));
+}
+
+export function setFavorite(api: Api, ws: string, id: string, on: boolean) {
+  return api.send<undefined>(on ? 'PUT' : 'DELETE', `${base(ws)}/favorites/${enc(id)}`);
+}
+
+export function addRecent(api: Api, ws: string, id: string) {
+  return api.send<undefined>('POST', `${base(ws)}/recent`, { hostId: id });
+}
+
 /** Copies a host in place as "name (copy)", with its endpoints, tags and settings but no host key or TLS pin. */
 export async function duplicateHost(api: Api, ws: string, id: string) {
   const path = `${base(ws)}/hosts/${enc(id)}/duplicate`;

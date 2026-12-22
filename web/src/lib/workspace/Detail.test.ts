@@ -202,8 +202,8 @@ describe('host detail', () => {
     expect(within(d).getByRole('list', { name: 'Tags on this host' })).toHaveTextContent('rack:a12');
     expect(within(d).getByText('Default tags, from Frankfurt:')).toBeInTheDocument();
     expect(within(d).getByRole('list', { name: 'Default tags' })).toHaveTextContent('site:fra');
-    // A viewer reads only.
-    expect(within(d).queryByRole('button')).not.toBeInTheDocument();
+    // A viewer reads only; the favourites toggle is their own.
+    expect(within(d).getByRole('button')).toHaveTextContent('Add to favourites');
     // The URL already names the selection; it is kept, not rewritten.
     expect(nav.replaceState).not.toHaveBeenCalled();
   });
@@ -439,7 +439,7 @@ describe('SSH host key', () => {
   it('shows a viewer the state without any button', async () => {
     await openHost('viewer', { [`GET ${keyPath}`]: pending });
     expect(await within(detail()).findByText('Waiting for an admin')).toBeInTheDocument();
-    expect(within(detail()).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(detail()).getByRole('button')).toHaveTextContent('Add to favourites');
   });
 
   it('lets an admin confirm the shown key after seeing what goes to the device', async () => {
@@ -537,7 +537,7 @@ describe('TLS certificate', () => {
   it('shows a viewer the state without any button', async () => {
     await openHost('viewer', { [`GET ${pinPath}`]: pending });
     expect(await within(detail()).findByText('Waiting for an admin')).toBeInTheDocument();
-    expect(within(detail()).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(detail()).getByRole('button')).toHaveTextContent('Add to favourites');
   });
 
   it('shows a fetch refusal from the server', async () => {
@@ -665,7 +665,7 @@ describe('BMC panel', () => {
     await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(url));
     expect(open).toHaveBeenCalledWith('about:blank', '_blank');
     expect(tab.opener).toBeNull();
-    expect(server.writes().map((c) => c.path)).toEqual([ticketPath]);
+    expect(server.writes().map((c) => c.path)).toEqual([ticketPath, `${ws}/recent`]);
   });
 
   it('shows the link when the browser blocks the tab, and the server message on refusal', async () => {

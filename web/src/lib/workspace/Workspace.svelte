@@ -232,8 +232,9 @@
    */
   const icons = new SvelteMap<string, { icon?: string; detectedIcon?: string }>();
   $effect(() => {
-    for (const list of Object.values(model?.lists ?? {})) {
-      for (const h of list.hosts) {
+    const lists = Object.values(model?.lists ?? {}).map((l) => l.hosts);
+    for (const hosts of [...lists, model?.favorites ?? [], model?.recent ?? []]) {
+      for (const h of hosts) {
         const marks = { icon: h.icon, detectedIcon: h.detectedIcon };
         const known = untrack(() => icons.get(h.id));
         if (known?.icon !== marks.icon || known?.detectedIcon !== marks.detectedIcon) icons.set(h.id, marks);
@@ -330,6 +331,7 @@
     panel = null;
     lastPanel = { id: t.endpoint.id, at: Date.now() };
     const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
+    if (res.ok === true) noteRecent(t.ws, t.hostId);
     if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
     else if (!res.ok) {
       lastPanel = { id: '', at: 0 };
@@ -340,11 +342,25 @@
 
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
+  /** Records a host as recently opened in the open workspace. */
+  function noteRecent(ws: string, hostId: string) {
+    if (model?.workspace === ws) void model.noteRecent(hostId);
+  }
+
+  async function toggleFavorite(h: Host) {
+    const m = model;
+    if (!m) return;
+    moveError = '';
+    const err = await m.setFavorite(h.id, !m.isFavorite(h.id));
+    if (model === m) moveError = err;
+  }
+
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
     if (!current || !canConnect) return;
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
+    noteRecent(current.id, h.id);
   }
 
   /** The open terminal of a host of this workspace, if any. */
@@ -455,8 +471,9 @@
   /** The tree's row buttons and menus follow the endpoints the detail panel read. */
   function endpointsRead(hostId: string, endpoints: Endpoint[]) {
     untrack(() => {
-      for (const list of Object.values(model?.lists ?? {})) {
-        for (const h of list.hosts) if (h.id === hostId) h.endpoints = endpoints;
+      const lists = Object.values(model?.lists ?? {}).map((l) => l.hosts);
+      for (const hosts of [...lists, model?.favorites ?? [], model?.recent ?? []]) {
+        for (const h of hosts) if (h.id === hostId) h.endpoints = endpoints;
       }
     });
   }
@@ -483,6 +500,9 @@
       for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }));
       for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }));
       for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }));
+    }
+    if (h) {
+      add('favorite', model?.isFavorite(h.id) ? 'Remove from favourites' : 'Add to favourites', () => void toggleFavorite(h), { separator: out.length > 0 });
     }
     const own = r.kind === 'folder' && !r.folder?.ancestorOnly ? r.folder : undefined;
     if (editable && own) {
@@ -552,6 +572,7 @@
     requestTelnet(target, () => {
       fleet = null;
       tabs.open(target, 'telnet');
+      noteRecent(ws, h.id);
     });
   }
 
@@ -627,6 +648,7 @@
       const name = detail.data.host.name;
       if (!e) return `${name} has no SSH endpoint.`;
       const environment = (hostSettings.data.environment.value as Environment | null) ?? null;
+      noteRecent(ws.id, hostId);
       return { workspace: ws.id, hostId, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
     },
   };
@@ -774,8 +796,8 @@
     const environment = (settings.data.environment.value as Environment | null) ?? null;
     const e = eps[0];
     const target = { workspace: ws.id, hostId: h.id, hostName: name, environment, endpointId: e.id, endpoint: addr(e) };
-    if (!(empty ? tabs.fill(at, target) : tabs.split(at, edge, target)))
-      tabs.notice = 'A tab holds at most 8 panes.';
+    if (empty ? tabs.fill(at, target) : tabs.split(at, edge, target)) noteRecent(ws.id, h.id);
+    else tabs.notice = 'A tab holds at most 8 panes.';
   }
 
   /**
@@ -1502,11 +1524,14 @@
             label,
             run: () => {
               fleet = null;
-              void tabs.split(at.id, 'right', target);
+              if (tabs.split(at.id, 'right', target)) noteRecent(ws, h.id);
             },
           });
         }
       }
+    }
+    if (h) {
+      out.push({ id: 'favorite', label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
     }
     if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', run: () => (serialPicker = true) });
     if (editable) {
@@ -1803,6 +1828,8 @@
           row={selected}
           onRename={renameRow}
           onDuplicate={editable && selected.host ? () => void duplicate(selected!.host!) : undefined}
+          favorite={!!selected.host && m.isFavorite(selected.host.id)}
+          onFavorite={selected.host ? () => void toggleFavorite(selected!.host!) : undefined}
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}

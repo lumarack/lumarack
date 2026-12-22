@@ -1290,9 +1290,9 @@ describe('recording a macro (R0.10, T102)', () => {
     expect(within(dialog).getByLabelText('Command')).toHaveValue('uptime');
     expect(dialog).toHaveTextContent('1 line was left out: nothing was shown on screen, maybe a password.');
     expect(dialog).not.toHaveTextContent('hunter2');
-    expect(server.writes()).toHaveLength(0);
+    expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard recording' }));
-    expect(server.writes()).toHaveLength(0);
+    expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
   });
 });
 

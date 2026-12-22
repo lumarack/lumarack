@@ -4,8 +4,11 @@
 // with what the ARIA tree pattern needs on each row.
 import { errorText, type Api, type ApiResult } from '../api';
 import {
+  addRecent,
   listFolders,
   listHosts,
+  listShortcuts,
+  setFavorite,
   listSmartFolders,
   smartFolderHosts,
   type Folder,
@@ -14,7 +17,7 @@ import {
   type SmartFolder,
 } from './api';
 
-export type RowKind = 'folder' | 'host' | 'unfiled' | 'smart-root' | 'smart' | 'more' | 'status';
+export type RowKind = 'favorites' | 'recent' | 'folder' | 'host' | 'unfiled' | 'smart-root' | 'smart' | 'more' | 'status';
 
 export interface Row {
   key: string;
@@ -43,6 +46,8 @@ interface HostList {
   error: string;
 }
 
+export const favoritesKey = 'favorites';
+export const recentKey = 'recent';
 export const unfiledKey = 'unfiled';
 export const smartRootKey = 'smart-root';
 export const folderKey = (id: string) => `folder:${id}`;
@@ -58,7 +63,11 @@ export class TreeModel {
   smartFolders = $state<SmartFolder[]>([]);
   lists = $state<Record<string, HostList>>({});
   expanded = $state<Record<string, boolean>>({});
+  /** The user's own favourite and recently opened hosts (R0.10). */
+  favorites = $state<Host[]>([]);
+  recent = $state<Host[]>([]);
 
+  #shortcutsAsk = 0;
   #api: Api;
   /** Each host list's latest first-page load, so a caller can wait for it. */
   #first = new Map<string, Promise<void>>();
@@ -81,7 +90,35 @@ export class TreeModel {
     if (!smart.ok) return errorText(smart);
     this.folders = folders.data;
     this.smartFolders = smart.data;
+    void this.loadShortcuts();
     return '';
+  }
+
+  /** Reads favourites and recent again; a failure keeps what is shown, they are only shortcuts. */
+  async loadShortcuts(): Promise<void> {
+    const ask = ++this.#shortcutsAsk;
+    const res = await listShortcuts(this.#api, this.workspace);
+    if (!res.ok || ask !== this.#shortcutsAsk) return;
+    this.favorites = res.data.favorites;
+    this.recent = res.data.recent;
+  }
+
+  isFavorite(hostId: string): boolean {
+    return this.favorites.some((h) => h.id === hostId);
+  }
+
+  /** Stars or unstars a host; answers the error text, or ''. */
+  async setFavorite(hostId: string, on: boolean): Promise<string> {
+    const res = await setFavorite(this.#api, this.workspace, hostId, on);
+    if (!res.ok) return errorText(res);
+    await this.loadShortcuts();
+    return '';
+  }
+
+  /** The user opened a terminal, files or a BMC panel of the host. */
+  async noteRecent(hostId: string): Promise<void> {
+    const res = await addRecent(this.#api, this.workspace, hostId);
+    if (res.ok) await this.loadShortcuts();
   }
 
   /** Reads the folders again, and every host list that was loaded. */
@@ -93,6 +130,7 @@ export class TreeModel {
       if (group.startsWith('folder:') && !known.has(group)) delete this.lists[group];
       else void this.loadHosts(group);
     }
+    await this.loadShortcuts();
     return '';
   }
 
@@ -166,6 +204,8 @@ export class TreeModel {
 
   setExpanded(key: string, open: boolean) {
     this.expanded[key] = open;
+    // Favourites and recent are read as a whole, not as folder lists.
+    if (key === favoritesKey || key === recentKey) return;
     // An ancestor-only folder has no hosts the member may list.
     if (key.startsWith('folder:') && this.folder(key.slice(7))?.ancestorOnly) return;
     if (open && key !== smartRootKey && !this.lists[key]) void this.loadHosts(key);
@@ -211,7 +251,12 @@ export class TreeModel {
 
   #flatten(): Row[] {
     const out: Row[] = [];
-    const top: Draft[] = this.childFolders(null).map((f) => this.#folderDraft(f, 1, null));
+    const top: Draft[] = [];
+    // Shortcuts first, only when they hold something; open unless closed.
+    for (const [key, label, hosts] of [[favoritesKey, 'Favourites', this.favorites], [recentKey, 'Recent', this.recent]] as const) {
+      if (hosts.length > 0) top.push({ key, kind: key, label, level: 1, parentKey: null, expandable: true, expanded: this.expanded[key] ?? true });
+    }
+    top.push(...this.childFolders(null).map((f) => this.#folderDraft(f, 1, null)));
     top.push({ key: unfiledKey, kind: 'unfiled', label: 'Unfiled', level: 1, parentKey: null, expandable: true, expanded: !!this.expanded[unfiledKey] });
     if (this.smartFolders.length > 0) {
       top.push({ key: smartRootKey, kind: 'smart-root', label: 'Smart folders', level: 1, parentKey: null, expandable: true, expanded: !!this.expanded[smartRootKey] });
@@ -237,6 +282,11 @@ export class TreeModel {
 
   #children(d: Draft): Draft[] {
     const level = d.level + 1;
+    if (d.kind === 'favorites' || d.kind === 'recent') {
+      return (d.kind === 'favorites' ? this.favorites : this.recent).map((h) => ({
+        key: hostKey(d.key, h.id), kind: 'host', label: h.name, level, parentKey: d.key, expandable: false, expanded: false, host: h, group: d.key,
+      }));
+    }
     if (d.kind === 'smart-root') {
       return this.smartFolders.map((s) => {
         const key = smartKey(s.id);
