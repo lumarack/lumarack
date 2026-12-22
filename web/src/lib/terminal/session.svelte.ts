@@ -46,7 +46,7 @@ const endTexts: Record<string, string> = {
   keepalive: 'The host stopped answering.',
   shutdown: 'The server is shutting down.',
   pin_revoked: 'The host key pin was reset or removed.',
-  error: 'Something went wrong on the server. Check the server log.',
+  error: 'The connection was lost or the server failed. If it happens again, check the server log.',
   recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',
   detach_expired: 'The terminal was not moved to another window in time and was closed.',
