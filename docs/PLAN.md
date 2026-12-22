@@ -109,6 +109,7 @@ The visual language, tokens and component styles live in `design/` (see `design/
 ### Principles
 
 - **Keyboard first.** A Ctrl+K command palette reaches any host, action or setting in two keystrokes. Tab and split shortcuts follow terminal conventions.
+- **One click opens a host.** A click or Enter on a host opens its terminal, or its BMC panel when it has no SSH endpoint. Confirmations, pin checks and permissions are the same as from the detail panel; Telnet is never opened this way.
 - **Environment is always visible.** prod tabs and hosts carry a red top edge. Power off and reboot on prod require typing the host name to confirm.
 - **Status at a glance.** Each host in the tree shows a small indicator for power state and hardware alerts, collected from Redfish in the background.
 - **Dense but calm.** Infrastructure users see hundreds of hosts. Rows are compact, but typography and spacing follow a strict scale.
