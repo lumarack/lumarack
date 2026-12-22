@@ -75,6 +75,34 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// A shell that ends without an exit status is a remote exit while the
+// connection still answers; a lost connection is an error, the only ending
+// automatic reconnect follows (R0.10).
+func TestTerminalEndWithoutStatus(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]EndReason{"nostatus": EndRemoteExit, "lose": EndError} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			e, _ := terminalEnv(t, &device{})
+			term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if _, err := io.WriteString(term, input+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-term.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("terminal did not end")
+			}
+			if r := term.EndReason(); r != want {
+				t.Fatalf("reason %q, want %q", r, want)
+			}
+		})
+	}
+}
+
 // An operator's terminal echoes input, resizes, ends when the shell exits,
 // and writes ssh.connect and a start and an end event sharing one
 // connection ID, without anything that was typed or shown.

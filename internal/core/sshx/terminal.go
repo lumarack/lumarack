@@ -239,12 +239,36 @@ func (t *Terminal) wait() {
 		code := ee.ExitStatus()
 		t.setExit(&code)
 	case errors.As(err, &missing):
+		// No status is also what a lost connection looks like.
+		if !answers(t.client) {
+			t.end(EndError)
+			return
+		}
 	default:
 		// The connection broke rather than the shell ending.
 		t.end(EndError)
 		return
 	}
 	t.end(EndRemoteExit)
+}
+
+// probeTimeout bounds answers.
+const probeTimeout = 5 * time.Second
+
+// answers reports whether the connection still replies to a request. Only an
+// answer matters, not what it says.
+func answers(c *Client) bool {
+	reply := make(chan error, 1)
+	go func() {
+		_, _, err := c.client.SendRequest("keepalive@openssh.com", true, nil)
+		reply <- err
+	}()
+	select {
+	case err := <-reply:
+		return err == nil
+	case <-time.After(probeTimeout):
+		return false
+	}
 }
 
 func (t *Terminal) setExit(code *int) {

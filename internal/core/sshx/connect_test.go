@@ -264,6 +264,16 @@ func (d *device) echo(ch ssh.Channel) {
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{3}))
 			return
 		}
+		switch sc.Text() {
+		case "nostatus":
+			return
+		case "lose":
+			d.mu.Lock()
+			hole := d.hole
+			d.mu.Unlock()
+			_ = hole.Close()
+			return
+		}
 		if _, err := io.WriteString(ch, "echo: "+sc.Text()+"\r\n"); err != nil {
 			return
 		}
