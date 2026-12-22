@@ -219,6 +219,19 @@ A wide `trusted_proxies` range (such as `10.0.0.0/8`) refuses every Telnet targe
 
 Lumarack cannot learn other addresses that reach it: the container host's LAN address, its other bridge gateways (such as `172.17.0.1` when Lumarack runs on another compose network) and VPN addresses, which all answer on published ports, or a NAT'd public address. List the names clients use in `allowed_hosts`, or keep Lumarack's published ports off the networks Telnet targets live on.
 
+## VNC and Remote Desktop
+
+A host can have VNC and RDP targets (default ports 5900 and 3389). Operators and admins open them; nothing connects until you click.
+
+- **VNC** is shown inside Lumarack. The server relays between your browser and the target. It is often unencrypted, so prefer **through SSH**: the target is then reached through the host's own SSH connection, and `127.0.0.1` means the host itself. You type the password; Lumarack keeps it in the page's memory only and never stores it. The clipboard is off in both directions until you switch it on for the pane.
+- **Remote Desktop** is opened in your computer's own client: the desktop app on Windows starts Remote Desktop Connection, on Linux Remmina if it is installed; in the browser you download an `.rdp` file. Drives, printers and the clipboard are shared only if the target says so (Remmina cannot share drives). Lumarack never passes or stores the password. A target behind SSH or a jump host can be opened from the desktop app only; the client then connects to a local address and warns about the certificate's name.
+
+The server applies the same address rules as for Telnet (below) to a direct VNC target: it may not point at Lumarack itself.
+
+## Files
+
+The **Files** pane transfers files between a host and a second side: another host (the data passes through Lumarack's memory, never its disk) or, in the desktop app, a folder you open in the system's folder dialog. The page sees only folders opened that way, and never Lumarack's own data folder. A whole home folder includes places programs start from, so open the narrowest folder that does the job. Files that arrive on Windows carry the Mark of the Web; nothing is opened or run. A transfer ends at logout or Lock. Limits: 10,000 files and folders and 32 levels per transfer, 2 GiB per file into a host, 64 GiB per transfer.
+
 ## Virtual media
 
 Members with the `power` permission (operators and admins) can mount an installer or rescue image on a server's BMC from the host detail panel, set a one-time boot from it, and eject it (T9.9). Each System of a BMC endpoint shows a **Virtual media** section under its Redfish status. The slots are read from the BMC with the user's own credential only when the user asks, and every read and action is audited (`vmedia.read`, `vmedia.insert`, `vmedia.eject`, `vmedia.boot`). The BMC fetches the image itself; it is mounted read-only. Virtual media has been tested against a simulated Redfish service only, not on real cards yet (see [SUPPORT.md](SUPPORT.md)).
@@ -282,6 +295,9 @@ Some features are off until someone turns them on, or are open only to some role
 - **Host statistics**: off unless set. Set **Host statistics** to **On** in a host's or folder's **Settings**. Terminals on those hosts then run a fixed, read-only command every 5 seconds.
 - **Port forwards** (desktop app only): **Forward a port** under an SSH endpoint of a host. The forward listens on `127.0.0.1` on your computer.
 - **Serial console** (desktop app only): the **Serial console…** button above the host tree, for operators and admins. On Linux your user needs access to the device, usually through the `dialout` group (`uucp` on some distributions); sign in again after joining it.
+- **Local terminal** (desktop app only): shells of this computer (PowerShell, Command Prompt, WSL distributions, Git Bash; on Linux your login shell) in the same tabs and splits as hosts. Off until you turn it on under **Settings**; the operating system then asks in its own dialog. A shell has your rights on this computer.
+- **VNC**: add a VNC target to a host, like any endpoint. See [VNC and Remote Desktop](#vnc-and-remote-desktop).
+- **Files**: the **Files** pane of an SSH terminal shows the host beside another host or, in the desktop app, a folder of this computer. See [Files](#files).
 
 ### Run command output
 
