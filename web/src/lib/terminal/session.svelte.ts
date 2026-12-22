@@ -66,6 +66,15 @@ const endTexts: Record<string, string> = {
   gone: 'The serial port is gone. Check the cable.',
 };
 
+/** A local terminal's own words for the reasons that mean something else there (R0.11). */
+const localTexts: Record<string, string> = {
+  remote_exit: 'The shell ended.',
+  access_revoked: 'Local terminals were turned off, or you no longer have access.',
+  session_ended: 'Your session ended or the app was locked.',
+  error: 'The shell was closed after an error. See the app’s log.',
+  '': 'The connection to the app was lost.',
+};
+
 /** How a Telnet terminal reached its device (T9.7 Decision 4), as the server said. */
 export type TelnetPath = 'direct' | 'jump';
 
@@ -154,6 +163,16 @@ export class TerminalSession {
    * it takes a confirmed BREAK and live line settings.
    */
   readonly serial: boolean;
+  /**
+   * A terminal of this computer (R0.11): like serial, its socket has no
+   * window moves, MultiExec or statistics; the page fans broadcast input out
+   * to it itself.
+   */
+  readonly local: boolean;
+  /** A local terminal's shell runs as administrator, as the server said. */
+  elevated = $state(false);
+  /** A local terminal added to a broadcast group watches for password prompts. */
+  #watching = false;
   /** A serial terminal's port label and line settings once connected, as the server said (checked again). */
   port = $state('');
   settings = $state<SerialSettings | null>(null);
@@ -185,11 +204,12 @@ export class TerminalSession {
     write: (data: Uint8Array) => void,
     now: () => number = () => Date.now(),
     resizeTo: [number, number] | null = null,
-    { telnet = false, serial = false }: { telnet?: boolean; serial?: boolean } = {},
+    { telnet = false, serial = false, local = false }: { telnet?: boolean; serial?: boolean; local?: boolean } = {},
   ) {
     // telnet marks a Telnet terminal (T9.7), serial a serial one (T10.5b2).
     this.telnet = telnet;
     this.serial = serial;
+    this.local = local;
     this.#socket = socket;
     this.#write = write;
     this.#now = now;
@@ -209,7 +229,7 @@ export class TerminalSession {
       if (this.phase === 'connected' || this.phase === 'moving') {
         const bytes = new Uint8Array(e.data);
         this.#write(bytes);
-        if (this.group) this.#watchPrompt(bytes);
+        if (this.group || this.#watching) this.#watchPrompt(bytes);
       }
       return;
     }
@@ -218,6 +238,7 @@ export class TerminalSession {
     if (m?.type === 'connected' && this.phase === 'connecting') {
       this.recording = m.recording === true;
       if (this.telnet && (m.path === 'direct' || m.path === 'jump')) this.path = m.path;
+      if (this.local) this.elevated = m.elevated === true;
       if (this.serial) {
         if (typeof m.port === 'string') this.port = m.port.slice(0, 128);
         this.settings = settingsOf(m.settings);
@@ -284,7 +305,8 @@ export class TerminalSession {
     const dropped = ['', 'keepalive', 'error'].includes(reason) && (code === undefined || code === reason);
     this.lost = this.phase === 'connected' && dropped;
     this.unreached = this.phase === 'connecting' && (dropped || code === 'unreachable' || code === 'timeout');
-    this.#end(this.#error ?? { code: reason, message: endText(reason, this.phase === 'connected') });
+    const own = this.local && this.phase === 'connected' ? localTexts[reason] : undefined;
+    this.#end(this.#error ?? { code: reason, message: own ?? endText(reason, this.phase === 'connected') });
   }
 
   #resolveDetach(ticket: string | null) {
@@ -307,9 +329,18 @@ export class TerminalSession {
     }
   }
 
-  /** Telnet and serial sockets take no stats, group, live or detach messages. */
+  /** Telnet, serial and local sockets take no stats, group, live or detach messages. */
   get #plain(): boolean {
-    return this.telnet || this.serial;
+    return this.telnet || this.serial || this.local;
+  }
+
+  /** Turns password prompt detection on or off for a local terminal in a broadcast group. */
+  watchPrompts(on: boolean) {
+    this.#watching = on && this.local;
+    if (!on) {
+      this.passwordPrompt = false;
+      this.#tail = '';
+    }
   }
 
   #send(data: Uint8Array<ArrayBuffer> | string) {

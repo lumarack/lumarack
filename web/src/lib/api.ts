@@ -283,6 +283,8 @@ export class Api {
     path: string,
     body: unknown,
     needsSession: boolean,
+    /** False for a call the user answers at their own pace (a native dialog). */
+    timed = true,
   ): Promise<ApiResult<T>> {
     // The API never redirects; refusing redirects keeps a password from
     // being re-sent to another host by a misconfigured proxy.
@@ -291,7 +293,7 @@ export class Api {
       credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      ...(timed ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     };
     if (method !== 'GET') {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -765,6 +767,15 @@ export class Api {
     const panes = (res.data as { panes?: unknown } | null)?.panes;
     if (!Array.isArray(panes)) return { ok: false, kind: 'error', status: res.status, message: malformed };
     return { ok: true, status: res.status, data: panes };
+  }
+
+  /**
+   * Turns local terminals on or off (R0.11). Turning them on answers only
+   * once the user has answered the operating system's dialog, so there is no
+   * time limit.
+   */
+  setLocalTerminal(enabled: boolean): Promise<ApiResult<unknown>> {
+    return this.#request('PUT', '/api/desktop/local-terminal', { enabled }, true, false);
   }
 
   /** Seals the vault on desktop (Lock). */

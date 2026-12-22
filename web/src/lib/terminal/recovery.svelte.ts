@@ -3,6 +3,7 @@
 // only offered: nothing connects before the user's click, every host and
 // right is read again, and prod Telnet and serial panes wait for Reconnect.
 import type { Api } from '../api';
+import { disabledText, goneText, listShells, localPane } from '../local/local';
 import { defaultSettings, getSerialPrefs } from '../serial/serial';
 import type { UserSettings } from '../settings/store.svelte';
 import type { Environment } from '../types';
@@ -51,7 +52,8 @@ export interface RecoveryHost {
 
 const addr = (a: string, port: number) => (a.includes(':') ? `[${a}]:${port}` : `${a}:${port}`);
 
-type Resolved = RestoreTarget | { gone: string };
+/** skip: a pane this app never shows (a local terminal on the web). */
+type Resolved = RestoreTarget | { gone: string } | { skip: true };
 
 export class Recovery {
   offer = $state<Offer | null>(null);
@@ -175,10 +177,21 @@ export class Recovery {
     };
     const gone = { gone: 'A host that is gone or no longer yours to open.' };
     return async (p: SessionPane): Promise<Resolved> => {
+      // The web never shows or asks for anything of the local terminal (R0.11).
+      if (p.kind === 'local' && !this.#host.desktop) return { skip: true };
       try {
         const workspaces = await once('workspaces', () => listWorkspaces(this.#api));
         const ws = workspaces.ok ? workspaces.data.find((w) => w.id === p.workspace) : undefined;
         if (!ws || !canEdit(ws.role)) return gone;
+        if (p.kind === 'local') {
+          const listed = await once(`l:${p.workspace}`, () => listShells(this.#api, p.workspace));
+          if (!listed.ok) return { gone: 'A local terminal: the shells of this computer could not be listed.' };
+          if (!listed.data.enabled) return { gone: `A local terminal: ${disabledText}` };
+          const shell = listed.data.shells.find((s) => s.id === p.shell);
+          if (!shell) return { gone: goneText(p.shell!) };
+          const made = localPane(p.workspace, shell, listed.data.elevated);
+          return { ...made.target, kind: 'local', local: made.local };
+        }
         if (p.kind === 'serial' && !this.#host.desktop) return { gone: `Serial port ${p.port}: serial consoles open only in the desktop app.` };
         let name = 'Serial';
         let environment: Environment | null = null;
@@ -221,7 +234,7 @@ export class Recovery {
     };
   }
 
-  async #describe(doc: LastSession): Promise<Offer> {
+  async #describe(doc: LastSession): Promise<Offer | null> {
     const resolve = this.#resolver();
     const all: SessionPane[] = [];
     const walk = (n: SessionNode): void => {
@@ -234,14 +247,17 @@ export class Recovery {
     for (const w of doc.windows) for (const t of w.tabs) walk(t.root);
     const offer: Offer = { panes: [], dropped: [] };
     for (const got of await Promise.all(all.map(resolve))) {
+      if ('skip' in got) continue;
       if ('gone' in got) offer.dropped.push(got.gone);
-      else {
+      else if (got.kind === 'local') {
+        offer.panes.push({ name: got.hostName, environment: null, detail: 'local terminal on this computer, waits for Open again' });
+      } else {
         const waits = (got.kind === 'telnet' || got.kind === 'serial') && got.environment === 'prod';
-        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', empty: '' }[got.kind];
+        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', empty: '' }[got.kind];
         offer.panes.push({ name: got.hostName, environment: got.environment, detail: `${what} ${got.endpoint}${waits ? ', waits for Reconnect' : ''}` });
       }
     }
-    return offer;
+    return offer.panes.length || offer.dropped.length ? offer : null;
   }
 
   /** The user's click: tabs, splits and pop-outs open again, hosts and rights read anew. */
@@ -255,7 +271,7 @@ export class Recovery {
       const build = async (n: SessionNode): Promise<Tree<RestoreTarget> | null> => {
         if ('pane' in n) {
           const got = await resolve(n.pane);
-          return 'gone' in got ? null : { pane: got };
+          return 'gone' in got || 'skip' in got ? null : { pane: got };
         }
         const [a, b] = await Promise.all([build(n.a), build(n.b)]);
         if (!a || !b) return a ?? b;
@@ -270,6 +286,7 @@ export class Recovery {
         for (const t of w.tabs) {
           const root = await build(t.root);
           if (!root) continue;
+          // A pop-out never holds a local terminal.
           const saved = (n: Tree<RestoreTarget>): { ws: string; node: SavedNode } =>
             'pane' in n
               ? { ws: n.pane.workspace, node: { pane: { host: n.pane.hostId, endpoint: n.pane.endpointId, kind: n.pane.kind } } }
@@ -293,7 +310,8 @@ export class Recovery {
       if (first !== null) tabs.active = first;
       for (const p of opened) {
         if (p.kind === 'terminal' || p.kind === 'sftp') tabs.reconnect(p.id);
-        else if (p.environment === 'prod') continue;
+        // A local terminal waits for its own click (R0.11).
+        else if (p.environment === 'prod' || p.kind === 'local') continue;
         else if (p.kind === 'telnet') this.#host.reconnectTelnet(p);
         else if (p.kind === 'serial') this.#host.reconnectSerial(p);
       }

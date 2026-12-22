@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import PageHeader from '../components/PageHeader.svelte';
+  import LocalSetting from '../local/LocalSetting.svelte';
   import { pages } from '../pages';
   import { getShell } from '../shell';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -257,6 +258,8 @@
       (x) => save({ bell: x as Settings['bell'] }),
     )}
   </section>
+
+  {#if desktop}<LocalSetting />{/if}
 
   <section aria-labelledby="{uid}-hosts">
     <h2 id="{uid}-hosts" class="heading-2">Hosts</h2>

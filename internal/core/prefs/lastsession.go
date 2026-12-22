@@ -28,14 +28,15 @@ const (
 )
 
 // SessionPane is one pane. Host is empty only for a serial pane that is
-// tied to no host; Port is set only for a serial pane, Endpoint only for
-// the others.
+// tied to no host, and for a local terminal; Port is set only for a serial
+// pane, Shell only for a local one, Endpoint only for the others.
 type SessionPane struct {
 	Workspace string `json:"workspace"`
 	Host      string `json:"host,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Kind      string `json:"kind"`
 	Port      string `json:"port,omitempty"`
+	Shell     string `json:"shell,omitempty"`
 }
 
 // SessionNode is a pane or a split, as Node is.
@@ -76,7 +77,7 @@ func validPortLabel(s string) bool {
 }
 
 func (p SessionPane) valid() bool {
-	if !refPattern.MatchString(p.Workspace) {
+	if !refPattern.MatchString(p.Workspace) || (p.Shell != "" && p.Kind != KindLocal) {
 		return false
 	}
 	switch p.Kind {
@@ -84,6 +85,8 @@ func (p SessionPane) valid() bool {
 		return refPattern.MatchString(p.Host) && refPattern.MatchString(p.Endpoint) && p.Port == ""
 	case KindSerial:
 		return (p.Host == "" || refPattern.MatchString(p.Host)) && p.Endpoint == "" && validPortLabel(p.Port)
+	case KindLocal:
+		return p.Host == "" && p.Endpoint == "" && p.Port == "" && localShellPattern.MatchString(p.Shell)
 	default:
 		return false
 	}

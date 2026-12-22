@@ -49,6 +49,9 @@ const (
 const (
 	KindTerminal = "terminal"
 	KindFiles    = "sftp"
+	// KindLocal is a terminal of this computer (desktop only, R0.11): it
+	// names a shell's ID and no host or endpoint.
+	KindLocal = "local"
 )
 
 var (
@@ -57,14 +60,30 @@ var (
 	refPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	// layoutIDPattern is the ID the service gives a layout.
 	layoutIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	// localShellPattern is a local shell's ID. It is only stored and
+	// compared; the desktop looks it up in its own fixed list.
+	localShellPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 )
 
-// PaneRef is a pane by host and endpoint ID and kind: never a name, an
-// address, a ticket or a terminal ID.
+// PaneRef is a pane by host and endpoint ID and kind, or for a local
+// terminal by shell ID and kind: never a name, an address, a ticket or a
+// terminal ID.
 type PaneRef struct {
-	Host     string `json:"host"`
-	Endpoint string `json:"endpoint"`
+	Host     string `json:"host,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
 	Kind     string `json:"kind"`
+	Shell    string `json:"shell,omitempty"`
+}
+
+func (p PaneRef) valid() bool {
+	switch p.Kind {
+	case KindTerminal, KindFiles:
+		return refPattern.MatchString(p.Host) && refPattern.MatchString(p.Endpoint) && p.Shell == ""
+	case KindLocal:
+		return p.Host == "" && p.Endpoint == "" && localShellPattern.MatchString(p.Shell)
+	default:
+		return false
+	}
 }
 
 // Node is a pane, or two parts side by side ("row") or one above the
@@ -191,10 +210,7 @@ func (p Placement) valid() bool {
 // most MaxTabPanes, so a split tree is at most MaxTabPanes-1 deep.
 func (n Node) count(depth int) (int, error) {
 	if n.Pane != nil {
-		p := n.Pane
-		if n.Dir != "" || n.Ratio != 0 || n.A != nil || n.B != nil ||
-			!refPattern.MatchString(p.Host) || !refPattern.MatchString(p.Endpoint) ||
-			(p.Kind != KindTerminal && p.Kind != KindFiles) {
+		if n.Dir != "" || n.Ratio != 0 || n.A != nil || n.B != nil || !n.Pane.valid() {
 			return 0, invalid("pane")
 		}
 		return 1, nil

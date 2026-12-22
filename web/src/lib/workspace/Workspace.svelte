@@ -97,6 +97,7 @@
   import SerialConfirm from '../serial/SerialConfirm.svelte';
   import SerialPicker from '../serial/SerialPicker.svelte';
   import { getSerialPrefs, listPorts, tieState, type PickHost, type SerialChoice } from '../serial/serial';
+  import { disabledText, goneText, listShells, localPane, type LocalShell, type LocalShells } from '../local/local';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import Activity from '@lucide/svelte/icons/activity';
@@ -125,7 +126,6 @@
   import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import Braces from '@lucide/svelte/icons/braces';
   import CircleDot from '@lucide/svelte/icons/circle-dot';
-  import { sendLine } from '../terminal/multiexec';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
   type Edit =
@@ -818,6 +818,76 @@
     else run();
   }
 
+  /**
+   * The shells of this computer (R0.11): read in the desktop app only, when
+   * a workspace opens or the page comes back (the setting is another page).
+   */
+  let localShells = $state<{ workspace: string; list: LocalShells } | null>(null);
+  async function loadShells(ws: Workspace) {
+    if (!desktop || !canEdit(ws.role)) return;
+    const res = await listShells(api, ws.id);
+    if (current?.id === ws.id) localShells = res.ok ? { workspace: ws.id, list: res.data } : null;
+  }
+  const shellsHere = $derived(
+    canConnect && localShells && localShells.workspace === current?.id && localShells.list.enabled && localShells.list.shells.length > 0
+      ? localShells.list
+      : null,
+  );
+
+  /** A shell of this computer in a new tab, in the empty pane fill, or beside pane at. */
+  function openLocal(shell: LocalShell, where: { fill?: number; beside?: number; edge?: Edge } = {}) {
+    if (!current || !shellsHere) return;
+    const { target, local } = localPane(current.id, shell, shellsHere.elevated);
+    fleet = null;
+    tabs.notice = '';
+    if (where.fill !== undefined) tabs.fill(where.fill, target, 'local', { local });
+    else if (where.beside !== undefined) {
+      if (!tabs.split(where.beside, where.edge ?? 'right', target, 'local', { local })) tabs.notice = 'A tab holds at most 8 panes.';
+    } else tabs.open(target, 'local', { local });
+  }
+
+  /** The "Local terminal" menu: a new tab, beside the focused pane, or into an empty pane. */
+  function localItems(fill: number | null): MenuItem[] {
+    const list = shellsHere;
+    if (!list) return [];
+    if (fill !== null) return list.shells.map((s) => ({ id: s.id, label: s.label, run: () => openLocal(s, { fill }) }));
+    const out: MenuItem[] = list.shells.map((s) => ({ id: s.id, label: s.label, run: () => openLocal(s) }));
+    const at = focusedPane;
+    if (at && at.kind !== 'empty' && tabs.canSplit(tabs.tabOf(at.id))) {
+      list.shells.forEach((s, i) =>
+        out.push({ id: `beside:${s.id}`, label: `${s.label} beside ${at.hostName}`, separator: i === 0, run: () => openLocal(s, { beside: at.id }) }),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Open again on a local pane, always the user's click: the shells are read
+   * again, and one that is gone, or turned off, says so.
+   */
+  async function reconnectLocal(p: Pane) {
+    tabs.notice = '';
+    const sh = p.local;
+    if (!desktop || !sh) return;
+    const res = await listShells(api, p.workspace);
+    if (!res.ok) {
+      tabs.notice = errorText(res);
+      return;
+    }
+    if (!res.data.enabled) {
+      tabs.notice = disabledText;
+      return;
+    }
+    if (!res.data.shells.some((s) => s.id === sh.shellId)) {
+      tabs.notice = goneText(sh.shellId);
+      return;
+    }
+    const pane = tabs.pane(p.id);
+    if (!pane?.local) return;
+    pane.local.elevated = res.data.elevated;
+    tabs.reconnect(p.id);
+  }
+
   /** The selected host's only SSH endpoint opens at once; with several, the palette lists them. */
   function terminalFromSelection() {
     const h = selected?.kind === 'host' ? selected.host : null;
@@ -878,6 +948,13 @@
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
     // An empty pane has no host to split onto (R0.10).
     if (p.kind === 'serial' || p.kind === 'empty') return;
+    // A split of a local pane opens the same shell of this computer again (R0.11).
+    if (p.kind === 'local') {
+      const shell = shellsHere?.shells.find((s) => s.id === p.local?.shellId);
+      if (shell && p.workspace === current?.id) openLocal(shell, { beside: p.id, edge });
+      else tabs.notice = shell ? 'Switch to this pane’s workspace to split it.' : goneText(p.local?.shellId ?? '');
+      return;
+    }
     let res;
     try {
       res = await resolvedSettings(api, p.workspace, { host: p.hostId });
@@ -1105,6 +1182,7 @@
     menu = null;
     notice = null;
     addEndpointFor = null;
+    void loadShells(ws);
     fleet = null;
     chosen.clear();
     bulk = null;
@@ -1186,6 +1264,7 @@
     redfish = new RedfishStatus(api, ws.id);
     redfish.start();
     void macros?.load();
+    void loadShells(ws);
     void getTelnetPolicy(api, ws.id).then((r) => {
       if (current?.id === ws.id) telnetPolicy = r.ok ? r.data : null;
     });
@@ -1485,7 +1564,7 @@
       const ins = tabs.inserters.get(p.id);
       if (ins)
         pane = {
-          hostName: p.hostName,
+          hostName: p.kind === 'local' ? `${p.hostName} (this computer)` : p.hostName,
           environment: p.environment,
           live: tabs.broadcast.modeOf(p.id) === 'live',
           bracketedPaste: () => ins.bracketedPaste(),
@@ -1499,9 +1578,9 @@
     const group: SendTargets['group'] =
       ws && groupId !== null && groupWs === ws.id && joined.length > 0
         ? {
-            joined: joined.length,
+            joined: joined.length + b.locals.length,
             hasProd: joined.some((id) => tabs.pane(id)?.environment === 'prod'),
-            send: (line, macro, confirmDestructive) => sendLine(api, groupWs, { group: groupId, line, secret: false, confirmDestructive, macro }),
+            send: (line, macro, confirmDestructive) => b.sendLine(api, groupWs, { group: groupId, line, secret: false, confirmDestructive, macro }),
           }
         : null;
     const name = sendingMacro?.name ?? '';
@@ -1613,6 +1692,18 @@
       out.push({ id: 'favorite', icon: model?.isFavorite(h.id) ? StarOff : Star, label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
     }
     if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', icon: Cable, run: () => (serialPicker = true) });
+    // The local terminal (R0.11): only while it is on, in the desktop app.
+    if (shellsHere) {
+      const at = focusedPane;
+      for (const s of shellsHere.shells) {
+        out.push({ id: `local:${s.id}`, label: `Open local terminal: ${s.label}`, icon: SquareTerminal, run: () => openLocal(s) });
+        if (at && at.kind !== 'empty' && tabs.canSplit(tabs.tabOf(at.id))) {
+          out.push({ id: `local-split:${s.id}`, label: `Open local terminal: ${s.label} beside ${at.hostName}`, icon: Columns2, run: () => openLocal(s, { beside: at.id }) });
+        } else if (at?.kind === 'empty') {
+          out.push({ id: `local-fill:${s.id}`, label: `Open local terminal: ${s.label} in the empty pane`, icon: SquareTerminal, run: () => openLocal(s, { fill: at.id }) });
+        }
+      }
+    }
     if (editable) {
       out.push({ id: 'new-host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
       out.push({ id: 'new-folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
@@ -1870,6 +1961,8 @@
         canBroadcast={canRunFleet}
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
         onReconnectSerial={(p) => void reconnectSerial(p)}
+        onReconnectLocal={(p) => void reconnectLocal(p)}
+        localItems={shellsHere ? localItems : undefined}
       />
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
         {@render macroBar(macroBarStore)}
@@ -1886,6 +1979,11 @@
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
           {/if}
         </EmptyState>
+        {#if shellsHere}
+          <div class="empty-local">
+            <MenuButton label="Local terminal" items={() => localItems(null)}>{#snippet icon()}<SquareTerminal />{/snippet}</MenuButton>
+          </div>
+        {/if}
       </div>
     {/if}
   </section>
@@ -2140,6 +2238,12 @@
 {/if}
 
 <style>
+  .empty-local {
+    display: flex;
+    justify-content: center;
+    padding: var(--space-2);
+  }
+
   .next {
     display: flex;
     flex-direction: column;
