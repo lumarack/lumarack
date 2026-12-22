@@ -34,6 +34,7 @@
     listHosts,
     subtreeHosts,
     deleteHost,
+    duplicateHost,
     listWorkspaces,
     moveFolder,
     moveHost,
@@ -133,8 +134,8 @@
   let opening: TreeModel | null = null;
 
   let edit = $state<Edit | null>(null);
-  /** The host just created with the New host dialog, for its next steps; cleared on dismiss. */
-  let created = $state<CreatedHost | null>(null);
+  /** The host just created or duplicated, for its next steps; cleared on dismiss. */
+  let created = $state<(CreatedHost & { copyOf?: string; skippedProfiles?: boolean }) | null>(null);
   let name = $state('');
   let editError = $state('');
   let busy = $state(false);
@@ -144,6 +145,7 @@
   let moveBusy = $state(false);
   let moveError = $state('');
   let moveAlert = $state<HTMLParagraphElement>();
+  let duplicating = $state(false);
 
   // A refused move may come from a drop deep in a long tree; bring its message into view.
   $effect(() => {
@@ -476,6 +478,7 @@
     if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0 });
     if (editable && (h || own)) {
       add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0 });
+      if (h) add('duplicate', 'Duplicate', () => void duplicate(h));
       add('move', 'Move to…', () => startMove(r));
       add('delete', 'Delete…', () => deleteRow(r), { danger: true });
     }
@@ -1166,6 +1169,26 @@
     return '';
   }
 
+  /** Copies a host, then selects the copy and says what is left to do. */
+  async function duplicate(h: Host) {
+    const m = model;
+    const ws = current;
+    if (!m || !ws || !editable || moveBusy) return;
+    moveError = '';
+    moveBusy = true;
+    duplicating = true;
+    const res = await duplicateHost(api, ws.id, h.id);
+    duplicating = false;
+    moveBusy = false;
+    if (model !== m) return;
+    if (!res.ok) {
+      moveError = errorText(res);
+      return;
+    }
+    await hostCreated(res.data, false);
+    created = { ...res.data, copyOf: h.name };
+  }
+
   /** After the New host dialog created a host: show it in the tree, select it, and list its next steps. */
   async function hostCreated(h: CreatedHost, another: boolean) {
     const m = model;
@@ -1474,6 +1497,7 @@
       out.push({ id: 'new-host', label: 'New host', run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) });
       out.push({ id: 'new-folder', label: 'New folder', run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) });
       const r = selected;
+      if (h) out.push({ id: 'duplicate', label: `Duplicate host ${h.name}`, run: () => void duplicate(h) });
       if (r && renamable) out.push({ id: 'move', label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
     const src = selectedFleet;
@@ -1633,7 +1657,7 @@
 
       {#if moveError}
         <p bind:this={moveAlert} class="lr-field__error" role="alert">{moveError}</p>
-      {:else if moveBusy && !moving}
+      {:else if moveBusy && !moving && !duplicating}
         <p class="empty small" role="status">Checking what the move changes…</p>
       {/if}
 
@@ -1734,6 +1758,12 @@
         {@const c = created}
         <section class="next" aria-label="Next steps for {c.name}">
           <h2 class="label">Next steps for {c.name}</h2>
+          {#if c.copyOf}
+            <p class="small" role="status">
+              Duplicated {c.copyOf}. Host keys and TLS pins are not copied: they must be confirmed again.
+              {#if c.skippedProfiles}Credential profiles were not assigned, because only admins may assign them.{/if}
+            </p>
+          {/if}
           <ul class="small">
             {#if c.endpoints.length === 0}
               <li>Add an endpoint below to reach the host.</li>
@@ -1755,6 +1785,7 @@
           workspace={current}
           row={selected}
           onRename={renameRow}
+          onDuplicate={editable && selected.host ? () => void duplicate(selected!.host!) : undefined}
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
@@ -1962,7 +1993,8 @@
     border-left: 4px solid var(--accent);
     border-radius: var(--radius-sm);
   }
-  .next h2 {
+  .next h2,
+  .next p {
     margin: 0;
   }
   .next ul {

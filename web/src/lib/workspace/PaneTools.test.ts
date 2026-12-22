@@ -84,8 +84,8 @@ describe('Add and Tools', () => {
 describe('row menu', () => {
   it('lists a host’s connections and changes to an operator', async () => {
     await ready({ runFleet: true });
-    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Run command…', 'Rename…', 'Move to…', 'Delete…']);
-    expect(await names('Actions for none-01')).toEqual(['Run command…', 'Rename…', 'Move to…', 'Delete…']);
+    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
+    expect(await names('Actions for none-01')).toEqual(['Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Delete…']);
   });
 
   it('offers the open terminal first once there is one', async () => {

@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
   import Activity from '@lucide/svelte/icons/activity';
+  import Copy from '@lucide/svelte/icons/copy';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -59,6 +60,8 @@
     row: Row;
     /** Opens the tree's rename dialog for the row. */
     onRename: (row: Row) => void;
+    /** Copies the host; only for roles that edit. */
+    onDuplicate?: () => void;
     /** Something the tree shows (environment) may have changed. */
     onChanged: () => void;
     /** Opens a terminal on an SSH endpoint; only for roles with connect. */
@@ -91,6 +94,7 @@
     workspace,
     row,
     onRename,
+    onDuplicate,
     onChanged,
     onOpenTerminal,
     onOpenFiles,
@@ -303,6 +307,7 @@
 {#if editable}
   <div class="actions">
     <Button onclick={() => onRename(row)}>{#snippet icon()}<Pencil />{/snippet}Rename</Button>
+    {#if onDuplicate}<Button onclick={onDuplicate}>{#snippet icon()}<Copy />{/snippet}Duplicate</Button>{/if}
     {#if host}<Button onclick={() => begin({ kind: 'notes' })}>Edit notes</Button>{/if}
   </div>
 {/if}

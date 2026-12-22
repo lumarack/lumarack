@@ -291,6 +291,20 @@ export async function renameHost(api: Api, ws: string, id: string, name: string)
   return mapped(await api.send('PATCH', `${base(ws)}/hosts/${enc(id)}`, { name }, single(hostOf)), (d) => hostOf(d)!);
 }
 
+/** A duplicated host; skippedProfiles when credential profiles were not copied (only admins may assign them). */
+export interface DuplicatedHost extends CreatedHost {
+  skippedProfiles: boolean;
+}
+
+/** Copies a host in place as "name (copy)", with its endpoints, tags and settings but no host key or TLS pin. */
+export async function duplicateHost(api: Api, ws: string, id: string) {
+  const path = `${base(ws)}/hosts/${enc(id)}/duplicate`;
+  return mapped(await api.send('POST', path, undefined, single(createdHostOf)), (d): DuplicatedHost => ({
+    ...createdHostOf(d)!,
+    skippedProfiles: (d as { skippedProfiles?: unknown }).skippedProfiles === true,
+  }));
+}
+
 export function deleteHost(api: Api, ws: string, id: string) {
   return api.send<undefined>('DELETE', `${base(ws)}/hosts/${enc(id)}`);
 }
