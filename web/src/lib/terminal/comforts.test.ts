@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Rows } from './buffer';
 import { FakeSocket, stubSockets } from './fake-socket.test-util';
 import { checkLink, linksAt } from './links';
-import { delays, Reconnector, stableMs } from './reconnect.svelte';
+import { delays, Reconnector } from './reconnect.svelte';
 import { searchRows } from './search';
 import { TerminalSession } from './session.svelte';
 
@@ -94,10 +94,11 @@ describe('what reconnect follows', () => {
     expect(end('', 'forbidden', false).unreached).toBe(false);
   });
 
-  it('waits longer each time, stops after five and starts again after a stable minute', () => {
+  it('waits longer each time and stops after five failed attempts', () => {
     vi.useFakeTimers();
     const run = vi.fn();
     const r = new Reconnector(run);
+    r.connected();
     for (const [i, seconds] of delays.entries()) {
       r.lost();
       expect(r.waiting).toEqual({ attempt: i + 1, seconds });
@@ -107,17 +108,35 @@ describe('what reconnect follows', () => {
     r.lost();
     expect(r.waiting).toBeNull();
     expect(r.announce).toContain('failed');
-    r.connected();
-    vi.advanceTimersByTime(stableMs - 1);
-    r.lost();
-    expect(r.waiting).toBeNull();
-    r.connected();
-    vi.advanceTimersByTime(stableMs);
-    r.lost();
-    expect(r.waiting).toEqual({ attempt: 1, seconds: 2 });
     r.stop();
     vi.advanceTimersByTime(60_000);
     expect(run).toHaveBeenCalledTimes(5);
+    vi.useRealTimers();
+  });
+
+  it('reconnects again only after the pane was used, however long it stayed up', () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const r = new Reconnector(run);
+    r.connected();
+    r.lost();
+    vi.advanceTimersByTime(2000);
+    r.connected();
+    vi.advanceTimersByTime(3_600_000);
+    r.lost();
+    expect(r.waiting).toBeNull();
+    expect(r.announce).toContain('nothing was done');
+    expect(run).toHaveBeenCalledTimes(1);
+    // The user connects again by hand, or had used the pane.
+    r.stop();
+    r.connected();
+    r.lost();
+    vi.advanceTimersByTime(2000);
+    r.connected();
+    r.used();
+    r.lost();
+    expect(r.waiting).toEqual({ attempt: 1, seconds: 2 });
+    r.stop();
     vi.useRealTimers();
   });
 });

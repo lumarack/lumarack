@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -114,6 +115,8 @@ type Terminal struct {
 	reason  EndReason // why it ended on its own
 	exit    *int
 	closed  sync.Once
+	// closing is set once Close was called: input after it fails.
+	closing atomic.Bool
 
 	// gate is closed while the terminal is attached to a window; Read
 	// waits on it, so nothing is read while it is detached (T9.2a).
@@ -239,8 +242,10 @@ func (t *Terminal) wait() {
 		code := ee.ExitStatus()
 		t.setExit(&code)
 	case errors.As(err, &missing):
-		// No status is also what a lost connection looks like.
-		if !answers(t.client) {
+		// No status is also what a lost connection looks like. A host
+		// that closed the connection in order logged the user out, which
+		// is not lost: nothing may reconnect after it (T100).
+		if !answers(t.client, t.s.probeWait) && !closedInOrder(t.client) {
 			t.end(EndError)
 			return
 		}
@@ -252,12 +257,16 @@ func (t *Terminal) wait() {
 	t.end(EndRemoteExit)
 }
 
-// probeTimeout bounds answers.
-const probeTimeout = 5 * time.Second
+// probeTimeout bounds answers; closeGrace is how long a connection that
+// failed to answer has to say why it stopped.
+const (
+	probeTimeout = 5 * time.Second
+	closeGrace   = time.Second
+)
 
 // answers reports whether the connection still replies to a request. Only an
 // answer matters, not what it says.
-func answers(c *Client) bool {
+func answers(c *Client, timeout time.Duration) bool {
 	reply := make(chan error, 1)
 	go func() {
 		_, _, err := c.client.SendRequest("keepalive@openssh.com", true, nil)
@@ -266,8 +275,57 @@ func answers(c *Client) bool {
 	select {
 	case err := <-reply:
 		return err == nil
-	case <-time.After(probeTimeout):
+	case <-time.After(timeout):
 		return false
+	}
+}
+
+// closedInOrder reports whether the target ended its connection, by closing
+// it or with a disconnect message, while every jump host's stayed up. A
+// reset, a timeout, silence or a jump host that went is not in order.
+func closedInOrder(c *Client) bool {
+	err, stopped := stoppedWith(c.client, closeGrace)
+	// x/crypto does not export its disconnect message's type.
+	if !stopped || !(errors.Is(err, io.EOF) || strings.Contains(err.Error(), "ssh: disconnect, reason")) {
+		return false
+	}
+	for _, j := range c.jumps {
+		if _, stopped := stoppedWith(j, 0); stopped {
+			return false
+		}
+	}
+	return true
+}
+
+// stoppedWith is why conn stopped, if it does within wait. The goroutine
+// left behind for a live one ends when the terminal closes its chain.
+func stoppedWith(conn *ssh.Client, wait time.Duration) (error, bool) {
+	done := make(chan error, 1)
+	go func() { done <- conn.Wait() }()
+	select {
+	case err := <-done:
+		return err, true
+	case <-time.After(max(wait, 50*time.Millisecond)):
+		return nil, false
+	}
+}
+
+// inputFailed waits for wait to say why the terminal ended, since input
+// fails as soon as the channel closes and must not decide the reason. It
+// returns nil once the terminal ended on its own: there is no shell to take
+// the input.
+func (t *Terminal) inputFailed(err error) error {
+	if t.closing.Load() {
+		return err
+	}
+	select {
+	case <-t.ended:
+		if t.closing.Load() {
+			return err
+		}
+		return nil
+	case <-time.After(t.s.probeWait + 2*closeGrace):
+		return err
 	}
 }
 
@@ -328,6 +386,9 @@ func (t *Terminal) Read(p []byte) (int, error) {
 func (t *Terminal) Write(p []byte) (int, error) {
 	n, err := t.stdin.Write(p)
 	t.bytesIn.Add(int64(n))
+	if err != nil && t.inputFailed(err) == nil {
+		return len(p), nil
+	}
 	return n, err
 }
 
@@ -336,7 +397,7 @@ func (t *Terminal) Resize(size TerminalSize) error {
 	if !size.Valid() {
 		return ErrTerminalSize
 	}
-	if err := t.sess.WindowChange(size.Rows, size.Cols); err != nil {
+	if err := t.sess.WindowChange(size.Rows, size.Cols); err != nil && t.inputFailed(err) != nil {
 		return fmt.Errorf("resizing terminal: %w", err)
 	}
 	return nil
@@ -437,6 +498,7 @@ func (t *Terminal) moveEvent(ctx context.Context, phase string) error {
 func (t *Terminal) Close(reason EndReason) error {
 	var err error
 	t.closed.Do(func() {
+		t.closing.Store(true)
 		if !reason.valid() {
 			reason = EndError
 		}

@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ type fakeNet struct {
 	names   map[string][]netip.Addr
 	servers map[string]func(net.Conn)
 	dials   []string
+	conns   []*resetConn
 }
 
 func (n *fakeNet) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
@@ -62,7 +65,33 @@ func (n *fakeNet) DialContext(_ context.Context, _, address string) (net.Conn, e
 	}
 	client, server := net.Pipe()
 	go h(server)
-	return client, nil
+	c := &resetConn{Conn: client}
+	n.conns = append(n.conns, c)
+	return c, nil
+}
+
+// reset fails every connection dialed so far the way a lost one fails,
+// rather than the peer closing it.
+func (n *fakeNet) reset() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, c := range n.conns {
+		c.broken.Store(true)
+		_ = c.Close()
+	}
+}
+
+type resetConn struct {
+	net.Conn
+	broken atomic.Bool
+}
+
+func (c *resetConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil && c.broken.Load() {
+		err = syscall.ECONNRESET
+	}
+	return n, err
 }
 
 func (n *fakeNet) serve(addr string, h func(net.Conn)) {

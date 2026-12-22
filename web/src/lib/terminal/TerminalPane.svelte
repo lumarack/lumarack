@@ -248,7 +248,7 @@
 
   function pasteFrom(raw: string) {
     const text = raw.replace(/[\x1b\x80-\x9f]/g, '');
-    session?.active();
+    used();
     notice = '';
     if (!text || session?.phase !== 'connected') return;
     if (text.length > maxPaste) notice = 'The paste is larger than 1 MiB and was not sent.';
@@ -275,7 +275,13 @@
     if (session?.phase !== 'connected' || session !== pasteFor) pasteText = null;
   });
 
-  const onPointer = () => session?.active();
+  /** The user did something in this pane (T100). */
+  function used() {
+    session?.active();
+    reconnector.used();
+  }
+
+  const onPointer = () => used();
 
   // Terminal comforts (R0.10). Each needs the user's own key or mouse:
   // nothing the host prints can copy, paste or open anything (T100, T101).
@@ -491,6 +497,7 @@
           // since the dialog opened, and then every LF runs its line.
           if (text.includes('\n') && !t.bracketedPaste && !linesConfirmed) return 'not_bracketed';
           s.active();
+          reconnector.used();
           t.paste(text);
           if (run) s.input('\r');
           return 'sent';
@@ -511,7 +518,7 @@
       t.onResize((c, r) => session?.resize(c, r));
       t.onKey((e) => {
         if (isShortcut(e) || comfortKey(e)) return false;
-        if (e.type === 'keydown') session?.active();
+        if (e.type === 'keydown') used();
         if (e.type === 'keydown' || e.type === 'keypress') {
           userInput = true;
           queueMicrotask(() => (userInput = false));

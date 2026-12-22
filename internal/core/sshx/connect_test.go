@@ -268,6 +268,9 @@ func (d *device) echo(ch ssh.Channel) {
 		case "nostatus":
 			return
 		case "lose":
+			d.net.reset()
+			return
+		case "bye":
 			d.mu.Lock()
 			hole := d.hole
 			d.mu.Unlock()

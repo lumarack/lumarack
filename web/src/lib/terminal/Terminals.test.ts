@@ -1363,6 +1363,8 @@ describe('terminal comforts (R0.10)', () => {
     expect(new TextDecoder().decode(xt.all[0].written.at(-1))).toContain('Reconnected by Lumarack');
     xt.all[0].data!('x');
     expect(FakeSocket.all[1].input()).toBe('x');
+    // Another automatic reconnect only once the pane was used.
+    await fireEvent.pointerDown(p.querySelector('.screen')!);
 
     FakeSocket.all[1].end(1006);
     await fireEvent.click(await within(p).findByRole('button', { name: 'Stop' }));

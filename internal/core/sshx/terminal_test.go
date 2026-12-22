@@ -76,30 +76,73 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 }
 
 // A shell that ends without an exit status is a remote exit while the
-// connection still answers; a lost connection is an error, the only ending
-// automatic reconnect follows (R0.10).
+// connection still answers, or once the host closed it in order (a logout).
+// A connection that failed or went silent is an error, the only ending
+// automatic reconnect follows (R0.10, T100). Input typed meanwhile does not
+// change the reason.
 func TestTerminalEndWithoutStatus(t *testing.T) {
 	t.Parallel()
-	for input, want := range map[string]EndReason{"nostatus": EndRemoteExit, "lose": EndError} {
-		t.Run(input, func(t *testing.T) {
+	cases := map[string]struct {
+		input string
+		deaf  bool
+		want  EndReason
+	}{
+		"channel closed":    {input: "nostatus", want: EndRemoteExit},
+		"connection closed": {input: "bye", want: EndRemoteExit},
+		"connection reset":  {input: "lose", want: EndError},
+		"silent":            {input: "nostatus", deaf: true, want: EndError},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := terminalEnv(t, &device{})
+			e, _ := terminalEnv(t, &device{deaf: c.deaf})
+			e.s.probeWait = 200 * time.Millisecond
 			term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
 			if err != nil {
 				t.Fatalf("open: %v", err)
 			}
-			if _, err := io.WriteString(term, input+"\n"); err != nil {
+			if _, err := io.WriteString(term, c.input+"\n"); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-term.Done():
-			case <-time.After(10 * time.Second):
-				t.Fatal("terminal did not end")
+			deadline := time.After(10 * time.Second)
+			for ended := false; !ended; {
+				select {
+				case <-term.Done():
+					ended = true
+				case <-deadline:
+					t.Fatal("terminal did not end")
+				case <-time.After(10 * time.Millisecond):
+					if _, err := io.WriteString(term, "x"); err != nil {
+						<-term.Done()
+						t.Fatalf("input failed before the end was known: %v", err)
+					}
+				}
 			}
-			if r := term.EndReason(); r != want {
-				t.Fatalf("reason %q, want %q", r, want)
+			if r := term.EndReason(); r != c.want {
+				t.Fatalf("reason %q, want %q", r, c.want)
 			}
 		})
+	}
+}
+
+// Closing a terminal while the connection is being probed keeps the reason
+// it was closed for.
+func TestTerminalCloseDuringProbe(t *testing.T) {
+	t.Parallel()
+	e, _ := terminalEnv(t, &device{deaf: true})
+	term, err := e.open(t, e.oper, TerminalSize{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := io.WriteString(term, "nostatus\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := term.Close(EndSessionEnded); err != nil {
+		t.Fatal(err)
+	}
+	if r := term.EndReason(); r != EndSessionEnded {
+		t.Fatalf("reason %q", r)
 	}
 }
 
