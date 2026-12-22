@@ -312,7 +312,7 @@ func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason 
 				t.mirrorDropped.Add(1)
 				continue
 			}
-			if err := t.write(b[1:]); err != nil {
+			if err := t.write(b[1:]); err != nil && !errors.Is(err, sshx.ErrTerminalEnded) {
 				return sshx.EndError
 			}
 			continue
@@ -352,7 +352,7 @@ func (t *heldTerminal) input(ctx context.Context, s *termSocket) sshx.EndReason 
 			_ = conn.Close(websocket.StatusPolicyViolation, "invalid control message")
 			return sshx.EndClientClosed
 		}
-		if err := t.term.Resize(size); err != nil {
+		if err := t.term.Resize(size); err != nil && !errors.Is(err, sshx.ErrTerminalEnded) {
 			return sshx.EndError
 		}
 		if t.rec != nil {

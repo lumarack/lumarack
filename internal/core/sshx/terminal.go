@@ -43,6 +43,9 @@ var (
 	// ErrDetached: Detach on a detached terminal, or Attach on an attached
 	// one (T9.2a).
 	ErrDetached = errors.New("the terminal is already detached or attached")
+	// ErrTerminalEnded: the shell or its connection is gone, so input was
+	// not delivered; Done and EndReason say why the terminal ended.
+	ErrTerminalEnded = errors.New("the terminal ended")
 )
 
 // EndReason says why a terminal ended. It is recorded in the end event.
@@ -284,49 +287,45 @@ func answers(c *Client, timeout time.Duration) bool {
 // it or with a disconnect message, while every jump host's stayed up. A
 // reset, a timeout, silence or a jump host that went is not in order.
 func closedInOrder(c *Client) bool {
-	err, stopped := stoppedWith(c.client, closeGrace)
-	// x/crypto does not export its disconnect message's type.
-	if !stopped || !(errors.Is(err, io.EOF) || strings.Contains(err.Error(), "ssh: disconnect, reason")) {
+	stopped, err := stoppedWith(c.client, closeGrace)
+	if !stopped || (!errors.Is(err, io.EOF) && !disconnected(err)) {
 		return false
 	}
 	for _, j := range c.jumps {
-		if _, stopped := stoppedWith(j, 0); stopped {
+		if stopped, _ := stoppedWith(j, 0); stopped {
 			return false
 		}
 	}
 	return true
 }
 
-// stoppedWith is why conn stopped, if it does within wait. The goroutine
+// disconnected reports whether err is a disconnect message, whose type
+// x/crypto does not export.
+func disconnected(err error) bool {
+	return strings.Contains(err.Error(), "ssh: disconnect, reason")
+}
+
+// stoppedWith reports whether conn stops within wait, and why. The goroutine
 // left behind for a live one ends when the terminal closes its chain.
-func stoppedWith(conn *ssh.Client, wait time.Duration) (error, bool) {
+func stoppedWith(conn *ssh.Client, wait time.Duration) (bool, error) {
 	done := make(chan error, 1)
 	go func() { done <- conn.Wait() }()
 	select {
 	case err := <-done:
-		return err, true
+		return true, err
 	case <-time.After(max(wait, 50*time.Millisecond)):
-		return nil, false
+		return false, nil
 	}
 }
 
-// inputFailed waits for wait to say why the terminal ended, since input
-// fails as soon as the channel closes and must not decide the reason. It
-// returns nil once the terminal ended on its own: there is no shell to take
-// the input.
-func (t *Terminal) inputFailed(err error) error {
+// inputError is the error of input the shell did not take. Unless Close was
+// called, it is ErrTerminalEnded: input fails as soon as the channel or
+// connection is gone, and wait, not the caller, says why the terminal ended.
+func (t *Terminal) inputError(err error) error {
 	if t.closing.Load() {
 		return err
 	}
-	select {
-	case <-t.ended:
-		if t.closing.Load() {
-			return err
-		}
-		return nil
-	case <-time.After(t.s.probeWait + 2*closeGrace):
-		return err
-	}
+	return fmt.Errorf("%w: %w", ErrTerminalEnded, err)
 }
 
 func (t *Terminal) setExit(code *int) {
@@ -386,10 +385,10 @@ func (t *Terminal) Read(p []byte) (int, error) {
 func (t *Terminal) Write(p []byte) (int, error) {
 	n, err := t.stdin.Write(p)
 	t.bytesIn.Add(int64(n))
-	if err != nil && t.inputFailed(err) == nil {
-		return len(p), nil
+	if err != nil {
+		return n, t.inputError(err)
 	}
-	return n, err
+	return n, nil
 }
 
 // Resize changes the PTY's size.
@@ -397,8 +396,8 @@ func (t *Terminal) Resize(size TerminalSize) error {
 	if !size.Valid() {
 		return ErrTerminalSize
 	}
-	if err := t.sess.WindowChange(size.Rows, size.Cols); err != nil && t.inputFailed(err) != nil {
-		return fmt.Errorf("resizing terminal: %w", err)
+	if err := t.sess.WindowChange(size.Rows, size.Cols); err != nil {
+		return fmt.Errorf("resizing terminal: %w", t.inputError(err))
 	}
 	return nil
 }

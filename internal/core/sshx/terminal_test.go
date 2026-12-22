@@ -1,10 +1,13 @@
 package sshx
 
 import (
+	"golang.org/x/crypto/ssh"
+
 	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -112,17 +115,87 @@ func TestTerminalEndWithoutStatus(t *testing.T) {
 				case <-deadline:
 					t.Fatal("terminal did not end")
 				case <-time.After(10 * time.Millisecond):
-					if _, err := io.WriteString(term, "x"); err != nil {
-						<-term.Done()
-						t.Fatalf("input failed before the end was known: %v", err)
+					// Input the shell no longer takes is never reported
+					// as delivered, nor as another reason to end.
+					if _, err := io.WriteString(term, "x"); err != nil && !errors.Is(err, ErrTerminalEnded) {
+						t.Fatalf("input: %v", err)
 					}
 				}
 			}
 			if r := term.EndReason(); r != c.want {
 				t.Fatalf("reason %q, want %q", r, c.want)
 			}
+			if _, err := io.WriteString(term, "x"); !errors.Is(err, ErrTerminalEnded) {
+				t.Fatalf("input after the end: %v", err)
+			}
 		})
 	}
+}
+
+// A logout is told from a lost connection by how the chain stopped: the
+// target closed it, or sent a disconnect message, and every jump host stayed.
+func TestClosedInOrder(t *testing.T) {
+	t.Parallel()
+	for name, jumpLost := range map[string]bool{"jump up": false, "jump lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target, targetServer := pipeClient(t)
+			jump, jumpServer := pipeClient(t)
+			if jumpLost {
+				_ = jumpServer.Close()
+				_ = jump.Wait()
+			}
+			_ = targetServer.Close()
+			c := &Client{client: target, jumps: []*ssh.Client{jump}}
+			if got := closedInOrder(c); got == jumpLost {
+				t.Fatalf("in order: %v", got)
+			}
+		})
+	}
+	// The text of x/crypto's unexported disconnect message.
+	cfg := &ssh.ServerConfig{MaxAuthTries: 1, PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+		return nil, errors.New("no")
+	}}
+	cfg.AddHostKey(edKey(t))
+	client, server := net.Pipe()
+	// The server closes on failure, which would drop the queued message.
+	a := newAsyncConn(server)
+	t.Cleanup(func() { _ = a.Close() })
+	go func() { _, _, _, _ = ssh.NewServerConn(keepOpen{a}, cfg) }()
+	_, _, _, err := ssh.NewClientConn(newAsyncConn(client), "x", &ssh.ClientConfig{User: "u",
+		Auth:            []ssh.AuthMethod{ssh.RetryableAuthMethod(ssh.Password("a"), 3)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey()}) // #nosec G106 -- in-process test server
+	if err == nil || !disconnected(err) {
+		t.Fatalf("disconnect message not recognised: %v", err)
+	}
+}
+
+type keepOpen struct{ net.Conn }
+
+func (keepOpen) Close() error { return nil }
+
+// pipeClient is an SSH client and its server's connection, in process.
+func pipeClient(t *testing.T) (*ssh.Client, *ssh.ServerConn) {
+	t.Helper()
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(edKey(t))
+	client, server := net.Pipe()
+	servers := make(chan *ssh.ServerConn, 1)
+	go func() {
+		sc, _, reqs, err := ssh.NewServerConn(newAsyncConn(server), cfg)
+		if err == nil {
+			go ssh.DiscardRequests(reqs)
+		}
+		servers <- sc
+	}()
+	conn, chans, reqs, err := ssh.NewClientConn(newAsyncConn(client), "x",
+		&ssh.ClientConfig{User: "u", HostKeyCallback: ssh.InsecureIgnoreHostKey()}) // #nosec G106 -- in-process test server
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := ssh.NewClient(conn, chans, reqs)
+	t.Cleanup(func() { _ = c.Close() })
+	return c, <-servers
 }
 
 // Closing a terminal while the connection is being probed keeps the reason
