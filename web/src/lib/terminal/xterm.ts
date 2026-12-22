@@ -1,7 +1,8 @@
 // The only module that touches xterm.js. It renders with the WebGL addon:
 // xterm's DOM renderer inserts <style> elements, which the page CSP
 // (style-src 'self') blocks (T21). Colours come from the terminal-* design
-// tokens, read from CSS. Links, the clipboard and the title stay off.
+// tokens, read from CSS. The clipboard and the title stay off; a link (R0.10,
+// T100) only tells the page, after a Ctrl or Cmd click, which asks first.
 // Keyword highlighting (T9.6, highlight.ts) marks output with decorations,
 // the one proposed xterm API this module turns on; nothing else here or
 // in the output can reach it.
@@ -11,9 +12,27 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { RecordSource } from '../macros/recorder.svelte';
 import { readAt } from './buffer';
+import { linksAt } from './links';
+import { searchRows, type Match } from './search';
 import { attachHighlighter, type HighlightPalette, type HighlightRule } from './highlight';
 
+export interface TerminalOptions {
+  scrollback: number;
+  cursorStyle: 'block' | 'bar' | 'underline';
+  cursorBlink: boolean;
+}
+
 export interface Xterm extends RecordSource {
+  setOptions(options: TerminalOptions): void;
+  /** The host rang the bell. */
+  onBell(f: () => void): void;
+  /** The selected text, or ''. */
+  selection(): string;
+  search(query: string): Match[];
+  /** Selects a match and scrolls to it. */
+  showMatch(match: Match): void;
+  /** The user Ctrl or Cmd clicked a link. Nothing else calls this. */
+  onLink(f: (url: string) => void): void;
   /** The terminal processed a line feed. */
   onLineFeed(f: () => void): void;
   write(data: Uint8Array): void;
@@ -106,13 +125,23 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
   } catch {
     // The fallback monospace font still works.
   }
+  let linked: (url: string) => void = () => {};
+  /** Only a Ctrl or Cmd click follows a link; the hint says so while the pointer is on one. */
+  const link = {
+    activate: (e: MouseEvent, url: string) => {
+      if (e.ctrlKey || e.metaKey) linked(url);
+    },
+    hover: () => (el.title = 'Ctrl+click or Cmd+click to open the link'),
+    leave: () => el.removeAttribute('title'),
+  };
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", ui-monospace, monospace',
     fontSize,
     theme: themeFromCSS(),
     scrollback: 5000,
-    // OSC 8 links do nothing; there is no clipboard or web links addon.
-    linkHandler: { activate: () => {} },
+    // OSC 8 links: their real target goes to the same dialog. There is no
+    // clipboard or web links addon, so OSC 52 and the like do nothing.
+    linkHandler: link,
     // For registerDecoration only (T9.6): xterm gates it as proposed.
     allowProposedApi: true,
     // xterm logs parser state, which holds output, at its default level.
@@ -125,6 +154,18 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
   term.loadAddon(webgl);
   term.open(el);
   const highlight = attachHighlighter(term, { palette: highlightPaletteFromCSS });
+  term.registerLinkProvider({
+    provideLinks: (line, done) =>
+      done(
+        linksAt(term.buffer.active, line - 1, term.cols).map(({ url, start, end }) => ({
+          range: { start, end },
+          text: url,
+          activate: link.activate,
+          hover: link.hover,
+          leave: link.leave,
+        })),
+      ),
+  });
 
   // Follow the light and dark theme.
   const retheme = () => {
@@ -138,6 +179,15 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
 
   return {
     write: (data) => term.write(data),
+    setOptions: (o) => Object.assign(term.options, o),
+    onBell: (f) => void term.onBell(f),
+    selection: () => term.getSelection(),
+    search: (query) => searchRows(term.buffer.active, query, term.cols),
+    showMatch: ({ row, col, length }) => {
+      term.select(col, row, length);
+      term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)));
+    },
+    onLink: (f) => (linked = f),
     onData: (f) => void term.onData(f),
     onLineFeed: (f) => void term.onLineFeed(f),
     altScreen: () => term.buffer.active.type === 'alternate',

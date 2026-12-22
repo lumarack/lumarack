@@ -41,6 +41,12 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      setOptions() {},
+      onBell() {},
+      selection: () => '',
+      search: () => [],
+      showMatch() {},
+      onLink() {},
       screen: '',
       lineFeed: undefined as (() => void) | undefined,
       onLineFeed(f: () => void) {
@@ -395,7 +401,8 @@ describe('terminal tabs', () => {
     await within(pane('lab-01')).findByText('Connected');
     const big = 'echo x\n'.repeat(10_000);
     paste('lab-01', big);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // More than one line asks on every host (R0.10, T101).
+    await fireEvent.click(within(await screen.findByRole('dialog', { name: 'Paste into lab-01?' })).getByRole('button', { name: 'Paste' }));
     expect(lab.sent.filter((d) => typeof d !== 'string')).toHaveLength(3);
     expect(lab.input()).toBe(big);
   });
@@ -1331,5 +1338,42 @@ describe('full screen (R0.10)', () => {
     expect(document.body.dataset.maximized).toBeUndefined();
     expect(FakeSocket.all).toHaveLength(2);
     expect(FakeSocket.all.every((s) => s.closedWith === undefined)).toBe(true);
+  });
+});
+
+describe('terminal comforts (R0.10)', () => {
+  async function connected() {
+    await start('operator');
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    return sock;
+  }
+
+  it('reconnects a lost terminal into the same xterm, and Stop ends it', async () => {
+    const sock = await connected();
+    sock.end(1006, 'keepalive');
+    const p = pane('db-01');
+    await within(p).findByText(/Reconnecting in 2 s \(attempt 1 of 5\)/);
+    await fireEvent.click(within(p).getByRole('button', { name: 'Reconnect now' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(xt.all).toHaveLength(1);
+    FakeSocket.all[1].receive('{"type":"connected"}');
+    await within(p).findByText('Connected');
+    expect(new TextDecoder().decode(xt.all[0].written.at(-1))).toContain('Reconnected by Lumarack');
+    xt.all[0].data!('x');
+    expect(FakeSocket.all[1].input()).toBe('x');
+
+    FakeSocket.all[1].end(1006);
+    await fireEvent.click(await within(p).findByRole('button', { name: 'Stop' }));
+    expect(within(p).queryByText(/Reconnecting in/)).toBeNull();
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+
+  it('never reconnects a shell that ended', async () => {
+    const sock = await connected();
+    sock.end(1000, 'remote_exit');
+    await within(pane('db-01')).findByText('The shell on the host ended.');
+    expect(within(pane('db-01')).queryByText(/Reconnecting/)).toBeNull();
   });
 });

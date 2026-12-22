@@ -132,6 +132,13 @@ export class TerminalSession {
   group = $state<GroupState | null>(null);
   /** The last output line looks like a password prompt (a boolean, never the output). */
   passwordPrompt = $state(false);
+  /**
+   * A connected terminal that dropped with no reason, or for keepalive or a
+   * server error (R0.10): the only ending automatic reconnect follows.
+   */
+  lost = false;
+  /** An attempt that failed only because the server or host could not be reached. */
+  unreached = false;
   /** A Telnet terminal's path once connected (T9.7); null for SSH or before. */
   path = $state<TelnetPath | null>(null);
   /**
@@ -270,6 +277,10 @@ export class TerminalSession {
 
   #closed(e: CloseEvent) {
     const reason = typeof e.reason === 'string' ? e.reason : '';
+    const code = this.#error?.code;
+    const dropped = ['', 'keepalive', 'error'].includes(reason) && (code === undefined || code === reason);
+    this.lost = this.phase === 'connected' && dropped;
+    this.unreached = this.phase === 'connecting' && (dropped || code === 'unreachable' || code === 'timeout');
     this.#end(this.#error ?? { code: reason, message: endText(reason, this.phase === 'connected') });
   }
 

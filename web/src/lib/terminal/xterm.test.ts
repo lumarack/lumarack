@@ -29,6 +29,9 @@ vi.mock('@xterm/xterm', () => ({
     paste() {}
     focus() {}
     dispose() {}
+    registerLinkProvider() {
+      return { dispose() {} };
+    }
   },
 }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
@@ -44,5 +47,27 @@ describe('createXterm', () => {
     expect(created.options[0].logLevel).toBe('off');
     // Proposed API is on for highlighting's decorations only (T9.6).
     expect(created.options[0].allowProposedApi).toBe(true);
+  });
+
+  it('follows a link only on a Ctrl or Cmd click (T100)', async () => {
+    const el = document.createElement('div');
+    const term = await createXterm(el);
+    const follow = vi.fn();
+    term.onLink(follow);
+    const handler = created.options.at(-1)!.linkHandler as {
+      activate: (e: MouseEvent, url: string) => void;
+      hover: () => void;
+      leave: () => void;
+      allowNonHttpProtocols?: boolean;
+    };
+    handler.activate(new MouseEvent('click'), 'https://example.com/');
+    expect(follow).not.toHaveBeenCalled();
+    handler.activate(new MouseEvent('click', { ctrlKey: true }), 'https://example.com/');
+    expect(follow).toHaveBeenCalledWith('https://example.com/');
+    handler.hover();
+    expect(el.title).toContain('Ctrl+click');
+    handler.leave();
+    expect(el.title).toBe('');
+    expect(handler.allowNonHttpProtocols).toBeFalsy();
   });
 });

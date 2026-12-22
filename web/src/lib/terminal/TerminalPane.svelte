@@ -14,6 +14,7 @@
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
+  import Search from '@lucide/svelte/icons/search';
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import Highlighter from '@lucide/svelte/icons/highlighter';
@@ -21,14 +22,21 @@
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { getApi, type SocketTicket } from '../api';
   import { getShell } from '../shell';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { hostFontSize, telnetTerminalPath, terminalPath } from '../workspace/api';
+  import { hostFontSize, resolvedSettings, telnetTerminalPath, terminalPath } from '../workspace/api';
+  import { getUserSettings, UserSettings } from '../settings/store.svelte';
+  import type { Environment } from '../types';
+  import { beep } from './bell';
+  import LinkDialog from './LinkDialog.svelte';
+  import { checkLink, type Link } from './links';
+  import { delays, Reconnector } from './reconnect.svelte';
+  import SearchBar from './SearchBar.svelte';
   import {
     bauds,
     dataBitsList,
@@ -130,6 +138,8 @@
   }
 
   const api = getApi();
+  /** The user's settings (R0.10); the defaults outside the app shell. */
+  const settings = getUserSettings() ?? new UserSettings(null);
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
   const desktop = getShell()?.desktop?.() ?? false;
   let screen = $state<HTMLDivElement>();
@@ -153,10 +163,24 @@
   /** The font size on screen: the host's terminal_font_size, then this pane's zoom (not stored). */
   let fontSize = $state(defaultFontSize);
 
+  /** Whether the host sets the size, or the user zoomed: the user's default then does not apply. */
+  let sized = false;
+  $effect(() => {
+    const size = settings.fontSize ?? defaultFontSize;
+    if (!term || sized || size === untrack(() => fontSize)) return;
+    fontSize = size;
+    term.setFontSize(size);
+    term.fit();
+  });
+  $effect(() => {
+    term?.setOptions({ scrollback: settings.scrollback, cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink });
+  });
+
   /** Zooms this pane only; the host's setting is unchanged. */
   function zoom(step: number) {
     const next = Math.min(maxFontSize, Math.max(minFontSize, fontSize + step));
     if (next === fontSize || !term) return;
+    sized = true;
     fontSize = next;
     term.setFontSize(next);
     term.fit();
@@ -210,15 +234,20 @@
   const clamp = (n: number, max: number) => Math.min(Math.max(Math.floor(n) || 1, 1), max);
 
   /**
-   * A paste from the user's clipboard, never xterm's own. ESC and C1
-   * controls are dropped, so a paste cannot end bracketed paste early
-   * (\e[201~); on prod, a line break or any other control character
-   * (Ctrl-O runs the line in bash) asks first. Above maxPaste is refused.
+   * Every paste of the user (keys, menu, drop or right click; never xterm's
+   * own) comes here. ESC and C1 controls are dropped, so a paste cannot end
+   * bracketed paste early (\e[201~); a line break or any other control
+   * character (Ctrl-O runs the line in bash) asks first, on every host.
+   * Above maxPaste is refused.
    */
   function onPaste(e: ClipboardEvent) {
     e.preventDefault();
     e.stopPropagation();
-    const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/[\x1b\x80-\x9f]/g, '');
+    pasteFrom(e.clipboardData?.getData('text/plain') ?? '');
+  }
+
+  function pasteFrom(raw: string) {
+    const text = raw.replace(/[\x1b\x80-\x9f]/g, '');
     session?.active();
     notice = '';
     if (!text || session?.phase !== 'connected') return;
@@ -227,7 +256,7 @@
     // on every member, prod ones included, audited by byte count only.
     else if (broadcastMode === 'live' && /[\x00-\x08\x0a-\x1f\x7f]/.test(text))
       notice = 'In live mode, a paste with line breaks or control characters is not sent. Use the broadcast line instead.';
-    else if (prod && /[\x00-\x08\x0a-\x1f\x7f]/.test(text)) pasteText = text;
+    else if (/[\x00-\x08\x0a-\x1f\x7f]/.test(text)) pasteText = text;
     else byUser(() => term?.paste(text));
   }
 
@@ -238,6 +267,120 @@
   }
 
   const onPointer = () => session?.active();
+
+  // Terminal comforts (R0.10). Each needs the user's own key or mouse:
+  // nothing the host prints can copy, paste or open anything (T100, T101).
+  let searching = $state(false);
+  let searchAsked = $state(0);
+  let link = $state<Link | null>(null);
+  let flash = $state(false);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function ring() {
+    if (settings.bell === 'sound') beep();
+    else if (settings.bell === 'visual') {
+      flash = true;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => (flash = false), 600);
+    }
+  }
+
+  async function copy(text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      notice = 'The browser did not allow copying.';
+    }
+  }
+
+  const onMouseup = () => {
+    if (settings.copyOnSelect) queueMicrotask(() => void copy(term?.selection() ?? ''));
+  };
+
+  async function onContextmenu(e: MouseEvent) {
+    if (!settings.rightClickPaste) return;
+    e.preventDefault();
+    let text: string;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      notice = 'The browser did not allow reading the clipboard. Paste with the keyboard.';
+      return;
+    }
+    pasteFrom(text);
+  }
+
+  /** Text dropped on the terminal is a paste; the app's own drags are not text. */
+  function onDrop(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes('text/plain')) return;
+    e.preventDefault();
+    if (e.type === 'drop') pasteFrom(e.dataTransfer.getData('text/plain'));
+  }
+
+  /** Ctrl+Shift+F searches and Ctrl+Shift+C copies; true when the key was one of them. */
+  function comfortKey(e: KeyboardEvent): boolean {
+    if (!e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey || (e.code !== 'KeyF' && e.code !== 'KeyC')) return false;
+    e.preventDefault();
+    if (e.type !== 'keydown') return true;
+    if (e.code === 'KeyF') {
+      searching = true;
+      searchAsked++;
+    } else void copy(term?.selection() ?? '');
+    return true;
+  }
+
+  function closeSearch() {
+    searching = false;
+    term?.focus();
+  }
+
+  // Automatic reconnect (R0.10): SSH terminals only, into the same xterm.
+  let open: (() => Promise<void>) | null = null;
+  let retrying = false;
+  const reconnector = new Reconnector(() => void attempt());
+  const separator = new TextEncoder().encode(
+    // Modes the lost programs left on, then a line of the page's own.
+    '\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m\r\n--- Reconnected by Lumarack. This is a new session. ---\r\n',
+  );
+
+  async function attempt() {
+    retrying = true;
+    // The host, the right to it and its environment are read again.
+    const res = await resolvedSettings(api, tab.workspace, { host: tab.hostId });
+    if (!open || !retrying) return;
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) stopReconnect();
+      else reconnector.lost();
+      return;
+    }
+    tab.environment = (res.data.environment.value as Environment | null) ?? null;
+    await open();
+  }
+
+  function stopReconnect() {
+    retrying = false;
+    reconnector.stop();
+  }
+
+  $effect(() => {
+    const s = session;
+    const phase = s?.phase;
+    if (!s) return;
+    untrack(() => {
+      if (phase === 'connected') {
+        if (retrying) term?.write(separator);
+        retrying = false;
+        reconnector.connected();
+      } else if (phase === 'closed') {
+        if (tab.kind === 'terminal' && settings.reconnect && (s.lost || (retrying && s.unreached))) reconnector.lost();
+        else stopReconnect();
+      }
+    });
+  });
+  $effect(() => {
+    if (!settings.reconnect) untrack(stopReconnect);
+  });
 
   onMount(() => {
     // A pane that waits for Connect opens nothing (T9.2b).
@@ -261,6 +404,10 @@
     el.addEventListener('focusout', onFocusout);
     el.addEventListener('paste', onPaste, true);
     el.addEventListener('pointerdown', onPointer, true);
+    el.addEventListener('mouseup', onMouseup);
+    el.addEventListener('contextmenu', onContextmenu);
+    el.addEventListener('dragover', onDrop);
+    el.addEventListener('drop', onDrop);
     el.addEventListener('wheel', onPointer, { capture: true, passive: true });
 
     void highlightRules?.load();
@@ -269,7 +416,9 @@
       // A serial pane without a host has no host settings to read.
       const size = tab.hostId ? hostFontSize(api, tab.workspace, tab.hostId) : Promise.resolve(null);
       const { createXterm, webglSupported } = await import('./xterm');
-      fontSize = (await size) ?? defaultFontSize;
+      const hostSize = await size;
+      sized = hostSize !== null;
+      fontSize = hostSize ?? settings.fontSize ?? defaultFontSize;
       if (gone) return;
       if (!webglSupported()) {
         failure = 'This browser cannot draw the terminal: WebGL 2 is turned off or not available.';
@@ -289,39 +438,46 @@
           : telnet
             ? telnetTerminalPath(tab.workspace, tab.hostId, tab.endpointId)
             : terminalPath(tab.workspace, tab.hostId, tab.endpointId);
-      // Taken before any wait, so a remount never offers it twice. A Telnet
-      // terminal is never detached, so it never has one.
-      const reattach = plain ? undefined : takeTicket?.();
-      let ticket: SocketTicket | undefined;
-      if (desktop) {
-        // Bound to the exact path the upgrade will use (the query is not part of it).
-        const res = await api.socketTicket(reattach ? `${path}/attach` : path);
-        if (gone) return;
-        if (!res.ok) {
-          failure = 'The terminal could not be opened. Reconnect to try again.';
-          return;
+      const connect = async () => {
+        // Taken before any wait, so a remount never offers it twice. A Telnet
+        // terminal is never detached, so it never has one.
+        const reattach = plain ? undefined : takeTicket?.();
+        let ticket: SocketTicket | undefined;
+        if (desktop) {
+          // Bound to the exact path the upgrade will use (the query is not part of it).
+          const res = await api.socketTicket(reattach ? `${path}/attach` : path);
+          if (gone) return;
+          if (!res.ok) {
+            if (retrying) reconnector.lost();
+            else failure = 'The terminal could not be opened. Reconnect to try again.';
+            return;
+          }
+          ticket = res.data;
         }
-        ticket = res.data;
-      }
-      const cols = clamp(t.cols, 500);
-      const rows = clamp(t.rows, 200);
-      const s = reattach
-        ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
-        : new TerminalSession(
-            api.terminalSocket(path, cols, rows, ticket, serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : undefined),
-            (d) => t.write(d),
-            undefined,
-            null,
-            { telnet, serial },
-          );
-      session = s;
-      onSession?.(s);
+        const cols = clamp(t.cols, 500);
+        const rows = clamp(t.rows, 200);
+        const s = reattach
+          ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
+          : new TerminalSession(
+              api.terminalSocket(path, cols, rows, ticket, serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : undefined),
+              (d) => t.write(d),
+              undefined,
+              null,
+              { telnet, serial },
+            );
+        session = s;
+        onSession?.(s);
+      };
+      await connect();
+      if (gone || !session) return;
+      open = connect;
       // A macro's final text, which the user saw in the send dialog: a
       // paste (never mirrored to a live group), then Enter when run.
       onInserter?.({
         bracketedPaste: () => t.bracketedPaste,
         insert: (text, run, linesConfirmed = false) => {
-          if (s.phase !== 'connected') return 'closed';
+          const s = session;
+          if (s?.phase !== 'connected') return 'closed';
           // Read again now: the remote may have turned bracketed paste off
           // since the dialog opened, and then every LF runs its line.
           if (text.includes('\n') && !t.bracketedPaste && !linesConfirmed) return 'not_bracketed';
@@ -333,25 +489,30 @@
       });
       if (!serial) recorder?.register(tab.id, t);
       t.onLineFeed(() => recorder?.lineFeed(tab.id));
+      t.onBell(ring);
+      t.onLink((url) => (link = checkLink(url)));
       t.onData((d) => {
         // Before it is sent, so the mark is where its echo will begin.
         if (userInput) recorder?.typed(tab.id, d);
-        s.input(d);
+        session?.input(d);
         if (userInput && !plain) onTyped?.(d);
       });
       // Mouse reports in some modes: one byte per character. Never mirrored.
-      t.onBinary((d) => s.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
-      t.onResize((c, r) => s.resize(c, r));
+      t.onBinary((d) => session?.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
+      t.onResize((c, r) => session?.resize(c, r));
       t.onKey((e) => {
-        if (isShortcut(e)) return false;
-        if (e.type === 'keydown') s.active();
+        if (isShortcut(e) || comfortKey(e)) return false;
+        if (e.type === 'keydown') session?.active();
         if (e.type === 'keydown' || e.type === 'keypress') {
           userInput = true;
           queueMicrotask(() => (userInput = false));
         }
         return true;
       });
-      t.onLost(() => s.close({ code: 'display_lost', message: 'The browser stopped drawing the terminal. Reconnect to continue.' }));
+      t.onLost(() => {
+        stopReconnect();
+        session?.close({ code: 'display_lost', message: 'The browser stopped drawing the terminal. Reconnect to continue.' });
+      });
       observer = new ResizeObserver(() => term?.fit());
       observer.observe(el);
       ready = true;
@@ -366,6 +527,13 @@
       el.removeEventListener('focusout', onFocusout);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('pointerdown', onPointer, true);
+      el.removeEventListener('mouseup', onMouseup);
+      el.removeEventListener('contextmenu', onContextmenu);
+      el.removeEventListener('dragover', onDrop);
+      el.removeEventListener('drop', onDrop);
+      open = null;
+      stopReconnect();
+      clearTimeout(flashTimer);
       el.removeEventListener('wheel', onPointer, { capture: true });
       session?.close();
       onSession?.(null);
@@ -395,7 +563,7 @@
   class:broadcast={!!broadcastMode}
   aria-label="{serial ? `Serial console on ${tab.endpoint}, ${tab.serial?.hostTied ? `host ${tab.hostName}` : 'no host'}` : `Terminal on ${tab.hostName}`}{telnet ? ', Telnet, unencrypted' : ''}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
 >
-  <header class="head edge-{env}" class:focused>
+  <header class="head edge-{env}" class:focused class:flash>
     <span class="label name">{tab.hostName}</span>
     <EnvironmentTag environment={tab.environment} />
     {#if telnet}
@@ -436,6 +604,16 @@
         <span role="status">Connected</span>
       {/if}
     </span>
+    <button
+      type="button"
+      class="act"
+      aria-label="Search in this terminal"
+      title="Search (Ctrl+Shift+F). Ctrl+Shift+C copies the selection; Ctrl+click opens a link."
+      disabled={!ready}
+      onclick={() => ((searching = true), searchAsked++)}
+    >
+      <Search size={16} aria-hidden="true" />
+    </button>
     <button
       type="button"
       class="act"
@@ -531,7 +709,20 @@
       </span>
     </div>
   {/if}
-  {#if tab.disconnected}
+  {#if searching && term}
+    {@const t = term}
+    <SearchBar find={(q) => t.search(q)} show={(m) => t.showMatch(m)} onClose={closeSearch} asked={searchAsked} />
+  {/if}
+  <span class="lr-visually-hidden" aria-live="polite">{reconnector.announce}</span>
+  {#if reconnector.waiting}
+    <div class="ended">
+      <p class="small">
+        {session?.ended?.message} Reconnecting in {reconnector.waiting.seconds} s (attempt {reconnector.waiting.attempt} of {delays.length}).
+      </p>
+      <Button onclick={() => reconnector.now()}>Reconnect now</Button>
+      <Button onclick={stopReconnect}>Stop</Button>
+    </div>
+  {:else if tab.disconnected}
     <div class="ended">
       <p class="small">
         {tab.restored === 'session'
@@ -611,16 +802,21 @@
   </Dialog>
 {/if}
 
+{#if link}
+  <LinkDialog {link} onClose={() => (link = null)} />
+{/if}
+
 {#if pasteText !== null}
   {@const n = lineCount(pasteText)}
-  <Dialog title="Paste into prod host {tab.hostName}?" onClose={() => (pasteText = null)}>
+  <Dialog title="Paste into {prod ? 'prod host ' : ''}{tab.hostName}?" onClose={() => (pasteText = null)}>
     <p class="lr-dialog__body">
-      The text has {n} line{n === 1 ? '' : 's'} and contains line breaks or control characters, so it may run commands on
-      a production host.
+      The text has {n} line{n === 1 ? '' : 's'} and contains line breaks or control characters, so it may run commands{prod
+        ? ' on a production host'
+        : ''}.
     </p>
     <div class="lr-dialog__actions">
       <Button onclick={() => (pasteText = null)}>Cancel</Button>
-      <Button variant="danger" onclick={confirmPaste}>Paste</Button>
+      <Button variant={prod ? 'danger' : 'primary'} onclick={confirmPaste}>Paste</Button>
     </div>
   </Dialog>
 {/if}
@@ -713,6 +909,11 @@
   /* The focused pane of a split tab: the amber marker, as on the active tab. */
   .head.focused {
     border-bottom: 2px solid var(--accent);
+  }
+
+  /* The visual bell: the header lights up for a moment. */
+  .head.flash {
+    background: var(--accent-subtle);
   }
 
   .act {

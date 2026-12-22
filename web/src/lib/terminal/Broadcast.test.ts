@@ -26,6 +26,12 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      setOptions() {},
+      onBell() {},
+      selection: () => '',
+      search: () => [],
+      showMatch() {},
+      onLink() {},
       onLineFeed() {},
       altScreen: () => false,
       mark: () => null,
