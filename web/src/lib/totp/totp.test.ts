@@ -219,6 +219,7 @@ async function enrol(extra: Record<string, Reply | Reply[]> = {}, shell: Partial
     shell,
   );
   await fireEvent.click(await screen.findByRole('button', { name: 'Set up two-factor login' }));
+  await waitFor(() => expect(screen.getByLabelText('Your Lumarack password')).toHaveFocus());
   await type('Your Lumarack password', password);
   await click('Continue');
   await screen.findByLabelText('Code from the app');

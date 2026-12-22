@@ -32,6 +32,8 @@
   {#if workspaces}
     {#each workspaces as w (w.id)}
       <RequireSetting route="admin" workspace={w.id} name={w.name} />
+    {:else}
+      <p class="body">There are no workspaces yet.</p>
     {/each}
   {/if}
 </section>

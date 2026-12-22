@@ -5,6 +5,7 @@
   while they are needed; the server checks everything.
 -->
 <script lang="ts">
+  import { tick } from 'svelte';
   import { errorText, getApi, type ApiError } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -34,6 +35,7 @@
   let error = $state('');
   let notice = $state('');
   let busy = $state(false);
+  let section = $state<HTMLElement>();
 
   /** The key in groups of four, as authenticator apps show it. */
   const grouped = $derived(enrolment?.secret.replace(/(.{4})(?=.)/g, '$1 ') ?? '');
@@ -44,6 +46,8 @@
     error = notice = '';
     if (next !== 'scan') enrolment = null;
     if (next !== 'codes') codes = [];
+    // The button that was pressed is gone: keyboard users go to the form's first field.
+    void tick().then(() => section?.querySelector('input')?.focus());
   }
 
   /** Shows a refusal; a state that changed elsewhere is read again. */
@@ -111,8 +115,8 @@
   }
 </script>
 
-<section class="totp" aria-labelledby="totp-title">
-  <h2 id="totp-title" class="body-strong">Two-factor login</h2>
+<section class="totp" bind:this={section} aria-labelledby="totp-title">
+  <h2 id="totp-title" class="heading-2">Two-factor login</h2>
   {#if notice}<p class="body" role="status">{notice}</p>{/if}
 
   {#if step === 'codes'}
