@@ -7,13 +7,16 @@
 -->
 <script lang="ts">
   import { errorText, getApi, type ApiResult } from '../api';
+  import { getShell } from '../shell';
   import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import {
     getPasswordLogin,
     linkIdentity,
     listProviders,
     listUsers,
+    resetTotp,
     setDisabled,
     setPasswordLogin,
     unlinkIdentity,
@@ -23,6 +26,11 @@
   } from '../auth/sso';
 
   const api = getApi();
+  const shell = getShell();
+  /** The user whose two-factor login is about to be reset. */
+  let resetting = $state<AdminUser | null>(null);
+  /** A refused link of one's own enrolled account, which needs a code. */
+  let linkSelf = $state(false);
   let users = $state<AdminUser[] | null>(null);
   let providers = $state<SsoProvider[]>([]);
   let policy = $state<PasswordLogin | null>(null);
@@ -62,6 +70,7 @@
 
   function openLink(u: AdminUser) {
     linking = u;
+    linkSelf = false;
     provider = providers[0]?.id ?? '';
     subject = '';
     ssoOnly = false;
@@ -72,7 +81,18 @@
     const u = linking;
     if (!u || !provider || !subject.trim()) return;
     linking = null;
-    await run(`${u.username} is linked.`, () => linkIdentity(api, u.id, provider, subject.trim(), ssoOnly));
+    await run(`${u.username} is linked.`, async () => {
+      const res = await linkIdentity(api, u.id, provider, subject.trim(), ssoOnly);
+      linkSelf = !res.ok && res.status === 409 && u.totpEnabled && u.id === shell?.userId?.();
+      return res;
+    });
+  }
+
+  async function reset() {
+    const u = resetting;
+    if (!u) return;
+    resetting = null;
+    await run(`Two-factor login of ${u.username} is reset, and they are signed out.`, () => resetTotp(api, u.id));
   }
 
   async function changePolicy(event: Event) {
@@ -87,6 +107,11 @@
   <h2 id="users-title" class="heading-2">Users and sign-in</h2>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   {#if notice}<p class="body" role="status">{notice}</p>{/if}
+  {#if linkSelf}
+    <p class="body">
+      Your account has two-factor login, so link it yourself on your <a href="/account">account page</a>, which asks for a code.
+    </p>
+  {/if}
 
   {#if policy}
     <div class="lr-field">
@@ -122,12 +147,16 @@
               {:else}
                 Password
               {/if}
+              {#if u.totpEnabled}{' '}<span class="small">(two-factor login)</span>{/if}
             </td>
             <td>{u.disabled ? 'Disabled' : 'Active'}</td>
             <td class="actions">
               <Button variant="ghost" disabled={busy} aria-label="{u.disabled ? 'Enable' : 'Disable'} {u.username}" onclick={() => toggle(u)}>
                 {u.disabled ? 'Enable' : 'Disable'}
               </Button>
+              {#if u.totpEnabled && u.id !== shell?.userId?.()}
+                <Button variant="ghost" disabled={busy} aria-label="Reset two-factor login of {u.username}" onclick={() => (resetting = u)}>Reset 2FA…</Button>
+              {/if}
               {#if u.identity}
                 <Button variant="ghost" disabled={busy} aria-label="Unlink {u.username}" onclick={() => unlink(u)}>Unlink</Button>
               {:else if providers.length > 0}
@@ -155,6 +184,19 @@
     </form>
   {/if}
 </section>
+
+{#if resetting}
+  <Dialog title="Reset two-factor login of {resetting.username}?" onClose={() => (resetting = null)}>
+    <p class="lr-dialog__body">
+      Their authenticator app and recovery codes stop working, and every session of {resetting.username} ends. They can then sign in
+      with the password alone, and workspaces that require two-factor login refuse them until they set it up again.
+    </p>
+    <div class="lr-dialog__actions">
+      <Button onclick={() => (resetting = null)}>Cancel</Button>
+      <Button variant="danger" disabled={busy} onclick={reset}>Reset and sign out</Button>
+    </div>
+  </Dialog>
+{/if}
 
 <style>
   .users {

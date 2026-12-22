@@ -13,6 +13,8 @@
   import Input from '../components/Input.svelte';
   import { getShell } from '../shell';
   import { listFolders, listWorkspaces, type Role, type Workspace } from '../workspace/api';
+  import TotpNotice from '../totp/Notice.svelte';
+  import RequireSetting from '../totp/RequireSetting.svelte';
   import GrantList from './GrantList.svelte';
   import ScopeFields from './ScopeFields.svelte';
   import { folderPaths, listMembers, removeGrant, removeMember, setGrant, setMember, type FolderPath, type GrantRole, type Member, type MemberRole } from './api';
@@ -218,6 +220,9 @@
       </div>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
+  {#if current}<RequireSetting route="workspace" workspace={current.id} />{/if}
 
   {#if desktop}
     <p class="small muted">The desktop app has one local user, who is admin of every workspace.</p>

@@ -105,6 +105,10 @@
   const highlightRules = setHighlightRules(new HighlightRules(api));
   let highlightOpen = $state(false);
   setShell({
+    holdLeave: (message) => {
+      held = message;
+      return () => (held = null);
+    },
     logout: () => void (desktop ? lock() : logout()),
     instanceAdmin: () => session?.user.instanceAdmin ?? false,
     userId: () => session?.user.id ?? null,
@@ -117,7 +121,7 @@
    * the server refuses everything else for it, so not even the vault status
    * is asked.
    */
-  function signedIn(s: Session) {
+  function signedIn(s: Session, recoveryCodesLeft?: number) {
     generation++;
     session = s;
     error = '';
@@ -129,9 +133,16 @@
       return;
     }
     view = 'workspace';
+    if (recoveryCodesLeft !== undefined) {
+      notice = `You signed in with a recovery code. ${recoveryCodesLeft} left; make new ones on your account page.`;
+    }
     void refreshVault();
     void refreshDiscover();
   }
+
+  /** Why leaving would lose something shown once, or null. */
+  let held: string | null = null;
+  const mayLeave = () => held === null || window.confirm(held);
 
   async function refreshDiscover() {
     const gen = generation;
@@ -191,6 +202,7 @@
   }
 
   function openPasswordForm() {
+    if (!mayLeave()) return;
     error = '';
     notice = '';
     view = 'password';
@@ -293,7 +305,7 @@
   }
 
   async function logout() {
-    if (loggingOut) return;
+    if (loggingOut || !mayLeave()) return;
     loggingOut = true;
     error = '';
     const res = await api.logout();

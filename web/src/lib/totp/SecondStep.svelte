@@ -1,0 +1,119 @@
+<!--
+  The second step of a login (T1.8b): a code from the authenticator app or a
+  recovery code, under the server's pending-login cookie. While the vault is
+  sealed only a recovery code can be checked, and an instance admin may
+  unseal from here. Every secret is cleared after each submit.
+-->
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { errorText, getApi, type CodeLogin, type SecondFactor } from '../api';
+  import Button from '../components/Button.svelte';
+  import Input from '../components/Input.svelte';
+
+  interface Props {
+    factor: SecondFactor;
+    onLogin: (login: CodeLogin) => void;
+    /** Back to the password, with why. */
+    onRestart: (message: string) => void;
+  }
+
+  let { factor, onLogin, onRestart }: Props = $props();
+
+  const api = getApi();
+  // The server's answer can change while the step is open: a seal or an unseal.
+  let sealed = $state(false);
+  let code = $state('');
+  let passphrase = $state('');
+  let error = $state('');
+  let notice = $state('');
+  let busy = $state(false);
+  let form = $state<HTMLFormElement>();
+
+  const expired = 'Sign in again: the second step took too long or had too many wrong codes.';
+
+  async function focusCode() {
+    await tick();
+    form?.querySelector('input')?.focus();
+  }
+
+  onMount(() => {
+    sealed = factor.vaultSealed;
+    void focusCode();
+  });
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    error = notice = '';
+    const sent = code.trim();
+    code = '';
+    const res = await api.loginCode(sent);
+    busy = false;
+    if (res.ok) return onLogin(res.data);
+    if (res.code === 'login_expired') return onRestart(expired);
+    if (res.code === 'vault_sealed') sealed = true;
+    error = errorText(res);
+    void focusCode();
+  }
+
+  async function unseal(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    error = notice = '';
+    const sent = passphrase;
+    passphrase = '';
+    const res = await api.loginUnseal(sent);
+    busy = false;
+    if (!res.ok && res.code === 'login_expired') return onRestart(expired);
+    // 409: unsealed already, by another admin.
+    if (res.ok || res.status === 409) {
+      sealed = false;
+      notice = 'The vault is unsealed. Enter the code from your app.';
+      void focusCode();
+    } else error = errorText(res);
+  }
+</script>
+
+<div class="auth-card">
+  <h1 id="second-title" class="heading-2">Two-factor login</h1>
+  {#if sealed}
+    <p class="body">
+      The vault is sealed, so codes from your authenticator app cannot be checked. Use a recovery code{factor.canUnseal
+        ? ', or unseal the vault.'
+        : '. Otherwise wait until an instance admin has unsealed the vault, then sign in again.'}
+    </p>
+  {/if}
+  <form bind:this={form} onsubmit={submit} aria-labelledby="second-title">
+    <Input
+      label={sealed ? 'Recovery code' : 'Code or recovery code'}
+      name="one-time-code"
+      autocomplete="one-time-code"
+      spellcheck="false"
+      autocapitalize="off"
+      maxlength={32}
+      required
+      help={sealed ? 'One of the codes you saved, such as ABCD-EFGH-IJKL-MNOP.' : '6 digits from your authenticator app, or a recovery code.'}
+      bind:value={code}
+    />
+    <Button type="submit" variant="primary" disabled={busy}>Sign in</Button>
+  </form>
+  {#if sealed && factor.canUnseal}
+    <form onsubmit={unseal} aria-label="Unseal the vault">
+      <Input label="Vault passphrase" name="vault-passphrase" type="password" autocomplete="section-vault current-password" required bind:value={passphrase} />
+      <Button type="submit" disabled={busy}>Unseal vault</Button>
+    </form>
+  {/if}
+  {#if notice}<p class="body" role="status">{notice}</p>{/if}
+  {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  <Button variant="ghost" disabled={busy} onclick={() => onRestart('')}>Back to sign in</Button>
+</div>
+
+<style>
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+</style>

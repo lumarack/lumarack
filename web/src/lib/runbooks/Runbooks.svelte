@@ -30,6 +30,7 @@
   } from './api';
   import { diffLines } from './diff';
   import RunbookRun from './RunbookRun.svelte';
+  import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
   const template = `name: my-runbook
@@ -264,6 +265,8 @@ steps:
       </div>
     {/if}
   </header>
+
+  <TotpNotice workspace={current?.id} />
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

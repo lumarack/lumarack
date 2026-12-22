@@ -13,7 +13,10 @@ async function ctx() {
   return new Map<symbol, unknown>([...apiContext(api), ...shellContext({ logout: () => {}, instanceAdmin: () => true })]);
 }
 
-const session = { 'GET /api/session': { status: 200, body: admin } };
+const session = {
+  'GET /api/session': { status: 200, body: admin },
+  'GET /api/totp': { status: 200, body: { enabled: false, available: true, recoveryCodesLeft: 0, requiredBy: [] } },
+};
 const providers = { 'GET /api/auth/oidc/providers': { status: 200, body: { providers: [{ id: 'corp', name: 'Corp SSO' }, { id: '../x', name: 'Bad' }] } } };
 
 afterEach(() => {

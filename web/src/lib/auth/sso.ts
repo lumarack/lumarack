@@ -43,12 +43,14 @@ export const startPath = (p: SsoProvider) => `/auth/oidc/${p.id}/start`;
 const isUrl = (data: unknown): data is { url: string } => isObj(data) && typeof data.url === 'string';
 
 /**
- * Starts link mode after re-checking the password. The answer is the
- * provider's authorization URL; only an https URL is accepted.
+ * Starts link mode after re-checking the password and, for a user with
+ * two-factor login, a code or recovery code. The answer is the provider's
+ * authorization URL; only an https URL is accepted.
  */
-export async function startLink(api: Api, provider: string, password: string): Promise<ApiResult<{ url: string }>> {
+export async function startLink(api: Api, provider: string, password: string, code?: string): Promise<ApiResult<{ url: string }>> {
   if (!idPattern.test(provider)) throw new Error('startLink: bad provider');
-  const res = await api.send('POST', `/api/auth/oidc/${provider}/link`, { password }, isUrl);
+  const body = code === undefined ? { password } : { password, code };
+  const res = await api.send('POST', `/api/auth/oidc/${provider}/link`, body, isUrl);
   if (!res.ok) return res;
   try {
     if (new URL(res.data.url).protocol !== 'https:') throw new Error('not https');
@@ -88,6 +90,7 @@ export interface AdminUser {
   disabled: boolean;
   hasPassword: boolean;
   identity: { provider: string; subject: string } | null;
+  totpEnabled: boolean;
 }
 
 function userOf(v: unknown): AdminUser | null {
@@ -100,7 +103,7 @@ function userOf(v: unknown): AdminUser | null {
     if (!isObj(identity) || typeof identity.provider !== 'string' || typeof identity.subject !== 'string') return null;
     ident = { provider: identity.provider, subject: identity.subject };
   }
-  return { id, username, instanceAdmin, disabled, hasPassword, identity: ident };
+  return { id, username, instanceAdmin, disabled, hasPassword, identity: ident, totpEnabled: v.totpEnabled === true };
 }
 
 const isUsers = (data: unknown): data is { users: unknown[] } => isObj(data) && Array.isArray(data.users);
@@ -119,6 +122,9 @@ export const linkIdentity = (api: Api, id: string, provider: string, subject: st
   api.send('PUT', `${userPath(id)}/identity`, { provider, subject, ssoOnly });
 
 export const unlinkIdentity = (api: Api, id: string) => api.send('DELETE', `${userPath(id)}/identity`);
+
+/** Removes another user's second factor and ends their sessions (T1.8). */
+export const resetTotp = (api: Api, id: string) => api.send('DELETE', `${userPath(id)}/totp`);
 
 export type PasswordLogin = 'all' | 'admins_only';
 

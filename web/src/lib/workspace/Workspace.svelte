@@ -79,6 +79,7 @@
   import { isSnippet, linesOf, shortcutOf, type Macro } from '../macros/macro';
   import Macros from '../macros/Macros.svelte';
   import SendDialog from '../macros/SendDialog.svelte';
+  import TotpNotice from '../totp/Notice.svelte';
   import { MacroStore } from '../macros/store.svelte';
   import type { SendTargets } from '../macros/targets';
   import { sendLine } from '../terminal/multiexec';
@@ -1170,6 +1171,8 @@
           <p class="small muted">Limited access: you see only the folders an admin gave you.</p>
         {/if}
       </div>
+
+      <TotpNotice workspace={current?.id} />
 
       <div class="toolbar" role="toolbar" aria-label="Inventory actions">
         <Button variant="ghost" onclick={() => (transfer = 'export')}>{#snippet icon()}<Download />{/snippet}Export</Button>

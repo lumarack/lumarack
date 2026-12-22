@@ -8,6 +8,7 @@
   import Keychain from './Keychain.svelte';
   import Updates from './Updates.svelte';
   import Users from './Users.svelte';
+  import WorkspaceSecurity from './WorkspaceSecurity.svelte';
 
   const shell = getShell();
   const admin = shell?.instanceAdmin() ?? false;
@@ -20,6 +21,7 @@
     {#if desktop}<Keychain />{/if}
     {#if desktop}<Updates />{/if}
     {#if !desktop}<Users />{/if}
+    {#if !desktop}<WorkspaceSecurity />{/if}
     <Backups />
   {:else}
     <p class="body">Only instance admins can use this page.</p>
