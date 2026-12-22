@@ -270,6 +270,25 @@ func TestTOTPThrottling(t *testing.T) {
 	wantCode(t, "right code", h.code(t, h.pending(t, "alice"), totpCode(t, secret, 1)), 429, "")
 }
 
+// Wrong codes are also counted per user across clients, so spreading guesses
+// over addresses does not help (T96).
+func TestTOTPThrottlingAcrossClients(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	h := newTOTPHarness(t, true, func(c *Config) { c.Now = func() time.Time { return start } })
+	secret, _, _ := h.enrol(t, "alice")
+	from := func(ip, code string) *httptest.ResponseRecorder {
+		return h.do(t, req{method: "POST", path: "/api/login/totp", remote: ip + ":1000",
+			header: h.pending(t, "alice"), body: `{"code":"` + code + `"}`})
+	}
+	// No client goes past its own free failures.
+	for i := range userPolicy.free + 1 {
+		ip := fmt.Sprintf("192.0.2.%d", 1+i/pairPolicy.free)
+		wantCode(t, "wrong from "+ip, from(ip, "wrong"), 401, "")
+	}
+	wantCode(t, "right code from a new client", from("198.51.100.1", totpCode(t, secret, 1)), 429, "")
+}
+
 func TestTOTPSealed(t *testing.T) {
 	t.Parallel()
 	h := newTOTPHarness(t, true)
