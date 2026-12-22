@@ -34,6 +34,19 @@ What the columns mean right now:
 
 v1.0 is released only when auto-login and KVM work on every card in this table (T6.3).
 
+## Built but not tested on real hardware or hosts
+
+These features exist and have automated tests, mostly against fakes, but nobody has yet checked them on the real thing:
+
+- **Virtual media** on any BMC (see above).
+- **Serial console** with a real adapter and console device.
+- **Linux desktop isolation**: the manual checklist in [T10.4](tasks/T10.4-desktop-macos-linux.md).
+- **Single sign-on** with anything but Keycloak (Entra ID, Google Workspace, Authentik), and, with any provider, a login that passes `required_acr` with a real second factor.
+- **Runbooks, Run command, MultiExec, host statistics and Telnet** on real hosts.
+- **Windows desktop** manual checks.
+
+Also: the Windows installer is not Authenticode-signed, the Linux packages are not GPG-signed (both are covered by the release's signed `checksums.txt`), and there is no macOS desktop app.
+
 ## Not supported
 
 Controllers whose console needs Java (iDRAC7, older iLO 4, Supermicro X9 and X10) are not supported in v1.0. Their web panels may still open through the proxy, and Redfish status works where the firmware offers it, but nothing is promised for them.

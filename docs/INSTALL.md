@@ -2,13 +2,13 @@
 
 Lumarack runs as one container with one data volume. This guide installs it with Docker Compose on a Linux host and makes it reachable over HTTPS, with BMC panels on their own host names.
 
-> **Status: pre-alpha.** See [SUPPORT.md](SUPPORT.md) for what works today. Do not store production credentials in it yet.
+> **Status: release candidate.** Nothing has passed the hardware acceptance test yet. See [SUPPORT.md](SUPPORT.md) for what works and what is untested. Do not store production credentials in it yet.
 
 ## Requirements
 
 - A Linux host with Docker Engine 24 or later and the Compose plugin (`docker compose`, v2.24 or later). Docker Desktop on Windows or macOS works for a look around, but it does not keep Unix file modes on bind mounts, so the key-file permission checks below cannot hold there.
-- Network reach from that host to your BMCs (HTTPS, usually 443) and SSH hosts (22). Lumarack makes no other outbound connection.
-- Real client addresses on the published port. Docker's userland proxy (`docker-proxy`) answers IPv6 connections when `ip6tables` is off, and hairpin connections; Lumarack (or the reverse proxy) then sees the bridge gateway as every client's address, so login throttling becomes one shared bucket and the audit log records the wrong address. Enable `ip6tables` in `/etc/docker/daemon.json` or publish on an IPv4 address only, and check after the first logins that the audit log shows real client addresses.
+- Network reach from that host to your BMCs (HTTPS, usually 443) and SSH hosts (22). Lumarack makes no other outbound connection unless you configure it: to your identity provider (single sign-on), a syslog receiver (audit export) or Telnet targets.
+- Real client addresses on the published port. Docker's userland proxy (`docker-proxy`) answers IPv6 connections when `ip6tables` is off, and hairpin connections; Lumarack (or the reverse proxy) then sees the bridge gateway as every client's address, so login throttling becomes one shared bucket and the audit log records the wrong address. Enable `ip6tables` in `/etc/docker/daemon.json` or publish on an IPv4 address only, and check after the first logins that the audit log records real client addresses. The web UI has no audit viewer: read the events through [audit export](CONFIGURATION.md#audit-export) (the `ip` in each event's `details`).
 - Two DNS names: one for the app, and one for the BMC proxy with a wildcard record under it:
 
   | Record | Example | Points at |
@@ -39,12 +39,12 @@ The compose files, the reverse-proxy example and the ACME deploy hook come from 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
 cd /opt/lumarack
-sudo git checkout v1.0.0   # the release you verify below
+sudo git checkout v0.9.0-rc.1   # the release you verify below
 sudo cp .env.example .env
 sudo nano .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN
 ```
 
-`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:1.0.0@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
+`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.9.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
 
 `.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
 
@@ -164,7 +164,7 @@ The example in [`deploy/reverse-proxy/`](../deploy/reverse-proxy/) runs nginx (t
 
 ```sh
 cd /opt/lumarack/deploy/reverse-proxy
-sudo cp ../../.env.example .env   # set LUMARACK_HOST and LUMARACK_BMC_DOMAIN, without ports
+sudo cp ../../.env.example .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN (no ports)
 sudo mkdir -p certs               # copy cert.pem and key.pem into it
 sudo chmod 755 certs && sudo chmod 644 certs/cert.pem
 sudo chown 101:101 certs/key.pem && sudo chmod 600 certs/key.pem
@@ -209,13 +209,19 @@ Until setup is complete, anyone who reaches the port and holds the setup token c
 sudo docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-Then open `https://lumarack.example.com`, unseal the vault with the passphrase you chose, and log in. To keep the web UI unreachable until then, start with `LUMARACK_HTTPS_PORT=127.0.0.1:443` in `.env` and remove it after setup (then `docker compose up -d` again).
+Then open `https://lumarack.example.com`, log in, and unseal the vault with the passphrase you chose. To keep the web UI unreachable until then, start with `LUMARACK_HTTPS_PORT=127.0.0.1:443` in `.env` and remove it after setup (then `docker compose up -d` again).
 
 Alternatively, the log shows a **first-run setup** block with a one-time setup token, valid for an hour and usable once: open the web UI, enter it, and create the first admin and the unseal passphrase there.
 
 Admin commands read `LUMARACK_DATA_DIR` (set to `/data` in the image) and `LUMARACK_CONFIG`, like the server; the examples still pass `--data-dir /data`. They need `-it` when they ask for a password or passphrase. See [RECOVERY.md](RECOVERY.md).
 
 **Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it, and without it every stored credential is lost.
+
+### Your first workspace
+
+Hosts live in workspaces, and a new install has none. Under **Administration**, **Workspaces**, create one; you join it as its admin. Then open **Hosts** to add folders and hosts. To give others access, add their accounts under **Administration**, **Users and sign-in** (each gets a one-time password, shown once), then add them to the workspace under **Members**.
+
+Being an instance admin gives no access to a workspace's hosts by itself: join it first (**Join as admin**, which is audited).
 
 ### Optional: single sign-on
 
@@ -227,7 +233,7 @@ The vault starts sealed after every start of the container: an upgrade, a certif
 
 ### Optional: an unseal key file
 
-A vault with a key-mode unseal slot can unseal itself at startup from a key file (base64 of 32 random bytes). In v1.0 a key slot is created only when restoring an encrypted backup with `lumarack admin restore --key-file` ([RECOVERY.md](RECOVERY.md)); adding one to a running install comes later. A key file next to the server trades the "sealed after restart" protection for availability: anyone who can read it and a copy of the database can decrypt every credential.
+A vault with a key-mode unseal slot can unseal itself at startup from a key file (base64 of 32 random bytes). A key slot is created only when restoring an encrypted backup with `lumarack admin restore --key-file` ([RECOVERY.md](RECOVERY.md)); it cannot be added to a running install. A key file next to the server trades the "sealed after restart" protection for availability: anyone who can read it and a copy of the database can decrypt every credential.
 
 If you use one:
 
@@ -269,11 +275,13 @@ Details: `docs/CONFIGURATION.md` ("Virtual media"). The desktop app has no image
 
 ### Disk space
 
-Watch the free space of the data volume with your host monitoring. Version 1.0 never prunes the audit log. Each backup is a full copy of the database: manual and encrypted backups are kept until you delete them, up to three pre-migration copies are kept automatically, and an upgrade needs room for one more. Unauthenticated and refused requests are rate-limited before they reach the audit log; other events are bounded by per-user limits. So the log grows slowly, but it keeps growing.
+Watch the free space of the data volume with your host monitoring. Lumarack never prunes the audit log. Each backup is a full copy of the database: manual and encrypted backups are kept until you delete them, up to three pre-migration copies are kept automatically, and an upgrade needs room for one more. Unauthenticated and refused requests are rate-limited before they reach the audit log; other events are bounded by per-user limits. So the log grows slowly, but it keeps growing.
+
+Run command output lives in `runs/` in the data volume ([CONFIGURATION.md](CONFIGURATION.md) has its limits). Database backups include neither it nor the recordings.
 
 Terminal recordings, when a workspace turns them on, live in `recordings/` in the data volume. They take at most 16 GiB in all and need 1 GiB free: below that, recorded terminals are refused (`docs/CONFIGURATION.md`, "Terminal recordings").
 
-On a full disk, changes to Lumarack's own data (inventory, credentials, users, roles, settings) are refused, because they write their audit event in the same transaction. Logins and setup are undone when their event cannot be written. Actions on devices (power actions, SSH and BMC connections) can still reach the device before their event fails to write; the request then answers with an error and the server log has a `writing audit event` line. Treat any such line as a gap in the audit log. Free space (for example by moving old backups off the volume) and everything works again. Audit retention is planned for v1.1.
+On a full disk, changes to Lumarack's own data (inventory, credentials, users, roles, settings) are refused, because they write their audit event in the same transaction. Logins and setup are undone when their event cannot be written. Actions on devices (power actions, SSH and BMC connections) can still reach the device before their event fails to write; the request then answers with an error and the server log has a `writing audit event` line. Treat any such line as a gap in the audit log. Free space (for example by moving old backups off the volume) and everything works again. There is no audit retention setting.
 
 ## Logs
 
@@ -286,14 +294,60 @@ Verify the new release first ([Verifying a release](#verifying-a-release)) and b
 ```sh
 cd /opt/lumarack
 sudo git fetch --tags
-sudo git checkout v1.0.1   # the release you verified
-sudo nano .env             # LUMARACK_IMAGE=ghcr.io/lumarack/lumarack:1.0.1@sha256:<verified digest>
+sudo git checkout v<new>   # the release you verified
+sudo nano .env             # LUMARACK_IMAGE=ghcr.io/lumarack/lumarack:<new>@sha256:<verified digest>
 sudo docker compose up -d
 ```
 
-Read the release notes first: they say when `.env` or the compose files gained a setting. The signatures cover the image, not the checkout, so review what changed in the files compose reads before starting the new version, for example `git diff v1.0.0 v1.0.1 -- docker-compose.yml deploy/ .env.example`.
+Read the release notes first: they say when `.env` or the compose files gained a setting. The signatures cover the image, not the checkout, so review what changed in the files compose reads before starting the new version, for example `git diff v<old> v<new> -- docker-compose.yml deploy/ .env.example`.
 
 When the new version migrates the database, it first writes `backups/pre-migrate-v<from>-to-v<to>-<time>.db` in the data volume and refuses to migrate if that fails (for example on a full disk). Unseal the vault after the upgrade.
+
+### Going back to the previous version
+
+An older version refuses a database that a newer one has migrated (`database has a migration this binary does not know`), so changing `LUMARACK_IMAGE` back is not enough once the upgrade migrated. Restore the copy taken before the migration.
+
+**Everything done since the upgrade is lost**, and that includes security changes: users disabled or removed from a workspace since then have their access again, reset passwords, second factors and certificate pins are back to their old state, and sessions from the copy work until they expire. Redo those changes afterwards. Audit sequence numbers are used again, so point [audit export](CONFIGURATION.md#audit-export) at a new file or stream and keep the old one as the record.
+
+From the directory of the compose file you use, stop the stack and find the copy this upgrade made. The volume is `lumarack-data` unless `LUMARACK_DATA_VOLUME` in `.env` says otherwise; use that name everywhere below.
+
+```sh
+sudo docker compose down
+sudo ls -l "$(sudo docker volume inspect lumarack-data --format '{{.Mountpoint}}')/backups"
+```
+
+Then restore it, with the file's name in place of the one on the first line. Run it as one block: it stops at the first problem, refuses links (the container's user can write in the volume), and moves the newer database into a new directory under `/root` instead of deleting it.
+
+```sh
+sudo sh -eu -s -- pre-migrate-v<from>-to-v<to>-<time>.db <<'EOF'
+DATA=$(docker volume inspect lumarack-data --format '{{.Mountpoint}}')
+test -n "$DATA"
+# Nothing may still be using the volume.
+RUNNING=$(docker ps -q --filter volume=lumarack-data)
+test -z "$RUNNING"
+test ! -L "$DATA/backups"
+test ! -L "$DATA/backups/$1"
+test -f "$DATA/backups/$1"
+KEEP=$(mktemp -d /root/lumarack-newer.XXXXXX)
+for f in "$DATA"/lumarack.db*; do mv -n "$f" "$KEEP"/; done
+for f in "$DATA"/lumarack.db*; do
+  test ! -e "$f"
+  test ! -L "$f"
+done
+install -m 600 -o 65532 -g 65532 "$DATA/backups/$1" "$DATA/lumarack.db"
+echo "restored; the newer database is in $KEEP"
+EOF
+```
+
+Only if it printed `restored`, check out the previous release, set its image in `.env` and start:
+
+```sh
+sudo git -C /opt/lumarack checkout v<previous>
+sudo nano .env
+sudo docker compose up -d
+```
+
+Unseal with the passphrase that was in use before the upgrade.
 
 ## Backups in a container
 
@@ -308,7 +362,7 @@ sudo docker exec -it lumarack lumarack admin backup --encrypted --data-dir /data
 sudo docker cp lumarack:/data/backups/<name> /secure/place/
 ```
 
-Admins can also create them on the admin page in the web UI. A backup inside the same volume does not survive the loss of that volume or host: copy backups elsewhere, keep them private (`chmod 600`), and keep the unseal passphrase, key file and export passphrase apart from them.
+Instance admins can also create them in the web UI, under **Administration**, **Backups**. A backup inside the same volume does not survive the loss of that volume or host: copy backups elsewhere, keep them private (`chmod 600`), and keep the unseal passphrase, key file and export passphrase apart from them.
 
 ### Restoring an encrypted backup
 
@@ -321,7 +375,7 @@ sudo docker run --rm -it --read-only --user 65532:65532 \
   --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v lumarack-restored:/data \
   -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
-  ghcr.io/lumarack/lumarack:1.0.0@sha256:<verified digest> \
+  ghcr.io/lumarack/lumarack:0.9.0-rc.1@sha256:<verified digest> \
   admin restore --data-dir /data /restore/lumarack.lrbk
 ```
 
@@ -344,12 +398,14 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
 
+A pre-release such as `0.9.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.9` do not move to it.
+
 Install only versions listed as published releases on the [releases page](https://github.com/lumarack/lumarack/releases). The workflow pushes and signs the image before the maintainer reviews and publishes the draft release, so the image of an abandoned draft would still verify.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `jq`; the [GitHub CLI](https://cli.github.com/) is optional, for attestations. Set the version and the exact identity every signature must carry; a pattern could also accept a branch or another workflow.
 
 ```sh
-VERSION=1.0.0
+VERSION=0.9.0-rc.1
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
 ```
@@ -402,7 +458,7 @@ For path 3, run the same from `deploy/reverse-proxy`, which has its own `docker-
 
 `docker-compose.yml` runs Lumarack as uid and gid 65532 on a distroless image (no shell, no package manager), with a read-only root filesystem, every Linux capability dropped, `no-new-privileges`, core dumps off, and a small private `tmpfs` at `/tmp`. Everything it writes goes to the `/data` volume, which the image creates owned by 65532 with mode `0700`. Keep these settings; Lumarack needs none of the dropped privileges. The image holds no secret and no configuration beyond `LUMARACK_DATA_DIR=/data`.
 
-Lumarack makes no outbound connection you did not configure: only to the BMCs and SSH hosts in its inventory and the networks you allow discovery to scan (on demand, or daily or weekly on a schedule a workspace admin sets). It sends no telemetry.
+Lumarack makes no outbound connection you did not configure: only to the BMCs, SSH hosts and Telnet targets in its inventory, the networks you allow discovery to scan (on demand, or daily or weekly on a schedule a workspace admin sets), your identity provider and your syslog receiver. It sends no telemetry.
 
 ## Windows hosts
 
@@ -419,7 +475,7 @@ The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 co
 In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`:
 
 ```powershell
-$Version = '1.1.0'
+$Version = '0.9.0-rc.1'
 $File = "lumarack-desktop_${Version}_windows_amd64_setup.exe"
 $Identity = "https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$Version"
 $Issuer = 'https://token.actions.githubusercontent.com'
@@ -454,9 +510,10 @@ Run the verified installer. It installs for your Windows account only, without a
 
 ### Using it
 
-- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with Windows**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under Admin.
-- **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, `recordings\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (Admin → Backups) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
+- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with the system keychain**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under **Administration**.
+- **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, `recordings\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (**Administration**, **Backups**) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
 - **BMC panels** open in your default web browser, each on its own address `http://<endpoint-id>.lumarack.localhost:<port>`, through the same pinned proxy as the server. Use Edge, Chrome or Firefox: they resolve `*.localhost` to this computer. A panel stops working when you lock the app or close it.
+- **Serial console:** **Serial console…** opens a COM port of this computer, for switches, firewalls and server serial ports. Not yet tried with a real adapter.
 - **Port forwards** (in an SSH endpoint's detail) open `127.0.0.1:<local port>` on this computer to a destination as the SSH host sees it, like `ssh -L`. Any program you run can use an open forward, and so can any web page open in your browser, BMC panels included; other Windows accounts cannot. Stop a forward when you are done with it, above all one to a plain-HTTP or WebSocket service. Lock stops every forward. There are no remote or SOCKS forwards.
 
 - **Updates:** after setup, Lumarack asks once whether to check for updates. Until you answer, and whenever the check is off, it makes no call. When it is on, it asks GitHub's API for this repository's latest releases at start and then once a day, and tells you when a newer version exists. The request carries no account, token, install ID or version: only what any HTTPS request shows (your address and the time) and the User-Agent `lumarack-desktop`. Lumarack never downloads or installs anything itself: **Open release page** opens the release in your browser, and you verify and install it as above. Change it, or include prereleases, under **Administration → Updates**. A build from source never checks.
@@ -486,7 +543,7 @@ Only x86-64 is built. There is no AppImage, Flatpak or Snap (they would bundle a
 **The packages are not GPG-signed.** `apt` and `dnf` will say the file is not from a repository, which is true. What ties the file to this project is the release's cosign signature over `checksums.txt`, checked below; do it before you install anything as root. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `sha256sum`:
 
 ```sh
-VERSION=1.3.0
+VERSION=0.9.0-rc.1
 FILE="lumarack-desktop_${VERSION}_linux_amd64.deb"   # or .rpm, or .tar.gz
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
@@ -520,11 +577,12 @@ The packages install `/usr/bin/lumarack-desktop`, a menu entry and an icon, and 
 ### Using it (Linux)
 
 - **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If your desktop has a Secret Service (GNOME Keyring, KWallet), the keychain unlock option keeps an unseal key there; without one only the passphrase is offered.
-- **Data:** everything is in `$XDG_DATA_HOME/lumarack` (`~/.local/share/lumarack`), mode `0700`, checked at every start: the database, `backups/`, `recordings/`, the WebView's files in `webview/` and `desktop.log`. Back it up like any folder and use encrypted backups (Admin → Backups) for copies that leave the computer. The keychain item is not in the folder, so a restored copy needs the passphrase. Other users of the computer cannot open the folder or the app's port.
+- **Data:** everything is in `$XDG_DATA_HOME/lumarack` (`~/.local/share/lumarack`), mode `0700`, checked at every start: the database, `backups/`, `recordings/`, the WebView's files in `webview/` and `desktop.log`. Back it up like any folder and use encrypted backups (**Administration**, **Backups**) for copies that leave the computer. The keychain item is not in the folder, so a restored copy needs the passphrase. Other users of the computer cannot open the folder or the app's port.
 - **Export:** **Save…** opens your desktop's file dialog. The file is written beside the one you pick under a hidden temporary name and renamed when complete, so a cancelled or failed export leaves your file alone. If the app is killed or the computer loses power in the middle, a hidden `.lumarack-export-*` file can stay in the folder you chose; it holds an unfinished export, which can include credentials if you exported them, so find it with `ls -a` and delete it. SFTP and other downloads may not work in this window yet.
 - **Browser panels and release notes** open in your default browser through `/usr/bin/xdg-open` (from `xdg-utils`); without it, Lumarack shows the address to copy.
 - **Updates:** as on Windows (see [above](#using-it)): one question after setup, then a daily check of GitHub's API when on, and **Open release page** to open the release; Lumarack installs nothing itself. Update with the same `apt` or `dnf` command on the next release's verified file.
-- **Two launches:** a second launch focuses the first. Wayland and X11 sessions both work.
+- **Serial console:** **Serial console…** opens a port of this computer. Your account needs access to the device, on most distributions through the `dialout` group. Not yet tried with a real adapter.
+- **Two launches:** a second launch focuses the first. Both Wayland and X11 sessions are supported; X11 has not been checked on a real desktop yet.
 
 ### Uninstalling (Linux)
 

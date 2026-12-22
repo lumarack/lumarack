@@ -134,7 +134,7 @@ metrics:
 - Without a token, the address the listener actually binds must be loopback; a name such as `localhost` that resolves elsewhere is refused at startup.
 - `metrics.token_file` holds a bearer token of at least 32 printable characters (`openssl rand -hex 32 > metrics_token`). The file must be private to the server's user (mode `0600`). A non-loopback `metrics.listen` without a token is refused at startup; on `127.0.0.1` the token is optional. The listener is plain HTTP: keep it on a private network or a host firewall rule, since the token crosses the wire unencrypted.
 - Requests with an `Origin` or `Sec-Fetch-*` header are refused, so a web page cannot read the endpoint; without a token the `Host` must also be a loopback address or `localhost`.
-- The metrics: `lumarack_up`, `lumarack_vault_sealed`, `lumarack_audit_head_seq`, per audit export sink `lumarack_audit_export_seq`, `lumarack_audit_export_lag_events`, `lumarack_audit_export_errors_total` and `lumarack_audit_export_last_success_timestamp_seconds`, `lumarack_http_requests_total{side="app"|"bmc"}`, `lumarack_process_start_time_seconds`, `go_goroutines` and `go_memstats_heap_alloc_bytes`. Labels only take the fixed values `sink` = `file`, `stdout`, `syslog` and `side` = `app`, `bmc`: no host name, address, user, workspace or endpoint ever appears.
+- The metrics: `lumarack_up`, `lumarack_vault_sealed`, `lumarack_audit_head_seq`, per audit export sink `lumarack_audit_export_seq`, `lumarack_audit_export_lag_events`, `lumarack_audit_export_errors_total` and `lumarack_audit_export_last_success_timestamp_seconds`, `lumarack_http_requests_total{side="app"|"bmc"}`, `lumarack_process_start_time_seconds`, `go_goroutines`, `go_memstats_heap_alloc_bytes` and, when the virtual media listener is on, `lumarack_vmedia_refused_total{reason=...}` (requests the image listener refused). Labels only take the fixed values `sink` = `file`, `stdout`, `syslog`, `side` = `app`, `bmc` and `reason` = `method`, `path`, `source`, `token`, `expired`, `range`, `gone`, `busy`: no host name, address, user, workspace or endpoint ever appears.
 
 ```yaml
 # prometheus.yml
@@ -259,6 +259,24 @@ Let only the BMC network reach `virtual_media.listen`, and only from BMC address
 
 The listener and `public_host` are added to the addresses a Telnet target may not point at (see Telnet above).
 
+## Features to switch on or grant
+
+Some features are off until someone turns them on, or are open only to some roles. Instance admins need a workspace membership like everyone else. In the desktop app the one local user is the admin of its workspaces.
+
+- **Run command** (one command on many hosts, the **Run command** button above the host tree): workspace admins may use it. An operator needs the `run_fleet` grant: under **Members**, column **Run commands on many hosts**, a workspace admin ticks the operator's box. Viewers never get it.
+- **MultiExec** (type into several open terminals): needs the same permission as Run command. Use **Broadcast to…** on a tab or pane, or **Broadcast to terminals…** in the command palette (Ctrl+K).
+- **Macros** (**Macros…** in the command palette): operators and admins keep personal macros; workspace admins write the shared ones. Macros are plain text, not for passwords or keys.
+- **Runbooks** (the **Runbooks** button, shown with the Run command permission): workspace admins write them. Running one needs that permission. The connecting user on each host needs a POSIX login shell, and steps with `sudo` need passwordless sudo (`sudo -n`).
+- **Folder-scoped members**: under **Members**, set **Access scope** to **Folders only** (when adding a member, or with **Access of** the user), then add grants per folder as viewer or operator. A grant's **Run commands** box is the Run command permission for that folder.
+- **Scheduled scans** (**Discover devices**, **Scheduled scans**, **Schedule a scan**): only workspace admins create and change them; operators can see them. Add a scan range first. A schedule acts for the admin who last saved it and pauses when that person is no longer a workspace admin.
+- **Host statistics**: off unless set. Set **Host statistics** to **On** in a host's or folder's **Settings**. Terminals on those hosts then run a fixed, read-only command every 5 seconds.
+- **Port forwards** (desktop app only): **Forward a port** under an SSH endpoint of a host. The forward listens on `127.0.0.1` on your computer.
+- **Serial console** (desktop app only): the **Serial console…** button above the host tree, for operators and admins. On Linux your user needs access to the device, usually through the `dialout` group (`uucp` on some distributions); sign in again after joining it.
+
+### Run command output
+
+The output of Run command and runbook runs is stored encrypted under `<data-dir>/runs/`, and reading it needs the vault unsealed. Bounds: 1 MiB per host, 64 MiB per run, 16 GiB for all runs, and 100 runs per workspace (the oldest are deleted beyond that). A run needs at least 1 GiB of free disk space to start. Runs are deleted after 30 days; a workspace admin can set 1 to 365 days through the API (`PUT /api/workspaces/{workspace}/fleet-policy`), there is no setting for it in the web UI. **Database backups do not include these files**: copy `runs/` along with the database to keep the output.
+
 ## Two-factor login
 
 A user with a password can protect it with a TOTP authenticator app (RFC 6238: SHA-1, 6 digits, 30 seconds). There is nothing to configure on the server.
@@ -327,6 +345,8 @@ Users who sign in with the IdP are shown with their provider and subject in the 
 When a sign-in is refused, the page names a constant reason (`state_mismatch`, `expired`, `idp_error`, `token_invalid`, `issuer_changed`, `unknown_identity`, `disabled`, `username_taken`, `throttled`) and the server writes an `auth.oidc_login` audit event with the same reason.
 
 ### Keycloak
+
+Only Keycloak has been tested (26.0.7, with an automated harness and an imported realm; not a login that passes a second factor). The Microsoft Entra ID, Google Workspace and Authentik steps below have **not** been tested against those services.
 
 1. In the realm, create a client: *Client type* OpenID Connect, *Client authentication* on, *Standard flow* on, other flows off. Set *Valid redirect URIs* to the redirect URI above and *Web origins* empty. Under *Advanced*, set *Proof Key for Code Exchange Code Challenge Method* to `S256`.
 2. Copy the secret from the client's *Credentials* tab into the secret file.

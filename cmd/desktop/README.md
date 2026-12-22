@@ -1,6 +1,8 @@
 # cmd/desktop
 
-The Lumarack desktop app for Windows (T8.D1, `docs/tasks/T8.D1-desktop-shell.md`): a Wails v3 window around WebView2 that serves the same frontend and API as the server, in process.
+The Lumarack desktop app for Windows and Linux (T8.D1, `docs/tasks/T8.D1-desktop-shell.md`): a Wails v3 window around WebView2 (Windows) or WebKitGTK (Linux) that serves the same frontend and API as the server, in process. The next paragraphs describe Windows; [Linux](#linux-t104b1) has its own section.
+
+It also has a serial console (`docs/tasks/T10.5-serial-console.md`), which the server does not. Virtual media works by URL only: the desktop has no built-in image library.
 
 Its only socket (T8.D2, `docs/tasks/T8.D2-desktop-proxy.md`) is a loopback listener on `127.0.0.1` with a random port. The listener is exclusive, and it closes any connection from another Windows user's process. It answers two kinds of request:
 
