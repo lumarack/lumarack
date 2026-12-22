@@ -308,7 +308,7 @@ The T9 features ship in 0.9.0-rc.1; where a row still says planned, its brief in
 | T128 | A downloaded file runs or is trusted like a local one | Nothing is opened or executed; files are written without execute rights and, on Windows, with the Mark of the Web; a partial file has a temporary name and is removed on failure or cancel | R0.11 | planned |
 | T129 | A transfer between two servers reaches a host the user may not use, or keeps a copy | Each side is an SFTP connection the user opened, checked and rechecked with `connect`; streamed through memory only; audited as T3.3 on both sides | R0.11 | planned |
 | T130 | Transfers or recursive operations exhaust memory, disk or the hosts (X2, X4) | Bounded files, depth, name and path lengths, concurrent transfers and jobs per user; progress and cancel; links are listed, never followed into | R0.11 | planned |
-| T131 | Editing a remote file overwrites a newer version | The save is refused when size, time or content hash changed since the file was read; small UTF-8 text files only; written through the existing atomic upload | R0.11 | planned |
+| T131 | Editing a remote file overwrites a newer version | The save is refused when size, time or content hash changed since the file was read; small UTF-8 text files only; saved in place, so that owner and permissions stay, after the new content was written whole beside it; that copy stays if the save stops half way | R0.11 | planned |
 
 ## 7. Review of merged work
 

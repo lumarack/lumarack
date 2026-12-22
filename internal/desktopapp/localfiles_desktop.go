@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -20,13 +21,17 @@ import (
 // opened to the file view (R0.11).
 const actionFolder = "local.folder"
 
+// actionDelete is the audit record of something of this computer being
+// deleted from the file view.
+const actionDelete = "local.delete"
+
 // addLocalFiles gives the API the folders of this computer the user opens,
 // and returns what closes them at quit. Only the desktop build has this.
 func addLocalFiles(cfg *api.Config, opts Options, auditLog *audit.Log) func() {
 	if opts.ChooseFolder == nil {
 		return func() {}
 	}
-	a := &localFilesAdapter{open: localfs.New(), choose: opts.ChooseFolder, audit: auditLog}
+	a := &localFilesAdapter{open: localfs.New(opts.DataDir), choose: opts.ChooseFolder, audit: auditLog}
 	cfg.LocalFiles = a
 	return a.CloseAll
 }
@@ -38,22 +43,43 @@ type localFilesAdapter struct {
 	audit  *audit.Log
 	// dialog keeps one folder dialog open at a time.
 	dialog sync.Mutex
+	// cancels counts dialogs closed without a choice in a row; until is
+	// when the next may open. Both are the dialog's.
+	cancels int
+	until   time.Time
 }
+
+// Pauses after a closed dialog, so that the page cannot keep opening it
+// under the user's typing (T126).
+const (
+	pauseAfterCancel = 5 * time.Second
+	pauseAfterThree  = time.Minute
+)
 
 func (a *localFilesAdapter) Choose(ctx context.Context, actorID string) (api.LocalFolder, bool, error) {
 	if !a.dialog.TryLock() {
 		return api.LocalFolder{}, false, nil
 	}
 	defer a.dialog.Unlock()
+	if time.Now().Before(a.until) {
+		return api.LocalFolder{}, false, nil
+	}
+	generation := a.open.Generation()
 	dir, err := a.choose(ctx)
 	if err != nil {
 		return api.LocalFolder{}, false, fmt.Errorf("folder dialog: %w", err)
 	}
 	// An answer after the request gave up, such as after Lock, is void.
 	if dir == "" || ctx.Err() != nil {
+		pause := pauseAfterCancel
+		if a.cancels++; a.cancels >= 3 {
+			pause = pauseAfterThree
+		}
+		a.until = time.Now().Add(pause)
 		return api.LocalFolder{}, false, nil
 	}
-	f, err := a.open.Add(dir)
+	a.cancels = 0
+	f, err := a.open.Add(dir, generation)
 	if err != nil {
 		return api.LocalFolder{}, false, err
 	}
@@ -120,10 +146,18 @@ func (a *localFilesAdapter) Rename(folder, dir, name, to string) error {
 	return l.Rename(dir, name, to)
 }
 
-func (a *localFilesAdapter) Delete(folder, dir, name string, recursive bool) error {
+func (a *localFilesAdapter) Delete(ctx context.Context, actorID, folder, dir, name string, recursive bool) error {
 	l, err := a.open.FS(folder)
 	if err != nil {
 		return err
+	}
+	// Recorded first: a removal that cannot be recorded does not happen.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := a.audit.Append(actx, audit.Event{UserID: actorID, Target: "local-files", Action: actionDelete,
+		Result: "success", Details: map[string]any{"path": filepath.Join(l.Folder().Path, dir, name),
+			"recursive": recursive}}); err != nil {
+		return fmt.Errorf("writing audit event: %w", err)
 	}
 	return l.Delete(dir, name, recursive)
 }
@@ -140,6 +174,8 @@ func (a *localFilesAdapter) Code(err error) string {
 		return "limit"
 	case errors.Is(err, localfs.ErrNotRegular):
 		return "not_regular"
+	case errors.Is(err, localfs.ErrProtected):
+		return "protected"
 	case errors.Is(err, localfs.ErrNotEmpty):
 		return "not_empty"
 	case errors.Is(err, transfer.ErrExists):

@@ -3,6 +3,7 @@ package sshx
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -91,16 +92,28 @@ func TestFilesReplace(t *testing.T) {
 	e, seed := filesEnv(t)
 	f := e.files(t, e.oper)
 	writeFile(t, seed, filesHome+"/a", "old")
-	tmp := TempName()
-	writeFile(t, seed, filesHome+"/"+tmp, "new")
-	if err := f.Replace(t.Context(), filesHome, tmp, "a"); err != nil {
+	replace := func(content string, size int) error {
+		_, err := f.ReplaceUpload(t.Context(), filesHome, "a", int64(size), strings.NewReader(content))
+		return err
+	}
+	if err := replace("short", 9); err == nil {
+		t.Error("a short copy replaced the file")
+	}
+	if got, err := f.ReadText(t.Context(), filesHome, "a"); err != nil || string(got.Content) != "old" {
+		t.Fatalf("after a failed copy: %q %v", got.Content, err)
+	}
+	if err := replace("new", 3); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.ReadText(t.Context(), filesHome, "a")
-	if err != nil || string(got.Content) != "new" {
+	if got, err := f.ReadText(t.Context(), filesHome, "a"); err != nil || string(got.Content) != "new" {
 		t.Fatalf("%q %v", got.Content, err)
 	}
-	if _, err := seed.Lstat(filesHome + "/" + tmp); err == nil {
-		t.Error("the temporary file stayed")
+	if _, err := f.ReplaceUpload(t.Context(), filesHome, "fresh", 1, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing temporary stays.
+	l, err := f.List(t.Context(), filesHome)
+	if err != nil || len(l.Entries) != 2 {
+		t.Fatalf("%+v %v", l.Entries, err)
 	}
 }

@@ -426,7 +426,8 @@ const streamIdle = 60 * time.Second
 func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 	method, _, _ := strings.Cut(pattern, " ")
 	workspaceRoute := a.kind == accessWorkspace && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost)
-	instanceDownload := a.kind == accessInstance && method == http.MethodGet
+	// A desktop POST that waits for a dialog of the operating system.
+	instanceDownload := a.kind == accessInstance && (method == http.MethodGet || method == http.MethodPost && rt.desktop)
 	if !workspaceRoute && !instanceDownload {
 		panic(fmt.Sprintf("api: stream route %q must be a GET, PUT or POST workspace route or a GET instance route", pattern))
 	}

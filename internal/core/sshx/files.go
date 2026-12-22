@@ -758,7 +758,7 @@ func errorCode(octx context.Context, err error) string {
 		{ErrExists, "exists"}, {ErrNotRegular, "not_regular"}, {ErrNotDirectory, "not_directory"},
 		{ErrUploadSize, "too_large"}, {ErrShortUpload, "short"}, {io.ErrUnexpectedEOF, "short"},
 		{ErrSFTPRefused, "refused"}, {ErrRemoteFailure, "remote_failure"},
-		{ErrNotText, "not_text"}, {ErrChangedMeanwhile, "changed"}, {ErrNotEmpty, "not_empty"}, {ErrTreeTooLarge, "too_many"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
+		{ErrNotText, "not_text"}, {ErrChangedMeanwhile, "changed"}, {ErrNotEmpty, "not_empty"}, {ErrTreeTooLarge, "too_many"}, {ErrOwner, "owner"}, {ErrLeftBehind, "left_behind"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
 	for _, c := range codes {
 		if errors.Is(err, c.err) {
 			return c.code

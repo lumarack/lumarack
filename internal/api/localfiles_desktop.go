@@ -18,9 +18,9 @@ func (s *Server) registerLocalFiles(rt *router, fh *fileHandlers) {
 	}
 	fh.local = s.cfg.LocalFiles
 	h := &localFileHandlers{f: s.cfg.LocalFiles, d: s.cfg.Desktop, logger: s.logger}
-	// The dialog waits for the user, longer than a request may.
 	rt.handle("GET /api/desktop/files/folders", instance(rbac.PermManageVault), h.open(h.folders))
-	rt.handle("POST /api/desktop/files/folders", instance(rbac.PermManageVault), h.open(h.choose))
+	// The dialog waits for the user, longer than a request may.
+	rt.stream("POST /api/desktop/files/folders", instance(rbac.PermManageVault), h.open(h.choose))
 	rt.handle("DELETE /api/desktop/files/folders/{folder}", instance(rbac.PermManageVault), h.open(h.remove))
 	rt.handle("POST /api/desktop/files/list", instance(rbac.PermManageVault), h.open(h.list))
 	rt.handle("POST /api/desktop/files/mkdir", instance(rbac.PermManageVault), h.open(h.mkdir))
@@ -60,6 +60,8 @@ func (h *localFileHandlers) fail(w http.ResponseWriter, doing string, err error)
 		status, msg = http.StatusNotFound, "No such file or folder."
 	case "permission_denied":
 		status, msg = http.StatusForbidden, "This computer denied access to that file."
+	case "protected":
+		status, msg = http.StatusForbidden, "Lumarack's own folder cannot be opened or changed here."
 	case "exists":
 		msg = "A file with that name exists."
 	case "not_empty":
@@ -142,6 +144,6 @@ func (h *localFileHandlers) delete(w http.ResponseWriter, r *http.Request) {
 		Recursive bool `json:"recursive"`
 	}
 	if decodeJSONMax(w, r, &req, maxListBody) {
-		h.done(w, "deleting a file", h.f.Delete(req.Folder, req.Dir, req.Name, req.Recursive))
+		h.done(w, "deleting a file", h.f.Delete(r.Context(), actor(r), req.Folder, req.Dir, req.Name, req.Recursive))
 	}
 }

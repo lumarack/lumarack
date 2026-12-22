@@ -6,9 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
@@ -474,7 +476,7 @@ func (h *sftpHandlers) monitor(base context.Context, lf *liveFiles, live liveSes
 			return
 		}
 		ctx, cancel := context.WithTimeout(base, terminalWriteTimeout)
-		reason := recheckLive(ctx, h.logger, lf.files, lf.files, live, transfers > 0)
+		reason := recheckLive(ctx, h.logger, lf.files, lf.files, live, transfers > 0 || lf.busy.Swap(false))
 		cancel()
 		if reason != "" {
 			h.reg.stop(lf, reason)
@@ -543,6 +545,15 @@ func sftpRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, "not_empty", "The folder is not empty."
 	case errors.Is(err, sshx.ErrTreeTooLarge):
 		return http.StatusConflict, "too_many", "Too many files or folders to delete at once."
+	case errors.Is(err, sshx.ErrOwner):
+		return http.StatusConflict, "owner", "The file belongs to another user, and replacing it would change its owner."
+	case errors.Is(err, sshx.ErrLeftBehind):
+		msg := "The change did not finish. Nothing was deleted."
+		var left *sshx.Left
+		if errors.As(err, &left) {
+			msg += " A copy is on the host: " + path.Base(left.Name)
+		}
+		return http.StatusBadGateway, "left_behind", msg
 	case errors.Is(err, errSessionEnded):
 		return http.StatusUnauthorized, "session_ended", "Log in to continue."
 	case errors.As(err, &abort):
@@ -661,6 +672,8 @@ type liveFiles struct {
 	last      time.Time
 	stopOnce  sync.Once
 	stopped   chan struct{}
+	// busy is set when a job's data passed since the last check.
+	busy atomic.Bool
 	// pending is why lf must close once it opens: a logout or shutdown
 	// while it was opening. Guarded by the registry's mutex.
 	pending sshx.EndReason
@@ -754,11 +767,21 @@ func (g *filesRegistry) takeTransfer(lf *liveFiles, u use) error {
 			return errTransferLimit
 		}
 		g.transfers[lf.key.user]++
+		lf.mu.Lock()
+		lf.transfers++
+		lf.mu.Unlock()
 	}
-	lf.mu.Lock()
-	lf.transfers++
-	lf.mu.Unlock()
 	return nil
+}
+
+// moved marks key's connection as moving a job's data.
+func (g *filesRegistry) moved(key filesKey) {
+	g.mu.Lock()
+	lf := g.conns[key]
+	g.mu.Unlock()
+	if lf != nil {
+		lf.busy.Store(true)
+	}
 }
 
 // release ends a request on lf.
@@ -773,7 +796,7 @@ func (g *filesRegistry) release(lf *liveFiles, u use, now time.Time) {
 	lf.mu.Lock()
 	defer lf.mu.Unlock()
 	lf.ops--
-	if u != useRequest {
+	if u == useTransfer {
 		lf.transfers--
 	}
 	lf.last = now

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -245,7 +245,10 @@ func (s remoteSide) Mkdir(ctx context.Context, dir, name string) error {
 
 func (s remoteSide) Download(ctx context.Context, dir, name string, open func(int64) (io.Writer, error)) error {
 	return s.do(ctx, func(f *sshx.Files) error {
-		_, err := f.Download(ctx, s.Join(dir, name), func(_ string, size int64) (io.Writer, error) { return open(size) })
+		_, err := f.Download(ctx, s.Join(dir, name), func(_ string, size int64) (io.Writer, error) {
+			w, err := open(size)
+			return movingWriter{w, s.moved}, err
+		})
 		return err
 	})
 }
@@ -254,26 +257,51 @@ func (s remoteSide) Download(ctx context.Context, dir, name string, open func(in
 // next to it first, so that it stays whole until the copy is, also when
 // both sides are the same file.
 func (s remoteSide) Upload(ctx context.Context, dir, name string, size int64, overwrite bool, r io.Reader) error {
+	r = movingReader{r, s.moved}
 	return s.do(ctx, func(f *sshx.Files) error {
-		if !overwrite {
-			_, _, err := f.Upload(ctx, dir, name, size, false, r)
+		if overwrite {
+			_, err := f.ReplaceUpload(ctx, dir, name, size, r)
 			return err
 		}
-		tmp := sshx.TempName()
-		if _, _, err := f.Upload(ctx, dir, tmp, size, false, r); err != nil {
-			return err
-		}
-		if err := f.Replace(ctx, dir, tmp, name); err != nil {
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanupTimeout)
-			defer cancel()
-			_ = f.Delete(cctx, dir, tmp, false)
-			return err
-		}
-		return nil
+		_, _, err := f.Upload(ctx, dir, name, size, false, r)
+		return err
 	})
 }
 
-const copyCleanupTimeout = 10 * time.Second
+// moved notes that data of a job passed, which keeps the login in use as a
+// download does. A host that stopped answering moves none.
+func (s remoteSide) moved() {
+	sess, _ := sessionFrom(s.who)
+	live, _ := liveFrom(s.who)
+	ws, _ := workspaceFrom(s.who)
+	s.h.reg.moved(filesKey{session: live.key, user: sess.User.ID, ws: ws, host: s.host, ep: s.endpoint})
+}
+
+type movingReader struct {
+	r     io.Reader
+	moved func()
+}
+
+func (m movingReader) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	if n > 0 {
+		m.moved()
+	}
+	return n, err
+}
+
+type movingWriter struct {
+	w     io.Writer
+	moved func()
+}
+
+func (m movingWriter) Write(p []byte) (int, error) {
+	n, err := m.w.Write(p)
+	if n > 0 {
+		m.moved()
+	}
+	return n, err
+}
 
 // jobInfo is what a job is about, for the list.
 type jobInfo struct {
@@ -375,6 +403,26 @@ func (h *fileHandlers) start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, h.view(out))
 }
 
+// logJob puts what a job's record cannot say into the log, as a request's
+// failure is.
+func logJob(logger *slog.Logger) func(transfer.Job) {
+	return func(j transfer.Job) {
+		if logger == nil {
+			return
+		}
+		errs := []error{j.Err}
+		for _, f := range j.Progress.Failures {
+			errs = append(errs, f.Err)
+		}
+		for _, err := range errs {
+			if errors.Is(err, sshx.ErrNotAudited) {
+				logger.Error("file transfer", "job", j.ID, "err", err)
+				return
+			}
+		}
+	}
+}
+
 // fatalTransfer reports an error after which no other file can follow.
 func fatalTransfer(err error) bool {
 	var abort sshx.Abort
@@ -414,6 +462,8 @@ func (h *fileHandlers) code(err error) string {
 	switch {
 	case errors.Is(err, transfer.ErrTooMany):
 		return "too_many"
+	case errors.Is(err, transfer.ErrChanged):
+		return "changed"
 	case transfer.Stalled(err):
 		return "timeout"
 	}

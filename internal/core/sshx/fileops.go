@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -274,7 +275,9 @@ func (f *Files) ReadText(ctx context.Context, dir, name string) (Text, error) {
 
 // WriteText saves content over name in dir, in place, so that the file
 // keeps its owner and permissions. It is refused when the file is no longer
-// the one with hash (T131).
+// the one with hash (T131). The new content is first written whole beside
+// the file, which also shows that there is room; that copy stays when the
+// save stops half way.
 func (f *Files) WriteText(ctx context.Context, dir, name string, content []byte, hash string) (string, error) {
 	full, ok := entryPath(dir, name)
 	ev := f.event(ActionUpload)
@@ -282,7 +285,13 @@ func (f *Files) WriteText(ctx context.Context, dir, name string, content []byte,
 	ev.Details["editor"] = true
 	ev.Details["bytes"] = len(content)
 	ok = ok && len(content) <= MaxTextFile && utf8.Valid(content)
-	err := f.op(ctx, ev, ok, func(_ context.Context, sc *sftp.Client) error {
+	// Once started, a closed tab does not stop the save between its steps.
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	err := f.op(fctx, ev, ok, func(_ context.Context, sc *sftp.Client) error {
 		now, err := readText(sc, full)
 		if errors.Is(err, ErrNotText) || err == nil && now.Hash != hash {
 			return ErrChangedMeanwhile
@@ -290,18 +299,42 @@ func (f *Files) WriteText(ctx context.Context, dir, name string, content []byte,
 		if err != nil {
 			return err
 		}
+		copyName := tempName()
+		beside := join(dir, copyName)
+		if err := writeNew(sc, beside, content); err != nil {
+			_ = sc.Remove(beside)
+			return err
+		}
 		fh, err := sc.OpenFile(full, os.O_WRONLY)
 		if err != nil {
+			_ = sc.Remove(beside)
 			return err
 		}
 		_, err = fh.Write(content)
 		if err == nil {
 			err = fh.Truncate(int64(len(content)))
 		}
-		return errors.Join(err, fh.Close())
+		if err := errors.Join(err, fh.Close()); err != nil {
+			return fmt.Errorf("%w: %w", &Left{Name: copyName}, err)
+		}
+		_ = sc.Remove(beside)
+		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 	return hashText(content), nil
+}
+
+// writeNew makes p, readable by its owner only, with content.
+func writeNew(sc *sftp.Client, p string, content []byte) error {
+	fh, err := sc.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return err
+	}
+	err = fh.Chmod(0o600)
+	if err == nil {
+		_, err = fh.Write(content)
+	}
+	return errors.Join(err, fh.Close())
 }

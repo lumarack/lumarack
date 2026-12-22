@@ -4,11 +4,8 @@ package rdpclient
 
 import (
 	"context"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
-	"strconv"
 
 	"github.com/lumarack/lumarack/internal/core/remotex"
 )
@@ -24,18 +21,18 @@ func findClient() (name, path string) {
 	return "Remmina", remminaPath
 }
 
-// startClient gives Remmina an rdp:// address. Remmina's defaults share
-// nothing.
-func startClient(path, _ string, s remotex.RDPSettings) (<-chan struct{}, error) {
-	u := url.URL{Scheme: "rdp", Host: address(s)}
-	if s.Username != "" {
-		user := s.Username
-		if s.Domain != "" {
-			user = s.Domain + `\` + user
-		}
-		u.User = url.User(user)
+// clientFile is a Remmina profile; building the .rdp file first checks
+// every value.
+func clientFile(s remotex.RDPSettings) ([]byte, string, error) {
+	if _, err := remotex.RDPFile(s); err != nil {
+		return nil, "", err
 	}
-	cmd := exec.CommandContext(context.Background(), path, "-c", u.String()) // #nosec G204 -- fixed path, one escaped argument
+	return remminaProfile(s), ".remmina", nil
+}
+
+// startClient runs Remmina with the profile: a fixed path, no shell.
+func startClient(path, file string, _ remotex.RDPSettings) (<-chan struct{}, error) {
+	cmd := exec.CommandContext(context.Background(), path, "-c", file) // #nosec G204 -- fixed path, a file this package wrote
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -46,6 +43,3 @@ func startClient(path, _ string, s remotex.RDPSettings) (<-chan struct{}, error)
 	}()
 	return done, nil
 }
-
-// address is host:port for a client that takes no file.
-func address(s remotex.RDPSettings) string { return net.JoinHostPort(s.Address, strconv.Itoa(s.Port)) }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -179,7 +180,7 @@ func TestRunTooDeep(t *testing.T) {
 
 func TestJobs(t *testing.T) {
 	t.Parallel()
-	q := NewJobs()
+	q := NewJobs(nil)
 	me := Owner{Session: "s", User: "u", Workspace: "w"}
 	blocked := source()
 	blocked.block = true
@@ -228,3 +229,27 @@ func TestJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Many folders that exist on both sides count against the job's limit, and
+// two names that are one on the destination do not replace each other.
+func TestRunBounds(t *testing.T) {
+	t.Parallel()
+	from, to := map[string]string{"/s/d/": ""}, map[string]string{"/d/d/": ""}
+	for i := range MaxItems + 1 {
+		from["/s/d/"+strconv.Itoa(i)+"/"], to["/d/d/"+strconv.Itoa(i)+"/"] = "", ""
+	}
+	if _, err := Run(t.Context(), Request{From: newMem(from), FromDir: "/s", To: newMem(to), ToDir: "/d", Conflict: Skip,
+		Names: []string{"d"}}, func(Progress) {}); !errors.Is(err, ErrTooMany) {
+		t.Error(err)
+	}
+	dst := newMem(map[string]string{})
+	p, err := Run(t.Context(), Request{From: newMem(map[string]string{"/s/a": "1", "/s/A": "2"}), FromDir: "/s",
+		To: folding{dst}, ToDir: "/d", Conflict: Overwrite, Names: []string{"a", "A"}}, func(Progress) {})
+	if err != nil || p.FilesDone != 1 || p.Failed != 1 {
+		t.Errorf("%+v %v", p, err)
+	}
+}
+
+type folding struct{ *mem }
+
+func (folding) Key(name string) string { return strings.ToUpper(name) }

@@ -123,6 +123,11 @@ func (s *Service) DialFrom(ctx context.Context, actorID, workspaceID, hostID str
 	if err := ValidDestination(dest); err != nil {
 		return nil, err
 	}
+	// The host's own loopback is what this is often for; other denied
+	// addresses stay denied, whatever was stored.
+	if ip, err := netip.ParseAddr(dest.Host); err == nil && !ip.IsLoopback() && inventory.DeniedAddr(ip) {
+		return nil, ErrDeniedAddress
+	}
 	_, eps, err := s.inv.Host(ctx, workspaceID, hostID)
 	if errors.Is(err, inventory.ErrNotFound) {
 		return nil, ErrNotFound

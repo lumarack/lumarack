@@ -41,7 +41,7 @@ func (f *fakeLocalFiles) Mkdir(ctx context.Context, _, dir, name string) error {
 	return f.l.Mkdir(ctx, dir, name)
 }
 func (f *fakeLocalFiles) Rename(_, dir, name, to string) error { return f.l.Rename(dir, name, to) }
-func (f *fakeLocalFiles) Delete(_, dir, name string, recursive bool) error {
+func (f *fakeLocalFiles) Delete(_ context.Context, _, _, dir, name string, recursive bool) error {
 	return f.l.Delete(dir, name, recursive)
 }
 func (f *fakeLocalFiles) FS(id string) (transfer.FS, error) {
@@ -57,9 +57,9 @@ func (f *fakeLocalFiles) Code(error) string { return "" }
 func TestDesktopFileTransfers(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	folders := localfs.New()
+	folders := localfs.New("")
 	t.Cleanup(folders.CloseAll)
-	opened, err := folders.Add(dir)
+	opened, err := folders.Add(dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

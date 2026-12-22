@@ -43,6 +43,9 @@ var (
 	ErrNotRegular = errors.New("not a regular file")
 	// ErrNotEmpty is a folder with something in it.
 	ErrNotEmpty = errors.New("the folder is not empty")
+	// ErrProtected is Lumarack's own data folder, which the file view never
+	// reaches: what is in it decides what the app may do.
+	ErrProtected = errors.New("the app's own folder cannot be opened or changed")
 )
 
 // ValidName reports whether name is one path element that may be used on
@@ -103,19 +106,84 @@ type Folders struct {
 	mu    sync.Mutex
 	open  []*FS
 	limit int
+	// closed counts CloseAll, so that a choice made before it is void.
+	closed    uint64
+	protected *protected
 }
 
-// New returns no open folders.
-func New() *Folders { return &Folders{limit: MaxFolders} }
+// New returns no open folders. data is the app's own directory, or "".
+func New(data string) *Folders { return &Folders{limit: MaxFolders, protected: protect(data)} }
 
-// Add opens dir, which the user chose in a native dialog.
-func (f *Folders) Add(dir string) (Folder, error) {
+// protected is a directory and the folders above it, compared as files, so
+// that no other spelling of its name reaches it.
+type protected struct {
+	self  os.FileInfo
+	above []os.FileInfo
+}
+
+func protect(dir string) *protected {
+	p := &protected{}
+	if dir == "" {
+		return p
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return p
+	}
+	if p.self, err = os.Stat(abs); err != nil {
+		p.self = nil
+		return p
+	}
+	for d := filepath.Dir(abs); ; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil {
+			p.above = append(p.above, fi)
+		}
+		if d == filepath.Dir(d) {
+			return p
+		}
+	}
+}
+
+func (p *protected) is(fi os.FileInfo) bool { return p.self != nil && os.SameFile(fi, p.self) }
+
+func (p *protected) holds(fi os.FileInfo) bool {
+	return p.is(fi) || slices.ContainsFunc(p.above, func(a os.FileInfo) bool { return os.SameFile(fi, a) })
+}
+
+// inside reports whether dir is the protected directory or in it.
+func (p *protected) inside(dir string) bool {
+	for d := dir; ; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && p.is(fi) {
+			return true
+		}
+		if d == filepath.Dir(d) {
+			return false
+		}
+	}
+}
+
+// Generation changes with every CloseAll.
+func (f *Folders) Generation() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
+// Add opens dir, which the user chose in a native dialog that was opened at
+// generation. A CloseAll since then makes the choice void.
+func (f *Folders) Add(dir string, generation uint64) (Folder, error) {
 	if !filepath.IsAbs(dir) {
 		return Folder{}, ErrBadName
 	}
 	dir = filepath.Clean(dir)
+	if f.protected.inside(dir) {
+		return Folder{}, ErrProtected
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if generation != f.closed {
+		return Folder{}, ErrNoFolder
+	}
 	for _, o := range f.open {
 		if o.folder.Path == dir {
 			return o.folder, nil
@@ -134,7 +202,7 @@ func (f *Folders) Add(dir string) (Folder, error) {
 	if name == string(filepath.Separator) || name == "." {
 		name = dir
 	}
-	o := &FS{folder: Folder{ID: hex.EncodeToString(b[:]), Name: name, Path: dir}, root: root}
+	o := &FS{folder: Folder{ID: hex.EncodeToString(b[:]), Name: name, Path: dir}, root: root, protected: f.protected}
 	f.open = append(f.open, o)
 	return o.folder, nil
 }
@@ -183,13 +251,43 @@ func (f *Folders) CloseAll() {
 		_ = o.root.Close()
 	}
 	f.open = nil
+	f.closed++
 }
 
 // FS is one open folder. Directories below it are slash-separated relative
 // paths; "" is the folder itself.
 type FS struct {
-	folder Folder
-	root   *os.Root
+	folder    Folder
+	root      *os.Root
+	protected *protected
+}
+
+// guard refuses a root-relative path into the app's own directory. With
+// moving, it also refuses one that would take that directory along.
+func (l *FS) guard(p string, moving bool) error {
+	if p == "." {
+		return nil
+	}
+	parts := strings.Split(p, string(filepath.Separator))
+	for i := range parts {
+		fi, err := l.root.Lstat(filepath.Join(parts[:i+1]...))
+		if err != nil {
+			return nil // what is not there protects nothing and holds nothing
+		}
+		if l.protected.is(fi) || moving && i == len(parts)-1 && l.protected.holds(fi) {
+			return ErrProtected
+		}
+	}
+	return nil
+}
+
+// path is at with the guard.
+func (l *FS) path(dir, name string, moving bool) (string, error) {
+	p, err := at(dir, name)
+	if err != nil {
+		return "", err
+	}
+	return p, l.guard(p, moving)
 }
 
 // Folder is what FS is rooted at.
@@ -239,7 +337,7 @@ type Entry struct {
 
 // Entries lists dir, folders first.
 func (l *FS) Entries(dir string) ([]Entry, bool, error) {
-	p, err := at(dir, "")
+	p, err := l.path(dir, "", false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -329,23 +427,32 @@ func mapErr(err error) error {
 
 // Mkdir makes the folder name in dir.
 func (l *FS) Mkdir(_ context.Context, dir, name string) error {
-	p, err := at(dir, name)
-	if err != nil || name == "" {
-		return ErrBadName
+	p, err := l.path(dir, name, false)
+	if err == nil && name == "" {
+		err = ErrBadName
+	}
+	if err != nil {
+		return err
 	}
 	return mapErr(l.root.Mkdir(p, 0o755))
 }
 
 // Rename renames name in dir. A name that is taken is refused.
 func (l *FS) Rename(dir, name, newName string) error {
-	from, err1 := at(dir, name)
-	to, err2 := at(dir, newName)
-	if err1 != nil || err2 != nil || name == "" || newName == "" {
+	from, err := l.path(dir, name, true)
+	if err != nil {
+		return err
+	}
+	to, err := l.path(dir, newName, true)
+	if err != nil {
+		return err
+	}
+	if name == "" || newName == "" {
 		return ErrBadName
 	}
-	// A change of case alone names the same file.
-	if l.Key(name) != l.Key(newName) {
-		if _, err := l.root.Lstat(to); err == nil {
+	// Only the file system knows whether two names are one file.
+	if there, err := l.root.Lstat(to); err == nil {
+		if here, err := l.root.Lstat(from); err != nil || !os.SameFile(here, there) {
 			return transfer.ErrExists
 		}
 	}
@@ -355,9 +462,12 @@ func (l *FS) Rename(dir, name, newName string) error {
 // Delete removes name in dir. A link or junction is removed itself, never
 // what it points at. A folder with something in it needs recursive.
 func (l *FS) Delete(dir, name string, recursive bool) error {
-	p, err := at(dir, name)
-	if err != nil || name == "" {
-		return ErrBadName
+	p, err := l.path(dir, name, true)
+	if err == nil && name == "" {
+		err = ErrBadName
+	}
+	if err != nil {
+		return err
 	}
 	fi, err := l.root.Lstat(p)
 	if err != nil {
@@ -380,9 +490,12 @@ func (l *FS) Delete(dir, name string, recursive bool) error {
 
 // Download reads the file into the writer that open returns.
 func (l *FS) Download(ctx context.Context, dir, name string, open func(size int64) (io.Writer, error)) error {
-	p, err := at(dir, name)
-	if err != nil || name == "" {
-		return ErrBadName
+	p, err := l.path(dir, name, false)
+	if err == nil && name == "" {
+		err = ErrBadName
+	}
+	if err != nil {
+		return err
 	}
 	fi, err := l.root.Lstat(p)
 	if err != nil {
@@ -429,10 +542,14 @@ const markOfTheWeb = "[ZoneTransfer]\r\nZoneId=3\r\n"
 // without execute rights, on Windows with the Mark of the Web, and moved
 // into place only when it is whole.
 func (l *FS) Upload(ctx context.Context, dir, name string, size int64, overwrite bool, r io.Reader) (err error) {
-	p, err := at(dir, name)
-	if err != nil || name == "" || size < 0 {
-		return ErrBadName
+	p, err := l.path(dir, name, true)
+	if err == nil && (name == "" || size < 0) {
+		err = ErrBadName
 	}
+	if err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o644)
 	fi, err := l.root.Lstat(p)
 	switch {
 	case err == nil && !overwrite:
@@ -441,6 +558,9 @@ func (l *FS) Upload(ctx context.Context, dir, name string, size int64, overwrite
 		return ErrNotRegular
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return mapErr(err)
+	case err == nil:
+		// The new file is no more open than the one it replaces.
+		mode = fi.Mode().Perm() &^ 0o111
 	}
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -449,7 +569,7 @@ func (l *FS) Upload(ctx context.Context, dir, name string, size int64, overwrite
 		return err
 	}
 	tmp := filepath.Join(d, ".lumarack-"+hex.EncodeToString(b[:])+".part")
-	fh, err := l.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	fh, err := l.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -460,16 +580,18 @@ func (l *FS) Upload(ctx context.Context, dir, name string, size int64, overwrite
 		}
 	}()
 	n, err := io.Copy(fh, ctxReader{ctx, io.LimitReader(r, size)})
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
 	if err == nil && n < size {
 		err = io.ErrUnexpectedEOF
+	}
+	if err == nil {
+		err = finish(fh, mode)
+	}
+	if cerr := fh.Close(); err == nil {
+		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	l.mark(tmp)
 	if overwrite {
 		return mapErr(l.root.Rename(tmp, p))
 	}

@@ -299,7 +299,7 @@ func NewServer(cfg Config) *Server {
 		cfg.AllowedHosts = []string{host}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg, scheme), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(), tickets: newSocketTickets(cfg.Now),
+		terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
 		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
 	if cfg.Desktop == nil {

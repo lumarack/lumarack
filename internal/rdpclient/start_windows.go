@@ -40,3 +40,9 @@ func startClient(path, file string, _ remotex.RDPSettings) (<-chan struct{}, err
 	}()
 	return done, nil
 }
+
+// clientFile is an .rdp file.
+func clientFile(s remotex.RDPSettings) ([]byte, string, error) {
+	data, err := remotex.RDPFile(s)
+	return data, ".rdp", err
+}

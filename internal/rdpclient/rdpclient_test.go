@@ -50,6 +50,12 @@ func newClient(t *testing.T, remote Remote) (*Client, *started) {
 		}})
 	got := &started{done: make(chan struct{})}
 	c.name, c.path = "Test client", "client"
+	c.handsOver = false
+	// The .rdp file on every system; Remmina's profile has its own test.
+	c.content = func(s remotex.RDPSettings) ([]byte, string, error) {
+		data, err := remotex.RDPFile(s)
+		return data, ".rdp", err
+	}
 	c.start = func(_, file string, s remotex.RDPSettings) (<-chan struct{}, error) {
 		data, err := os.ReadFile(file) // #nosec G304 -- the file under test
 		if err != nil {
@@ -158,4 +164,82 @@ func waitFor(t *testing.T, done func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("timed out")
+}
+
+type leg struct {
+	net.Conn
+	revoked *atomic.Bool
+}
+
+func (leg) Recheck(context.Context) error { return nil }
+
+type legRemote struct {
+	fakeRemote
+	revoked atomic.Bool
+}
+
+func (f *legRemote) Dial(ctx context.Context, t remotex.Target) (net.Conn, remotex.Tunnel, error) {
+	c, _, err := f.fakeRemote.Dial(ctx, t)
+	return c, leg{revoked: &f.revoked}, err
+}
+
+func (f *legRemote) Recheck(_ context.Context, _ remotex.Target, tunnel remotex.Tunnel) error {
+	if l, ok := tunnel.(leg); ok && l.revoked.Load() {
+		return errors.New("revoked")
+	}
+	return nil
+}
+
+// A revoked SSH key ends the tunnel of an open session.
+func TestTunnelRechecksItsLegs(t *testing.T) {
+	t.Parallel()
+	remote := &legRemote{}
+	c, got := newClient(t, remote)
+	target := remotex.Target{Path: remotex.PathSSH}
+	target.Endpoint.Address, target.Endpoint.Port = "127.0.0.1", 3389
+	if err := c.Launch(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(t.Context(), "tcp", net.JoinHostPort(got.s.Address, strconv.Itoa(got.s.Port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = conn.Write([]byte("hi"))
+	if _, err := io.ReadFull(conn, make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	var tun *tunnel
+	c.mu.Lock()
+	for open := range c.tunnels {
+		tun = open
+	}
+	c.mu.Unlock()
+	if tun.over() {
+		t.Fatal("over while allowed")
+	}
+	remote.revoked.Store(true)
+	if !tun.over() {
+		t.Error("a revoked leg did not end it")
+	}
+}
+
+// Remmina shares nothing that was not chosen.
+func TestRemminaProfile(t *testing.T) {
+	t.Parallel()
+	s := remotex.RDPSettings{Address: "desk.example", Port: 3389, Username: "admin"}
+	got := string(remminaProfile(s))
+	for _, want := range []string{"server=desk.example:3389\n", "disableclipboard=1\n", "shareprinter=0\n",
+		"cert_ignore=0\n", "username=admin\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile lacks %q:\n%s", want, got)
+		}
+	}
+	s.Share.Clipboard, s.Share.Printers = true, true
+	if got = string(remminaProfile(s)); !strings.Contains(got, "disableclipboard=0\n") ||
+		!strings.Contains(got, "shareprinter=1\n") || strings.Contains(got, "password") {
+		t.Errorf("shared:\n%s", got)
+	}
 }

@@ -298,6 +298,11 @@ func Event(action string, t Target) audit.Event {
 		if t.Via != "" {
 			ev.Details["via"] = auditID(t.Via)
 		}
+		if action == ActionRDPLaunch || action == ActionRDPDownload {
+			sh := t.Endpoint.Share
+			ev.Details["share_drives"], ev.Details["share_printers"], ev.Details["share_clipboard"] =
+				sh.Drives, sh.Printers, sh.Clipboard
+		}
 	}
 	return ev
 }

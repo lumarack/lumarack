@@ -52,9 +52,9 @@ func open(t *testing.T) (*FS, string) {
 		}
 	}
 	write(t, filepath.Join(base, "outside", "secret"), "secret")
-	folders := New()
+	folders := New(filepath.Join(dir, "app", "data"))
 	t.Cleanup(folders.CloseAll)
-	folder, err := folders.Add(dir)
+	folder, err := folders.Add(dir, folders.Generation())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +158,11 @@ func TestUpload(t *testing.T) {
 	if err := l.Download(t.Context(), "", "f", func(int64) (io.Writer, error) { return &b, nil }); err != nil || b.String() != "newer" {
 		t.Fatalf("%q %v", b.String(), err)
 	}
-	if err := put("NUL:x", "x", 1, true); !errors.Is(err, ErrBadName) {
-		t.Errorf("stream name: %v", err)
+	// A device or stream name is one only on Windows.
+	if runtime.GOOS == "windows" {
+		if err := put("NUL:x", "x", 1, true); !errors.Is(err, ErrBadName) {
+			t.Errorf("stream name: %v", err)
+		}
 	}
 	// Nothing partial stays.
 	es, _, err := l.Entries("")
@@ -194,11 +197,61 @@ func TestOperations(t *testing.T) {
 	if err := l.Delete("", "", true); err == nil {
 		t.Error("deleted the folder itself")
 	}
-	folders := New()
-	if _, err := folders.Add("relative"); !errors.Is(err, ErrBadName) {
+	folders := New("")
+	if _, err := folders.Add("relative", 0); !errors.Is(err, ErrBadName) {
 		t.Error(err)
 	}
 	if _, err := folders.FS("x"); !errors.Is(err, ErrNoFolder) {
 		t.Error(err)
 	}
 }
+
+// The app's own folder cannot be opened, listed, written or taken along
+// (T111, T126), and a choice made before Lock is void.
+func TestProtected(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	data := filepath.Join(base, "app", "data")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folders := New(data)
+	t.Cleanup(folders.CloseAll)
+	if _, err := folders.Add(data, 0); !errors.Is(err, ErrProtected) {
+		t.Error(err)
+	}
+	folder, err := folders.Add(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := folders.FS(folder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper := "data"
+	if runtime.GOOS == "windows" {
+		upper = "DATA"
+	}
+	for name, err := range map[string]error{
+		"list":   second(l.Entries("app/data")),
+		"write":  l.Upload(t.Context(), "app/"+upper, "local-terminal.enabled", 0, false, strings.NewReader("")),
+		"mkdir":  l.Mkdir(t.Context(), "app/data", "x"),
+		"delete": l.Delete("", "app", true),
+		"self":   l.Delete("app", "data", true),
+		"rename": l.Rename("", "app", "other"),
+	} {
+		if !errors.Is(err, ErrProtected) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := l.Upload(t.Context(), "app", "beside", 1, false, strings.NewReader("x")); err != nil {
+		t.Error(err)
+	}
+	gen := folders.Generation()
+	folders.CloseAll()
+	if _, err := folders.Add(base, gen); !errors.Is(err, ErrNoFolder) {
+		t.Error("opened after CloseAll: ", err)
+	}
+}
+
+func second(_ []Entry, _ bool, err error) error { return err }

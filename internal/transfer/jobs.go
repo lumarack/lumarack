@@ -12,11 +12,15 @@ import (
 
 // Limits of the queue.
 const (
-	// runningPerOwner is how many jobs of one login run at once.
-	runningPerOwner = 2
-	// maxJobsPerOwner bounds one login's queue and history.
-	maxJobsPerOwner = 50
-	maxJobs         = 500
+	// runningPerUser is how many jobs of one user run at once.
+	runningPerUser = 2
+	// maxJobsPerUser bounds one user's queue and history.
+	maxJobsPerUser = 50
+	maxJobs        = 500
+	// historyLife is how long a finished job is kept.
+	historyLife = time.Hour
+	// endWait is how long ending a login waits for its jobs to clean up.
+	endWait = 5 * time.Second
 )
 
 // States of a job.
@@ -47,6 +51,9 @@ type Job struct {
 }
 
 type job struct {
+	finishedAt time.Time
+	// done is closed when a started job's goroutine ended.
+	done   chan struct{}
 	owner  Owner
 	view   Job
 	req    Request
@@ -65,31 +72,42 @@ type Jobs struct {
 	closed bool
 	wg     sync.WaitGroup
 	now    func() time.Time
+	ended  func(Job)
 }
 
-// NewJobs returns an empty queue.
-func NewJobs() *Jobs { return &Jobs{now: time.Now} }
+// NewJobs returns an empty queue. ended, if not nil, is told of every job
+// that ran, for the log; it must not call back into the queue.
+func NewJobs(ended func(Job)) *Jobs { return &Jobs{now: time.Now, ended: ended} }
 
 // Add queues r for o. ctx carries the values the file systems need; the job
 // does not end with it, only with Cancel, EndSession or Close.
 func (q *Jobs) Add(ctx context.Context, o Owner, r Request, info any) (Job, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	mine, oldest := 0, -1
-	for i, j := range q.list {
-		if j.owner.Session != o.Session {
-			continue
-		}
-		mine++
-		if oldest < 0 && j.finished() {
-			oldest = i
+	old := q.now().Add(-historyLife)
+	q.list = slices.DeleteFunc(q.list, func(j *job) bool { return j.finished() && j.finishedAt.Before(old) })
+	// A full queue makes room by forgetting the oldest finished job: the
+	// user's own first, then anyone's.
+	evict := func(match func(*job) bool) {
+		if i := slices.IndexFunc(q.list, func(j *job) bool { return j.finished() && match(j) }); i >= 0 {
+			q.list = slices.Delete(q.list, i, i+1)
 		}
 	}
-	if mine >= maxJobsPerOwner && oldest >= 0 {
-		q.list = slices.Delete(q.list, oldest, oldest+1)
-		mine--
+	mine := func() (n int) {
+		for _, j := range q.list {
+			if j.owner.User == o.User {
+				n++
+			}
+		}
+		return n
 	}
-	if q.closed || mine >= maxJobsPerOwner || len(q.list) >= maxJobs {
+	if mine() >= maxJobsPerUser {
+		evict(func(j *job) bool { return j.owner.User == o.User })
+	}
+	if len(q.list) >= maxJobs {
+		evict(func(*job) bool { return true })
+	}
+	if q.closed || mine() >= maxJobsPerUser || len(q.list) >= maxJobs {
 		return Job{}, ErrQueueFull
 	}
 	var b [12]byte
@@ -98,26 +116,26 @@ func (q *Jobs) Add(ctx context.Context, o Owner, r Request, info any) (Job, erro
 	j.ctx, j.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	q.list = append(q.list, j)
 	view := j.view
-	q.startLocked(o.Session)
+	q.startLocked(o.User)
 	return view, nil
 }
 
-// startLocked starts queued jobs of a session while it has room.
-func (q *Jobs) startLocked(session string) {
+// startLocked starts queued jobs of a user while there is room.
+func (q *Jobs) startLocked(user string) {
 	running := 0
 	for _, j := range q.list {
-		if j.owner.Session == session && j.view.State == StateRunning {
+		if j.owner.User == user && j.view.State == StateRunning {
 			running++
 		}
 	}
 	for _, j := range q.list {
-		if running >= runningPerOwner || q.closed {
+		if running >= runningPerUser || q.closed {
 			return
 		}
-		if j.owner.Session != session || j.view.State != StateQueued {
+		if j.owner.User != user || j.view.State != StateQueued {
 			continue
 		}
-		j.view.State = StateRunning
+		j.view.State, j.done = StateRunning, make(chan struct{})
 		running++
 		q.wg.Add(1)
 		go q.run(j)
@@ -126,6 +144,7 @@ func (q *Jobs) startLocked(session string) {
 
 func (q *Jobs) run(j *job) {
 	defer q.wg.Done()
+	defer close(j.done)
 	p, err := Run(j.ctx, j.req, func(p Progress) {
 		q.mu.Lock()
 		j.view.Progress = p
@@ -143,8 +162,12 @@ func (q *Jobs) run(j *job) {
 		j.view.State = StateDone
 	}
 	j.cancel()
+	j.finishedAt = q.now()
 	j.req = Request{} // the file systems are not held for the history
-	q.startLocked(j.owner.Session)
+	if q.ended != nil {
+		q.ended(j.view)
+	}
+	q.startLocked(j.owner.User)
 }
 
 // List returns o's jobs, oldest first.
@@ -170,7 +193,7 @@ func (q *Jobs) Cancel(o Owner, id string) bool {
 		}
 		j.cancel()
 		if j.view.State == StateQueued {
-			j.view.State, j.req = StateCancelled, Request{}
+			j.view.State, j.req, j.finishedAt = StateCancelled, Request{}, q.now()
 		}
 		return true
 	}
@@ -191,14 +214,32 @@ func (q *Jobs) EndSession(session string) {
 
 func (q *Jobs) end(match func(Owner) bool) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	var running []chan struct{}
+	var users []string
 	q.list = slices.DeleteFunc(q.list, func(j *job) bool {
 		if !match(j.owner) {
 			return false
 		}
 		j.cancel()
+		if j.view.State == StateRunning {
+			running = append(running, j.done)
+		}
+		users = append(users, j.owner.User)
 		return true
 	})
+	for _, u := range users {
+		q.startLocked(u)
+	}
+	q.mu.Unlock()
+	// Partial files are removed before what they are in is closed.
+	wait := time.After(endWait)
+	for _, done := range running {
+		select {
+		case <-done:
+		case <-wait:
+			return
+		}
+	}
 }
 
 // EndAll cancels and forgets every job.

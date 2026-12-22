@@ -124,10 +124,8 @@ func remoteDetails(details map[string]any, e Endpoint) {
 		return
 	}
 	details["via"] = e.Via
-	if e.Username != "" {
-		details["username"] = e.Username
-	}
-	if e.Share != (Share{}) {
+	if e.Kind == KindRDP {
+		details["username"], details["domain"] = e.Username, e.Domain
 		details["share_drives"], details["share_printers"], details["share_clipboard"] =
 			e.Share.Drives, e.Share.Printers, e.Share.Clipboard
 	}

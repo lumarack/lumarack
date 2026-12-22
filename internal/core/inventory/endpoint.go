@@ -271,6 +271,9 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 		}
 		oldAddress, oldPort := e.Address, e.Port
 		if IsRemoteKind(e.Kind) {
+			was := map[string]any{}
+			remoteDetails(was, e)
+			ev.Details["was"] = was
 			if err := changeRemote(&e, u); err != nil {
 				return err
 			}
@@ -401,6 +404,7 @@ func (s *Service) DeleteEndpoint(ctx context.Context, actorID, workspaceID, host
 			return err
 		}
 		endpointDetails(ev.Details, hostID, e)
+		remoteDetails(ev.Details, e)
 		query := `DELETE FROM endpoints
 			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`
 		if IsRemoteKind(e.Kind) {

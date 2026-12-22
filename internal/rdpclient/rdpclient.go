@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -31,6 +32,12 @@ const (
 	recheckEvery = 15 * time.Second
 	maxTunnels   = 8
 	maxConns     = 8
+	// maxDials bounds how often one tunnel connects in a minute: each
+	// connection logs in over SSH.
+	maxDials = 30
+	// handedOver is how long a tunnel waits after a client that ended at
+	// once, as one that passed the work to a running one does.
+	handedOver = time.Minute
 	// dirName holds the .rdp files, inside the private data directory.
 	dirName = "rdp"
 )
@@ -58,9 +65,14 @@ type Client struct {
 	dir  string
 	name string
 	path string
+	// handsOver says that the client may pass the work to one that is
+	// running, and end: only Remmina does.
+	handsOver bool
 	// start runs the client with a file or address and returns a channel
 	// closed when it ends.
 	start func(path, file string, t remotex.RDPSettings) (<-chan struct{}, error)
+	// content is the file the client is started with, and its extension.
+	content func(t remotex.RDPSettings) ([]byte, string, error)
 
 	mu      sync.Mutex
 	tunnels map[*tunnel]bool
@@ -70,11 +82,12 @@ type Client struct {
 // New finds the computer's client and removes files left from before.
 func New(cfg Config) *Client {
 	c := &Client{cfg: cfg, dir: filepath.Join(cfg.Dir, dirName), tunnels: map[*tunnel]bool{}, files: map[string]bool{},
-		start: startClient}
+		start: startClient, content: clientFile, handsOver: runtime.GOOS == "linux"}
 	c.name, c.path = findClient()
 	// Only regular files this package named.
 	old, _ := filepath.Glob(filepath.Join(c.dir, "*.rdp"))
-	for _, f := range old {
+	profiles, _ := filepath.Glob(filepath.Join(c.dir, "*.remmina"))
+	for _, f := range append(old, profiles...) {
 		if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
 			_ = os.Remove(f)
 		}
@@ -102,13 +115,12 @@ func (c *Client) Launch(ctx context.Context, t remotex.Target) error {
 		addr := tun.ln.Addr().(*net.TCPAddr)
 		s.Address, s.Port = addr.IP.String(), addr.Port
 	}
-	// Checked and built also when the client takes no file.
-	data, err := remotex.RDPFile(s)
+	data, ext, err := c.content(s)
 	if err != nil {
 		tun.close()
 		return err
 	}
-	file, err := c.write(data)
+	file, err := c.write(data, ext)
 	if err != nil {
 		tun.close()
 		return err
@@ -125,10 +137,15 @@ func (c *Client) Launch(ctx context.Context, t remotex.Target) error {
 		started := time.Now()
 		select {
 		case <-done:
-			// A client that handed over to a running one ends at once; the
-			// tunnel then ends by being idle.
+			// A client that handed over to a running one ends at once; that
+			// one still has to read the file and use the tunnel.
 			if time.Since(started) > 10*time.Second {
 				tun.close()
+			} else {
+				tun.hurry()
+				if c.handsOver {
+					<-timer.C
+				}
 			}
 		case <-timer.C:
 		}
@@ -148,13 +165,13 @@ func (c *Client) Launch(ctx context.Context, t remotex.Target) error {
 
 // write puts data in a new file with a random name, which nobody else may
 // read.
-func (c *Client) write(data []byte) (string, error) {
+func (c *Client) write(data []byte, ext string) (string, error) {
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating the .rdp directory: %w", err)
 	}
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	path := filepath.Join(c.dir, hex.EncodeToString(b[:])+".rdp")
+	path := filepath.Join(c.dir, hex.EncodeToString(b[:])+ext)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a random name in the private directory
 	if err != nil {
 		return "", fmt.Errorf("creating the .rdp file: %w", err)
@@ -211,9 +228,16 @@ type tunnel struct {
 
 	mu    sync.Mutex
 	conns map[io.Closer]bool
+	// legs are the SSH connections in use, which are rechecked too: a
+	// revoked key ends an open session.
+	legs  map[remotex.Tunnel]bool
 	open  int
 	used  bool
 	quiet time.Time
+	// unusedFor is how long the tunnel waits for its first connection.
+	unusedFor time.Duration
+	since     time.Time
+	dials     int
 }
 
 func (c *Client) openTunnel(ctx context.Context, target remotex.Target) (*tunnel, error) {
@@ -226,7 +250,8 @@ func (c *Client) openTunnel(ctx context.Context, target remotex.Target) (*tunnel
 	if err != nil {
 		return nil, fmt.Errorf("opening the tunnel: %w", err)
 	}
-	t := &tunnel{c: c, target: target, ln: ln, ended: make(chan struct{}), conns: map[io.Closer]bool{}, quiet: time.Now()}
+	t := &tunnel{c: c, target: target, ln: ln, ended: make(chan struct{}), conns: map[io.Closer]bool{},
+		legs: map[remotex.Tunnel]bool{}, quiet: time.Now(), unusedFor: firstConnect}
 	t.ctx, t.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	c.tunnels[t] = true
 	go t.accept()
@@ -257,10 +282,14 @@ func (t *tunnel) track(c io.Closer) bool {
 func (t *tunnel) pipe(local net.Conn) {
 	defer func() { _ = local.Close() }()
 	t.mu.Lock()
-	if t.open >= maxConns {
+	if now := time.Now(); now.Sub(t.since) >= time.Minute {
+		t.since, t.dials = now, 0
+	}
+	if t.open >= maxConns || t.dials >= maxDials {
 		t.mu.Unlock()
 		return
 	}
+	t.dials++
 	t.open++
 	t.used = true
 	t.mu.Unlock()
@@ -275,7 +304,7 @@ func (t *tunnel) pipe(local net.Conn) {
 		t.c.cfg.Logger.Info("Remote Desktop tunnel refused", "err", err)
 		return
 	}
-	remote, _, err := t.c.cfg.Remote.Dial(t.ctx, t.target)
+	remote, leg, err := t.c.cfg.Remote.Dial(t.ctx, t.target)
 	if err != nil {
 		t.c.cfg.Logger.Info("Remote Desktop tunnel", "err", err)
 		return
@@ -283,6 +312,16 @@ func (t *tunnel) pipe(local net.Conn) {
 	defer func() { _ = remote.Close() }()
 	if !t.track(local) || !t.track(remote) {
 		return
+	}
+	if leg != nil {
+		t.mu.Lock()
+		t.legs[leg] = true
+		t.mu.Unlock()
+		defer func() {
+			t.mu.Lock()
+			delete(t.legs, leg)
+			t.mu.Unlock()
+		}()
 	}
 	defer func() {
 		t.mu.Lock()
@@ -306,18 +345,47 @@ func (t *tunnel) watch() {
 			return
 		case <-tick.C:
 		}
-		t.mu.Lock()
-		limit := tunnelIdle
-		if !t.used {
-			limit = firstConnect
-		}
-		idle := t.open == 0 && time.Since(t.quiet) >= limit
-		t.mu.Unlock()
-		if idle || t.c.cfg.Remote.Recheck(t.ctx, t.target, nil) != nil {
+		if t.over() {
 			t.close()
 			return
 		}
 	}
+}
+
+// over reports whether the tunnel is idle, or the user or one of its SSH
+// connections may no longer go on.
+func (t *tunnel) over() bool {
+	t.mu.Lock()
+	limit := tunnelIdle
+	if !t.used {
+		limit = t.unusedFor
+	}
+	idle := t.open == 0 && time.Since(t.quiet) >= limit
+	legs := []remotex.Tunnel{nil}
+	for l := range t.legs {
+		legs = append(legs, l)
+	}
+	t.mu.Unlock()
+	if idle {
+		return true
+	}
+	for _, l := range legs {
+		if t.c.cfg.Remote.Recheck(t.ctx, t.target, l) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hurry shortens the wait for the first connection, after a client that
+// ended at once.
+func (t *tunnel) hurry() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.unusedFor, t.quiet = handedOver, time.Now()
 }
 
 // close ends the tunnel and its connections. A nil tunnel is none.

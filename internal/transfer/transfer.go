@@ -21,6 +21,17 @@ const (
 	MaxItems = 10000
 	// MaxDepth is how deep a job follows folders.
 	MaxDepth = 32
+	// maxListed bounds the entries of all listings of one job, both sides.
+	maxListed = 10 * MaxItems
+	// MaxJobBytes is the most one job copies, as listed at its start.
+	MaxJobBytes = 64 << 30
+	// grownAllowance is how much larger than listed a file may be when it
+	// is read.
+	grownAllowance = 64 << 20
+	// listAfter bounds one listing or new folder, planAfter all of the
+	// walk before the copy.
+	listAfter = 60 * time.Second
+	planAfter = 10 * time.Minute
 	// maxFailures is how many failed names a job keeps.
 	maxFailures = 20
 	// stallAfter ends a file that moved no data for this long.
@@ -58,7 +69,9 @@ var (
 	ErrTooMany = errors.New("too many files or folders for one transfer")
 	// ErrNotFound is a source name that is not there.
 	ErrNotFound = errors.New("no such file or folder")
-	errStalled  = errors.New("the transfer stalled")
+	// ErrChanged is a source file that is far larger than it was listed.
+	ErrChanged = errors.New("the file changed while it was copied")
+	errStalled = errors.New("the transfer stalled")
 )
 
 // Entry is one file or folder. Unsafe marks a name that may not be used:
@@ -147,13 +160,30 @@ type run struct {
 	items  []item
 	// taken holds the names of destination folders that were listed.
 	taken map[string]map[string]Entry
+	// mine holds the destination names this job itself writes.
+	mine map[string]bool
+	// seen counts the source entries visited, listed all entries listed.
+	seen, listed int
+}
+
+// list is one bounded listing.
+func (j *run) list(ctx context.Context, side FS, dir string) ([]Entry, bool, error) {
+	lctx, cancel := context.WithTimeout(ctx, listAfter)
+	defer cancel()
+	entries, truncated, err := side.List(lctx, dir)
+	if j.listed += len(entries) + 1; j.listed > maxListed {
+		return nil, false, ErrTooMany
+	}
+	return entries, truncated, err
 }
 
 // Run copies what r names and reports progress. It returns the final
 // progress, and an error when the job ended early.
 func Run(ctx context.Context, r Request, report func(Progress)) (Progress, error) {
-	j := &run{req: r, report: report, taken: map[string]map[string]Entry{}}
-	err := j.plan(ctx)
+	j := &run{req: r, report: report, taken: map[string]map[string]Entry{}, mine: map[string]bool{}}
+	pctx, cancel := context.WithTimeout(ctx, planAfter)
+	err := j.plan(pctx)
+	cancel()
 	if err == nil {
 		j.tell()
 		err = j.copyAll(ctx)
@@ -182,7 +212,7 @@ func (j *run) fatal(ctx context.Context, err error) bool {
 
 // plan walks the source and decides every name before anything is copied.
 func (j *run) plan(ctx context.Context) error {
-	entries, truncated, err := j.req.From.List(ctx, j.req.FromDir)
+	entries, truncated, err := j.list(ctx, j.req.From, j.req.FromDir)
 	if err != nil {
 		return fmt.Errorf("listing the source: %w", err)
 	}
@@ -213,7 +243,7 @@ func (j *run) existing(ctx context.Context, dir string) (map[string]Entry, error
 	if m, ok := j.taken[dir]; ok {
 		return m, nil
 	}
-	entries, truncated, err := j.req.To.List(ctx, dir)
+	entries, truncated, err := j.list(ctx, j.req.To, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +259,8 @@ func (j *run) existing(ctx context.Context, dir string) (map[string]Entry, error
 }
 
 func (j *run) add(ctx context.Context, fromDir, toDir string, e Entry, depth int) error {
-	if len(j.items) >= MaxItems || depth > MaxDepth {
+	// Every entry counts, whatever becomes of it.
+	if j.seen++; j.seen > MaxItems || depth > MaxDepth {
 		return ErrTooMany
 	}
 	if err := ctx.Err(); err != nil {
@@ -256,7 +287,7 @@ func (j *run) add(ctx context.Context, fromDir, toDir string, e Entry, depth int
 			return nil
 		}
 		from, to := j.req.From.Join(fromDir, e.Name), j.req.To.Join(toDir, e.Name)
-		children, truncated, err := j.req.From.List(ctx, from)
+		children, truncated, err := j.list(ctx, j.req.From, from)
 		if err != nil {
 			if j.fatal(ctx, err) {
 				return err
@@ -279,6 +310,13 @@ func (j *run) add(ctx context.Context, fromDir, toDir string, e Entry, depth int
 		}
 		return nil
 	}
+	// Two source names that are one name on the destination do not
+	// overwrite each other.
+	twice := exists && j.mine[j.req.To.Join(toDir, j.key(e.Name))]
+	if twice && j.req.Conflict != KeepBoth {
+		j.fail(e.Name, ErrExists)
+		return nil
+	}
 	if exists {
 		switch {
 		case j.req.Conflict == Skip:
@@ -299,9 +337,12 @@ func (j *run) add(ctx context.Context, fromDir, toDir string, e Entry, depth int
 		}
 	}
 	there[j.key(it.toName)] = Entry{Name: it.toName, Kind: KindFile}
+	j.mine[j.req.To.Join(toDir, j.key(it.toName))] = true
 	j.items = append(j.items, it)
 	j.p.Files++
-	j.p.Bytes += it.size
+	if j.p.Bytes += it.size; j.p.Bytes > MaxJobBytes || it.size > MaxJobBytes {
+		return ErrTooMany
+	}
 	return nil
 }
 
@@ -340,9 +381,11 @@ func (j *run) copyAll(ctx context.Context) error {
 		j.tell()
 		var err error
 		if it.dir {
-			if err = j.req.To.Mkdir(ctx, it.toDir, it.toName); errors.Is(err, ErrExists) {
+			mctx, cancel := context.WithTimeout(ctx, listAfter)
+			if err = j.req.To.Mkdir(mctx, it.toDir, it.toName); errors.Is(err, ErrExists) {
 				err = nil
 			}
+			cancel()
 			if err != nil {
 				broken[j.req.To.Join(it.toDir, it.toName)] = true
 			}
@@ -418,6 +461,11 @@ func (j *run) copyFile(parent context.Context, it item) error {
 			}
 			return cause(ctx, err)
 		}
+	}
+	if size > it.size+grownAllowance {
+		_ = pr.CloseWithError(io.ErrClosedPipe)
+		// The download ends with the closed pipe.
+		return errors.Join(ErrChanged, <-down)
 	}
 	uerr := j.req.To.Upload(ctx, it.toDir, it.toName, size, it.overwrite, pr)
 	// An upload that ended early must not leave the download blocked.

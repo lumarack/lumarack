@@ -65,9 +65,23 @@ type remoteHandlers struct {
 	rdp    RDPClient // nil on the server
 	th     *terminalHandlers
 	logger *slog.Logger
+	// refusals bounds how many refusal events one user can cause.
+	refusals *refusalGate
+}
+
+// remoteRefusalBurst is how many refusals of one kind a user has recorded a
+// minute.
+const remoteRefusalBurst = 5
+
+// refuse records a refused request, at a bounded rate.
+func (h *remoteHandlers) refuse(ctx context.Context, action string, t remotex.Target, reason string) {
+	if ok, _ := h.refusals.pass(t.ActorID + "\x00" + action + "\x00" + reason); ok {
+		h.s.Refuse(ctx, action, t, reason)
+	}
 }
 
 func (h *remoteHandlers) register(rt *router, desktopMode bool) {
+	h.refusals = newBurstGate(time.Minute, limiterKeys, remoteRefusalBurst, h.th.now)
 	connect := workspace(rbac.PermConnect).scopedHost("host")
 	const base = "/api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}"
 	rt.websocket("GET "+base+"/vnc", connect, h.vnc)
@@ -160,11 +174,12 @@ func (h *remoteHandlers) rdpFile(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.s.Target(r.Context(), req)
 	if err != nil {
-		h.s.Refuse(r.Context(), remotex.ActionRDPDownload, remotex.Target{Request: req}, remotex.Code(err))
+		h.refuse(r.Context(), remotex.ActionRDPDownload, remotex.Target{Request: req}, remotex.Code(err))
 		h.fail(w, "preparing an .rdp file", err)
 		return
 	}
 	if t.Path != remotex.PathDirect {
+		h.refuse(r.Context(), remotex.ActionRDPDownload, t, "tunnelled")
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "tunnelled",
 			"error": "This target is reached through SSH or a jump host, which an .rdp file cannot do. Open it from the desktop app."})
 		return
@@ -173,6 +188,7 @@ func (h *remoteHandlers) rdpFile(w http.ResponseWriter, r *http.Request) {
 	file, err := remotex.RDPFile(remotex.RDPSettings{Address: e.Address, Port: e.Port, Username: e.Username,
 		Domain: e.Domain, Share: e.Share})
 	if err != nil {
+		h.refuse(r.Context(), remotex.ActionRDPDownload, t, "bad_value")
 		h.fail(w, "writing an .rdp file", err)
 		return
 	}
@@ -204,19 +220,31 @@ func (h *remoteHandlers) rdpClient(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"client": h.rdp.Client()})
 }
 
-// rdpLaunch starts this computer's Remote Desktop client. The record says
-// that a client was started, not that a session succeeded.
+// rdpShown is what the page showed the user before the launch.
+type rdpShown struct {
+	Address  string          `json:"address"`
+	Port     int             `json:"port"`
+	Username string          `json:"username"`
+	Domain   string          `json:"domain"`
+	Share    inventory.Share `json:"share"`
+}
+
+// rdpLaunch starts this computer's Remote Desktop client with what the user
+// was shown: an endpoint changed meanwhile is not started. The record is
+// written first, and says that a client was started, not that a session
+// succeeded.
 func (h *remoteHandlers) rdpLaunch(w http.ResponseWriter, r *http.Request) {
 	if !h.ready(w) {
 		return
 	}
 	var body struct {
-		Confirm string `json:"confirm"`
+		Confirm string    `json:"confirm"`
+		Shown   *rdpShown `json:"shown"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if body.Confirm != "" && body.Confirm != envProd {
+	if body.Confirm != "" && body.Confirm != envProd || body.Shown == nil {
 		writeError(w, http.StatusBadRequest, "Unknown confirmation.")
 		return
 	}
@@ -226,13 +254,25 @@ func (h *remoteHandlers) rdpLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.s.Target(r.Context(), req)
 	if err != nil {
-		h.s.Refuse(r.Context(), remotex.ActionRDPLaunch, remotex.Target{Request: req}, remotex.Code(err))
+		h.refuse(r.Context(), remotex.ActionRDPLaunch, remotex.Target{Request: req}, remotex.Code(err))
 		h.fail(w, "starting Remote Desktop", err)
 		return
 	}
+	e := t.Endpoint
+	if *body.Shown != (rdpShown{Address: e.Address, Port: e.Port, Username: e.Username, Domain: e.Domain, Share: e.Share}) {
+		h.refuse(r.Context(), remotex.ActionRDPLaunch, t, "changed")
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "changed",
+			"error": "This endpoint changed since you opened it. Look at it again."})
+		return
+	}
 	if h.rdp.Client() == "" {
+		h.refuse(r.Context(), remotex.ActionRDPLaunch, t, "no_client")
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"code": "no_client",
 			"error": "No Remote Desktop client was found on this computer."})
+		return
+	}
+	if err := h.s.Record(r.Context(), remotex.Event(remotex.ActionRDPLaunch, t)); err != nil {
+		h.fail(w, "recording a Remote Desktop launch", err)
 		return
 	}
 	if err := h.rdp.Launch(r.Context(), t); err != nil {
@@ -241,9 +281,6 @@ func (h *remoteHandlers) rdpLaunch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "start_failed",
 			"error": "The Remote Desktop client could not be started. See the app's log."})
 		return
-	}
-	if err := h.s.Record(r.Context(), remotex.Event(remotex.ActionRDPLaunch, t)); err != nil {
-		h.logger.Error("recording a Remote Desktop launch", "err", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"client": h.rdp.Client(), "tunnelled": t.Path != remotex.PathDirect})
 }

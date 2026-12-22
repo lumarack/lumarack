@@ -38,5 +38,6 @@ type LocalFiles interface {
 	Entries(folder, dir string) (entries []LocalEntry, truncated bool, err error)
 	Mkdir(ctx context.Context, folder, dir, name string) error
 	Rename(folder, dir, name, to string) error
-	Delete(folder, dir, name string, recursive bool) error
+	// Delete is recorded, so it says who asks.
+	Delete(ctx context.Context, actorID, folder, dir, name string, recursive bool) error
 }
