@@ -26,6 +26,9 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      onLineFeed() {},
+      altScreen: () => false,
+      mark: () => null,
       onKey(f: (e: KeyboardEvent) => boolean) {
         t.key = f;
       },

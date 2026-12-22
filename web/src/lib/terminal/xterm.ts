@@ -9,9 +9,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import type { RecordSource } from '../macros/recorder.svelte';
+import { readAt } from './buffer';
 import { attachHighlighter, type HighlightPalette, type HighlightRule } from './highlight';
 
-export interface Xterm {
+export interface Xterm extends RecordSource {
+  /** The terminal processed a line feed. */
+  onLineFeed(f: () => void): void;
   write(data: Uint8Array): void;
   onData(f: (data: string) => void): void;
   onBinary(f: (data: string) => void): void;
@@ -131,6 +135,18 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
   return {
     write: (data) => term.write(data),
     onData: (f) => void term.onData(f),
+    onLineFeed: (f) => void term.onLineFeed(f),
+    altScreen: () => term.buffer.active.type === 'alternate',
+    mark: () => {
+      const x = term.buffer.active.cursorX;
+      // A marker moves with its line when the scrollback is trimmed.
+      const marker = term.buffer.active.type === 'alternate' ? undefined : term.registerMarker(0);
+      if (!marker) return null;
+      return {
+        read: () => (marker.line < 0 ? null : readAt(term.buffer.normal, marker.line, x)),
+        dispose: () => marker.dispose(),
+      };
+    },
     onBinary: (f) => void term.onBinary(f),
     onKey: (f) => term.attachCustomKeyEventHandler(f),
     paste: (text) => term.paste(text),

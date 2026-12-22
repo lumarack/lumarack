@@ -84,6 +84,7 @@
   import type { SendTargets } from '../macros/targets';
   import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import Braces from '@lucide/svelte/icons/braces';
+  import CircleDot from '@lucide/svelte/icons/circle-dot';
   import { sendLine } from '../terminal/multiexec';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
@@ -793,6 +794,7 @@
     return key && macros?.phase === 'ready' ? macros.byShortcut(key) : undefined;
   };
   const isShortcut = (e: KeyboardEvent) => isTabShortcut(e) || !!macroOfKey(e);
+  onDestroy(() => tabs.recorder.cancel());
 
   const focusedPane = $derived(tabs.pane(tabs.tab(tabs.active)?.focused ?? -1));
 
@@ -1294,6 +1296,22 @@
     canConnect && settings.macroBar && macros?.phase === 'ready' && macros.macros.length > 0 ? macros : null,
   );
 
+  /** The terminal a recording would start in: the focused one, connected. */
+  const recordable = $derived.by(() => {
+    const p = focusedPane;
+    if (!canConnect || macros?.phase !== 'ready' || !p || (p.kind !== 'terminal' && p.kind !== 'telnet')) return null;
+    return tabs.recorder.pane === null && tabs.sessions.get(p.id)?.phase === 'connected' ? p : null;
+  });
+  function record() {
+    const p = recordable;
+    if (!p || !tabs.recorder.start(p.id)) return;
+    showPane(p);
+  }
+  // Stop opens the editor with what was recorded.
+  $effect(() => {
+    if (tabs.recorder.result && active) untrack(() => (macroPanel = true));
+  });
+
   /**
    * A shortcut or a pinned button (Decision 7): it never runs a macro. A
    * one-line snippet the user need not review again is typed into the
@@ -1471,10 +1489,14 @@
     place={settings.macroBarPlacement}
     onMove={(place) => void settings.update({ macroBarPlacement: place })}
     onHide={() => void settings.update({ macroBar: false })}
+    onRecord={recordable ? record : undefined}
   />
 {/snippet}
 
 {#snippet macroTools()}
+  {#if recordable}
+    <Button variant="ghost" onclick={record}>{#snippet icon()}<CircleDot />{/snippet}Record macro</Button>
+  {/if}
   {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
     <Button variant="ghost" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
     {#if !settings.macroBar && macros.macros.length > 0}
@@ -1699,11 +1721,16 @@
     store={macros}
     canPersonal={canConnect}
     canShared={current?.role === 'admin'}
+    recorded={tabs.recorder.result}
+    onRecordedDone={() => tabs.recorder.cancel()}
     onSend={(m) => {
       macroPanel = false;
       sendingMacro = m;
     }}
-    onClose={() => (macroPanel = false)}
+    onClose={() => {
+      tabs.recorder.cancel();
+      macroPanel = false;
+    }}
   />
 {/if}
 

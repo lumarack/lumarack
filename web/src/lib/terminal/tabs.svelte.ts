@@ -7,6 +7,7 @@
 // a pane into another tab never remounts a terminal (and never reconnects
 // it). Each tab's layout only says where its panes go.
 import { SvelteMap } from 'svelte/reactivity';
+import { MacroRecorder } from '../macros/recorder.svelte';
 import type { SerialPane } from '../serial/serial';
 import type { Environment } from '../types';
 import { Broadcast } from './multiexec.svelte';
@@ -155,6 +156,8 @@ export class TerminalTabs {
   readonly sessions = new SvelteMap<number, TerminalSession>();
   /** Each connected terminal pane's way to take a macro's text (T9.5). */
   readonly inserters = new SvelteMap<number, Inserter>();
+  /** Records a macro from one terminal of this window (R0.10, T102); memory only. */
+  readonly recorder = new MacroRecorder();
   /** The window's MultiExec group (T9.4). */
   readonly broadcast = new Broadcast(this.sessions, (id) => this.pane(id));
   /** Reattach tickets by pane, taken once; never in state. */

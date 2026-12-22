@@ -15,6 +15,7 @@
   import { untrack, type Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
+  import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
@@ -74,6 +75,7 @@
   }
 
   const broadcast = $derived(tabs.broadcast);
+  const recorder = $derived(tabs.recorder);
   /** The connected terminal panes of this window: what a group can hold. */
   const connected = $derived(tabs.panes.filter((p) => p.kind === 'terminal' && sessions.get(p.id)?.phase === 'connected'));
   // A group whose panes all closed ends.
@@ -331,6 +333,17 @@
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
   {/if}
+  {#if recorder.pane !== null}
+    <div class="recordbar">
+      <span class="dot" aria-hidden="true"></span>
+      <span role="status">Recording a macro in {tabs.pane(recorder.pane)?.hostName}</span>
+      <span class="small">{recorder.count} line{recorder.count === 1 ? '' : 's'} so far. Only what the screen shows is recorded.</span>
+      <Button variant="primary" onclick={() => recorder.stop()}>Stop recording</Button>
+      <Button onclick={() => recorder.cancel()}>Cancel</Button>
+    </div>
+  {:else if recorder.notice}
+    <p class="notice small" role="status">{recorder.notice}</p>
+  {/if}
   {#if broadcast.id !== null}
     <BroadcastBar {broadcast} pane={(id) => tabs.pane(id)} />
   {/if}
@@ -389,6 +402,7 @@
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}
               onTyped={p.kind === 'terminal' ? (d) => broadcast.mirror(p.id, d) : undefined}
+              recorder={tabs.recorder}
             />
           {/key}
           {/if}
@@ -467,6 +481,24 @@
   .tools:not(:empty) {
     padding-block: var(--space-1);
     border-bottom: 1px solid var(--border-100);
+  }
+
+  .recordbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    background: var(--bg-200);
+    color: var(--ink-100);
+    border-left: 4px solid var(--status-crit);
+  }
+
+  .dot {
+    width: var(--space-3);
+    height: var(--space-3);
+    border-radius: var(--radius-full);
+    background: var(--status-crit);
   }
 
   .bar {

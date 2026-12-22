@@ -18,6 +18,9 @@ interface FakeXterm {
   size: number;
   dispose: () => void;
   setHighlighting: ReturnType<typeof vi.fn>;
+  lineFeed?: () => void;
+  /** What the screen shows after the prompt. */
+  screen: string;
 }
 const xt = vi.hoisted(() => ({ all: [] as FakeXterm[], webgl: true }));
 vi.mock('./xterm', () => ({
@@ -38,6 +41,13 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      screen: '',
+      lineFeed: undefined as (() => void) | undefined,
+      onLineFeed(f: () => void) {
+        t.lineFeed = f;
+      },
+      altScreen: () => false,
+      mark: () => ({ read: () => ({ before: '$ ', previous: '', after: t.screen, following: [] }), dispose() {} }),
       onKey(f: (e: KeyboardEvent) => boolean) {
         t.key = f;
       },
@@ -1230,5 +1240,47 @@ describe('Telnet panes (T9.7)', () => {
     expect(await within(telnetPane('lab-01')).findByRole('alert')).toHaveTextContent(
       'The Telnet connection was closed after 15 minutes without traffic.',
     );
+  });
+});
+
+describe('recording a macro (R0.10, T102)', () => {
+  it('records from the screen, and saves only when the user says so', async () => {
+    await start('operator', {
+      more: {
+        [`GET ${ws}/macros`]: { status: 200, body: { macros: [] } },
+        [`GET ${ws}/macros-prefs`]: { status: 200, body: { sent: {}, shortcuts: {}, pinned: [] } },
+      },
+    });
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    const t = xt.all[0];
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Record macro' }));
+    expect(screen.getByText('Recording a macro in db-01')).toBeInTheDocument();
+    const enter = async (text: string, echoed: boolean) => {
+      for (const ch of text) {
+        t.key!(new KeyboardEvent('keydown', { key: ch }));
+        t.data!(ch);
+        await Promise.resolve();
+      }
+      if (echoed) t.screen += text;
+      t.key!(new KeyboardEvent('keydown', { key: 'Enter' }));
+      t.data!('\r');
+      t.lineFeed!();
+      t.screen = '';
+      await Promise.resolve();
+    };
+    await enter('uptime', true);
+    await enter('hunter2', false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Save the recorded macro' });
+    expect(within(dialog).getByLabelText('Command')).toHaveValue('uptime');
+    expect(dialog).toHaveTextContent('1 line was left out: nothing was shown on screen, maybe a password.');
+    expect(dialog).not.toHaveTextContent('hunter2');
+    expect(server.writes()).toHaveLength(0);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard recording' }));
+    expect(server.writes()).toHaveLength(0);
   });
 });

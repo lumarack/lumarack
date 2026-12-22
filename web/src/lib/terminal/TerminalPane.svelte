@@ -42,6 +42,7 @@
     type SerialSettings,
   } from '../serial/serial';
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
+  import type { MacroRecorder } from '../macros/recorder.svelte';
   import { getHighlightRules } from './highlight-rules.svelte';
   import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
@@ -81,6 +82,8 @@
     onBroadcast?: () => void;
     /** What the user typed or pasted here, for live broadcast; never the terminal's own answers. */
     onTyped?: (data: string | Uint8Array<ArrayBuffer>) => void;
+    /** Records a macro from what the user types here (R0.10, T102). */
+    recorder?: MacroRecorder;
   }
 
   let {
@@ -103,6 +106,7 @@
     broadcastMode = null,
     onBroadcast,
     onTyped,
+    recorder,
   }: Props = $props();
 
   /**
@@ -323,7 +327,11 @@
           return 'sent';
         },
       });
+      if (!serial) recorder?.register(tab.id, t);
+      t.onLineFeed(() => recorder?.lineFeed(tab.id));
       t.onData((d) => {
+        // Before it is sent, so the mark is where its echo will begin.
+        if (userInput) recorder?.typed(tab.id, d);
         s.input(d);
         if (userInput && !plain) onTyped?.(d);
       });
@@ -358,6 +366,7 @@
       session?.close();
       onSession?.(null);
       onInserter?.(null);
+      recorder?.unregister(tab.id);
       term?.dispose();
       term = null;
     };
