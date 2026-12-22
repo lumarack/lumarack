@@ -9,6 +9,8 @@ on:
   # Weekly, so newly published vulnerabilities are reported without a push.
   schedule:
     - cron: "17 5 * * 1"
+  # By hand, which also runs the macOS job.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -208,8 +210,12 @@ jobs:
       - name: Build the desktop app
         run: make desktop-linux
 
+  # Only on a manual run (Actions, CI, Run workflow) until the macOS app ships
+  # (T10.4c): nothing is released for macOS, and GitHub often assigns this job
+  # no runner, which turns the whole run red.
   desktop-macos:
     name: desktop core (macos)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     # macos-14 is no longer offered ("configuration macos-14-arm64-us-default is
     # not supported"). The runner image does not set the app's minimum macOS
