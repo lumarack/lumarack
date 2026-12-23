@@ -129,17 +129,22 @@ var scopedRoutes = map[string]string{
 	// T10.2a: runbooks. A scoped member reads the list, one runbook without
 	// its targets block and raw text, and its file names; the raw text, the
 	// revisions and every write stay workspace-wide.
-	"GET /api/workspaces/{workspace}/runbooks":                    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runbooks/{runbook}":          "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runbooks/{runbook}/files":    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/layouts":                     "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/layouts":                    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/layouts/{layout}":            "workspace(view).scoped(own)",
-	"PATCH /api/workspaces/{workspace}/layouts/{layout}":          "workspace(view).scoped(own)",
-	"DELETE /api/workspaces/{workspace}/layouts/{layout}":         "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/recordings":                  "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/recordings/{recording}/cast": "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/multiexec/lines":            "workspace(run_fleet).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks":                        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks/{runbook}":              "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks/{runbook}/files":        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts":                         "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/layouts":                        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts/{layout}":                "workspace(view).scoped(own)",
+	"PATCH /api/workspaces/{workspace}/layouts/{layout}":              "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/layouts/{layout}":             "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings":                      "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings/{recording}/cast":     "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/multiexec/lines":                "workspace(run_fleet).scoped(own)",
+	"GET /api/workspaces/{workspace}/assistant":                       "workspace(connect).scoped(own)",
+	"POST /api/workspaces/{workspace}/assistant/preview":              "workspace(connect).scoped(own)",
+	"POST /api/workspaces/{workspace}/assistant/requests":             "workspace(connect).scoped(own)",
+	"GET /api/workspaces/{workspace}/assistant/requests/{request}":    "workspace(connect).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/assistant/requests/{request}": "workspace(connect).scoped(own)",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,

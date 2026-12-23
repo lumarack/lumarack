@@ -29,6 +29,11 @@ var teamForwarded = []string{
 	"GET /api/workspaces/{workspace}/discovery/ranges",
 	"POST /api/workspaces/{workspace}/discovery/ranges",
 	"DELETE /api/workspaces/{workspace}/discovery/ranges/{cidr}",
+	"GET /api/workspaces/{workspace}/assistant",
+	"POST /api/workspaces/{workspace}/assistant/preview",
+	"POST /api/workspaces/{workspace}/assistant/requests",
+	"GET /api/workspaces/{workspace}/assistant/requests/{request}",
+	"DELETE /api/workspaces/{workspace}/assistant/requests/{request}",
 	"POST /api/workspaces/{workspace}/discovery/runs",
 	"GET /api/workspaces/{workspace}/discovery/runs",
 	"GET /api/workspaces/{workspace}/discovery/runs/{run}",
@@ -177,6 +182,8 @@ var teamSockets = []string{
 // accounts, what answers with a secret, a BMC ticket or a file that starts a
 // program here, and administration of the server.
 var teamWithheld = []string{
+	"GET /api/admin/assistant",
+	"PUT /api/admin/assistant",
 	"GET /api/admin/backups",
 	"POST /api/admin/backups",
 	"GET /api/admin/backups/{name}",

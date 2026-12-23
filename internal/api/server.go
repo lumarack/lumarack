@@ -218,6 +218,9 @@ type Config struct {
 	LocalFiles LocalFiles
 	// Remote opens VNC and RDP endpoints (R0.11).
 	Remote Remote
+	// Assistant proposes commands and explains text (R0.12); nil answers 503
+	// on its routes.
+	Assistant Assistant
 	// RDPClient starts this computer's Remote Desktop client (desktop mode
 	// only); nil leaves the route out.
 	RDPClient RDPClient
@@ -478,6 +481,7 @@ func (s *Server) routes() http.Handler {
 	}
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
+	(&assistantHandlers{s: s.cfg.Assistant, logger: s.logger}).register(rt)
 	(&remoteHandlers{s: s.cfg.Remote, rdp: s.cfg.RDPClient, th: th, logger: s.logger}).register(rt, s.cfg.Desktop != nil)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
 	if s.cfg.filesCheckInterval > 0 {

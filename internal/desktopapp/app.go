@@ -324,6 +324,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Terminals:       ssh,
 		Telnet:          telnet,
 		Remote:          remote,
+		Assistant:       compose.Assistant(telnetCfg),
 		RDPClient:       rdp,
 		Recordings:      recordings,
 		Runs:            runs,

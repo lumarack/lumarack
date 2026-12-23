@@ -358,6 +358,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Terminals:      ssh,
 		Telnet:         telnet,
 		Remote:         compose.Remote(telnetCfg, auditLog),
+		Assistant:      compose.Assistant(telnetCfg),
 		Recordings:     recordings,
 		Runs:           runs,
 		Layouts:        userPrefs,
