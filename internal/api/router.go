@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -452,12 +453,22 @@ func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 				writeError(w, http.StatusUnsupportedMediaType, "Send the request as application/json.")
 				return
 			}
-			if r.ContentLength < 0 || r.ContentLength > maxBodyBytes {
+			// The Windows webview sends no Content-Length, so on the desktop
+			// the length may be unknown; the body is bounded either way.
+			if r.ContentLength > maxBodyBytes || r.ContentLength < 0 && !rt.desktop {
 				writeError(w, http.StatusRequestEntityTooLarge, "The request is too large.")
 				return
 			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		case http.MethodPut:
 			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			// The Windows webview sends bytes without a length: the desktop
+			// takes the page's size, and the handler reads no more than it.
+			if rt.desktop && r.ContentLength < 0 {
+				if n, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64); err == nil && n >= 0 {
+					r.ContentLength = n
+				}
+			}
 			switch {
 			case err != nil || mediaType != "application/octet-stream":
 				writeError(w, http.StatusUnsupportedMediaType, "Send the file as application/octet-stream.")

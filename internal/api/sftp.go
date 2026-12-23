@@ -188,10 +188,16 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, sshx.ErrBadPath)
 		return
 	}
+	size := r.ContentLength
+	// The page says how long the file is: a body that lost its data on the
+	// way (the Windows webview does that to a File) must not replace a file.
+	if v := r.URL.Query().Get("size"); v != "" && v != strconv.FormatInt(size, 10) {
+		writeError(w, http.StatusBadRequest, "The file did not arrive whole; nothing was changed.")
+		return
+	}
 	tr := h.newTransfer(w, r)
 	defer tr.finish()
 	ctx := tr.ctx
-	size := r.ContentLength
 	body := tr.reader(http.MaxBytesReader(w, r.Body, size))
 	var full string
 	var n int64

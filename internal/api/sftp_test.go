@@ -284,6 +284,12 @@ func TestSFTPUploadRefusals(t *testing.T) {
 		resp.code() != "exists" {
 		t.Errorf("exists: %d", resp.status)
 	}
+	// A body that lost its data does not replace the file.
+	lost := url.Values{"dir": {"/home/root"}, "name": {"a"}, "overwrite": {"true"}, "size": {"3"}}
+	if resp := fh.send(t, "PUT", fh.base(fh.a.ID)+"/file?"+lost.Encode(), "application/octet-stream",
+		strings.NewReader(""), fh.ops, nil); resp.status != http.StatusBadRequest {
+		t.Errorf("lost body: %d", resp.status)
+	}
 	q := url.Values{"dir": {"/home/root"}, "name": {"a"}, "overwrite": {"true"}}
 	if resp := fh.send(t, "PUT", fh.base(fh.a.ID)+"/file?"+q.Encode(), "application/octet-stream",
 		strings.NewReader("new"), fh.ops, nil); resp.status != http.StatusCreated {

@@ -89,7 +89,8 @@ export function uploadFile(
   file: Blob,
   onProgress: (sent: number, total: number) => void,
 ): Upload<unknown> {
-  const q = new URLSearchParams({ dir, name, overwrite: String(overwrite) });
+  // The server refuses a body of another length before it touches the file.
+  const q = new URLSearchParams({ dir, name, overwrite: String(overwrite), size: String(file.size) });
   return api.upload(`${sftpBase(t)}/file?${q}`, file, onProgress);
 }
 

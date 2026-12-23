@@ -139,6 +139,13 @@ async function readJSON(res: Response): Promise<unknown> {
   }
 }
 
+/** The most of one file the desktop app takes through the page. */
+export const maxDesktopFile = 256 * 1024 * 1024;
+const desktopTooLarge =
+  'This file is too large to send this way in the desktop app. Open its folder with “Open a folder…” in the Files pane and copy it across.';
+/** The desktop app's own page: its webview drops the body of a File. */
+const desktopPage = () => location.protocol === 'wails:' || location.hostname === 'wails.localhost';
+
 function messageOf(body: unknown, status: number): string {
   if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
     return body.error;
@@ -390,8 +397,10 @@ export class Api {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('postFile: not an API path');
     if (this.#csrfToken === null) return { ok: false, kind: 'error', status: 0, message: 'Log in again to send the file.', body: undefined };
     const since = this.#replaced;
+    if (desktopPage() && file.size > maxDesktopFile) return { ok: false, kind: 'error', status: 0, message: desktopTooLarge, body: undefined };
     let res: Response;
     try {
+      const body = desktopPage() ? await file.arrayBuffer() : file;
       res = await this.#fetch(path, {
         method,
         credentials: 'same-origin',
@@ -399,7 +408,7 @@ export class Api {
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
         headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': this.#csrfToken },
-        body: file,
+        body,
       });
     } catch {
       return { ok: false, kind: 'error', status: 0, message: unreachable, body: undefined };
@@ -570,7 +579,8 @@ export class Api {
    * Streams a file as the raw body of a PUT on this server's API, with the
    * CSRF token, reporting the bytes sent. XMLHttpRequest because fetch has
    * no upload progress; the browser reads the file as it sends it, so it
-   * never sits in memory here.
+   * never sits in memory here. The desktop page is the exception: see
+   * desktopPage.
    */
   upload<T>(path: string, file: Blob, onProgress: (sent: number, total: number) => void): Upload<T> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('upload: not an API path');
@@ -581,8 +591,10 @@ export class Api {
     const xhr = new XMLHttpRequest();
     const since = this.#replaced;
     const sent = new URL(path, location.href);
+    let failed!: (message: string, code?: string) => void;
     const done = new Promise<ApiResult<T>>((resolve) => {
       const fail = (message: string, code?: string) => resolve({ ok: false, kind: 'error', status: 0, message, code });
+      failed = fail;
       xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
       xhr.onerror = () => fail(unreachable);
       xhr.ontimeout = () => fail(unreachable);
@@ -608,8 +620,21 @@ export class Api {
     xhr.open('PUT', path);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-CSRF-Token', this.#csrfToken);
-    xhr.send(file);
-    return { abort: () => xhr.abort(), done };
+    let aborted = false;
+    if (!desktopPage()) xhr.send(file);
+    else if (file.size > maxDesktopFile) failed(desktopTooLarge);
+    else
+      void file.arrayBuffer().then(
+        (bytes) => (aborted ? failed(cancelled, 'cancelled') : xhr.send(bytes)),
+        () => failed('The file could not be read.'),
+      );
+    return {
+      abort: () => {
+        aborted = true;
+        xhr.abort();
+      },
+      done,
+    };
   }
 
   /** setupRequired is false once setup is complete (the server answers 404). */

@@ -292,7 +292,7 @@ describe('uploads', () => {
     await waitFor(() => expect(FakeXHR.all).toHaveLength(1));
     const x = FakeXHR.all[0];
     expect(x.method).toBe('PUT');
-    expect(x.url).toBe(`${ws}/hosts/h1/endpoints/e1/sftp/file?dir=%2Fhome%2Foper&name=new.txt&overwrite=false`);
+    expect(x.url).toBe(`${ws}/hosts/h1/endpoints/e1/sftp/file?dir=%2Fhome%2Foper&name=new.txt&overwrite=false&size=${(x.body as File).size}`);
     expect(x.headers).toEqual({ 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': 'csrf-operator' });
     expect(x.body).toBeInstanceOf(File);
     x.progress(1, 4);
