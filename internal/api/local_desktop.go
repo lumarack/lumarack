@@ -95,9 +95,13 @@ func (h *localHandlers) refusal(err error) (status int, code, msg string) {
 	case "unknown_shell":
 		return http.StatusNotFound, code, "That shell is not on this computer any more."
 	case "declined":
-		return http.StatusConflict, code, "Local terminals stay off: the confirmation was not accepted."
+		return http.StatusConflict, code, "Local terminals stay off: the confirmation was cancelled."
 	case "busy":
-		return http.StatusTooManyRequests, code, "Answer the open confirmation, or wait a few seconds."
+		return http.StatusTooManyRequests, code, "Answer the open confirmation, or wait a minute and try again."
+	case "timed_out":
+		return http.StatusConflict, code, "Local terminals stay off: the confirmation closed because nobody answered in time."
+	case "blocked":
+		return http.StatusTooManyRequests, code, "The confirmation was declined or missed too often. Restart Lumarack to be asked again."
 	case "closed":
 		return http.StatusConflict, code, "The app was locked or is closing."
 	case "limit":

@@ -155,8 +155,7 @@ const (
 	localTerminalTitle    = "Turn on the local terminal?"
 	localTerminalQuestion = "Lumarack will be able to open shells on this computer, with your rights: " +
 		"PowerShell, Command Prompt and the others it finds. Whoever can use this Lumarack window can then " +
-		"run commands here.\n\nAccept only if you just asked for this in Settings."
-	localTerminalCheckbox = "Let Lumarack open shells on this computer"
+		"run commands here.\n\nAccept only if you just asked for this."
 )
 
 // chooseFolder is the native folder dialog of the file view (R0.11, T126):

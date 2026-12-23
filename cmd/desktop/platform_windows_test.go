@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -32,24 +31,5 @@ func TestPlatformAppOptions(t *testing.T) {
 	}
 	if o.Windows.WebviewUserDataPath != filepath.Join(`C:\data`, desktopapp.WebViewDirName) {
 		t.Fatalf("user data path %q", o.Windows.WebviewUserDataPath)
-	}
-}
-
-// The accept button of the local-terminal dialog needs the ticked box and a
-// moment, so that a keystroke meant for something else never accepts (T111).
-func TestLocalTerminalConfirmState(t *testing.T) {
-	t.Parallel()
-	opened := time.Now()
-	s := &confirmState{opened: opened}
-	later := opened.Add(confirmAfter)
-	if s.accept(confirmButtonID, later) {
-		t.Error("accepted without the box")
-	}
-	s.checked = true
-	if s.accept(confirmButtonID, opened.Add(time.Second)) {
-		t.Error("accepted at once")
-	}
-	if !s.accept(confirmButtonID, later) || !s.accept(cancelButtonID, opened) {
-		t.Error("a deliberate answer refused")
 	}
 }

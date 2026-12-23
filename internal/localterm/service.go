@@ -55,7 +55,10 @@ var (
 	ErrClosed       = errors.New("local terminals are closed")
 	ErrLimit        = errors.New("too many local terminals")
 	ErrUnsupported  = errors.New("local terminals are not supported here")
-	ErrTooLarge     = errors.New("input too large")
+	// ErrTimedOut is returned by Config.Confirm when nobody answered.
+	ErrTimedOut = errors.New("the confirmation was not answered in time")
+	ErrBlocked  = errors.New("no further confirmation until the app restarts")
+	ErrTooLarge = errors.New("input too large")
 )
 
 // Code is the constant word for err.
@@ -69,6 +72,10 @@ func Code(err error) string {
 		return "declined"
 	case errors.Is(err, ErrBusy):
 		return "busy"
+	case errors.Is(err, ErrTimedOut):
+		return "timed_out"
+	case errors.Is(err, ErrBlocked):
+		return "blocked"
 	case errors.Is(err, ErrClosed):
 		return "closed"
 	case errors.Is(err, ErrLimit):
@@ -190,7 +197,8 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 	if s.declines > 1 {
 		pause = longPause
 	}
-	if s.asking || s.declines >= maxDeclines || s.declines > 0 && now.Sub(s.declined) < pause {
+	blocked := !s.asking && s.declines >= maxDeclines
+	if s.asking || blocked || s.declines > 0 && now.Sub(s.declined) < pause {
 		log := now.Sub(s.busyLogged) >= longPause
 		if log {
 			s.busyLogged = now
@@ -200,6 +208,9 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 			if err := s.settingEvent(ctx, actorID, "denied", "busy"); err != nil {
 				return err
 			}
+		}
+		if blocked {
+			return ErrBlocked
 		}
 		return ErrBusy
 	}
@@ -214,6 +225,11 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 	}
 	s.mu.Unlock()
 	switch {
+	case errors.Is(err, ErrTimedOut):
+		if err := s.settingEvent(ctx, actorID, "denied", "timeout"); err != nil {
+			return err
+		}
+		return ErrTimedOut
 	case err != nil:
 		_ = s.settingEvent(ctx, actorID, "failure", "dialog")
 		return fmt.Errorf("asking to turn on the local terminal: %w", err)

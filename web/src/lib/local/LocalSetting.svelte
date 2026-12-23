@@ -52,7 +52,7 @@
       </label>
       <p id="{uid}-help" class="small muted">
         Turning this on lets you open shells of this computer, with your user's rights, in Lumarack's terminal tabs.
-        Windows will ask you to confirm.
+        Your system will ask you to confirm: choose “Turn on” there.
       </p>
     {/if}
     {#if waiting}<p class="small" role="status">Waiting for your answer in the dialog…</p>{/if}
