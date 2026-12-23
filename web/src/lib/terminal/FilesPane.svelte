@@ -7,6 +7,7 @@
   replaced unless the user chose so. Each side shows its environment.
 -->
 <script lang="ts">
+  import { getChangeLogin } from '../credentials/change-login';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import PanelRight from '@lucide/svelte/icons/panel-right';
@@ -50,6 +51,7 @@
   }
 
   let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect, hosts }: Props = $props();
+  const changeLogin = getChangeLogin();
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
@@ -473,6 +475,17 @@
           dropping={over === side}
           onLeave={side === own ? undefined : () => (other = null)}
           onShowHostKey={side === own ? onShowHostKey : undefined}
+          onChangeLogin={side === own && changeLogin?.can(pane.workspace)
+            ? (refused) =>
+                changeLogin.open({
+                  workspace: pane.workspace,
+                  hostId: pane.hostId,
+                  hostName: pane.hostName,
+                  endpointId: pane.endpointId,
+                  kind: 'ssh',
+                  refused,
+                })
+            : undefined}
           bind:pathField={() => (side === own ? pathField : undefined), (v) => side === own && (pathField = v)}
         />
       {/snippet}

@@ -318,6 +318,8 @@ const codeText: Record<string, string> = {
   not_found: 'The host or endpoint no longer exists.',
   unreachable: 'The host cannot be reached.',
   handshake: 'The SSH handshake failed.',
+  jump_auth_failed: 'A jump host rejected its login.',
+  jump_no_credential: 'A jump host has no login.',
   auth_failed: 'The host rejected the login.',
   no_credential: 'No credential profile is assigned.',
   host_key_unconfirmed: 'The host key is not confirmed.',

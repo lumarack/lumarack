@@ -618,9 +618,9 @@ func sftpRefusal(err error) (status int, code, msg string) {
 	}
 	code, msg = terminalRefusal(err)
 	switch code {
-	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential":
+	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential", "jump_no_credential":
 		return http.StatusConflict, code, msg
-	case "unreachable", "handshake", "auth_failed":
+	case "unreachable", "handshake", "auth_failed", "jump_auth_failed":
 		return http.StatusBadGateway, code, msg
 	case "sealed":
 		return http.StatusServiceUnavailable, code, msg

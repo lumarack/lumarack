@@ -18,7 +18,7 @@
   import Dialog from '../components/Dialog.svelte';
   import { relativeTime } from '../time';
   import { listWorkspaces, type Workspace } from '../workspace/api';
-  import { deleteProfile, listProfiles, profileUsage, type Profile, type Usage } from './api';
+  import { deleteProfile, listProfiles, profileUsage, restoreProfile, type Profile, type Usage } from './api';
   import ProfileDialog from './ProfileDialog.svelte';
   import PublicKeyDialog from './PublicKeyDialog.svelte';
   import RevealDialog from './RevealDialog.svelte';
@@ -28,6 +28,7 @@
     | { mode: 'new' }
     | { mode: 'edit'; profile: Profile }
     | { mode: 'delete'; profile: Profile }
+    | { mode: 'restore'; profile: Profile }
     | { mode: 'reveal'; profile: Profile }
     | { mode: 'public'; profile: Profile };
 
@@ -144,6 +145,16 @@
     inUse = res.status === 409;
   }
 
+  async function restore(event: SubmitEvent) {
+    event.preventDefault();
+    if (dialog?.mode !== 'restore' || !current || busy) return;
+    busy = true;
+    const res = await restoreProfile(api, current.id, dialog.profile.id, dialog.profile.revision);
+    busy = false;
+    if (res.ok) await done();
+    else dialogError = errorText(res);
+  }
+
   /** From a refused delete: close the dialog and open the profile's usage. */
   function showUsage(p: Profile) {
     dialog = null;
@@ -223,7 +234,7 @@
     </EmptyState>
   {:else}
     <p class="small muted">
-      Usage lists the folders and hosts that set a profile themselves; those that inherit it are not listed.
+      Open a profile to see the folders and hosts that set it, and every host that logs in with it.
     </p>
     <table class="lr-hosttable">
       <thead>
@@ -266,6 +277,9 @@
                 {/if}
                 <Button variant="ghost" onclick={() => show({ mode: 'reveal', profile: p })}>Reveal</Button>
                 <Button variant="ghost" onclick={() => show({ mode: 'edit', profile: p })}>Change</Button>
+                {#if p.previous}
+                  <Button variant="ghost" onclick={() => show({ mode: 'restore', profile: p })}>Undo change</Button>
+                {/if}
                 <Button variant="ghost" onclick={() => show({ mode: 'delete', profile: p })}>Delete</Button>
               </td>
             {/if}
@@ -280,6 +294,7 @@
                 {:else}
                   {@render usageList('Folders', 'folder', u.folders, u.folderTotal)}
                   {@render usageList('Hosts', 'host', u.hosts, u.hostTotal)}
+                  {@render usageList('All hosts that log in with it, inherited included', 'host', u.loginHosts, u.loginTotal)}
                 {/if}
               </td>
             </tr>
@@ -296,6 +311,23 @@
     <RevealDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
   {:else if dialog.mode === 'public'}
     <PublicKeyDialog workspace={ws} profile={dialog.profile} onClose={() => (dialog = null)} />
+  {:else if dialog.mode === 'restore' && dialog.profile.previous}
+    {@const p = dialog.profile}
+    {@const old = dialog.profile.previous}
+    <Dialog title="Put back the earlier login of {p.name}?" onClose={closeDialog}>
+      <form class="lr-dialog__form" onsubmit={restore}>
+        <p class="lr-dialog__body">
+          The {p.secretType === 'private_key' ? 'key' : 'password'} used until {new Date(old.replacedAt).toLocaleString()}{#if p.kind !== 'vnc'},
+            with the user <span class="mono-small">{old.username}</span>,{/if} is used again by every host with this login. The one of
+          now can be put back in turn. This is possible until {new Date(old.expiresAt).toLocaleString()}.
+        </p>
+        {#if dialogError}<p class="lr-field__error" role="alert">{dialogError}</p>{/if}
+        <div class="lr-dialog__actions">
+          <Button onclick={closeDialog} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={busy}>Put it back</Button>
+        </div>
+      </form>
+    </Dialog>
   {:else if dialog.mode === 'delete'}
     {@const p = dialog.profile}
     <Dialog title="Delete credential profile {p.name}?" onClose={closeDialog}>

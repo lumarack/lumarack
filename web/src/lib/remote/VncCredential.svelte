@@ -18,14 +18,16 @@
     stale: boolean;
     /** Saving removes the stored password, which this user cannot assign again. */
     removes: boolean;
+    /** The value of a further choice: enter a password here. */
+    entering?: string;
   }
 
-  let { credential = $bindable(), consent = $bindable(), isAdmin, profiles, profilesError, proven, stale, removes }: Props = $props();
+  let { credential = $bindable(), consent = $bindable(), isAdmin, profiles, profilesError, proven, stale, removes, entering }: Props = $props();
 
   const uid = $props.id();
   const options = $derived.by(() => {
     const list = (profiles ?? []).filter((p) => p.kind === 'vnc');
-    if (credential && !list.some((p) => p.id === credential)) list.unshift({ id: credential, name: 'Unknown profile', kind: 'vnc' });
+    if (credential && credential !== entering && !list.some((p) => p.id === credential)) list.unshift({ id: credential, name: 'Unknown profile', kind: 'vnc' });
     return list;
   });
 </script>
@@ -34,13 +36,14 @@
   <label class="lr-field__label" for="{uid}-profile">Stored password</label>
   <select id="{uid}-profile" class="lr-input" bind:value={credential} disabled={!isAdmin} aria-describedby="{uid}-profile-help">
     <option value="">None: type it when connecting</option>
+    {#if entering}<option value={entering}>Enter a password to store…</option>{/if}
     {#each options as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
   </select>
   <p id="{uid}-profile-help" class="lr-field__help">
     {#if !isAdmin}
       Only workspace admins can change the stored password.
     {:else}
-      A VNC credential profile, made on the Credentials page. VNC reads the first 8 characters only.
+      Stored in the vault and used when you open VNC. VNC reads the first 8 characters only.
     {/if}
   </p>
   {#if profilesError}<p class="lr-field__error">Credential profiles could not be read: {profilesError}</p>{/if}

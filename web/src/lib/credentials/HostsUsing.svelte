@@ -1,0 +1,45 @@
+<!-- The hosts that log in with a stored login, before it is changed for all of them. -->
+<script lang="ts">
+  import type { Usage } from './api';
+
+  let { usage }: { usage: Usage } = $props();
+  const n = $derived(usage.loginTotal);
+</script>
+
+{#if n === 0}
+  <p class="lr-field__help">No host logs in with it now.</p>
+{:else}
+  <details>
+    <summary class="small">Used by {n} host{n === 1 ? '' : 's'}: show {n === 1 ? 'it' : 'them'}</summary>
+    <ul>
+      {#each usage.loginHosts as h (h.id)}
+        <li class="small">{h.name}{h.inherited ? ', from its folder' : ''}</li>
+      {/each}
+    </ul>
+    {#if n > usage.loginHosts.length}<p class="lr-field__help">The first {usage.loginHosts.length} of {n}.</p>{/if}
+  </details>
+{/if}
+
+<style>
+  p {
+    margin: 0;
+  }
+  summary {
+    cursor: pointer;
+    color: var(--ink-100);
+  }
+  summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  ul {
+    max-height: 12rem;
+    overflow: auto;
+    margin: var(--space-2) 0 0;
+    padding-left: var(--space-6);
+    color: var(--ink-100);
+  }
+  li {
+    overflow-wrap: anywhere;
+  }
+</style>

@@ -34,6 +34,10 @@ export interface Ended {
 export const hostKeyCodes = ['host_key_unconfirmed', 'host_key_changed', 'host_key_type'];
 /** Codes of a missing or refused credential, which the host's settings name. */
 export const credentialCodes = ['no_credential', 'auth_failed'];
+/** The same of a jump host in front of the host, whose own login is not at fault. */
+export const jumpLoginCodes = ['jump_no_credential', 'jump_auth_failed'];
+/** The same for a VNC endpoint's stored password. */
+export const vncPasswordCodes = ['password_rejected', 'credential_unusable', 'no_stored_password'];
 
 /** The end reasons the server sends as the close reason (T3.2a item 2). */
 const endTexts: Record<string, string> = {

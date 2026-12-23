@@ -713,6 +713,34 @@ func (e *env) chain(t *testing.T, n int) {
 	}
 }
 
+func isJump(err error) bool {
+	_, ok := errors.AsType[*JumpHopError](err)
+	return ok
+}
+
+// A jump host's missing or refused login is told apart from the host's own.
+func TestConnectJumpHostLogin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	good := e.profile(t, "root", "root", credential.SecretPassword, []byte("right"))
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &good})
+	j, jep := e.mkHost(t, e.ws, "jump", "198.51.100.21")
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &good, JumpHost: &j.ID})
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !isJump(err) || !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("jump host without a login: %v", err)
+	}
+	bad := e.profile(t, "jump", "root", credential.SecretPassword, []byte("wrong"))
+	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &bad})
+	e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "right"})
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !errors.Is(err, ErrHostKeyUnconfirmed) {
+		t.Fatalf("jump host's key: %v", err)
+	}
+	e.confirmPending(t, j.ID, jep.ID)
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !isJump(err) || !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("jump host refused: %v", err)
+	}
+}
+
 func TestConnectAuthFailed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -728,6 +756,9 @@ func TestConnectAuthFailed(t *testing.T) {
 		t.Errorf("tries %d", d.authTries())
 	}
 	e.wantEvent(t, ActionConnect, "failure")
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); err == nil || isJump(err) {
+		t.Errorf("the host's own refusal is reported as a jump host's: %v", err)
+	}
 
 	// The right password connects with the profile's username.
 	if _, err := e.creds.UpdateProfile(t.Context(), e.admin, e.ws, p,

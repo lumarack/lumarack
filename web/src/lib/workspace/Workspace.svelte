@@ -6,6 +6,8 @@
   server still decides every write.
 -->
 <script lang="ts">
+  import LoginDialog from '../credentials/LoginDialog.svelte';
+  import { setChangeLogin, type ChangeLogin } from '../credentials/change-login';
   import { teamId } from '../team/team';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
@@ -1225,6 +1227,13 @@
     });
   }
 
+  /** The login a pane was refused for, being entered again. */
+  let relogin = $state<Parameters<ChangeLogin['open']>[0] | null>(null);
+  const mayChangeLogin = (id: string) => workspaces.some((w) => w.id === id && w.role === 'admin' && !w.limited);
+  setChangeLogin({ can: mayChangeLogin, open: (at) => (relogin = at) });
+  /** Counts logins changed from a pane, so that the host's detail is read again. */
+  let loginsChanged = $state(0);
+
   /** A terminal refused for its host key: select the host and focus that key. */
   async function showHostKey(t: Pane) {
     const ws = workspaces.find((w) => w.id === t.workspace);
@@ -2338,7 +2347,7 @@
           <Button variant="ghost" onclick={() => (created = null)}>Dismiss</Button>
         </section>
       {/if}
-      {#key `${current.id}:${selected.key}:${visit}`}
+      {#key `${current.id}:${selected.key}:${visit}:${loginsChanged}`}
         <Detail
           model={m}
           workspace={current}
@@ -2519,6 +2528,19 @@
       run();
     }}
     onClose={() => (serialConfirm = null)}
+  />
+{/if}
+
+{#if relogin}
+  {@const at = relogin}
+  <LoginDialog
+    {...at}
+    onDone={(text) => {
+      relogin = null;
+      loginsChanged++;
+      notice = { text: `${text} Reconnect to use it.` };
+    }}
+    onClose={() => (relogin = null)}
   />
 {/if}
 

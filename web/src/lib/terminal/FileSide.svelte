@@ -49,6 +49,8 @@
     /** Leaves this side; absent for the pane's own host. */
     onLeave?: () => void;
     onShowHostKey?: () => void;
+    /** Opens the host's login, for those who may change it. */
+    onChangeLogin?: (refused: boolean) => void;
     pathField?: HTMLInputElement;
     /** Whether the side names its host: the pane's header does for a single side. */
     titled: boolean;
@@ -67,6 +69,7 @@
     onDragLeave,
     onLeave,
     onShowHostKey,
+    onChangeLogin,
     pathField = $bindable(),
     titled,
   }: Props = $props();
@@ -383,6 +386,11 @@
         {#if onShowHostKey && failure.code && hostKeyCodes.includes(failure.code)}
           <Button onclick={onShowHostKey}>Show host key</Button>
         {:else if onShowHostKey && failure.code && credentialCodes.includes(failure.code)}
+          {#if onChangeLogin}
+            <Button variant="primary" onclick={() => onChangeLogin(failure.code === 'auth_failed')}>
+              {failure.code === 'auth_failed' ? 'Enter the new login' : 'Enter a login'}
+            </Button>
+          {/if}
           <Button onclick={onShowHostKey}>Show host settings</Button>
         {/if}
         <Button onclick={() => side.load(side.wanted)}>Retry</Button>

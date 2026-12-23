@@ -213,7 +213,7 @@ func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, 
 		if kc != nil && kc.seen != nil && (errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged)) {
 			return nil, s.refuseKey(wctx, ev, err, actorID, hopVia(hops, failed), hops[failed].target, kc.seen)
 		}
-		return nil, s.auditFailure(ctx, ev, err)
+		return nil, s.auditFailure(ctx, ev, atHop(err, failed < len(hops)-1 || forHostID != hostID))
 	}
 	// A hop the server let in without asking for the credential is not
 	// marked.
@@ -280,7 +280,7 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hos
 		h := hop{target: ch.target}
 		if !scan || i < len(chain)-1 {
 			if h, err = s.hop(ctx, workspaceID, ch); err != nil {
-				return nil, err
+				return nil, atHop(err, i < len(chain)-1 || forHostID != hostID)
 			}
 			details[i]["profile"] = auditID(h.profile.ID)
 		}
@@ -296,6 +296,16 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hos
 		hops[i] = h
 	}
 	return hops, nil
+}
+
+// atHop marks a missing or refused login of a jump host, so that nobody is
+// asked to change the login of the host behind it. Every hop of DialThrough
+// is a jump host.
+func atHop(err error, jump bool) error {
+	if jump && (errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrNoCredential)) {
+		return &JumpHopError{Err: err}
+	}
+	return err
 }
 
 // hop reads ch's resolved SSH profile and user.

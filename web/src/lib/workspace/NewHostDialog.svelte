@@ -26,17 +26,21 @@
     endpointKinds,
     maxTelnetTargets,
     telnetAddr,
-    listProfileNames,
+    getSettings,
     resolvedSettings,
     testConnection,
     type ConnectionTest,
     type CreatedHost,
     type EndpointKind,
-    type ProfileName,
     type ResolvedSettings,
     type SettingKey,
     type TelnetMode,
   } from './api';
+  import { listProfiles, type Profile } from '../credentials/api';
+  import { emptyDraft, profileText, provenPath } from '../credentials/login';
+  import LoginFields from '../credentials/LoginFields.svelte';
+  import PublicKeyDialog from '../credentials/PublicKeyDialog.svelte';
+  import VncCredential from '../remote/VncCredential.svelte';
   import IconPicker from './IconPicker.svelte';
   import { isRemoteKind } from '../remote/remote';
   import RemoteFields from '../remote/RemoteFields.svelte';
@@ -50,6 +54,7 @@
     errorPlace,
     filledRows,
     inheritedText,
+    newLogin,
     parseTarget,
     type EndpointRow,
     type FormErrors,
@@ -78,7 +83,6 @@
   const api = getApi();
   const uid = $props.id();
   const isAdmin = $derived(workspace.role === 'admin');
-  const credentialsHref = $derived(`/credentials?${new URLSearchParams({ w: workspace.id })}`);
 
   let nextKey = 0;
   const row = (kind: EndpointKind): EndpointRow => ({ key: nextKey++, kind, address: '', port: '', driver: '' });
@@ -94,6 +98,10 @@
     environment: mine?.newHostEnvironment ?? '',
     sshProfile: '',
     bmcProfile: '',
+    sshLogin: emptyDraft(),
+    bmcLogin: emptyDraft(),
+    sshForFolder: false,
+    bmcForFolder: false,
     sshUser: '',
     sshPort: '',
     jumpHost: '',
@@ -118,16 +126,27 @@
   let created = $state('');
   let nameInput = $state<HTMLInputElement>();
 
-  let profiles = $state<ProfileName[] | null>(null);
+  let profiles = $state<Profile[] | null>(null);
   let profilesError = $state('');
   let inherited = $state<ResolvedSettings | null>(null);
   let inheritedError = $state('');
 
-  (async () => {
-    const res = await listProfileNames(api, workspace.id);
+  async function readProfiles() {
+    const res = await listProfiles(api, workspace.id);
     if (res.ok) profiles = res.data;
     else profilesError = errorText(res);
-  })();
+  }
+  void readProfiles();
+
+  /** A key the server made for the host: its public half is shown once the host exists. */
+  let made = $state<{ profile: Profile; done: () => void } | null>(null);
+
+  /** The login fields start with the user name that is known already. */
+  function loginChosen(kind: 'ssh' | 'bmc') {
+    const d = kind === 'ssh' ? form.sshLogin! : form.bmcLogin!;
+    if (kind === 'ssh' && form.sshProfile === newLogin && !d.username) d.username = form.sshUser || String(inherited?.ssh_user.value ?? '');
+    if ((kind === 'ssh' ? form.sshProfile : form.bmcProfile) !== newLogin) d.secret = '';
+  }
 
   // What the chosen folder resolves; outside any folder nothing is inherited.
   let reading = 0;
@@ -183,7 +202,10 @@
     if (!t) return;
     e.address = t.address;
     if (t.port !== null) e.port = t.port === defaultPorts[e.kind] ? '' : String(t.port);
-    if (t.user && e.kind === 'ssh' && !form.sshUser) form.sshUser = t.user;
+    if (t.user && e.kind === 'ssh') {
+      if (!form.sshUser) form.sshUser = t.user;
+      if (!form.sshLogin!.username) form.sshLogin!.username = t.user;
+    }
     if (!form.name.trim()) form.name = t.address;
   }
 
@@ -234,6 +256,25 @@
     if (Object.keys(errors).some((k) => ['ssh_port', 'terminal_font_size', 'tags', 'settings', 'telnet'].includes(k.split('.')[0]))) more = true;
   });
 
+  /**
+   * After a create with typed logins: the next host is offered the login
+   * stored just now instead of another copy of it. Answers the SSH one.
+   */
+  async function keepLogins(id: string): Promise<Profile | undefined> {
+    const [res] = await Promise.all([getSettings(api, workspace.id, { host: id }), readProfiles()]);
+    if (!res.ok) return undefined;
+    const now = (k: 'ssh_credential_profile' | 'bmc_credential_profile') => res.data.resolved[k];
+    // One given to the folder is inherited by the next host.
+    const pick = (k: 'ssh_credential_profile' | 'bmc_credential_profile') => (now(k).source === 'host' ? String(now(k).value ?? '') : '');
+    if (form.sshProfile === newLogin) form.sshProfile = pick('ssh_credential_profile');
+    if (form.bmcProfile === newLogin) form.bmcProfile = pick('bmc_credential_profile');
+    if (form.folderId) {
+      const f = await resolvedSettings(api, workspace.id, { folder: form.folderId });
+      if (f.ok) inherited = f.data;
+    }
+    return profiles?.find((p) => p.id === now('ssh_credential_profile').value);
+  }
+
   function submit(event: SubmitEvent) {
     event.preventDefault();
     void create(false);
@@ -270,6 +311,21 @@
     busy = false;
     // With a failure the dialog stays open to say so.
     const stay = another || failed.length > 0;
+    const typedLogins = out.setup.logins ?? [];
+    const newKey = typedLogins.some((l) => l.generate);
+    let login: Profile | undefined;
+    if (typedLogins.length > 0 && (stay || newKey)) {
+      busy = true;
+      login = await keepLogins(res.data.id);
+      busy = false;
+    }
+    form.sshLogin!.secret = '';
+    form.bmcLogin!.secret = '';
+    if (newKey && login) {
+      const show = login;
+      await new Promise<void>((done) => (made = { profile: show, done }));
+      made = null;
+    }
     await onCreated(res.data, stay);
     if (!stay) return;
     // Keep the folder, settings and the kinds of endpoint; clear what names one host.
@@ -277,23 +333,56 @@
     if (failed.length > 0)
       errors = { telnet: `Created ${res.data.name}, but these Telnet targets were not added: ${failed.join(' ')} Add them in the detail panel.` };
     form.name = '';
-    form.endpoints = form.endpoints.map((e) => ({ ...e, key: nextKey++, address: '' }));
+    form.endpoints = form.endpoints.map((e) => ({
+      ...e,
+      key: nextKey++,
+      address: '',
+      ...(e.credential === newLogin ? { credential: '', login: undefined } : {}),
+    }));
     telnetRows = telnetRows.map((r) => ({ ...r, key: nextKey++, address: '' }));
     nameInput?.focus();
   }
 </script>
+
+{#snippet typedLogin(kind: 'ssh' | 'bmc')}
+  {@const ssh = kind === 'ssh'}
+  <fieldset class="section typed">
+    <legend class="label section-title">{ssh ? 'SSH' : 'BMC'} login</legend>
+    {#if ssh}
+      <LoginFields {kind} bind:draft={form.sshLogin!} {profiles} onUse={(id) => (form.sshProfile = id)} error={err('login.ssh')} />
+    {:else}
+      <LoginFields {kind} bind:draft={form.bmcLogin!} {profiles} onUse={(id) => (form.bmcProfile = id)} error={err('login.bmc')} />
+    {/if}
+    {#if form.folderId}
+      <label class="lr-setting__toggle small">
+        <input
+          type="checkbox"
+          bind:checked={() => !!(ssh ? form.sshForFolder : form.bmcForFolder), (v) => (ssh ? (form.sshForFolder = v) : (form.bmcForFolder = v))}
+        />
+        Use it for the whole folder {folders.find((f) => f.id === form.folderId)?.path.join(' / ') ?? ''}
+      </label>
+      {#if ssh ? form.sshForFolder : form.bmcForFolder}
+        <p class="lr-field__help">It becomes the login of every host in this folder and the folders below that has no login of its own.</p>
+      {/if}
+    {/if}
+    <p class="lr-field__help">
+      It is stored in the vault and sent only after an admin confirmed the {ssh ? 'host key' : 'certificate'}. You can test it then.
+    </p>
+  </fieldset>
+{/snippet}
 
 {#snippet login(key: 'ssh_credential_profile' | 'bmc_credential_profile', kind: 'ssh' | 'bmc', label: string, bind: 'sshProfile' | 'bmcProfile')}
   {@const list = profilesOf(kind)}
           <div class="lr-field">
             <label class="lr-field__label" for="{uid}-{key}">{label}</label>
             {#if isAdmin}
-              <select id="{uid}-{key}" class="lr-input" bind:value={form[bind]} aria-describedby="{uid}-{key}-help">
+              <select id="{uid}-{key}" class="lr-input" bind:value={form[bind]} onchange={() => loginChosen(kind)} aria-describedby="{uid}-{key}-help">
                 <option value="">{profiles ? 'Inherit' : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
-                {#each list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
+                <option value={newLogin}>{kind === 'ssh' ? 'Enter a user name and password or key…' : 'Enter a user name and password…'}</option>
+                {#each list as x (x.id)}<option value={x.id}>{profileText(x)}</option>{/each}
               </select>
               <p id="{uid}-{key}-help" class="lr-field__help">
-                {hint(key)}{#if profiles && list.length === 0}. No {kind.toUpperCase()} profile yet: <a href={credentialsHref}>create one in Credential profiles</a>.{/if}
+                {#if form[bind] === newLogin}Stored for this host with the fields below.{:else}{hint(key)}{/if}
               </p>
             {:else}
               <input
@@ -400,6 +489,20 @@
                 hasSsh={sshFilled}
                 hasJump={jumped}
               />
+              {#if e.kind === 'vnc' && isAdmin}
+                <VncCredential
+                  bind:credential={() => e.credential ?? '', (v) => ((e.credential = v), (e.login = v === newLogin ? emptyDraft() : undefined))}
+                  bind:consent={() => !!e.consent, (v) => (e.consent = v)}
+                  {isAdmin}
+                  {profiles}
+                  {profilesError}
+                  proven={provenPath({ via: e.via, address: e.address })}
+                  stale={false}
+                  removes={false}
+                  entering={newLogin}
+                />
+                {#if e.credential === newLogin && e.login}<LoginFields kind="vnc" bind:draft={e.login} error={err(`${field}.login`)} />{/if}
+              {/if}
             </div>
           {/if}
           {#if testable(e)}
@@ -447,6 +550,7 @@
           </select>
           <p id="{uid}-env-help" class="lr-field__help">{hint('environment')}</p>
         </div>
+        {#if form.sshProfile !== newLogin}
         <div class="lr-field">
           <label class="lr-field__label" for="{uid}-user">SSH user</label>
           <input
@@ -462,11 +566,15 @@
           {#if err('ssh_user')}<p id="{uid}-ssh_user-error" class="lr-field__error">{err('ssh_user')}</p>
           {:else}<p id="{uid}-ssh_user-help" class="lr-field__help">{hint('ssh_user')}</p>{/if}
         </div>
+        {/if}
         {@render login('ssh_credential_profile', 'ssh', 'SSH key or password', 'sshProfile')}
         {#if form.endpoints.some((e) => e.kind === 'bmc')}
           {@render login('bmc_credential_profile', 'bmc', 'BMC login', 'bmcProfile')}
         {/if}
     </div>
+    {#if isAdmin && form.sshProfile === newLogin}{@render typedLogin('ssh')}{/if}
+    {#if isAdmin && form.bmcProfile === newLogin && form.endpoints.some((e) => e.kind === 'bmc')}{@render typedLogin('bmc')}{/if}
+    {#if err('login')}<p class="lr-field__error" role="alert">{err('login')}</p>{/if}
 
     <details bind:open={more}>
       <summary class="label">More options: icon, jump host, ports, statistics, tags{telnetAllowed ? ', Telnet' : ''}</summary>
@@ -622,6 +730,7 @@
     </div>
   </form>
 </Dialog>
+{#if made}<PublicKeyDialog workspace={workspace.id} profile={made.profile} onClose={made.done} />{/if}
 
 <style>
   .grid {
@@ -663,6 +772,9 @@
   .muted {
     margin: 0;
     color: var(--ink-200);
+  }
+  .typed {
+    gap: var(--space-4);
   }
   .endpoint {
     display: grid;

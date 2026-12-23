@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import { errorText, getApi } from '../api';
+  import IdentityHelp from './IdentityHelp.svelte';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -19,6 +20,7 @@
     fetchHostKey,
     getHostKey,
     resetHostKey,
+    type Endpoint,
     type HostKey,
     type KeyState,
     type Workspace,
@@ -30,9 +32,11 @@
     hostName: string;
     endpointId: string;
     environment: Environment | null;
+    /** What was confirmed before the address or port changed. */
+    former?: Endpoint['former'];
   }
 
-  let { workspace, hostId, hostName, endpointId, environment }: Props = $props();
+  let { workspace, hostId, hostName, endpointId, environment, former }: Props = $props();
 
   const api = getApi();
   const canFetch = $derived(canEdit(workspace.role));
@@ -135,6 +139,7 @@
       <span class="small muted">Pinned: <span class="mono-small value">{key.pinned.fingerprint}</span></span>
       <span class="small muted">Offered: <span class="mono-small value">{key.pending.fingerprint}</span></span>
     {:else if shown}<span class="mono-small value" aria-label="Fingerprint">{shown.fingerprint}</span>{/if}
+    <IdentityHelp what="host key" state={key.state} offered={key.pending?.fingerprint} {former} />
     {#if canFetch || (isAdmin && key.state !== 'none')}
       <div class="actions">
         {#if canFetch}<Button onclick={fetchKey} disabled={busy}>Fetch key</Button>{/if}

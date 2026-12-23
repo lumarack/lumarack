@@ -33,8 +33,8 @@ const profiles = {
   status: 200,
   body: {
     profiles: [
-      { id: 'p1', name: 'DC1 root key', kind: 'ssh', username: 'root' },
-      { id: 'p2', name: 'DC1 iDRAC', kind: 'bmc', username: 'root' },
+      { id: 'p1', name: 'DC1 root key', kind: 'ssh', secretType: 'private_key', username: 'root' },
+      { id: 'p2', name: 'DC1 iDRAC', kind: 'bmc', secretType: 'password', username: 'root' },
     ],
   },
 };
@@ -85,7 +85,7 @@ describe('NewHostDialog', () => {
     expect(field(dialog, 'Environment')).toHaveDisplayValue('Inherit');
     expect(within(dialog).getByText('DC1 root key, from Frankfurt')).toBeInTheDocument();
     expect(within(dialog).getByText('14, the default')).toBeInTheDocument();
-    // Profiles by name only.
+    // Profiles by name, with the user name when the name does not say it.
     expect(within(field(dialog, 'SSH key or password')).getByRole('option', { name: 'DC1 root key' })).toBeInTheDocument();
     expect(dialog.textContent).not.toContain('root@');
   });
@@ -187,11 +187,55 @@ describe('NewHostDialog', () => {
     expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({ name: 'web-02', folderId: 'f1', settings: { environment: 'lab' } });
   });
 
-  it('offers a way to create a profile when none exists, without secret fields', async () => {
+  it('offers to enter a login when none exists, and shows no secret field before that', async () => {
     const { dialog } = await show('admin', { [`GET ${ws}/credential-profiles`]: { status: 200, body: { profiles: [] } } });
-    const links = await within(dialog).findAllByRole('link', { name: 'create one in Credential profiles' });
-    expect(links[0]).toHaveAttribute('href', '/credentials?w=w1');
+    expect(within(field(dialog, 'SSH key or password')).getByRole('option', { name: 'Enter a user name and password or key…' })).toBeInTheDocument();
     expect(dialog.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('sends a typed login once with the host, instead of an SSH user', async () => {
+    const { server, dialog, onCreated } = await show('admin', { [`POST ${ws}/hosts`]: created() });
+    await type(field(dialog, 'Name'), 'web-01');
+    await type(field(dialog, 'SSH user'), 'deploy');
+    await fireEvent.change(field(dialog, 'SSH key or password'), { target: { value: 'new' } });
+    // The user name moves into the login; there is one place for it.
+    expect(within(dialog).queryByLabelText('SSH user')).toBeNull();
+    expect(field(dialog, 'User name')).toHaveValue('deploy');
+    // Without a password nothing is sent.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    expect(await within(dialog).findByText('Enter the password.')).toBeInTheDocument();
+    expect(server.writes()).toHaveLength(0);
+    await type(field(dialog, 'Password'), 'typed-s3cret');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({
+      name: 'web-01',
+      folderId: 'f1',
+      logins: [{ kind: 'ssh', username: 'deploy', secretType: 'password', secret: 'typed-s3cret' }],
+    });
+  });
+
+  it('offers a stored login with the same user name instead of another copy', async () => {
+    const { dialog } = await show('admin');
+    await fireEvent.change(field(dialog, 'SSH key or password'), { target: { value: 'new' } });
+    await type(field(dialog, 'User name'), 'root');
+    await fireEvent.click(await within(dialog).findByRole('button', { name: 'Use DC1 root key' }));
+    expect(field(dialog, 'SSH key or password')).toHaveValue('p1');
+    expect(within(dialog).queryByLabelText('User name')).toBeNull();
+  });
+
+  it('keeps what was typed when the server refuses the login', async () => {
+    const { dialog } = await show('admin', {
+      [`POST ${ws}/hosts`]: { status: 400, body: { error: 'Login: The private key is not valid.', part: 'logins[0]' } },
+    });
+    await type(field(dialog, 'Name'), 'web-01');
+    await fireEvent.change(field(dialog, 'SSH key or password'), { target: { value: 'new' } });
+    await type(field(dialog, 'User name'), 'deploy');
+    await fireEvent.change(field(dialog, 'Log in with'), { target: { value: 'paste' } });
+    await type(field(dialog, 'Private key'), 'nonsense');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    expect(await within(dialog).findByText('The private key is not valid.')).toBeInTheDocument();
+    expect(field(dialog, 'Private key')).toHaveValue('nonsense');
   });
 
   it('closes on Escape without sending anything', async () => {
