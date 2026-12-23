@@ -40,6 +40,7 @@
   import VaultBanner from './VaultBanner.svelte';
   import { page } from '$app/state';
   import { forgetHandoff } from '../macros/handoff';
+  import { forgetJobs } from '../terminal/file-jobs.svelte';
   import HighlightDialog from '../terminal/HighlightDialog.svelte';
   import { HighlightRules, setHighlightRules } from '../terminal/highlight-rules.svelte';
   import { setUserSettings, UserSettings } from '../settings/store.svelte';
@@ -98,6 +99,7 @@
     userSettings.forget();
     highlightOpen = false;
     forgetHandoff();
+    forgetJobs();
     setChannelUser('');
     openTerminals = 0;
     if (desktop) {

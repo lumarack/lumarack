@@ -290,7 +290,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Vault: vlt}
 	telnet := compose.Telnet(telnetCfg)
 	remote := compose.Remote(telnetCfg, auditLog)
-	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger,
+	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
 		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
 	a.closers = append(a.closers, rdp.CloseAll)
 	serial, err := compose.Serial(compose.SerialConfig{Audit: auditLog, Authz: authz, Backend: desktop.NewSerialBackend()})

@@ -50,6 +50,9 @@ type Remote interface {
 
 // Config configures New.
 type Config struct {
+	// Env is the client's environment on Linux: what the app was started
+	// with, not the directories it moved its own data to. Nil inherits.
+	Env []string
 	// Dir is the private data directory.
 	Dir    string
 	Remote Remote
@@ -83,8 +86,11 @@ type Client struct {
 // New finds the computer's client and removes files left from before.
 func New(cfg Config) *Client {
 	c := &Client{cfg: cfg, dir: filepath.Join(cfg.Dir, dirName), tunnels: map[*tunnel]bool{}, files: map[string]bool{},
-		start: startClient, content: clientFile, handsOver: runtime.GOOS == "linux",
+		content: clientFile, handsOver: runtime.GOOS == "linux",
 		fileLife: fileLife}
+	c.start = func(path, file string, t remotex.RDPSettings) (<-chan struct{}, error) {
+		return startClient(path, file, t, cfg.Env)
+	}
 	c.name, c.path = findClient()
 	// Only regular files this package named.
 	old, _ := filepath.Glob(filepath.Join(c.dir, "*.rdp"))

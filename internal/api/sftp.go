@@ -189,8 +189,8 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size := r.ContentLength
-	// The page says how long the file is: a body that lost its data on the
-	// way (the Windows webview does that to a File) must not replace a file.
+	// The page says how long the file is. Where the webview sends no length,
+	// the router takes this one; the upload below then holds the body to it.
 	if v := r.URL.Query().Get("size"); v != "" && v != strconv.FormatInt(size, 10) {
 		writeError(w, http.StatusBadRequest, "The file did not arrive whole; nothing was changed.")
 		return
@@ -198,12 +198,19 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	tr := h.newTransfer(w, r)
 	defer tr.finish()
 	ctx := tr.ctx
-	body := tr.reader(http.MaxBytesReader(w, r.Body, size))
+	body := &exactReader{r: tr.reader(http.MaxBytesReader(w, r.Body, size+1)), left: size}
 	var full string
 	var n int64
 	err := h.with(r.WithContext(ctx), useTransfer, func(f *sshx.Files) error {
 		var err error
-		full, n, err = f.Upload(ctx, dir, name, size, overwrite, body)
+		if overwrite {
+			// Beside the old file and moved over it, so that a body that ends
+			// early or runs on leaves the old content.
+			full = path.Join(dir, name)
+			n, err = f.ReplaceUpload(ctx, dir, name, size, body)
+			return err
+		}
+		full, n, err = f.Upload(ctx, dir, name, size, false, body)
 		return err
 	})
 	if err != nil {
@@ -215,6 +222,38 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"path": full, "size": n})
+}
+
+// errLongBody is a body that goes on after its declared size.
+var errLongBody = errors.New("the request is longer than it declared")
+
+// exactReader reads left bytes of r and fails, with the last of them, if
+// r holds more: whoever stops reading at the size would not see that.
+type exactReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (e *exactReader) Read(p []byte) (int, error) {
+	if int64(len(p)) > e.left {
+		p = p[:e.left+1]
+	}
+	n, err := e.r.Read(p)
+	if int64(n) > e.left {
+		return int(e.left), errLongBody
+	}
+	e.left -= int64(n)
+	if e.left == 0 && n > 0 && err == nil {
+		var one [1]byte
+		m, perr := e.r.Read(one[:])
+		switch {
+		case m > 0:
+			err = errLongBody
+		case perr != nil:
+			err = perr
+		}
+	}
+	return n, err
 }
 
 // fileTransfer bounds one download or upload. Its context ends at
@@ -533,6 +572,8 @@ func sftpRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, "not_directory", "That is not a directory."
 	case errors.Is(err, sshx.ErrUploadSize):
 		return http.StatusRequestEntityTooLarge, "too_large", msgUploadTooLarge
+	case errors.Is(err, errLongBody):
+		return http.StatusBadRequest, "long", "The upload was longer than declared; nothing was changed."
 	case errors.Is(err, sshx.ErrShortUpload):
 		return http.StatusBadRequest, "short", "The upload ended before the whole file arrived."
 	case errors.Is(err, sshx.ErrRemoteFailure):

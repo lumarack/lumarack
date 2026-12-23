@@ -14,9 +14,10 @@
     /** A host's name by its ID, as far as this pane knows it. */
     hostName: (id: string) => string;
     onRetryUpload: (id: number) => void;
+    onRetryJob: (id: string) => void;
   }
 
-  let { uploads, jobs, hostName, onRetryUpload }: Props = $props();
+  let { uploads, jobs, hostName, onRetryUpload, onRetryJob }: Props = $props();
 
   const finished = $derived(
     uploads.items.some((i) => i.state !== 'waiting' && i.state !== 'running') || jobs.list.some((j) => !isActive(j)),
@@ -80,7 +81,7 @@
           {#if isActive(j)}
             <Button aria-label="Cancel copy of {what(j)}" onclick={() => jobs.cancel(j.id)}>Cancel</Button>
           {:else if j.state !== 'done' && jobs.canRetry(j.id)}
-            <Button aria-label="Retry copy of {what(j)}" onclick={() => jobs.retry(j.id)}>Retry</Button>
+            <Button aria-label="Retry copy of {what(j)}" onclick={() => onRetryJob(j.id)}>Retry</Button>
           {/if}
           {#if j.failures.length > 0}
             <ul class="failures" aria-label="Failed in {what(j)}">

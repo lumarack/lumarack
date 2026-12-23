@@ -193,6 +193,17 @@
     if (ref && item && (await mayWrite(ref, 'Upload', `${item.label} will be written`, []))) uploads.retry(id);
   }
 
+  // A copy asks again too: the host may be prod by now.
+  async function retryJob(id: string) {
+    const ref = jobs.writes(id);
+    const body = jobs.asked(id);
+    if (ref && body) {
+      const what = body.names.length === 1 ? body.names[0] : `${body.names.length} items`;
+      if (!(await mayWrite(ref, 'Copy', `${what} will be copied`, []))) return;
+    }
+    await jobs.retry(id);
+  }
+
   const picked = (files: FileList | File[]): Picked[] =>
     Array.from(files, (file) => ({ path: file.webkitRelativePath ? file.webkitRelativePath.split('/') : [file.name], file }));
 
@@ -271,7 +282,7 @@
       peer: peer.kind === 'host' ? { host: peer.hostId, endpoint: peer.endpointId, dir: peerDir } : { folder: peer.id, dir: peerDir },
       receive,
       conflict,
-    });
+    }, to.ref.kind === 'host' ? to.ref : null);
     from.notice = why;
   }
 
@@ -494,7 +505,7 @@
         {/if}
       {/if}
     </div>
-    <FileQueue {uploads} {jobs} {hostName} onRetryUpload={retryUpload} />
+    <FileQueue {uploads} {jobs} {hostName} onRetryUpload={retryUpload} onRetryJob={retryJob} />
     <p class="keys small">
       Keys: arrows move, Space select, Enter open, Backspace up, F2 rename, Delete delete, F5 copy to the other side, F7 new folder.
     </p>

@@ -31,8 +31,9 @@ func clientFile(s remotex.RDPSettings) ([]byte, string, error) {
 }
 
 // startClient runs Remmina with the profile: a fixed path, no shell.
-func startClient(path, file string, _ remotex.RDPSettings) (<-chan struct{}, error) {
+func startClient(path, file string, _ remotex.RDPSettings, env []string) (<-chan struct{}, error) {
 	cmd := exec.CommandContext(context.Background(), path, "-c", file) // #nosec G204 -- fixed path, a file this package wrote
+	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

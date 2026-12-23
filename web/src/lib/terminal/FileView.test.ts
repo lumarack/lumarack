@@ -302,6 +302,24 @@ describe('copies between the sides', () => {
     await waitFor(() => expect(server.calls.some((c) => c.path === `${ws}/transfers` && c.init.method === 'DELETE')).toBe(true));
   });
 
+  it('asks before a retry writes to a host that is prod by now', async () => {
+    const post = `POST ${sftp('h1')}/transfers`;
+    const server = await start({ more: { [post]: start202 } });
+    await second();
+    routes[jobs] = { status: 200, body: { transfers: [job('failed', { failed: 1 })] } };
+    row(side('db-01'), 'a.txt').focus();
+    await key('F5');
+    await click(await dialog(), 'Keep both');
+    const queue = await screen.findByRole('region', { name: 'Transfers' });
+    routes[`GET ${ws}/hosts/h2/settings`] = settings('prod');
+    await click(queue, /^Retry copy of/);
+    const d = await dialog();
+    expect(d).toHaveTextContent('Copy to prod host web-02?');
+    expect(posts(server, `${sftp('h1')}/transfers`)).toHaveLength(1);
+    await click(d, 'Copy');
+    await waitFor(() => expect(posts(server, `${sftp('h1')}/transfers`)).toHaveLength(2));
+  });
+
   it('copies towards the pane by drag and drop without overwriting, asking first on prod', async () => {
     const post = `POST ${sftp('h1')}/transfers`;
     const server = await start({

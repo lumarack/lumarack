@@ -60,6 +60,20 @@ func (fh filesHarness) put(t *testing.T, p, content string) {
 	}
 }
 
+func (fh filesHarness) get(t *testing.T, p string) string {
+	t.Helper()
+	f, err := fh.seed.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func (fh filesHarness) base(ws string) string {
 	return "/api/workspaces/" + ws + "/hosts/" + fh.host.ID + "/endpoints/" + fh.ep.ID + "/sftp"
 }
@@ -289,6 +303,24 @@ func TestSFTPUploadRefusals(t *testing.T) {
 	if resp := fh.send(t, "PUT", fh.base(fh.a.ID)+"/file?"+lost.Encode(), "application/octet-stream",
 		strings.NewReader(""), fh.ops, nil); resp.status != http.StatusBadRequest {
 		t.Errorf("lost body: %d", resp.status)
+	}
+	// Nor does one that ends early or runs on after its length.
+	for name, body := range map[string]string{"short": "ne", "long": "newer"} {
+		// Served directly: a client refuses to send a length that lies.
+		r := httptest.NewRequestWithContext(t.Context(), "PUT", fh.base(fh.a.ID)+"/file?"+lost.Encode(), strings.NewReader(body))
+		r.ContentLength = 3
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set("Origin", "http://"+testHost)
+		r.Header.Set(CSRFHeader, csrfToken(fh.ops))
+		r.AddCookie(&http.Cookie{Name: SessionCookie, Value: fh.ops}) // #nosec G124 -- request side
+		rec := httptest.NewRecorder()
+		fh.h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s body: %d %s", name, rec.Code, rec.Body)
+		}
+		if got := fh.get(t, "/home/root/a"); got != "old" {
+			t.Errorf("%s body left %q", name, got)
+		}
 	}
 	q := url.Values{"dir": {"/home/root"}, "name": {"a"}, "overwrite": {"true"}}
 	if resp := fh.send(t, "PUT", fh.base(fh.a.ID)+"/file?"+q.Encode(), "application/octet-stream",

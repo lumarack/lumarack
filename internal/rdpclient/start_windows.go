@@ -28,7 +28,7 @@ func findClient() (name, path string) {
 
 // startClient runs mstsc with the file as its only argument: an absolute
 // path, no shell.
-func startClient(path, file string, _ remotex.RDPSettings) (<-chan struct{}, error) {
+func startClient(path, file string, _ remotex.RDPSettings, _ []string) (<-chan struct{}, error) {
 	cmd := exec.CommandContext(context.Background(), path, file) // #nosec G204 -- system directory, a file this package wrote
 	if err := cmd.Start(); err != nil {
 		return nil, err
