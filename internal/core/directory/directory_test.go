@@ -811,7 +811,10 @@ func TestDirectBind(t *testing.T) {
 		e.want(t, name, "wrong", "wrong_password")
 	}
 	e.want(t, "ANN", "ann-password", "paused")
-	e.want(t, "\u0410nn", "wrong", "name_not_supported")
+	for _, name := range []string{"\u0410nn", "\u0133nn", "ann\u017f"} {
+		e.want(t, name, "wrong", "name_not_supported")
+	}
+	e.want(t, "ann @corp.test", "wrong", "wrong_password") // not asked
 	// The name kept is the directory's, not the Lumarack one.
 	if _, err := e.db.ExecContext(ctx, `UPDATE users SET username = 'someone' WHERE id = ?`, res.Session.User.ID); err != nil {
 		t.Fatal(err)

@@ -236,6 +236,10 @@ func TestGroupAnswerOrder(t *testing.T) {
 	if apply(now.Add(-time.Second), "ops"); may() {
 		t.Fatal("an older answer gave a right back")
 	}
+	// An answer from before the clock was set back is no newer one.
+	if _, err := e.db.ExecContext(ctx, `UPDATE group_checks SET checked_at = '2999-01-01T00:00:00.000Z'`); err != nil {
+		t.Fatal(err)
+	}
 	if apply(now.Add(time.Second), "ops"); !may() {
 		t.Fatal("a newer answer gives nothing")
 	}
@@ -252,6 +256,40 @@ func TestGroupAnswerOrder(t *testing.T) {
 	}
 	if apply(now.Add(2*time.Second), "ops"); may() {
 		t.Fatal("another issuer's group counts")
+	}
+}
+
+// Rights through a provider's earlier issuer end at the next start.
+func TestDropOldIssuers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w")
+	e.user(t, "u", false)
+	if _, err := e.db.ExecContext(ctx, `UPDATE users SET external_provider = 'corp', external_issuer = 'https://a', external_subject = 's' WHERE id = 'u'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.CreateMapping(ctx, "actor", Mapping{Provider: "corp", Issuer: "https://a", GroupKey: "ops", GroupName: "ops",
+		WorkspaceID: "w", Role: RoleOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.ApplyGroups(ctx, "u", GroupIdentity{Provider: "corp", Issuer: "https://a", Subject: "s"},
+		GroupAnswer{Keys: []string{"ops"}, Asked: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		issuer string
+		want   bool
+	}{{"https://a", true}, {"https://b", false}} {
+		if err := e.s.DropOldIssuers(ctx, map[string]string{"corp": tc.issuer}); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.s.Authorize(ctx, "u", PermConnect, "w") == nil; got != tc.want {
+			t.Errorf("issuer %s: %t", tc.issuer, got)
+		}
+	}
+	if got := e.events(t, ActionGroupRevoke); len(got) != 1 {
+		t.Errorf("events = %q", got)
 	}
 }
 

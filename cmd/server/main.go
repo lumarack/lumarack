@@ -336,6 +336,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		stopChecks()
 		<-checked
 	}()
+	groupIssuers := map[string]string{}
 	if cfg.oidc.enabled() {
 		oc, err := cfg.oidc.build()
 		if err != nil {
@@ -346,7 +347,15 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			return err
 		}
 		sso, issuers.oidc = svc, svc
+		for _, p := range svc.Providers() {
+			if p.Groups {
+				groupIssuers[p.ID] = p.Issuer
+			}
+		}
 		logger.Info("OIDC sign-in on", "providers", len(oc.Providers))
+	}
+	if err := authz.DropOldIssuers(ctx, groupIssuers); err != nil {
+		return err
 	}
 	return api.NewServer(api.Config{
 		OIDC:           sso,

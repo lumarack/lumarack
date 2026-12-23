@@ -55,6 +55,7 @@ WHEN OLD.external_provider IS NOT NULL AND (NEW.external_provider IS NOT OLD.ext
 BEGIN
 	DELETE FROM group_holders WHERE user_id = OLD.id;
 	DELETE FROM group_checks WHERE user_id = OLD.id;
+	DELETE FROM directory_logins WHERE user_id = OLD.id;
 END;
 
 -- Every folder grant, whoever gave it. One folder may appear twice.

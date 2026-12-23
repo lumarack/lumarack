@@ -214,6 +214,46 @@ func (s *Service) DeleteMapping(ctx context.Context, actorID, mappingID string) 
 	return nil
 }
 
+// DropOldIssuers takes away what groups of single sign-on providers gave,
+// where the provider is gone or has another issuer now: issuers holds the
+// present ones. The server calls it at start, since sessions made through
+// the old issuer go on (T171).
+func (s *Service) DropOldIssuers(ctx context.Context, issuers map[string]string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	held, err := mappings(ctx, tx, `WHERE g.provider <> ? AND EXISTS (SELECT 1 FROM group_holders o WHERE o.mapping_id = g.id)`,
+		ProviderDirectory)
+	if err != nil {
+		return err
+	}
+	for _, m := range held {
+		if issuers[m.Provider] == m.Issuer {
+			continue
+		}
+		holders, err := mappingHolders(ctx, tx, m.ID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM group_holders WHERE mapping_id = ?`, m.ID); err != nil {
+			return fmt.Errorf("storing group rights: %w", err)
+		}
+		for _, user := range holders {
+			lost := m.event(ActionGroupRevoke, "")
+			lost.Target = "user:" + auditID(user)
+			if err := s.audit.AppendTx(ctx, tx, lost); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("storing group rights: %w", err)
+	}
+	return nil
+}
+
 func mappingHolders(ctx context.Context, tx *sql.Tx, mappingID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM group_holders WHERE mapping_id = ? ORDER BY user_id`, mappingID)
 	if err != nil {
@@ -302,9 +342,10 @@ func (s *Service) ApplyGroups(ctx context.Context, userID string, from GroupIden
 		if linked == 0 {
 			return nil, ErrNotLinked
 		}
+		// One from the future was written before the clock was set back.
 		var newer int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM group_checks WHERE user_id = ? AND provider = ? AND checked_at > ?`,
-			userID, from.Provider, checkedAt(a.Asked)).Scan(&newer); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM group_checks WHERE user_id = ? AND provider = ? AND checked_at > ? AND checked_at <= ?`,
+			userID, from.Provider, checkedAt(a.Asked), checkedAt(time.Now())).Scan(&newer); err != nil {
 			return nil, fmt.Errorf("reading group rights: %w", err)
 		}
 		if newer > 0 {

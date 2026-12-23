@@ -62,7 +62,7 @@ Administration, *Roles for groups*. A group can be viewer, operator or admin of 
 - Folders can be chosen only in workspaces you are a member of yourself.
 - "Run commands on many hosts" given for a folder does not extend to the rest of a workspace where the user is an operator.
 - A group is remembered by its ID in the directory, so renaming it changes nothing. A single sign-on group is remembered by the text the provider sends: rename it there, and the role is gone.
-- A role belongs to the directory or provider it was made for. After you remove the directory, or give a provider another issuer, the list shows the old roles as not in use. Make them again if the new one's groups should have them.
+- A role belongs to the directory or provider it was made for. After you remove the directory, or give a provider another issuer, the list shows the old roles as not in use, and nobody has them any more. Make them again if the new one's groups should have them.
 
 ## How soon changes arrive
 
@@ -79,7 +79,7 @@ Single sign-on is different: the provider is asked only at sign-in. Groups from 
 
 ## Wrong passwords and lockout
 
-After three wrong passwords for a user (you can change the number), Lumarack stops asking the directory about them for 30 minutes. Without a service account Lumarack cannot tell that `ada` and `ada.lovelace@example.com` are one account, so each name gets half of that number, rounded up. Keep the number lower than the directory's own lockout, so that nobody can lock accounts from Lumarack's sign-in page. The count starts again when the server restarts. The service account is protected the same way: after three refusals Lumarack waits.
+After three wrong passwords for a user (you can change the number), Lumarack stops asking the directory about them for 30 minutes. Without a service account Lumarack cannot tell that `ada` and `ada.lovelace@example.com` are one account, so each name gets half of that number, rounded up: with 3, four wrong passwords can reach the directory through both names. Let the directory's lockout begin at five or more then. Keep the number lower than the directory's own lockout, so that nobody can lock accounts from Lumarack's sign-in page. The count starts again when the server restarts. The service account is protected the same way: after three refusals Lumarack waits.
 
 ## When it does not work
 

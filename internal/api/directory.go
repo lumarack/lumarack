@@ -333,7 +333,7 @@ func (h *directoryHandlers) owner(w http.ResponseWriter, r *http.Request, ev Aut
 	if !ok {
 		return false
 	}
-	defer ah.leave()
+	defer h.totp.leaveFor(ctx, sess.User.ID)()
 	if sess.User.TOTPEnabled {
 		if !h.totp.verifyForLink(w, r, ev, pairTry, userTry, req) {
 			return false

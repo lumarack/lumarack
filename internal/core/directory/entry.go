@@ -46,17 +46,17 @@ const (
 func validLogin(name string) bool {
 	return name != "" && len(name) <= maxLoginBytes && utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-@'+$ ", r)
-	}) && strings.TrimSpace(name) == name
+	}) && strings.TrimSpace(name) == name && !strings.Contains(name, " @") && !strings.Contains(name, "@ ")
 }
 
 // plain are the letters U+00C0 to U+017F without their accents, "?" where
-// there is no single one.
+// there is no single one and the letter is refused.
 const plain = "aaaaaa?ceeeeiiiidnooooo?ouuuuyt?aaaaaa?ceeeeiiiidnooooo?ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii??jjkkkllllllllllnnnnnn?nnoooooo??rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzz?"
 
 // foldLogin returns the form that every spelling of name a directory may take
 // for the same account has in common: Active Directory ignores case and, in
-// names, accents. ok is false for letters outside Latin, whose variants are
-// not known here.
+// names, accents. ok is false for other letters, whose variants are not
+// known here.
 func foldLogin(name string) (folded string, ok bool) {
 	var b strings.Builder
 	for _, r := range name {
@@ -69,7 +69,7 @@ func foldLogin(name string) (folded string, ok bool) {
 			b.WriteString("ae")
 		case r == 'œ' || r == 'Œ':
 			b.WriteString("oe")
-		case r >= 0xC0 && r < 0x180:
+		case r >= 0xC0 && r < 0x180 && plain[r-0xC0] != '?':
 			b.WriteByte(plain[r-0xC0])
 		default:
 			return "", false

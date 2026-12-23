@@ -407,6 +407,9 @@ func (h *totpHandlers) event(r *http.Request, action string) (auth.Session, Auth
 // password the directory checks, since a slow one must not hold the places of
 // the password login, and otherwise when the returned function runs.
 func (h *totpHandlers) leaveFor(ctx context.Context, userID string) func() {
+	if h.tf == nil {
+		return h.auth.leave
+	}
 	if st, err := h.tf.TOTPStatus(ctx, userID); err == nil && st.DirectoryPassword {
 		h.auth.leave()
 		return func() {}
