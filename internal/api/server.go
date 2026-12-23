@@ -626,7 +626,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
-	s.saves.locks.Add(1)
+	placed := s.saves.lock()
 	s.endAssistant(ref)
 	if s.cfg.Team != nil {
 		// No session on another server outlives the lock. Beside the rest, so
@@ -657,6 +657,7 @@ func (s *Server) endLocal(ref string) {
 	}
 	// Last, so that a transfer's cleanup holds nothing else open.
 	wait()
+	placed()
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()

@@ -82,17 +82,22 @@
       return;
     }
     error = '';
+    if (await read(r)) phase = 'preview';
+  }
+
+  /** Reads what the change would meet; the word typed for an earlier list no longer counts. */
+  async function read(r: BulkRequest): Promise<boolean> {
     busy = true;
     const res = await bulkHosts(api, workspace.id, 'preview', r);
     busy = false;
     if (!res.ok) {
       error = errorText(res);
-      return;
+      return false;
     }
     hosts = res.data;
     confirmText = '';
     needsProd = action === 'delete' && res.data.some((h) => !h.error && h.environment === 'prod');
-    phase = 'preview';
+    return true;
   }
 
   async function apply(event: SubmitEvent) {
@@ -100,16 +105,21 @@
     const r = request();
     if (busy || !r || able === 0 || (needsProd && confirmText !== 'prod')) return;
     error = '';
+    // Only what the list offered is deleted, and the word covers the hosts it
+    // showed as prod: one that could not be read may be either.
+    const left = action === 'delete' ? hosts.filter((h) => h.error) : [];
+    if (left.length > 0) r.hosts = hosts.filter((h) => !h.error).map((h) => h.id);
+    const shown = hosts.filter((h) => !h.error && h.environment === 'prod').map((h) => h.id);
     busy = true;
-    const res = await bulkHosts(api, workspace.id, 'apply', needsProd ? { ...r, confirm: confirmText } : r);
+    const res = await bulkHosts(api, workspace.id, 'apply', needsProd ? { ...r, confirm: confirmText, prod: shown } : r);
     busy = false;
     if (!res.ok) {
-      // A host became prod since the preview: ask for the word.
-      if (action === 'delete' && res.status === 409) needsProd = true;
+      // A host became prod since the preview: show the list again, and ask for the word.
+      if (action === 'delete' && res.status === 409 && (await read(r))) needsProd = true;
       error = errorText(res);
       return;
     }
-    hosts = res.data;
+    hosts = [...res.data, ...left];
     phase = 'done';
     onApplied(action, res.data);
   }

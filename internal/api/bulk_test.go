@@ -94,7 +94,7 @@ func TestBulkAndFavoriteRoutes(t *testing.T) {
 		t.Fatalf("favorites %d %s", rec.Code, rec.Body)
 	}
 	call(oh.ops, "/hosts/bulk/apply", `{"hosts":["h1","h2"],"action":"delete"}`, http.StatusConflict)
-	got = call(oh.ops, "/hosts/bulk/apply", `{"hosts":["h1","h2"],"action":"delete","confirm":"prod"}`, http.StatusOK)
+	got = call(oh.ops, "/hosts/bulk/apply", `{"hosts":["h1","h2"],"action":"delete","confirm":"prod","prod":["h1","h2"]}`, http.StatusOK)
 	for _, h := range got.Hosts {
 		if h.Error != "" {
 			t.Fatalf("delete %+v", got)

@@ -207,6 +207,8 @@ type LoginHost struct {
 	ID, Name string
 	// Inherited says that a folder names the profile, not the host.
 	Inherited bool
+	// Environment is the host's own or its nearest folder's; empty without one.
+	Environment string
 }
 
 // MaxLoginHosts bounds the hosts LoginHosts lists; the total counts all.
@@ -219,14 +221,15 @@ func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string)
 	type folder struct {
 		parent   string
 		ssh, bmc string
+		env      string
 	}
 	folders := map[string]folder{}
 	err = s.each(ctx, `SELECT id, coalesce(parent_id, ''), coalesce(json_extract(settings, '$.ssh_credential_profile'), ''),
-		coalesce(json_extract(settings, '$.bmc_credential_profile'), '') FROM folders WHERE workspace_id = ?`,
+		coalesce(json_extract(settings, '$.bmc_credential_profile'), ''), coalesce(json_extract(settings, '$.environment'), '') FROM folders WHERE workspace_id = ?`,
 		func(rows *sql.Rows) error {
 			var id string
 			var f folder
-			if err := rows.Scan(&id, &f.parent, &f.ssh, &f.bmc); err != nil {
+			if err := rows.Scan(&id, &f.parent, &f.ssh, &f.bmc, &f.env); err != nil {
 				return err
 			}
 			folders[id] = f
@@ -254,14 +257,18 @@ func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string)
 	err = s.each(ctx, `SELECT h.id, h.name, coalesce(h.folder_id, ''),
 		coalesce(json_extract(h.setting_overrides, '$.ssh_credential_profile'), ''),
 		coalesce(json_extract(h.setting_overrides, '$.bmc_credential_profile'), ''),
+		coalesce(json_extract(h.setting_overrides, '$.environment'), ''),
 		EXISTS (SELECT 1 FROM remote_endpoints r WHERE r.workspace_id = ?1 AND r.host_id = h.id AND r.credential_profile = ?2)
 		FROM hosts h WHERE h.workspace_id = ?1`,
 		func(rows *sql.Rows) error {
 			var h LoginHost
 			var folderID, ssh, bmc string
 			var vnc bool
-			if err := rows.Scan(&h.ID, &h.Name, &folderID, &ssh, &bmc, &vnc); err != nil {
+			if err := rows.Scan(&h.ID, &h.Name, &folderID, &ssh, &bmc, &h.Environment, &vnc); err != nil {
 				return err
+			}
+			if h.Environment == "" {
+				h.Environment = nearest(folderID, func(f folder) string { return f.env })
 			}
 			if ssh == profileID || bmc == profileID || vnc {
 				hosts = append(hosts, h)

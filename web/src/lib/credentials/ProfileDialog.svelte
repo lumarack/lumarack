@@ -62,19 +62,23 @@
 
   function test() {
     if (!secret) return `Enter the new ${isKey ? 'key' : 'password'} first.`;
+    // What was typed at the click is tried, or nothing: never half of what comes next.
+    const at = { host: testHost, username, type, secret };
     return (async () => {
       const [host, settings] = await Promise.all([
-        getHost(api, workspace, testHost),
-        getSettings(api, workspace, { host: testHost }),
+        getHost(api, workspace, at.host),
+        getSettings(api, workspace, { host: at.host }),
       ]);
       if (!host.ok) return host;
       if (!settings.ok) return settings;
+      if (at.host !== testHost || at.username !== username || at.type !== type || at.secret !== secret)
+        return { ok: true as const, status: 200, data: { result: 'unclear' as const, message: 'Changed meanwhile: nothing was tried.' } };
       const e = host.data.endpoints.find((x) => x.kind === kind && (kind !== 'vnc' || x.credential === old?.id));
       if (!e) return { ok: true as const, status: 200, data: { result: 'unclear' as const, message: 'This host has no endpoint to try it on.' } };
       // The setting "SSH user" replaces the user name, as when connecting. A
       // stored consent for a VNC path is the server's to check.
-      const user = (kind === 'ssh' && String(settings.data.resolved.ssh_user.value ?? '')) || username;
-      return testLogin(api, workspace, testHost, e.id, { kind, username: kind === 'vnc' ? '' : user, secretType: type, secret });
+      const user = (kind === 'ssh' && String(settings.data.resolved.ssh_user.value ?? '')) || at.username;
+      return testLogin(api, workspace, at.host, e.id, { kind, username: kind === 'vnc' ? '' : user, secretType: at.type, secret: at.secret });
     })();
   }
 
@@ -213,7 +217,7 @@
         <div class="lr-field">
           <label class="lr-field__label" for="{uid}-test">Try the new login on</label>
           <select id="{uid}-test" class="lr-input" data-transient bind:value={testHost}>
-            {#each usage.loginHosts as h (h.id)}<option value={h.id}>{h.name}</option>{/each}
+            {#each usage.loginHosts as h (h.id)}<option value={h.id}>{h.name}{h.environment ? ` (${h.environment})` : ''}</option>{/each}
           </select>
         </div>
         <LoginTest of={[username, secret, testHost]} run={test} />

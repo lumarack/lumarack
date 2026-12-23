@@ -123,6 +123,7 @@ type entry struct {
 	session *session
 	// totp holds the pending second step's cookie.
 	totp   string
+	how    string // how the first step signed in
 	client *http.Client
 	// browser cancels the sign-in in the browser.
 	browser context.CancelFunc

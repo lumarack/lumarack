@@ -54,7 +54,7 @@
     } else c = { ...blank };
     servers = c.servers.join('\n');
     failures = String(c.maxFailures || 3);
-    secret = '';
+    secret = testUser = testPassword = '';
   }
 
   async function load() {
@@ -76,6 +76,13 @@
       stored.ca.trim() === config.ca.trim() &&
       stored.bindDn === config.bindDn.trim(),
   );
+  // A result is for the settings it was made with.
+  let turn = 0;
+  $effect.pre(() => {
+    void JSON.stringify([config, secret]);
+    turn++;
+    result = null;
+  });
   const needsSecret = $derived(c.bind === 'service' && !kept);
 
   function pickKind(event: Event) {
@@ -104,9 +111,11 @@
     result = null;
     const password = testPassword;
     testPassword = '';
+    const at = turn;
     const res = await testDirectory(api, config, secret, testUser.trim(), password);
     busy = '';
-    if (res.ok) result = res.data;
+    if (at !== turn) error = open ? 'The settings changed during the test. Test again.' : '';
+    else if (res.ok) result = res.data;
     else error = errorText(res);
   }
 

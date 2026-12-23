@@ -36,12 +36,15 @@ func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, e
 	if err == nil {
 		err = s.tryLogin(ctx, t, password, timeout)
 	}
-	if err != nil {
-		s.Refuse(ctx, ActionLoginTest, t, Code(err))
-		return err
-	}
 	ev := Event(ActionLoginTest, t)
 	ev.Details["unverified"] = unverified
+	if err != nil {
+		// Who allowed the path matters most here: the answer may have gone to
+		// an impostor (T138).
+		ev.Result, ev.Details["error"] = "failure", Code(err)
+		_ = s.Record(ctx, ev)
+		return err
+	}
 	return s.Record(ctx, ev)
 }
 

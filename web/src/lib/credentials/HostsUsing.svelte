@@ -1,5 +1,6 @@
 <!-- The hosts that log in with, and the folders that name, a stored login, before it is changed for all of them. -->
 <script lang="ts">
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Usage } from './api';
 
   let { usage }: { usage: Usage } = $props();
@@ -19,7 +20,7 @@
     <summary class="small">Used by {n} host{n === 1 ? '' : 's'}: show {n === 1 ? 'it' : 'them'}</summary>
     <ul>
       {#each usage.loginHosts as h (h.id)}
-        <li class="small">{h.name}{h.inherited ? ', from its folder' : ''}</li>
+        <li class="small">{h.name} <EnvironmentTag environment={h.environment} />{h.inherited ? ', from its folder' : ''}</li>
       {/each}
     </ul>
     {#if n > usage.loginHosts.length}<p class="lr-field__help">The first {usage.loginHosts.length} of {n}.</p>{/if}

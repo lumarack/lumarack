@@ -15,7 +15,7 @@
 
   const api = getApi();
   const uid = $props.id();
-  const roleText = { viewer: 'Viewer', operator: 'Operator', admin: 'Admin of the workspace', instance_admin: 'Instance admin' } as const;
+  const roleText = { viewer: 'Viewer', operator: 'Operator', admin: 'Workspace admin', instance_admin: 'Instance admin' } as const;
 
   let data = $state.raw<Mappings | null>(null);
   let workspaces = $state.raw<AdminWorkspace[]>([]);
@@ -32,6 +32,8 @@
   let role = $state<GroupMapping['role']>('viewer');
   let workspace = $state('');
   let folder = $state('');
+  /** The chosen workspace's folders are read before a role can be given, so that a whole workspace is never given for want of them. */
+  let reading = $state<'' | 'busy' | 'refused'>('');
   let fleet = $state(false);
   let confirming = $state(false);
   let removing = $state<GroupMapping | null>(null);
@@ -41,7 +43,7 @@
   const chosen = $derived(
     directory ? (found?.find((g) => g.key === groupKey) ?? null) : claim.trim() ? { key: claim.trim(), name: claim.trim(), dn: '' } : null,
   );
-  const ready = $derived(!!chosen && (role === 'instance_admin' || workspace !== ''));
+  const ready = $derived(!!chosen && (role === 'instance_admin' || (workspace !== '' && reading !== 'busy')));
 
   /** Reads the list; the page calls it too when the directory changed. */
   export async function load() {
@@ -67,12 +69,16 @@
   async function pickWorkspace() {
     folder = '';
     folders = [];
+    reading = '';
     const at = workspace;
     if (!at) return;
+    reading = 'busy';
     // Refused when the admin is not a member there: then only the whole
     // workspace can be chosen.
     const res = await listFolders(api, at);
-    if (res.ok && at === workspace) folders = folderPaths(res.data);
+    if (at !== workspace) return;
+    reading = res.ok ? '' : 'refused';
+    if (res.ok) folders = folderPaths(res.data);
   }
 
   async function add() {
@@ -80,6 +86,10 @@
     const admin = role === 'instance_admin';
     if (admin && !confirming) return void (confirming = true);
     confirming = false;
+    const place = admin
+      ? 'on this server'
+      : `in ${workspaces.find((w) => w.id === workspace)?.name ?? workspace}${folder && role !== 'admin' ? ` / ${folders.find((f) => f.id === folder)?.path ?? folder}` : ''}`;
+    const given = `${chosen.name} is now ${roleText[role]} ${place}.`;
     busy = true;
     error = notice = '';
     const res = await createMapping(
@@ -98,8 +108,8 @@
     busy = false;
     if (!res.ok) return void (error = errorText(res));
     notice = directory
-      ? `${chosen.name} has its role. Signed-in members get it within a minute, the others when they sign in.`
-      : `${chosen.name} has its role. Members get it the next time they sign in.`;
+      ? `${given} Signed-in members get it within a minute, the others when they sign in.`
+      : `${given} Members get it the next time they sign in.`;
     await load();
   }
 
@@ -139,7 +149,7 @@
         {#each data.mappings as m (m.id)}
           <tr>
             <td><span title={m.groupKey}>{m.groupName}</span> <span class="small">({name(m.provider)})</span></td>
-            <td>{roleText[m.role]}{m.fleet ? ', may run commands on many hosts' : ''}</td>
+            <td class="word">{roleText[m.role]}{m.fleet ? ', may run commands on many hosts' : ''}</td>
             <td>{where(m)}</td>
             <td>{m.inactive ? 'Not in use: this group is from an earlier setup of the provider' : m.holders}</td>
             <td><Button variant="ghost" disabled={busy} aria-label="Remove the role of {m.groupName} ({where(m)})" onclick={() => (removing = m)}>Remove</Button></td>
@@ -199,11 +209,11 @@
             </select>
           </div>
         {/if}
-        {#if folders.length > 0 && (role === 'viewer' || role === 'operator')}
+        {#if workspace && (role === 'viewer' || role === 'operator')}
           <div class="lr-field">
             <label class="lr-field__label" for="{uid}-folder">Folder</label>
-            <select id="{uid}-folder" class="lr-input" bind:value={folder} disabled={busy}>
-              <option value="">The whole workspace</option>
+            <select id="{uid}-folder" class="lr-input" bind:value={folder} disabled={busy || reading === 'busy'}>
+              <option value="">{reading === 'busy' ? 'Reading the folders…' : 'The whole workspace'}</option>
               {#each folders as f (f.id)}<option value={f.id}>{f.path}</option>{/each}
             </select>
           </div>
@@ -212,6 +222,11 @@
           <label class="check"><input type="checkbox" bind:checked={fleet} disabled={busy} /> Run commands on many hosts</label>
         {/if}
         <Button type="submit" variant="primary" disabled={busy || !ready}>Give role</Button>
+        {#if role === 'admin'}
+          <p class="small wide">A workspace admin manages its hosts, members and stored logins, and can reveal the stored passwords.</p>
+        {:else if role !== 'instance_admin' && workspace && reading === 'refused'}
+          <p class="small wide">Its folders could not be read, so the role is for the whole workspace.</p>
+        {/if}
       </form>
     {/if}
   {/if}
@@ -255,6 +270,10 @@
     margin: 0;
   }
 
+  .wide {
+    flex-basis: 100%;
+  }
+
   .check {
     display: flex;
     align-items: center;
@@ -270,7 +289,8 @@
     overflow-wrap: anywhere;
   }
 
-  td:last-child {
+  td:last-child,
+  td.word {
     overflow-wrap: normal;
   }
 

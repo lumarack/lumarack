@@ -50,6 +50,7 @@
     addressHelp,
     buildSetup,
     buildTelnet,
+    consentKey,
     defaultPorts,
     errorPlace,
     filledRows,
@@ -337,6 +338,7 @@
       ...e,
       key: nextKey++,
       address: '',
+      consent: undefined,
       ...(e.credential === newLogin ? { credential: '', login: undefined } : {}),
     }));
     telnetRows = telnetRows.map((r) => ({ ...r, key: nextKey++, address: '' }));
@@ -492,7 +494,7 @@
               {#if e.kind === 'vnc' && isAdmin}
                 <VncCredential
                   bind:credential={() => e.credential ?? '', (v) => ((e.credential = v), (e.login = v === newLogin ? emptyDraft() : undefined))}
-                  bind:consent={() => !!e.consent, (v) => (e.consent = v)}
+                  bind:consent={() => e.consent === consentKey(e, form), (v) => (e.consent = v ? consentKey(e, form) : undefined)}
                   {isAdmin}
                   {profiles}
                   {profilesError}

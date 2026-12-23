@@ -97,7 +97,7 @@ describe('LoginDialog', () => {
     });
     await fireEvent.click(d.getByRole('radio', { name: 'Change it for all 3 hosts that use it' }));
     expect(d.getByText(/Used by 3 hosts/)).toBeInTheDocument();
-    expect(d.getByText('web-03, from its folder')).toBeInTheDocument();
+    expect(d.getByText(/^web-03\b/)).toHaveTextContent('web-03 no env, from its folder');
     await type(d.getByLabelText('New password'), 'n3w');
     await fireEvent.click(d.getByRole('button', { name: 'Change for 3 hosts' }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());

@@ -354,9 +354,10 @@ func TestVNCLoginTest(t *testing.T) {
 	if err := try("u-root", false); err != nil {
 		t.Fatalf("consent for this path: %v", err)
 	}
-	var ok1, failed int
-	if err := r.db.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE result = 'success'), count(*) FILTER (WHERE result = 'failure')
-		FROM audit_events WHERE action = 'vnc.login.test'`).Scan(&ok1, &failed); err != nil || ok1 != 2 || failed != 3 {
-		t.Fatalf("events: %d ok, %d failed, %v", ok1, failed, err)
+	var ok1, failed, allowed int
+	if err := r.db.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE result = 'success'), count(*) FILTER (WHERE result = 'failure'),
+		count(*) FILTER (WHERE result = 'failure' AND json_extract(details, '$.unverified') = 1)
+		FROM audit_events WHERE action = 'vnc.login.test'`).Scan(&ok1, &failed, &allowed); err != nil || ok1 != 2 || failed != 3 || allowed != 1 {
+		t.Fatalf("events: %d ok, %d failed, %d on an allowed path, %v", ok1, failed, allowed, err)
 	}
 }

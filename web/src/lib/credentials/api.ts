@@ -2,6 +2,7 @@
 // create and update send one and read back the profile without it, and
 // reveal hands its answer to the caller, which holds it in local state only.
 import type { Api, ApiResult } from '../api';
+import type { Environment } from '../types';
 import { enc } from '../workspace/api';
 
 /** vnc holds a password for VNC endpoints only (R0.12); they are assigned in the endpoint, not in settings. */
@@ -32,6 +33,7 @@ export interface UsageItem {
 /** A host that logs in with a profile: its own, or one a folder names. */
 export interface LoginHost extends UsageItem {
   inherited: boolean;
+  environment: Environment | null;
 }
 
 export interface Usage {
@@ -46,6 +48,7 @@ export interface Usage {
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const isEnvironment = (v: unknown): v is Environment => v === 'prod' || v === 'staging' || v === 'lab';
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isTime = (v: unknown): v is string | null | undefined => v === null || v === undefined || isStr(v);
 
@@ -84,7 +87,10 @@ function usageOf(v: unknown): Usage | null {
   const hosts = itemsOf(v.hosts);
   const logins = itemsOf(v.loginHosts ?? []);
   if (!folders || !hosts || !logins) return null;
-  const loginHosts = logins.map((h, i) => ({ ...h, inherited: (v.loginHosts as Obj[])[i].inherited === true }));
+  const loginHosts = logins.map((h, i) => {
+    const raw = (v.loginHosts as Obj[])[i];
+    return { ...h, inherited: raw.inherited === true, environment: isEnvironment(raw.environment) ? raw.environment : null };
+  });
   const loginTotal = typeof v.loginTotal === 'number' ? v.loginTotal : loginHosts.length;
   return { folders, hosts, folderTotal: v.folderTotal, hostTotal: v.hostTotal, loginHosts, loginTotal };
 }

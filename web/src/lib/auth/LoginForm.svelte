@@ -37,6 +37,16 @@
     else onLogin(res.data.session);
   }
 
+  let form = $state<HTMLFormElement>();
+  /** The browser has filled a field in; the page may not see its value yet. */
+  function filled(): boolean {
+    try {
+      return !!form?.querySelector('input:autofill');
+    } catch {
+      return false; // no such selector here
+    }
+  }
+
   function restart(message: string) {
     factor = null;
     error = message;
@@ -47,15 +57,16 @@
   void listProviders(api).then((list) => (providers = list));
   void directoryName(api).then((name) => {
     directory = name;
-    // Not under somebody who has begun to type a Lumarack password.
-    if (name && username === '' && password === '') account = 'directory';
+    // Not under somebody who has begun to type a Lumarack password, or for
+    // whom the browser has filled in a saved one.
+    if (name && username === '' && password === '' && !filled()) account = 'directory';
   });
 </script>
 
 {#if factor}
   <SecondStep {factor} onLogin={finish} onRestart={restart} />
 {:else}
-<form class="auth-card" onsubmit={submit} aria-labelledby="login-title">
+<form bind:this={form} class="auth-card" onsubmit={submit} aria-labelledby="login-title">
   <h1 id="login-title" class="heading-2">Sign in</h1>
   {#if directory}
     <div class="lr-field">

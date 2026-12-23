@@ -206,7 +206,7 @@ func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string
 		if e.ended != since {
 			return false, ErrSignedOut
 		}
-		e.totp = pending
+		e.totp, e.how = pending, how
 		return true, nil
 	}
 	if r.status == http.StatusTooManyRequests {
@@ -225,7 +225,7 @@ func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string
 		return err
 	}
 	s.mu.Lock()
-	pending, since := e.totp, e.ended
+	pending, how, since := e.totp, e.how, e.ended
 	s.mu.Unlock()
 	if pending == "" {
 		return ErrSignedOut
@@ -242,7 +242,7 @@ func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string
 	if r.status == http.StatusTooManyRequests {
 		return ErrBusy
 	}
-	return s.start(ctx, actorID, e, since, r, "password and code")
+	return s.start(ctx, actorID, e, since, r, how+" and code")
 }
 
 func random() string {

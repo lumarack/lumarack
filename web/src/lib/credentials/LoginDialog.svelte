@@ -9,6 +9,8 @@
   import { errorText, getApi, type ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import type { Environment } from '../types';
   import { getHost, getSettings, setHostLogin, testLogin, type HostDetail, type LoginChange, type LoginTest as Tried, type Settings } from '../workspace/api';
   import { listProfiles, profileUsage, updateProfile, type Kind, type Profile, type Usage } from './api';
   import HostsUsing from './HostsUsing.svelte';
@@ -64,6 +66,7 @@
   const currentId = $derived(kind === 'vnc' ? (endpoint?.credential ?? '') : String(setting?.value ?? ''));
   const current = $derived(profiles.find((p) => p.id === currentId) ?? null);
   const own = $derived(kind === 'vnc' ? !!currentId : setting?.source === 'host');
+  const environment = $derived((settings?.resolved.environment.value ?? null) as Environment | null);
   const inFolder = $derived(!!host?.host.folderId);
   const others = $derived(profiles.filter((p) => p.kind === kind && p.id !== currentId));
   /** ssh_user replaces the user name of whichever login is used. */
@@ -204,6 +207,7 @@
       <p class="lr-dialog__body" role="status">Reading the login…</p>
     {:else}
       <form class="lr-dialog__form" onsubmit={save} novalidate>
+        {#if environment}<p class="small">{hostName} <EnvironmentTag {environment} /></p>{/if}
         {#if refused}
           <p class="lr-dialog__notice" role="status">
             {hostName} refused the stored login. Repeated wrong passwords can lock the account. Enter the right one here{#if kind === 'bmc'},

@@ -80,6 +80,43 @@ describe('editing several hosts', () => {
     await fireEvent.input(word, { target: { value: 'prod' } });
     await fireEvent.click(button('Delete 2 hosts'));
     expect(await within(dialog()).findByText('2 hosts deleted.')).toBeInTheDocument();
-    expect(server.bodyOf('POST', apply)).toEqual({ hosts: ['h1', 'h7'], action: 'delete', confirm: 'prod' });
+    expect(server.bodyOf('POST', apply)).toEqual({ hosts: ['h1', 'h7'], action: 'delete', confirm: 'prod', prod: ['h7'] });
+  });
+
+  it('leaves a host alone that the list could not read', async () => {
+    const [a, b] = two;
+    const { server } = await start({
+      more: { [`POST ${preview}`]: answer([{ id: a.id, name: '', error: 'Something went wrong.' }, b]), [`POST ${apply}`]: answer([b]) },
+    });
+    await openUnfiled();
+    await chooseTwo();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit 2 hosts…' }));
+    await fireEvent.change(within(dialog()).getByLabelText('Change'), { target: { value: 'delete' } });
+    await fireEvent.click(button('Preview'));
+    await fireEvent.input(await within(dialog()).findByLabelText('Type prod to delete prod hosts'), { target: { value: 'prod' } });
+    await fireEvent.click(button('Delete 1 host'));
+    expect(await within(dialog()).findByText(/1 host deleted, 1 left as they were/)).toBeInTheDocument();
+    expect(server.bodyOf('POST', apply)).toEqual({ hosts: ['h7'], action: 'delete', confirm: 'prod', prod: ['h7'] });
+  });
+
+  it('shows the list again when another host became prod since the preview', async () => {
+    const [a, b] = two;
+    const { server } = await start({
+      more: { [`POST ${preview}`]: [answer(two), answer([{ ...a, environment: 'prod' }, b])], [`POST ${apply}`]: [{ status: 409, body: { error: 'Look again.' } }, answer(two)] },
+    });
+    await openUnfiled();
+    await chooseTwo();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit 2 hosts…' }));
+    await fireEvent.change(within(dialog()).getByLabelText('Change'), { target: { value: 'delete' } });
+    await fireEvent.click(button('Preview'));
+    await fireEvent.input(await within(dialog()).findByLabelText('Type prod to delete prod hosts'), { target: { value: 'prod' } });
+    await fireEvent.click(button('Delete 2 hosts'));
+    expect(await within(dialog()).findByText('Look again.')).toBeInTheDocument();
+    const word = within(dialog()).getByLabelText('Type prod to delete prod hosts');
+    expect(word).toHaveValue('');
+    await fireEvent.input(word, { target: { value: 'prod' } });
+    await fireEvent.click(button('Delete 2 hosts'));
+    await within(dialog()).findByText('2 hosts deleted.');
+    expect(server.bodyOf('POST', apply)).toMatchObject({ prod: ['h1', 'h7'] });
   });
 });

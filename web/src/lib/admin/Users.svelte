@@ -138,11 +138,13 @@
 
   async function find() {
     if (busy || !lookup.trim()) return;
+    const u = linking;
     busy = true;
     lookupError = '';
     match = null;
     const res = await findUser(api, lookup.trim());
     busy = false;
+    if (linking !== u) return;
     if (!res.ok) lookupError = errorText(res);
     else if (!res.data) lookupError = 'No user, or more than one, has this name in the directory.';
     else match = res.data;
@@ -261,7 +263,7 @@
     <form class="lr-formrow" onsubmit={submitLink} aria-label="Link {linking.username} to a provider">
       <div class="lr-field">
         <label class="lr-field__label" for="link-provider">Provider</label>
-        <select id="link-provider" class="lr-input" bind:value={provider} onchange={() => ([subject, match] = ['', null])}>
+        <select id="link-provider" class="lr-input" disabled={busy} bind:value={provider} onchange={() => ([subject, match] = ['', null])}>
           {#each providers as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select>
       </div>

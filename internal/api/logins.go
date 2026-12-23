@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -63,6 +66,39 @@ func (hostLoginBody) String() string { return "api.hostLoginBody" }
 
 // GoString implements fmt.GoStringer for %#v.
 func (b hostLoginBody) GoString() string { return b.String() }
+
+// Format writes the redacted form for every verb.
+func (b hostLoginBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.String()) }
+
+// LogValue implements slog.LogValuer.
+func (b hostLoginBody) LogValue() slog.Value { return slog.StringValue(b.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (b hostLoginBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
+
+// loginTestBody is a typed login to try once. It is never logged or echoed.
+type loginTestBody struct {
+	Kind       string  `json:"kind"`
+	SecretType string  `json:"secretType"`
+	Username   string  `json:"username"`
+	Secret     *string `json:"secret"`
+	Unverified bool    `json:"unverified"`
+}
+
+// String keeps a stray format verb from printing the secret (T154).
+func (loginTestBody) String() string { return "api.loginTestBody" }
+
+// GoString implements fmt.GoStringer for %#v.
+func (b loginTestBody) GoString() string { return b.String() }
+
+// Format writes the redacted form for every verb.
+func (b loginTestBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.String()) }
+
+// LogValue implements slog.LogValuer.
+func (b loginTestBody) LogValue() slog.Value { return slog.StringValue(b.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (b loginTestBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
 
 func (b hostLoginBody) secretType() credential.SecretType {
 	switch {
@@ -188,13 +224,7 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Kind       string  `json:"kind"`
-		SecretType string  `json:"secretType"`
-		Username   string  `json:"username"`
-		Secret     *string `json:"secret"`
-		Unverified bool    `json:"unverified"`
-	}
+	var body loginTestBody
 	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
 		return
 	}

@@ -69,6 +69,24 @@ describe('directory settings', () => {
     expect(screen.getByLabelText('Their password')).toHaveValue('');
   });
 
+  it('drops a test’s answer when the settings change, and the typed passwords on Cancel', async () => {
+    await start(Directory, {
+      [`GET ${path}`]: { status: 200, body: stored },
+      [`POST ${path}/test`]: { status: 200, body: { steps: [{ name: 'connect', problem: '' }], user: null, groupCount: 0, roles: [] } },
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Change directory…' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+    expect(await screen.findByText('OK')).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('Servers'), { target: { value: 'other.example.com:636' } });
+    expect(screen.queryByText('OK')).toBeNull();
+    await fireEvent.input(screen.getByLabelText('User to look up'), { target: { value: 'ada' } });
+    await fireEvent.input(screen.getByLabelText('Their password'), { target: { value: 'pw' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Change directory…' }));
+    expect(screen.getByLabelText('Their password')).toHaveValue('');
+    expect(screen.getByLabelText('User to look up')).toHaveValue('');
+  });
+
   it('says that the last check failed', async () => {
     await start(Directory, { [`GET ${path}`]: { status: 200, body: { ...stored, check: { at: new Date().toISOString(), users: 0, problem: 'no_connection' } } } });
     expect(await screen.findByRole('alert')).toHaveTextContent('signed out after half an hour');
@@ -113,8 +131,12 @@ describe('roles for groups', () => {
     await fireEvent.change(await screen.findByLabelText('Groups from'), { target: { value: 'kc' } });
     await fireEvent.input(screen.getByLabelText('Group, exactly as the provider sends it'), { target: { value: '/ops' } });
     await fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'w1' } });
+    // Not before the folders are read: the whole workspace is a choice, never a default for want of them.
+    expect(screen.getByRole('button', { name: 'Give role' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByLabelText('Folder')).toHaveDisplayValue('The whole workspace'));
     await fireEvent.click(screen.getByRole('button', { name: 'Give role' }));
     await waitFor(() => expect(server.bodyOf('POST', list)).toMatchObject({ provider: 'kc', groupKey: '/ops', workspaceId: 'w1', role: 'viewer', confirmInstanceAdmin: false }));
+    expect(await screen.findByText(/^\/ops is now Viewer in Client A\./)).toBeInTheDocument();
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove the role of Ops (Client A)' }));
     expect(screen.getByText(/2 users lose/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove role' }));

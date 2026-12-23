@@ -82,6 +82,7 @@
     username = '';
     password = '';
     code = '';
+    account = 'local';
     secondStep = false;
     error = '';
   }
@@ -101,11 +102,15 @@
     if (secondStep) {
       const res = await signInCode(api, s.id, code.trim());
       busy = false;
+      if (signing !== s) return void (await load());
       if (!res.ok) return void (error = errorText(res));
     } else {
-      const res = await signIn(api, s.id, username.trim(), password, account === 'directory');
-      busy = false;
+      const typed = password;
       password = '';
+      const res = await signIn(api, s.id, username.trim(), typed, account === 'directory');
+      busy = false;
+      // Closed meanwhile, perhaps with another server's dialog open now: the answer is not for that one (T142).
+      if (signing !== s) return void (await load());
       if (!res.ok) return void (error = errorText(res));
       if (res.data.secondStep) return void (secondStep = true);
     }
@@ -118,6 +123,7 @@
     if (!s) return;
     error = '';
     const res = await signInBrowser(api, s.id);
+    if (signing !== s) return void (await load());
     if (!res.ok) return void (error = errorText(res));
     endSignIn();
     await load();

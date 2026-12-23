@@ -95,19 +95,24 @@ export interface EndpointRow {
   share?: RemoteSettings['share'];
   /** VNC only: '' (typed when connecting), 'new' for login, or a stored profile's ID. */
   credential?: string;
-  consent?: boolean;
+  /** An admin's consent, as the consentKey it was given for: a changed target or path is asked again (T138). */
+  consent?: string;
   login?: LoginDraft;
 }
 
+/** The server and path a consent is for. */
+export const consentKey = (e: EndpointRow, f: Pick<HostForm, 'jumpHost' | 'folderId'>) =>
+  JSON.stringify([e.address.trim(), e.port.trim(), e.via ?? 'network', f.jumpHost, f.folderId]);
+
 /** What a VNC or RDP row sends beyond the other kinds; nothing for them. */
-export function remoteFields(e: EndpointRow): RemoteSettings {
+export function remoteFields(e: EndpointRow, f: Pick<HostForm, 'jumpHost' | 'folderId'>): RemoteSettings {
   if (e.kind !== 'vnc' && e.kind !== 'rdp') return {};
   const via = e.via ?? 'network';
   if (e.kind === 'vnc') {
     return {
       via,
       ...(e.credential && e.credential !== newLogin ? { credential: e.credential } : {}),
-      ...(e.credential && e.consent && !provenPath({ via, address: e.address }) ? { credentialUnverified: true } : {}),
+      ...(e.credential && e.consent === consentKey(e, f) && !provenPath({ via, address: e.address }) ? { credentialUnverified: true } : {}),
     };
   }
   return {
@@ -184,7 +189,7 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
       if (p === null) errors[`endpoints.${e.key}.port`] = 'The port must be a whole number from 1 to 65535.';
       else port = p;
     }
-    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '', ...remoteFields(e) };
+    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '', ...remoteFields(e, f) };
   });
   if (!endpoints.some((e) => e.kind === 'ssh')) {
     for (const e of filledRows(f.endpoints)) {

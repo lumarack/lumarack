@@ -58,6 +58,17 @@ func TestBulkUnreadableHost(t *testing.T) {
 	if _, err := e.s.BulkApply(t.Context(), "u", ws, []string{h.ID}, BulkEdit{Action: BulkDelete}); !errors.Is(err, ErrBulkConfirm) {
 		t.Fatalf("delete: %v", err)
 	}
+	// The word typed for one host does not cover one that became prod since.
+	late := e.host(t, ws, "", "h2")
+	e.exec(t, `UPDATE hosts SET setting_overrides = '{"environment":"prod"}'`)
+	both, typed := []string{h.ID, late.ID}, BulkEdit{Action: BulkDelete, Confirm: BulkConfirmProd, Prod: []string{h.ID}}
+	if _, err := e.s.BulkApply(t.Context(), "u", ws, both, typed); !errors.Is(err, ErrBulkConfirm) || e.count(t, `SELECT count(*) FROM hosts`) != 2 {
+		t.Fatalf("a host that was not shown as prod: %v", err)
+	}
+	typed.Prod = both
+	if _, err := e.s.BulkApply(t.Context(), "u", ws, both, typed); err != nil || e.count(t, `SELECT count(*) FROM hosts`) != 0 {
+		t.Fatalf("confirmed: %v", err)
+	}
 }
 
 func TestDeleteOrder(t *testing.T) {

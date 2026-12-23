@@ -357,8 +357,9 @@ export interface BulkRequest {
   removeTags?: string[];
   /** environment and profiles: '' inherits. */
   value?: string;
-  /** "prod" when prod hosts are deleted. */
+  /** "prod" when prod hosts are deleted, and the hosts it was typed for. */
   confirm?: string;
+  prod?: string[];
 }
 
 /** One host of a preview or a result; name is '' for a host the caller cannot see. */

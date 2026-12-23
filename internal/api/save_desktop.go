@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -53,9 +54,39 @@ type saveHandlers struct {
 	logger *slog.Logger
 	// open is set while a Save panel is open.
 	open atomic.Bool
-	// locks counts the times the app was locked: a panel that was open
-	// meanwhile saves nothing (G9).
-	locks atomic.Int64
+	// unlocked ends when the app is locked: a save that began before, its
+	// panel open or its download on the way, saves nothing (G9).
+	mu       sync.Mutex
+	unlocked context.Context //nolint:containedctx // the time until the next Lock, not a request
+	lockNow  context.CancelFunc
+	// placing is held while a file is put in place.
+	placing sync.Mutex
+}
+
+// untilLock returns a context that ends at the next Lock.
+func (h *saveHandlers) untilLock() context.Context {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unlocked == nil {
+		h.unlocked, h.lockNow = context.WithCancel(context.Background())
+	}
+	return h.unlocked
+}
+
+// lock ends every save that has begun. After wait returned, none of them puts
+// a file in place; it waits for one that is doing so, on a slow share
+// perhaps.
+func (h *saveHandlers) lock() (wait func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lockNow != nil {
+		h.lockNow()
+		h.unlocked, h.lockNow = nil, nil
+	}
+	return func() {
+		h.placing.Lock()
+		defer h.placing.Unlock()
+	}
 }
 
 type saveBody struct {
@@ -122,7 +153,7 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
-	locks := h.locks.Load()
+	unlocked := h.untilLock()
 	ctx, cancel := context.WithTimeout(r.Context(), maxDialogWait)
 	path, err := func() (string, error) {
 		defer h.open.Store(false)
@@ -141,8 +172,8 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("the save panel returned an unusable path")
 		writeError(w, http.StatusInternalServerError, "That place cannot be written. Choose another.")
 		return
-	case h.locks.Load() != locks:
-		writeError(w, http.StatusConflict, "Lumarack was locked meanwhile. Nothing was saved.")
+	case unlocked.Err() != nil:
+		writeError(w, http.StatusConflict, savedNothing)
 		return
 	}
 
@@ -150,8 +181,13 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 	// checks the session again.
 	f := &savedAnswer{dir: filepath.Dir(path), header: http.Header{}}
 	defer f.discard()
-	aborted := f.serve(h.rt, in)
+	dctx, stop := context.WithCancel(in.Context())
+	defer stop()
+	defer context.AfterFunc(unlocked, stop)()
+	aborted := f.serve(h.rt, in.WithContext(dctx))
 	switch {
+	case unlocked.Err() != nil:
+		writeError(w, http.StatusConflict, savedNothing)
 	case f.err != nil:
 		h.logger.Warn("writing a saved file", "err", f.err)
 		writeError(w, http.StatusInternalServerError, "The file could not be written there. Choose another place.")
@@ -160,13 +196,31 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 	case aborted || !f.complete():
 		writeError(w, http.StatusBadGateway, "The download was interrupted, and the file was not saved.")
 	default:
-		if err := f.keep(path); err != nil {
+		locked, err := h.keep(unlocked, f, path)
+		if locked {
+			writeError(w, http.StatusConflict, savedNothing)
+			return
+		}
+		if err != nil {
 			h.logger.Warn("writing a saved file", "err", err)
 			writeError(w, http.StatusInternalServerError, "The file could not be written there. Choose another place.")
 			return
 		}
 		writeJSON(w, http.StatusOK, saveJSON{Saved: true, Name: filepath.Base(path)})
 	}
+}
+
+const savedNothing = "Lumarack was locked meanwhile. Nothing was saved."
+
+// keep puts the file in place unless the app was locked since the save
+// began. A Lock waits for the rename, or comes before it.
+func (h *saveHandlers) keep(unlocked context.Context, f *savedAnswer, path string) (locked bool, err error) {
+	h.placing.Lock()
+	defer h.placing.Unlock()
+	if unlocked.Err() != nil {
+		return true, nil
+	}
+	return false, f.keep(path)
 }
 
 // savedAnswer is the http.ResponseWriter of a download that goes to a file.

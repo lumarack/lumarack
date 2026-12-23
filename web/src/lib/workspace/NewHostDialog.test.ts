@@ -187,6 +187,35 @@ describe('NewHostDialog', () => {
     expect(server.bodyOf('POST', `${ws}/hosts`)).toEqual({ name: 'web-02', folderId: 'f1', settings: { environment: 'lab' } });
   });
 
+  it('asks for the VNC consent again for another address, path or host', async () => {
+    const vnc = { id: 'p9', name: 'screen', kind: 'vnc', secretType: 'password', username: '' };
+    const { server, dialog, onCreated } = await show('admin', {
+      [`GET ${ws}/credential-profiles`]: { status: 200, body: { profiles: [vnc] } },
+      [`POST ${ws}/hosts`]: [created(), created({ id: 'h10', name: 'b' })],
+    });
+    const consent = () => within(dialog).getByRole('checkbox', { name: /without verifying/ });
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Create another' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: /VNC/ }));
+    await type(field(dialog, 'Name'), 'a');
+    await type(field(dialog, 'vnc address'), '10.0.0.5');
+    await fireEvent.change(field(dialog, 'Stored password'), { target: { value: 'p9' } });
+    await fireEvent.click(consent());
+    expect(consent()).toBeChecked();
+    await type(field(dialog, 'vnc address'), '10.0.0.6');
+    expect(consent()).not.toBeChecked();
+    await fireEvent.click(consent());
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    const sent = () => (server.bodyOf('POST', `${ws}/hosts`) as { endpoints: object[] }).endpoints[0];
+    expect(sent()).toMatchObject({ credential: 'p9', credentialUnverified: true });
+    await type(field(dialog, 'Name'), 'b');
+    await type(field(dialog, 'vnc address'), '10.0.0.7');
+    expect(consent()).not.toBeChecked();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
+    expect(sent()).not.toHaveProperty('credentialUnverified');
+  });
+
   it('offers to enter a login when none exists, and shows no secret field before that', async () => {
     const { dialog } = await show('admin', { [`GET ${ws}/credential-profiles`]: { status: 200, body: { profiles: [] } } });
     expect(within(field(dialog, 'SSH key or password')).getByRole('option', { name: 'Enter a user name and password or key…' })).toBeInTheDocument();

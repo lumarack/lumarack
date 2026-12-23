@@ -22,12 +22,13 @@ type fakeExporter struct {
 	content string
 	err     error
 	broken  error // after the content
+	after   func(context.Context) error
 	calls   int
 	actor   string
 	format  string
 }
 
-func (f *fakeExporter) Export(_ context.Context, actorID, _, format string, out func(string, string, int64) io.Writer) error {
+func (f *fakeExporter) Export(ctx context.Context, actorID, _, format string, out func(string, string, int64) io.Writer) error {
 	f.calls++
 	f.actor, f.format = actorID, format
 	if f.err != nil {
@@ -38,6 +39,9 @@ func (f *fakeExporter) Export(_ context.Context, actorID, _, format string, out 
 		return f.broken
 	}
 	_, err := io.WriteString(out("x", "application/json", int64(len(f.content))), f.content)
+	if f.after != nil {
+		return f.after(ctx)
+	}
 	return err
 }
 
@@ -292,6 +296,61 @@ func TestSaveDialogLocked(t *testing.T) {
 	if es, _ := os.ReadDir(dir); rec.Code != http.StatusConflict || exp.calls != 0 || len(es) != 0 {
 		t.Errorf("%d %s, %d exports, files %v", rec.Code, rec.Body, exp.calls, es)
 	}
+}
+
+// A Lock while the download is on its way ends it, and one after its last
+// byte still leaves nothing at the chosen name (G9).
+func TestSaveLockedWhileDownloading(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	exp := &fakeExporter{content: "x"}
+	h := newDialogHarness(t, exp, func(context.Context, string) (string, error) { return filepath.Join(dir, "inv.csv"), nil }, true)
+	refused := func(what string) {
+		t.Helper()
+		rec := h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
+		if es, _ := os.ReadDir(dir); rec.Code != http.StatusConflict || len(es) != 0 {
+			t.Errorf("%s: %d %s, files %v", what, rec.Code, rec.Body, es)
+		}
+	}
+	exp.after = func(context.Context) error { h.s.endLocal("x"); return nil }
+	refused("after the last byte")
+	exp.after = func(ctx context.Context) error {
+		h.s.endLocal("x")
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the download goes on after Lock")
+		}
+		return ctx.Err()
+	}
+	refused("on its way")
+	// The next one is not affected.
+	exp.after = nil
+	if rec := h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t)); rec.Code != http.StatusOK {
+		t.Errorf("the next save: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Lock ends the rest at once while a file is put in place on a slow share,
+// and then waits for it.
+func TestSaveLockWaitsLast(t *testing.T) {
+	t.Parallel()
+	h := &saveHandlers{}
+	unlocked := h.untilLock()
+	h.placing.Lock()
+	wait := h.lock()
+	if unlocked.Err() == nil {
+		t.Fatal("the save goes on")
+	}
+	done := make(chan struct{})
+	go func() { wait(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("Lock ended before the file was in place")
+	case <-time.After(20 * time.Millisecond):
+	}
+	h.placing.Unlock()
+	<-done
 }
 
 // A team window saves from its own server only (T141).

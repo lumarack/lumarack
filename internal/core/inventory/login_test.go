@@ -117,7 +117,7 @@ func TestSetHostLogin(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx, ws := t.Context(), e.workspace(t, "w1")
-	f := e.folder(t, ws, "", "DC1", org.Settings{SSHUser: ptr("deploy")})
+	f := e.folder(t, ws, "", "DC1", org.Settings{SSHUser: ptr("deploy"), Environment: ptr("prod")})
 	h, other, loose := e.host(t, ws, f, "web-01"), e.host(t, ws, f, "web-02"), e.host(t, ws, "", "loose")
 	var own, shared string
 	if err := e.s.SetHostLogin(ctx, "actor", ws, h.ID, LoginChange{Kind: "ssh", Make: mk(ws, "ssh", "root", &own)}); err != nil {
@@ -142,7 +142,7 @@ func TestSetHostLogin(t *testing.T) {
 		}
 	}
 	list, total, err := e.s.LoginHosts(ctx, ws, shared)
-	if err != nil || total != 2 || list[0].Name != "web-01" || !list[0].Inherited {
+	if err != nil || total != 2 || list[0].Name != "web-01" || !list[0].Inherited || list[0].Environment != "prod" {
 		t.Fatalf("users of the folder's login: %+v %d %v", list, total, err)
 	}
 	if err := e.s.SetHostLogin(ctx, "actor", ws, h.ID, LoginChange{Kind: "ssh", Make: mk(ws, "ssh", "root", &own)}); err != nil {

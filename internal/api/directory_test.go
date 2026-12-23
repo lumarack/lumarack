@@ -263,7 +263,8 @@ func TestSessionOfGroupAdmin(t *testing.T) {
 
 func TestDirectoryBodiesAreRedacted(t *testing.T) {
 	t.Parallel()
-	for _, v := range []any{directoryBody{BindPassword: "hush", TestPassword: "hush"},
+	hush := "hush"
+	for _, v := range []any{directoryBody{BindPassword: "hush", TestPassword: "hush"}, hostLoginBody{Secret: &hush}, loginTestBody{Secret: &hush},
 		directoryLinkBody{linkBody: linkBody{Password: "hush"}, DirectoryPassword: "hush"}} {
 		j, _ := json.Marshal(v)
 		var log strings.Builder

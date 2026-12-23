@@ -281,6 +281,8 @@ type loginHostJSON struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Inherited bool   `json:"inherited"`
+	// Environment is empty for a host without one.
+	Environment string `json:"environment,omitempty"`
 }
 
 // restore puts back the login before the last change.
