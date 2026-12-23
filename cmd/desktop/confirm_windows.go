@@ -253,3 +253,11 @@ func confirmDialog(owner syswin.HWND, probe func(hwnd uintptr, s *confirmState))
 	}
 	return pressed == confirmButtonID && state.armed(time.Now()), nil
 }
+
+// status is the line under the buttons. GTK has none: its button is grey.
+func (s *confirmState) status(now time.Time) string {
+	if !s.armed(now) {
+		return "\u201c" + confirmAccept + "\u201d becomes available in a moment."
+	}
+	return "\u201c" + confirmAccept + "\u201d is available. Escape cancels."
+}

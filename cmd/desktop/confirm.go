@@ -45,11 +45,3 @@ func (s *confirmState) armed(now time.Time) bool {
 
 // expired reports whether the dialog has to close by itself.
 func (s *confirmState) expired(now time.Time) bool { return now.Sub(s.opened) >= confirmTimeout }
-
-// status is the line under the buttons.
-func (s *confirmState) status(now time.Time) string {
-	if !s.armed(now) {
-		return "\u201c" + confirmAccept + "\u201d becomes available in a moment."
-	}
-	return "\u201c" + confirmAccept + "\u201d is available. Escape cancels."
-}
