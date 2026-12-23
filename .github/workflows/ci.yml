@@ -73,6 +73,16 @@ jobs:
             go.sum
             Makefile
 
+      # The prompt with hostile branch names runs in the real zsh (T135).
+      - name: zsh prompt test
+        if: matrix.shard == 'rest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh
+          set -o pipefail
+          go test -race -count=1 -v -run 'TestZsh' ./internal/shellprompt/ | tee /tmp/zsh.log
+          grep -q -- '--- PASS: TestZshPromptWithHostileNames' /tmp/zsh.log
+
       - name: make test-${{ matrix.shard }}
         run: make test-${{ matrix.shard }}
 
@@ -173,8 +183,8 @@ jobs:
             go test -race ./internal/desktop/... ./internal/desktopapp/...'
 
   # The Linux shell (T10.4b1): WebKitGTK and GTK 3 dev libraries, cgo, the
-  # gtk3 tag. Tests and lint run here; the isolation itself is checked by
-  # hand on a desktop (docs/tasks/T10.4-desktop-macos-linux.md).
+  # gtk3 tag. Tests, lint and the isolation probe run here; the window itself is
+  # tried by hand on a desktop (docs/tasks/T10.4-desktop-macos-linux.md).
   desktop-linux-shell:
     name: desktop shell (linux)
     runs-on: ubuntu-24.04
