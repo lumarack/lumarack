@@ -624,6 +624,9 @@ var publicWrites = map[string]bool{
 	// Desktop mode only: no user exists yet, and the handler has no socket
 	// (T8.D1 Decision 2).
 	"POST /api/desktop/setup": true,
+	// A desktop app has no session yet: the one-time code and its PKCE
+	// verifier are the proof, and only JSON from no other origin passes.
+	"POST /api/desktop-grant/redeem": true,
 }
 
 // passwordChangeRoutes are the only authenticated routes a session may call

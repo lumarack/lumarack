@@ -866,3 +866,11 @@ func TestLoginEndsHeldSession(t *testing.T) {
 		t.Fatal("the held session survived the login")
 	}
 }
+
+func (f *fakeAuth) IssueDesktopGrant(context.Context, string, string, string, string) (string, error) {
+	return "c0de", nil
+}
+
+func (f *fakeAuth) RedeemDesktopGrant(context.Context, string, string, string) (string, auth.Session, error) {
+	return "", auth.Session{}, auth.ErrGrantInvalid
+}

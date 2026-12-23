@@ -123,6 +123,12 @@ var reviewedRoutes = map[string]string{
 	"GET /api/prefs/last-session":    "authenticated",
 	"PUT /api/prefs/last-session":    "authenticated",
 	"DELETE /api/prefs/last-session": "authenticated",
+	// A desktop app's sign-in (R0.12, T145): the API level only; the
+	// caller's own approval; and the redeem, proven by a one-time code and
+	// its PKCE verifier and limited per IP.
+	"GET /api/client-info":           "public",
+	"POST /api/desktop-grant":        "authenticated",
+	"POST /api/desktop-grant/redeem": "public",
 }
 
 func TestUncheckedRoutesAreReviewed(t *testing.T) {

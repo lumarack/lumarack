@@ -124,6 +124,10 @@ type Service struct {
 
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
+	// grants are the desktop sign-in approvals waiting (grant.go).
+	grantMu sync.Mutex
+	grants  map[string]grant
+
 	setupRun     sync.Mutex
 	setupDone    atomic.Bool // cached: setup never becomes incomplete again
 	setupMu      sync.Mutex
