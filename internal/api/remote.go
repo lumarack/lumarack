@@ -584,6 +584,9 @@ func (h *remoteHandlers) recheck(ctx context.Context, s *remotex.Session, live l
 		return sshx.EndPinRevoked
 	case errors.Is(err, remotex.ErrChanged):
 		return sshx.EndAccessRevoked
+	case code == "no_stored_password", code == "unverified_path":
+		// The assignment or its consent was withdrawn.
+		return sshx.EndAccessRevoked
 	case code == "forbidden", code == "not_found":
 		return sshx.EndAccessRevoked
 	case code == "prod_unconfirmed":

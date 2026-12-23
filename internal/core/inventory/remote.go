@@ -65,6 +65,9 @@ type Remote struct {
 	// manage_credentials.
 	Credential           string
 	CredentialUnverified bool
+	// CredentialPath is the path that consent was given for (see
+	// CredentialPath); the service sets it.
+	CredentialPath string
 }
 
 // IsRemoteKind reports whether kind is stored as a remote endpoint.
@@ -157,6 +160,39 @@ func (s *Service) assignCredential(ctx context.Context, tx *sql.Tx, actorID, wor
 	return nil
 }
 
+// CredentialPath names how an endpoint is reached: "ssh", "direct" or
+// "jump:" and the jump host's ID.
+func CredentialPath(via, jumpHost string) string {
+	switch {
+	case via == ViaSSH:
+		return "ssh"
+	case jumpHost != "":
+		return "jump:" + jumpHost
+	}
+	return "direct"
+}
+
+// pathNow is e's path under the host's settings as they are in tx.
+func pathNow(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoint) (string, error) {
+	h, raw, err := host(ctx, tx, workspaceID, e.HostID)
+	if err != nil {
+		return "", err
+	}
+	own, err := storedOverrides(raw)
+	if err != nil {
+		return "", err
+	}
+	r, err := org.ResolveIn(ctx, tx, workspaceID, h.FolderID, own)
+	if err != nil {
+		return "", err
+	}
+	jump := ""
+	if r.JumpHost.Value != nil {
+		jump = *r.JumpHost.Value
+	}
+	return CredentialPath(e.Via, jump), nil
+}
+
 func remoteDetails(details map[string]any, e Endpoint) {
 	if !IsRemoteKind(e.Kind) {
 		return
@@ -174,10 +210,10 @@ func remoteDetails(details map[string]any, e Endpoint) {
 
 func insertRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoint) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_endpoints (id, workspace_id, host_id, kind, address, port,
-		via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified,
+		credential_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, workspaceID, e.HostID, e.Kind, e.Address, e.Port, e.Via, e.Username, e.Domain,
-		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.Credential, e.CredentialUnverified); err != nil {
+		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.Credential, e.CredentialUnverified, e.CredentialPath); err != nil {
 		return fmt.Errorf("creating endpoint: %w", err)
 	}
 	return nil
@@ -186,21 +222,21 @@ func insertRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoin
 func updateRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoint) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE remote_endpoints SET address = ?, port = ?, via = ?, username = ?,
 		domain = ?, share_drives = ?, share_printers = ?, share_clipboard = ?, credential_profile = ?,
-		credential_unverified = ?
+		credential_unverified = ?, credential_path = ?
 		WHERE id = ? AND host_id = ? AND workspace_id = ?`, e.Address, e.Port, e.Via, e.Username, e.Domain,
 		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.Credential, e.CredentialUnverified,
-		e.ID, e.HostID, workspaceID); err != nil {
+		e.CredentialPath, e.ID, e.HostID, workspaceID); err != nil {
 		return fmt.Errorf("updating endpoint: %w", err)
 	}
 	return nil
 }
 
-const remoteColumns = `id, host_id, kind, address, port, via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified`
+const remoteColumns = `id, host_id, kind, address, port, via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified, credential_path`
 
 func scanRemote(row interface{ Scan(...any) error }) (Endpoint, error) {
 	var e Endpoint
 	err := row.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Via, &e.Username, &e.Domain,
-		&e.Share.Drives, &e.Share.Printers, &e.Share.Clipboard, &e.Credential, &e.CredentialUnverified)
+		&e.Share.Drives, &e.Share.Printers, &e.Share.Clipboard, &e.Credential, &e.CredentialUnverified, &e.CredentialPath)
 	return e, err
 }
 

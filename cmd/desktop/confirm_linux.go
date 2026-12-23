@@ -11,17 +11,22 @@ typedef struct {
 	GtkWidget *dialog;
 	GtkWidget *accept;
 	gint64 quiet_since;
+	gint64 tabbed;
 	gint64 wait_us;
 	gboolean timed_out;
 } lumarack_confirm_state;
 
-static gboolean lumarack_confirm_armed(lumarack_confirm_state *s) {
+static gboolean lumarack_confirm_enabled(lumarack_confirm_state *s) {
 	return g_get_monotonic_time() - s->quiet_since >= s->wait_us;
+}
+
+static gboolean lumarack_confirm_armed(lumarack_confirm_state *s) {
+	return lumarack_confirm_enabled(s) && g_get_monotonic_time() - s->tabbed >= s->wait_us;
 }
 
 static gboolean lumarack_confirm_tick(gpointer p) {
 	lumarack_confirm_state *s = p;
-	gtk_widget_set_sensitive(s->accept, lumarack_confirm_armed(s));
+	gtk_widget_set_sensitive(s->accept, lumarack_confirm_enabled(s));
 	return G_SOURCE_CONTINUE;
 }
 
@@ -30,7 +35,10 @@ static gboolean lumarack_confirm_tick(gpointer p) {
 static gboolean lumarack_confirm_key(GtkWidget *w, GdkEventKey *e, gpointer p) {
 	lumarack_confirm_state *s = p;
 	switch (e->keyval) {
-	case GDK_KEY_Tab: case GDK_KEY_ISO_Left_Tab: case GDK_KEY_Return: case GDK_KEY_KP_Enter:
+	case GDK_KEY_Tab: case GDK_KEY_ISO_Left_Tab:
+		s->tabbed = g_get_monotonic_time();
+		break;
+	case GDK_KEY_Return: case GDK_KEY_KP_Enter:
 	case GDK_KEY_space: case GDK_KEY_Escape: case GDK_KEY_Shift_L: case GDK_KEY_Shift_R:
 	case GDK_KEY_Control_L: case GDK_KEY_Control_R: case GDK_KEY_Alt_L: case GDK_KEY_Alt_R:
 		break;
@@ -70,6 +78,11 @@ static int lumarack_confirm(const char *title, const char *question, const char 
 	guint ticking = g_timeout_add(200, lumarack_confirm_tick, &s);
 	guint expiring = g_timeout_add(expire_ms, lumarack_confirm_expired, &s);
 	gint answer = gtk_dialog_run(GTK_DIALOG(s.dialog));
+	// An accept that came too early leaves the dialog open.
+	while (answer == GTK_RESPONSE_ACCEPT && !lumarack_confirm_armed(&s)) {
+		s.tabbed = g_get_monotonic_time();
+		answer = gtk_dialog_run(GTK_DIALOG(s.dialog));
+	}
 	int result = 0;
 	if (answer == GTK_RESPONSE_ACCEPT && lumarack_confirm_armed(&s)) {
 		result = 1;

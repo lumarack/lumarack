@@ -405,3 +405,94 @@ func TestVNCStoredPassword(t *testing.T) {
 		t.Fatalf("after a move: %+v %v", e.Remote, err)
 	}
 }
+
+// Consent to send a password on an unverified path is for that path: an
+// operator who sets a jump host afterwards, or changes what is assigned, gets
+// nothing (T138).
+func TestVNCStoredPasswordConsentIsBound(t *testing.T) {
+	t.Parallel()
+	r := newRemoteRig(t, rfb)
+	r.f.challenge = true
+	store := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac)
+	profile := func(ws, name string, k credential.Kind, user string) string {
+		t.Helper()
+		p, err := store.CreateProfile(t.Context(), "u-root", ws, credential.NewProfile{Name: name, Kind: k,
+			Username: user, SecretType: credential.SecretPassword, Secret: []byte("s3cretpw")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	vnc := profile(r.a.ID, "screen", credential.KindVNC, "")
+	update := func(actor string, u inventory.EndpointUpdate) (inventory.Endpoint, error) {
+		return r.inv.UpdateEndpoint(t.Context(), actor, r.a.ID, r.host.ID, r.vnc.ID, u)
+	}
+	yes := true
+	for name, id := range map[string]string{
+		"an ssh profile": profile(r.a.ID, "shell", credential.KindSSH, "admin"),
+		"a bmc profile":  profile(r.a.ID, "bmc", credential.KindBMC, "admin"),
+		"no such":        "nothing",
+	} {
+		if _, err := update("u-root", inventory.EndpointUpdate{Credential: &id}); err == nil {
+			t.Errorf("%s was assigned", name)
+		}
+	}
+	if _, err := update("u-root", inventory.EndpointUpdate{Credential: &vnc, CredentialUnverified: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	if _, err := update("u-ops", inventory.EndpointUpdate{CredentialUnverified: &no}); err == nil {
+		t.Error("an operator changed the consent")
+	}
+	other := "elsewhere.test"
+	if _, err := update("u-ops", inventory.EndpointUpdate{Address: &other, Credential: &vnc}); err == nil {
+		t.Error("an operator kept the password on a new address")
+	}
+
+	jump, err := r.inv.CreateHost(t.Context(), "u-root", r.a.ID, inventory.NewHost{Name: "jump"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, have, err := r.inv.HostSettings(t.Context(), r.a.ID, r.host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := org.Settings{SSHCredentialProfile: have.SSHCredentialProfile.Value, JumpHost: &jump.ID}
+	if err := r.inv.SetHostSettings(t.Context(), "u-ops", r.a.ID, r.host.ID, own); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.screen(t, r.ops, r.vnc.ID, "?password=stored")
+	if _, m := wsRead(t, c); !strings.Contains(m, `"code":"unverified_path"`) {
+		t.Fatalf("through a jump host set since: %q", m)
+	}
+	if got := r.f.received(); got != "" {
+		t.Fatalf("the target received %q", got)
+	}
+
+	cp, err := r.inv.DuplicateHost(t.Context(), "u-root", r.a.ID, r.host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, err := r.inv.Endpoints(t.Context(), r.a.ID, cp.Host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range eps {
+		if e.Credential != "" || e.CredentialUnverified || e.CredentialPath != "" {
+			t.Errorf("the copy kept %+v", e.Remote)
+		}
+	}
+
+	r.seal.mu.Lock()
+	r.seal.sealed = true
+	r.seal.mu.Unlock()
+	c, _ = r.screen(t, r.ops, r.vnc.ID, "?password=stored")
+	if c != nil {
+		if _, m := wsRead(t, c); !strings.Contains(m, `"code"`) {
+			t.Fatalf("with a sealed vault: %q", m)
+		}
+	}
+	if got := r.f.received(); got != "" {
+		t.Fatalf("the target received %q", got)
+	}
+}

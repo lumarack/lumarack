@@ -21,7 +21,7 @@ const (
 )
 
 // confirmState is what an open dialog keeps.
-type confirmState struct{ opened, quietSince time.Time }
+type confirmState struct{ opened, quietSince, tab time.Time }
 
 func newConfirmState(now time.Time) *confirmState {
 	return &confirmState{opened: now, quietSince: now}
@@ -30,8 +30,18 @@ func newConfirmState(now time.Time) *confirmState {
 // typed starts the quiet time again.
 func (s *confirmState) typed(now time.Time) { s.quietSince = now }
 
+// tabbed is Tab, or an accept that came too early. Tab is ordinary typing in a
+// terminal and also moves to the accept button, so it delays accepting too;
+// the button stays enabled, else a keyboard could never reach it.
+func (s *confirmState) tabbed(now time.Time) { s.tab = now }
+
+// enabled reports whether the accept button can be reached at now.
+func (s *confirmState) enabled(now time.Time) bool { return now.Sub(s.quietSince) >= confirmAfter }
+
 // armed reports whether the accept button works at now.
-func (s *confirmState) armed(now time.Time) bool { return now.Sub(s.quietSince) >= confirmAfter }
+func (s *confirmState) armed(now time.Time) bool {
+	return s.enabled(now) && now.Sub(s.tab) >= confirmAfter
+}
 
 // expired reports whether the dialog has to close by itself.
 func (s *confirmState) expired(now time.Time) bool { return now.Sub(s.opened) >= confirmTimeout }

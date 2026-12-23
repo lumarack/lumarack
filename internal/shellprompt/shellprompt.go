@@ -176,7 +176,7 @@ __lr_gitinfo() {
     if [ -f "$d/.git" ]; then
       IFS= read -r -n 4096 g < "$d/.git"
       g=${g#gitdir: }
-      case $g in /*) ;; *) g=$d/$g ;; esac
+      case $g in [/\\][/\\]*) return 0 ;; /* | ?:*) ;; *) g=$d/$g ;; esac
       break
     fi
     d=${d%/*}; i=$((i+1))
@@ -239,8 +239,9 @@ func ZshPrompt(l Look) string {
 	// The branch is read from .git without running git; the loop is one
 	// command substitution, whose output is not expanded again.
 	git := `$(d=$PWD; while [ -n "$d" ] && [ ! -e "$d/.git" ]; do d=${d%/*}; done; g=$d/.git; ` +
-		`if [ -f "$g" ]; then read -r g < "$g"; g=${g#gitdir: }; case $g in /*) ;; *) g=$d/$g ;; esac; fi; ` +
-		`if [ -n "$d" ] && [ -f "$g/HEAD" ]; then read -r h < "$g/HEAD"; h=${h#ref: refs/heads/}; ` +
+		`if [ -f "$g" ]; then read -r -u0 -k 4096 g < "$g"; g=${g%%$'\n'*}; g=${g#gitdir: }; ` +
+		`case $g in [/\\][/\\]*) d= ;; /*) ;; *) g=$d/$g ;; esac; fi; ` +
+		`if [ -n "$d" ] && [ -f "$g/HEAD" ]; then read -r -u0 -k 256 h < "$g/HEAD"; h=${h%%$'\n'*}; h=${h#ref: refs/heads/}; ` +
 		`h=${h//[^[:print:]]/?}; print -rn -- " ${h//\%/%%} "; fi)`
 	mark := ""
 	if l.Style == Powerline {
@@ -284,6 +285,7 @@ func PowerShell(l Look) string {
 function global:prompt {
   $ok = $?; $code = $global:LASTEXITCODE
   $e = [string][char]27; $sep = ` + sepExpr + `; $mark = ` + markExpr + `
+  function head($f) { if ([IO.File]::Exists($f) -and ([IO.FileInfo]$f).Length -le 4096) { [IO.File]::ReadAllText($f).Trim() } }
   function clean($s) { ([string]$s) -replace '[\p{C}]', '?' }
   $loc = $executionContext.SessionState.Path.CurrentLocation
   $dir = clean $loc.Path
@@ -293,9 +295,13 @@ function global:prompt {
     $d = $loc.ProviderPath
     for ($i = 0; $d -and $i -lt 40; $i++) {
       $g = [IO.Path]::Combine($d, '.git')
-      if ([IO.File]::Exists($g)) { $l = [IO.File]::ReadAllText($g).Trim() -replace '^gitdir: ', ''; $g = [IO.Path]::Combine($d, $l) }
-      if ([IO.File]::Exists([IO.Path]::Combine($g, 'HEAD'))) {
-        $h = [IO.File]::ReadAllText([IO.Path]::Combine($g, 'HEAD')).Trim()
+      if ([IO.File]::Exists($g)) {
+        $l = [string](head $g) -replace '^gitdir: ', ''
+        if ($l -match '^[\\/]{2}') { break }
+        $g = [IO.Path]::Combine($d, $l)
+      }
+      $h = [string](head ([IO.Path]::Combine($g, 'HEAD')))
+      if ($h) {
         if ($h.StartsWith('ref: refs/heads/')) { $git = $h.Substring(16) } elseif ($h.Length -ge 8) { $git = $h.Substring(0, 8) + ' [detached]' }
         if ([IO.File]::Exists([IO.Path]::Combine($g, 'MERGE_HEAD'))) { $git += ' [merge]' }
         if ([IO.Directory]::Exists([IO.Path]::Combine($g, 'rebase-merge'))) { $git += ' [rebase]' }

@@ -152,13 +152,14 @@ var probeLimits = execLimits{Output: 4 << 10, Timeout: 5 * time.Second}
 // promptCommand returns the command that starts the host's shell with the
 // prompt, or "" for a plain shell. It asks the host for its shell only when
 // the prompt is wanted there (T134): an unknown answer changes nothing.
-func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID string, p Prompt) string {
+// probed reports that the host was asked, whatever it answered.
+func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID string, p Prompt) (command string, probed bool) {
 	if p.Style == shellprompt.Off {
-		return ""
+		return "", false
 	}
 	_, r, err := s.inv.HostSettings(ctx, workspaceID, c.HostID)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	env := ""
 	if r.Environment.Value != nil {
@@ -167,17 +168,17 @@ func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID stri
 	on := r.ShellPrompt.Value
 	switch {
 	case on != nil && !*on, on == nil && (!p.ByDefault || env == "prod"):
-		return ""
+		return "", false
 	}
 	res, err := exec(ctx, c, probeCommand, probeLimits, nil)
 	if err != nil {
-		return ""
+		return "", true
 	}
 	path, name, ok := shellprompt.ProbedShell(res.Stdout)
 	if !ok {
-		return ""
+		return "", true
 	}
-	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env})
+	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env}), true
 }
 
 // OpenTerminal opens a shell with a PTY of the given size on an endpoint
@@ -205,13 +206,33 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 		workspaceID: workspaceID, client: c, ended: make(chan struct{}), gate: make(chan struct{})}
 	close(t.gate)
 	var command string
+	var probed bool
 	if len(prompt) > 0 {
-		command = s.promptCommand(cctx, c, workspaceID, prompt[0])
+		command, probed = s.promptCommand(cctx, c, workspaceID, prompt[0])
 	}
-	if command != "" {
+	switch {
+	case command != "":
 		ev.Details["prompt"] = string(prompt[0].Style)
+	case probed:
+		ev.Details["prompt"] = "not set up"
 	}
-	if err := t.start(cctx, size, command); err != nil {
+	err = t.start(cctx, size, command)
+	// A device that takes the probe badly still gets its plain shell: once
+	// more, without asking.
+	if err != nil && probed && cctx.Err() == nil {
+		_ = c.Close()
+		c2, cerr := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+		if cerr != nil {
+			return nil, s.auditFailure(ctx, ev, cerr)
+		}
+		c = c2
+		t = &Terminal{Connection: c.ID, HostID: c.HostID, EndpointID: c.EndpointID, s: s, actorID: actorID,
+			workspaceID: workspaceID, client: c, ended: make(chan struct{}), gate: make(chan struct{})}
+		close(t.gate)
+		ev.Details["connection"], ev.Details["prompt"] = c.ID, "not set up"
+		err = t.start(cctx, size, "")
+	}
+	if err != nil {
 		_ = c.Close()
 		return nil, s.auditFailure(ctx, ev, err)
 	}

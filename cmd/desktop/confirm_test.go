@@ -28,3 +28,19 @@ func TestConfirmState(t *testing.T) {
 		t.Error("expiry")
 	}
 }
+
+// Tab is typing in a terminal and reaches the accept button, so Tab then
+// Enter must not accept (T132).
+func TestConfirmTabDelaysAccepting(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	s := newConfirmState(start)
+	at := start.Add(confirmAfter)
+	s.tabbed(at)
+	if s.armed(at.Add(time.Millisecond)) || !s.enabled(at) {
+		t.Error("Tab left the button armed, or disabled it")
+	}
+	if !s.armed(at.Add(confirmAfter)) {
+		t.Error("never armed after Tab")
+	}
+}

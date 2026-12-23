@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -156,6 +157,7 @@ func (d SSHDialer) DialFrom(ctx context.Context, actorID, workspaceID, hostID st
 // its own check of connect on the host.
 type Credentials interface {
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
+	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
 }
 
 // Auditor appends audit events.
@@ -221,13 +223,14 @@ func (s *Service) Target(ctx context.Context, req Request) (Target, error) {
 
 // storedAllowed says whether t's stored password may answer the server: it
 // has one, and either the path ends on the host's own loopback through its
-// pinned SSH connection, which proves who answers, or an admin allowed this
-// endpoint's other path (G7, T138).
+// pinned SSH connection, which proves who answers, or an admin allowed it on
+// exactly the path it takes now (G7, T138).
 func storedAllowed(t Target) error {
 	switch {
 	case t.Kind != inventory.KindVNC || t.Endpoint.Credential == "":
 		return ErrNoStored
-	case t.Endpoint.CredentialUnverified || t.Path == PathSSH && loopback(t.Endpoint.Address):
+	case t.Path == PathSSH && loopback(t.Endpoint.Address),
+		t.Endpoint.CredentialUnverified && t.Endpoint.CredentialPath == inventory.CredentialPath(t.Endpoint.Via, t.Via):
 		return nil
 	}
 	return ErrUnverified
@@ -395,7 +398,9 @@ type Session struct {
 	s       *Service
 	tunnel  Tunnel
 	started time.Time
-	once    sync.Once
+	// failed says that the stored password was refused.
+	failed bool
+	once   sync.Once
 }
 
 // Open connects to a VNC endpoint and audits the start. The caller checks
@@ -433,7 +438,14 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	// An SSH channel takes no deadline: closing is what ends a stall.
 	stop := time.AfterFunc(timeout, func() { _ = x.Conn.Close() })
 	defer stop.Stop()
-	return vncauth.Authenticate(x.Conn, version, cred.Secret)
+	if err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
+		x.failed = true
+		return err
+	}
+	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, x.s.cfg.Now()); err != nil {
+		slog.WarnContext(ctx, "recording the use of a VNC profile", "err", err)
+	}
+	return nil
 }
 
 // Recheck is Service.Recheck for x.
@@ -449,6 +461,9 @@ func (x *Session) Close(reason string, fromTarget, toTarget int64) error {
 	x.once.Do(func() {
 		_ = x.Conn.Close()
 		ev := x.event("end")
+		if x.failed {
+			ev.Result = "failure"
+		}
 		ev.Details["reason"] = reason
 		ev.Details["bytes_in"], ev.Details["bytes_out"] = fromTarget, toTarget
 		ev.Details["duration_ms"] = x.s.cfg.Now().Sub(x.started).Milliseconds()

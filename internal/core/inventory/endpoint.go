@@ -249,10 +249,16 @@ func (s *Service) createEndpoint(ctx context.Context, tx *sql.Tx, actorID, works
 		return ErrTooManyEndpoints
 	}
 	if IsRemoteKind(e.Kind) {
+		e.CredentialPath = ""
 		if e.Credential != "" {
 			if err := s.assignCredential(ctx, tx, actorID, workspaceID, *e, details); err != nil {
 				return err
 			}
+			path, err := pathNow(ctx, tx, workspaceID, *e)
+			if err != nil {
+				return err
+			}
+			e.CredentialPath = path
 		}
 		return insertRemote(ctx, tx, workspaceID, *e)
 	}
@@ -289,17 +295,28 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			}
 			// A new destination is not the one the assignment was made for
 			// (T44, T45): it goes, unless this request makes it anew.
-			if (e.Address != oldAddress || e.Port != oldPort || e.Via != wasVia) && u.Credential == nil {
-				e.Credential, e.CredentialUnverified = "", false
+			moved := e.Address != oldAddress || e.Port != oldPort || e.Via != wasVia
+			switch {
+			case moved && u.Credential == nil:
+				e.Credential, e.CredentialUnverified, e.CredentialPath = "", false, ""
 				if wasCredential != "" {
 					ev.Details["credential_cleared"] = true
 				}
-			} else if u.Credential != nil || u.CredentialUnverified != nil {
-				if e.Credential != wasCredential || e.CredentialUnverified != wasUnverified ||
-					e.Address != oldAddress || e.Port != oldPort || e.Via != wasVia {
+			case u.Credential != nil || u.CredentialUnverified != nil:
+				path := ""
+				if e.Credential != "" {
+					var err error
+					if path, err = pathNow(ctx, tx, workspaceID, e); err != nil {
+						return err
+					}
+				}
+				// The same choice on the same path changes nothing.
+				if moved || e.Credential != wasCredential || e.CredentialUnverified != wasUnverified ||
+					path != e.CredentialPath {
 					if err := s.assignCredential(ctx, tx, actorID, workspaceID, e, ev.Details); err != nil {
 						return err
 					}
+					e.CredentialPath = path
 				}
 			}
 			endpointDetails(ev.Details, hostID, e)

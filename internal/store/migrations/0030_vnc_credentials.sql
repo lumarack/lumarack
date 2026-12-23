@@ -10,6 +10,10 @@ ALTER TABLE remote_endpoints ADD COLUMN credential_profile TEXT NOT NULL DEFAULT
 	CHECK (length(credential_profile) <= 64);
 ALTER TABLE remote_endpoints ADD COLUMN credential_unverified INTEGER NOT NULL DEFAULT 0
 	CHECK (credential_unverified IN (0, 1));
+-- The path the admin approved: 'direct', 'jump:<host id>' or 'ssh'. A jump
+-- host set later, by a setting or a move, is another path.
+ALTER TABLE remote_endpoints ADD COLUMN credential_path TEXT NOT NULL DEFAULT ''
+	CHECK (length(credential_path) <= 80);
 
 DROP TRIGGER credential_profiles_kind_insert;
 DROP TRIGGER credential_profiles_kind_update;

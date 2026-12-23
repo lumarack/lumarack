@@ -88,6 +88,6 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 // withoutCredential is r without its stored password: a copy of a host is
 // assigned one anew, by someone who may (T105, T138).
 func withoutCredential(r Remote) Remote {
-	r.Credential, r.CredentialUnverified = "", false
+	r.Credential, r.CredentialUnverified, r.CredentialPath = "", false, ""
 	return r
 }

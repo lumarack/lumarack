@@ -41,13 +41,14 @@ const (
 	shellManifestID = 124
 
 	whKeyboard = 2
+	vkTab      = 0x09
 )
 
 // quietKey reports whether a key works the dialog rather than being typing
 // meant for something else: those do not restart the countdown.
 func quietKey(vk uintptr) bool {
 	switch vk {
-	case 0x09, 0x0D, 0x10, 0x11, 0x12, 0x1B, 0x20: // Tab, Enter, Shift, Ctrl, Alt, Escape, Space
+	case 0x0D, 0x10, 0x11, 0x12, 0x1B, 0x20: // Enter, Shift, Ctrl, Alt, Escape, Space
 		return true
 	}
 	return false
@@ -140,7 +141,7 @@ func confirmDialog(owner syswin.HWND, probe func(hwnd uintptr, s *confirmState))
 	send := func(m, w, l uintptr) { _, _, _ = procSendMessage.Call(dialog, m, w, l) }
 	refresh := func() {
 		now := time.Now()
-		if on := state.armed(now); on != enabled {
+		if on := state.enabled(now); on != enabled {
 			enabled = on
 			var v uintptr
 			if on {
@@ -177,6 +178,8 @@ func confirmDialog(owner syswin.HWND, probe func(hwnd uintptr, s *confirmState))
 			refresh()
 		case tdnButtonClicked:
 			if wParam == confirmButtonID && !state.armed(time.Now()) {
+				state.tabbed(time.Now())
+				refresh()
 				return 1 // S_FALSE: stay open
 			}
 		}
@@ -185,9 +188,15 @@ func confirmDialog(owner syswin.HWND, probe func(hwnd uintptr, s *confirmState))
 
 	// Keys are watched on this thread only, which runs the dialog's loop.
 	hook := syswin.NewCallback(func(code, vk, lParam uintptr) uintptr {
-		if int32(code) >= 0 && lParam&(1<<31) == 0 && !quietKey(vk) && dialog != 0 { // #nosec G115
-			state.typed(time.Now())
-			refresh()
+		if int32(code) >= 0 && lParam&(1<<31) == 0 && dialog != 0 { // #nosec G115
+			switch {
+			case vk == vkTab:
+				state.tabbed(time.Now())
+				refresh()
+			case !quietKey(vk):
+				state.typed(time.Now())
+				refresh()
+			}
 		}
 		next, _, _ := procCallNextHook.Call(0, code, vk, lParam)
 		return next

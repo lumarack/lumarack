@@ -77,3 +77,31 @@ func TestTerminalPrompt(t *testing.T) {
 		})
 	}
 }
+
+// A device that drops the connection when asked still gets a plain shell, and
+// the audit event says that the host was asked.
+func TestTerminalPromptProbeDrops(t *testing.T) {
+	t.Parallel()
+	d := &device{}
+	d.run = func(cmd string, _ ssh.Channel) (uint32, bool) {
+		if cmd == shellprompt.Probe {
+			d.mu.Lock()
+			conn := d.hole.Conn
+			d.mu.Unlock()
+			_ = conn.Close()
+		}
+		return 0, true
+	}
+	e, d := terminalEnv(t, d)
+	term, err := e.s.OpenTerminal(t.Context(), e.oper, e.ws, e.host.ID, e.ep.ID, TerminalSize{80, 24},
+		Prompt{Style: shellprompt.Plain, ByDefault: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = term.Close(EndClientClosed)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.shells != 1 {
+		t.Errorf("%d plain shells", d.shells)
+	}
+}
