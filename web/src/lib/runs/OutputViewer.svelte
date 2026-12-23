@@ -7,6 +7,7 @@
 <script lang="ts">
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
+  import Download from '../save/Download.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { fetchOutput, fetchStepOutput, outputHref, stepOutputHref, type RunHost } from './api';
@@ -61,7 +62,7 @@
     <pre class="mono-small output" tabindex="0" aria-label="Output of {what}">{text}</pre>
   {/if}
   <div class="lr-dialog__actions">
-    <a class="lr-btn lr-btn--ghost" {href} download="">Download</a>
+    <Download from={href} name="run-{run}-{host.hostId}{step ? `-step-${step.index}` : ''}.txt">Download</Download>
     <Button onclick={onClose}>Close</Button>
   </div>
 </Dialog>

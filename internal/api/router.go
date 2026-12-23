@@ -637,6 +637,13 @@ func (rt *router) relay(pattern string, a access, h http.HandlerFunc) {
 	})
 }
 
+// isDownloadRoute reports whether r matches a GET route that streams its
+// answer: a download, or whatever a team server is asked for.
+func (rt *router) isDownloadRoute(r *http.Request) bool {
+	_, pattern := rt.mux.Handler(r)
+	return strings.HasPrefix(pattern, "GET ") && slices.Contains(rt.streamRoutes, pattern)
+}
+
 // isWebSocketRoute reports whether r matches a declared WebSocket route.
 func (rt *router) isWebSocketRoute(r *http.Request) bool {
 	_, pattern := rt.mux.Handler(r)

@@ -13,6 +13,7 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
+  import Download from '../save/Download.svelte';
   import { formatSize } from '../terminal/files';
   import { relativeTime } from '../time';
   import {
@@ -145,7 +146,7 @@
             <td>{reasonText[b.reason]}</td>
             <td>{formatSize(b.size)}</td>
             <td title={b.createdAt}>{relativeTime(new Date(b.createdAt))}</td>
-            <td>{#if href}<a {href} download="" aria-label="Download {b.name}">Download</a>{/if}</td>
+            <td>{#if href}<Download from={href} name={b.name} label="Download {b.name}">Download</Download>{/if}</td>
           </tr>
         {/each}
       </tbody>

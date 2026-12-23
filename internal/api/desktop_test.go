@@ -157,7 +157,7 @@ func (h desktopHarness) csrf(t *testing.T) http.Header {
 
 func desktopPatterns() []string {
 	return []string{"GET /api/desktop", "POST /api/desktop/setup", "POST /api/desktop/lock", "PUT /api/desktop/keychain",
-		"POST /api/desktop/socket-ticket", "POST /api/workspaces/{workspace}/export/dialog",
+		"POST /api/desktop/socket-ticket", "POST /api/desktop/save",
 		"POST /api/desktop/open-link",
 		"POST /api/desktop/windows", "DELETE /api/desktop/windows/{window}",
 		"POST /api/desktop/windows/{window}/handoff", "DELETE /api/desktop/windows/{window}/handoff",

@@ -199,7 +199,7 @@ type Config struct {
 	// with a socket ticket bound to the session, the path and DesktopOrigin
 	// (T91).
 	DesktopDirectSockets bool
-	// DesktopSaveDialog opens the native Save panel for exports on macOS
+	// DesktopSaveDialog opens the native Save panel for downloads on macOS
 	// and Linux, where the WebView has no showSaveFilePicker (T10.4); nil
 	// answers 503 on the route.
 	DesktopSaveDialog SaveDialog
@@ -469,7 +469,7 @@ func (s *Server) routes() http.Handler {
 	uh.register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
-	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)
+	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.icons = s.cfg.Inventory
@@ -536,6 +536,7 @@ func (s *Server) routes() http.Handler {
 			}
 		}
 		dh.register(rt)
+		(&saveHandlers{dialog: s.cfg.DesktopSaveDialog, logger: s.logger}).register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)

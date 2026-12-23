@@ -388,6 +388,15 @@ export class Api {
     return { ok: true, status: res.status, data: res.data as T };
   }
 
+  /** send as a POST the user answers at their own pace, in a dialog of the system. */
+  async sendUntimed<T>(path: string, body: unknown, isValid: (data: unknown) => data is T): Promise<ApiResult<T>> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendUntimed: not an API path');
+    const res = await this.#request<unknown>('POST', path, body, true, false);
+    if (!res.ok) return res;
+    if (!isValid(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data };
+  }
+
   /** A POST whose refusal carries more than its message, kept in body. */
   async sendExplained(path: string, body: unknown): Promise<ApiResult<unknown> & { body?: unknown }> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendExplained: not an API path');

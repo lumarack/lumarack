@@ -113,15 +113,15 @@ describe('save as on desktop', () => {
 });
 
 describe('native Save panel on a desktop without a picker (macOS and Linux)', () => {
-  const dialogPath = '/api/workspaces/w1/export/dialog';
+  const dialogPath = '/api/desktop/save';
 
-  it('asks Go for the panel with the format only, and shows the base name it saved', async () => {
+  it('asks Go for the panel with the route and a name, and shows the base name it saved', async () => {
     const server = await start(true, { [`POST ${dialogPath}`]: { status: 200, body: { saved: true, name: 'inv.csv' } } });
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     await fireEvent.click(screen.getByLabelText('CSV'));
     await fireEvent.click(screen.getByRole('button', { name: 'Save CSV…' }));
     await screen.findByText('Saved as inv.csv.');
-    expect(server.bodyOf('POST', dialogPath)).toEqual({ format: 'csv' });
+    expect(server.bodyOf('POST', dialogPath)).toEqual({ from: exportPath('csv'), name: expect.stringMatching(/^Client_A-inventory-.*\.csv$/) });
     // The page asked for no export itself: Go wrote the file.
     expect(server.calls.some((c) => c.path.includes('/export?'))).toBe(false);
   });

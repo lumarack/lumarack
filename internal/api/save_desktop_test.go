@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
@@ -20,6 +21,7 @@ import (
 type fakeExporter struct {
 	content string
 	err     error
+	broken  error // after the content
 	calls   int
 	actor   string
 	format  string
@@ -30,6 +32,10 @@ func (f *fakeExporter) Export(_ context.Context, actorID, _, format string, out 
 	f.actor, f.format = actorID, format
 	if f.err != nil {
 		return f.err
+	}
+	if f.broken != nil {
+		_, _ = io.WriteString(out("x", "application/json", int64(len(f.content)+1)), f.content)
+		return f.broken
 	}
 	_, err := io.WriteString(out("x", "application/json", int64(len(f.content))), f.content)
 	return err
@@ -47,7 +53,7 @@ func newDialogHarness(t *testing.T, exp *fakeExporter, dialog SaveDialog, grant 
 	t.Helper()
 	user := "u-" + auth.LocalUsername
 	h := newDesktopHarness(t, func(cfg *Config) {
-		g := map[string]bool{}
+		g := map[string]bool{string(rbac.PermManageVault): true}
 		if grant {
 			g["w1/"+string(rbac.PermView)] = true
 		}
@@ -59,12 +65,15 @@ func newDialogHarness(t *testing.T, exp *fakeExporter, dialog SaveDialog, grant 
 	return h
 }
 
-const dialogPath = "/api/workspaces/w1/export/dialog"
+const (
+	savePath = "/api/desktop/save"
+	saveCSV  = `{"from":"/api/workspaces/w1/export?format=csv","name":"inv.csv"}`
+)
 
-// TestExportDialog: the file the user picks in the OS panel receives the
+// TestSaveDialog: the file the user picks in the OS panel receives the
 // export, written beside it and renamed into place; the page learns only
 // the base name (T91, T60).
-func TestExportDialog(t *testing.T) {
+func TestSaveDialog(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "inv.json")
@@ -77,7 +86,7 @@ func TestExportDialog(t *testing.T) {
 		asked = name
 		return target, nil
 	}, true)
-	rec := h.do(t, http.MethodPost, dialogPath, `{"format":"json"}`, h.csrf(t))
+	rec := h.do(t, http.MethodPost, savePath, `{"from":"/api/workspaces/w1/export?format=json","name":"../inv:1.json"}`, h.csrf(t))
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"saved":true,"name":"inv.json"}` {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -87,7 +96,7 @@ func TestExportDialog(t *testing.T) {
 	if b, _ := os.ReadFile(target); string(b) != `{"hosts":[]}` { //nolint:gosec // test path
 		t.Fatalf("file %q", b)
 	}
-	if !strings.HasPrefix(asked, "lumarack-inventory-") || !strings.HasSuffix(asked, ".json") || exp.format != "json" {
+	if asked != "_inv_1.json" || exp.format != "json" {
 		t.Fatalf("suggested %q, format %q", asked, exp.format)
 	}
 	if es, _ := os.ReadDir(dir); len(es) != 1 {
@@ -95,10 +104,10 @@ func TestExportDialog(t *testing.T) {
 	}
 }
 
-// TestExportDialogRefusals: a cancelled panel saves nothing; a refused or
+// TestSaveDialogRefusals: a cancelled panel saves nothing; a refused or
 // failed export leaves the chosen file untouched and no temporary file; a
 // page cannot choose a path or skip the checks.
-func TestExportDialogRefusals(t *testing.T) {
+func TestSaveDialogRefusals(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "inv.csv")
@@ -121,65 +130,79 @@ func TestExportDialogRefusals(t *testing.T) {
 
 	exp := &fakeExporter{content: "x"}
 	h := newDialogHarness(t, exp, pick(""), true)
-	rec := h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t))
+	rec := h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
 	check("cancelled", rec.Code, http.StatusOK)
 	if strings.TrimSpace(rec.Body.String()) != `{"saved":false}` || exp.calls != 0 {
 		t.Errorf("cancelled: %s, %d exports", rec.Body, exp.calls)
 	}
 
 	h = newDialogHarness(t, &fakeExporter{err: ie.ErrTooLarge}, pick(target), true)
-	rec = h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t))
+	rec = h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
 	check("refused export", rec.Code, http.StatusRequestEntityTooLarge)
 
+	h = newDialogHarness(t, &fakeExporter{content: "part", broken: errors.New("lost")}, pick(target), true)
+	rec = h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
+	check("broken off", rec.Code, http.StatusBadGateway)
+
 	h = newDialogHarness(t, &fakeExporter{content: "x"}, pick(filepath.Join(dir, "no-such-dir", "f")), true)
-	rec = h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t))
+	rec = h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
 	check("unwritable place", rec.Code, http.StatusInternalServerError)
 
 	for _, p := range []string{"relative.csv", target + "/../inv.csv", "/" + strings.Repeat("a", maxSavePath), "/x\x00y"} {
 		h = newDialogHarness(t, &fakeExporter{content: "x"}, pick(p), true)
-		rec = h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t))
+		rec = h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
 		check("bad path "+p[:min(len(p), 12)], rec.Code, http.StatusInternalServerError)
 	}
 
 	h = newDialogHarness(t, &fakeExporter{content: "x"}, func(context.Context, string) (string, error) {
 		return "", errors.New("no display")
 	}, true)
-	rec = h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t))
+	rec = h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
 	check("panel failed", rec.Code, http.StatusInternalServerError)
 
 	// Not allowed, no panel, wrong body: the panel is never opened.
 	opened := false
 	spy := func(context.Context, string) (string, error) { opened = true; return target, nil }
-	h = newDialogHarness(t, &fakeExporter{content: "x"}, spy, false)
-	check("no view permission", h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t)).Code, http.StatusForbidden)
+	h = newDialogHarness(t, &fakeExporter{content: "x"}, pick(target), false)
+	check("no view permission", h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t)).Code, http.StatusForbidden)
 	h = newDialogHarness(t, &fakeExporter{content: "x"}, spy, true)
-	check("no csrf", h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, nil).Code, http.StatusForbidden)
-	check("bad format", h.do(t, http.MethodPost, dialogPath, `{"format":"xml"}`, h.csrf(t)).Code, http.StatusBadRequest)
-	check("a path from the page", h.do(t, http.MethodPost, dialogPath, `{"format":"csv","path":"/etc/passwd"}`, h.csrf(t)).Code,
+	check("no csrf", h.do(t, http.MethodPost, savePath, saveCSV, nil).Code, http.StatusForbidden)
+	for _, from := range []string{"", "export?format=csv", "//evil.example/api/x", "https://evil.example/api/x", "/api/hosts/../../x", "/healthz",
+		"/api/workspaces", "/api/workspaces/w1/export/x", "/api/desktop/files/folders", "/api/desktop/save"} {
+		check("no download "+from[:min(len(from), 40)], h.do(t, http.MethodPost, savePath, `{"from":"`+from+`"}`, h.csrf(t)).Code, http.StatusBadRequest)
+	}
+	check("a path from the page", h.do(t, http.MethodPost, savePath, `{"from":"/api/workspaces/w1/export?format=csv","path":"/etc/passwd"}`, h.csrf(t)).Code,
 		http.StatusBadRequest)
-	check("not json", h.do(t, http.MethodPost, dialogPath, `format=csv`, http.Header{CSRFHeader: h.csrf(t).Values(CSRFHeader), "Content-Type": {"text/plain"}}).Code,
+	check("not json", h.do(t, http.MethodPost, savePath, `format=csv`, http.Header{CSRFHeader: h.csrf(t).Values(CSRFHeader), "Content-Type": {"text/plain"}}).Code,
 		http.StatusUnsupportedMediaType)
 	if opened {
 		t.Fatal("the panel opened for a refused request")
 	}
+	// The route itself refuses, or answers with something else than a file.
+	h = newDialogHarness(t, &fakeExporter{content: "x"}, pick(target), true)
+	rec = h.do(t, http.MethodPost, savePath, `{"from":"/api/workspaces/w1/export?format=xml"}`, h.csrf(t))
+	check("bad format", rec.Code, http.StatusBadRequest)
+	if !strings.Contains(rec.Body.String(), "json or csv") {
+		t.Errorf("the reason is lost: %s", rec.Body)
+	}
 	h = newDialogHarness(t, &fakeExporter{content: "x"}, nil, true)
-	check("no panel", h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t)).Code, http.StatusServiceUnavailable)
+	check("no panel", h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t)).Code, http.StatusServiceUnavailable)
 }
 
-// TestExportDialogServerMode: the route does not exist outside desktop mode.
-func TestExportDialogServerMode(t *testing.T) {
+// TestSaveDialogServerMode: the route does not exist outside desktop mode.
+func TestSaveDialogServerMode(t *testing.T) {
 	t.Parallel()
 	s := NewServer(testConfig(nil))
 	for _, rt := range s.apiRoutes {
-		if strings.Contains(rt.pattern, "export/dialog") {
+		if strings.Contains(rt.pattern, "/api/desktop/save") {
 			t.Fatalf("%s exists on the server", rt.pattern)
 		}
 	}
 }
 
-// TestExportDialogOneAtATime: a second request while a panel is open is
+// TestSaveDialogOneAtATime: a second request while a panel is open is
 // refused with 409 and never opens another panel.
-func TestExportDialogOneAtATime(t *testing.T) {
+func TestSaveDialogOneAtATime(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	opened := make(chan struct{})
@@ -191,9 +214,9 @@ func TestExportDialogOneAtATime(t *testing.T) {
 		return "", nil
 	}, true)
 	done := make(chan int, 1)
-	go func() { done <- h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t)).Code }()
+	go func() { done <- h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t)).Code }()
 	<-opened
-	if rec := h.do(t, http.MethodPost, dialogPath, `{"format":"csv"}`, h.csrf(t)); rec.Code != http.StatusConflict {
+	if rec := h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t)); rec.Code != http.StatusConflict {
 		t.Errorf("second request: %d %s", rec.Code, rec.Body)
 	}
 	close(release)
@@ -210,8 +233,8 @@ func TestStreamPostUnknownLength(t *testing.T) {
 		name, body string
 		status     int
 	}{
-		{"small", `{"format":"json"}`, http.StatusOK},
-		{"too large", `{"format":"` + strings.Repeat("x", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
+		{"small", saveCSV, http.StatusOK},
+		{"too large", `{"name":"` + strings.Repeat("x", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
 	} {
 		target := filepath.Join(t.TempDir(), "inv.json")
 		h := newDialogHarness(t, &fakeExporter{content: "{}"},
@@ -221,7 +244,7 @@ func TestStreamPostUnknownLength(t *testing.T) {
 			r.ContentLength = -1
 			inner.ServeHTTP(w, r)
 		})
-		if rec := h.do(t, http.MethodPost, dialogPath, tc.body, h.csrf(t)); rec.Code != tc.status {
+		if rec := h.do(t, http.MethodPost, savePath, tc.body, h.csrf(t)); rec.Code != tc.status {
 			t.Errorf("%s: %d %s", tc.name, rec.Code, rec.Body)
 		}
 	}
@@ -251,6 +274,28 @@ func TestStreamPutUnknownLength(t *testing.T) {
 		dt.s.Handler().ServeHTTP(rec, r)
 		if rec.Code != tc.status {
 			t.Errorf("%q: %d %s", tc.query, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A team window saves from its own server only (T141).
+func TestSaveFromTeamWindow(t *testing.T) {
+	t.Parallel()
+	const id = "a0b1c2d3e4f50617"
+	rt := newRouter(&fakeAuth{}, &fakeRBAC{}, nil, discardLogger(), time.Now)
+	rt.desktop = true
+	rt.relay("GET "+teamPrefix+"{rest...}", instance(rbac.PermManageVault), func(http.ResponseWriter, *http.Request) {})
+	rt.stream("GET /api/workspaces/{workspace}/export", workspace(rbac.PermView), func(http.ResponseWriter, *http.Request) {})
+	h := &saveHandlers{rt: rt}
+	for from, want := range map[string]bool{
+		"/api/desktop/team/" + id + "/api/workspaces/w/export":       true,
+		"/api/desktop/team/0000000000000000/api/workspaces/w/export": false,
+		"/api/workspaces/w/export":                                   false,
+		"/api/desktop/team/" + id + "/../../../workspaces/w/export":  true, // the router redirects it: no file
+	} {
+		r := httptest.NewRequestWithContext(context.WithValue(t.Context(), teamWindowKey{}, id), http.MethodPost, savePath, nil)
+		if _, ok := h.download(r, from); ok != want {
+			t.Errorf("%s: %v", from, ok)
 		}
 	}
 }

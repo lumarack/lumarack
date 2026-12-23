@@ -458,15 +458,7 @@ func (h *teamHandlers) answer(w http.ResponseWriter, r *http.Request, path strin
 	}
 	disposition, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition"))
 	if !isJSON || err == nil && disposition == "attachment" {
-		name := strings.Map(func(c rune) rune {
-			if unicode.IsControl(c) || unicode.In(c, unicode.Cf) || strings.ContainsRune(`/\:*?"<>|`, c) {
-				return '_'
-			}
-			return c
-		}, params["filename"])
-		if name = strings.TrimLeft(name, ". "); name == "" || len(name) > 200 {
-			name = "download"
-		}
+		name := safeFileName(params["filename"])
 		out.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
 	if path == "/api/session" && r.Method == http.MethodGet && res.StatusCode == http.StatusOK {

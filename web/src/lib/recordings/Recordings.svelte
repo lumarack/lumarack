@@ -6,7 +6,6 @@
   workspace's Telnet policy (T9.7) is set here too, by workspace admins.
 -->
 <script lang="ts">
-  import { apiHref } from '../team/team';
   import PageHeader from '../components/PageHeader.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
@@ -14,6 +13,7 @@
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
+  import Download from '../save/Download.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
   import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
@@ -325,7 +325,7 @@
                     <Button variant="ghost" onclick={() => play(r)} disabled={loadingId !== ''} aria-label="Play recording of {r.hostName} from {when(r.startedAt)}">
                       {loadingId === r.id ? 'Loading…' : 'Play'}
                     </Button>
-                    <a class="lr-btn lr-btn--ghost" href={apiHref(downloadHref(current.id, r.id))} download="" aria-label="Download recording of {r.hostName} from {when(r.startedAt)}">Download</a>
+                    <Download from={downloadHref(current.id, r.id)} name="recording-{r.id}.cast" label="Download recording of {r.hostName} from {when(r.startedAt)}">Download</Download>
                   {/if}
                 </td>
               </tr>

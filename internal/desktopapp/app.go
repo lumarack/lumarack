@@ -98,7 +98,7 @@ type Options struct {
 	// DirectSockets is set on macOS and Linux: terminal sockets open on
 	// ws://127.0.0.1:<port> with a bound socket ticket.
 	DirectSockets bool
-	// SaveDialog opens the native Save panel for exports where the
+	// SaveDialog opens the native Save panel for downloads where the
 	// WebView has no showSaveFilePicker; nil leaves the route at 503.
 	SaveDialog api.SaveDialog
 	// ConfirmLocalTerminal asks the user, in a dialog of the operating

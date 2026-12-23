@@ -19,7 +19,6 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { saveFilePicker } from '../importexport/api';
   import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
@@ -55,9 +54,6 @@
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
-  // The same test as the export dialog: WebKitGTK has no Save As picker and
-  // no download handler.
-  const canDownload = !desktop || !!saveFilePicker();
   const env = $derived(pane.environment ?? 'none');
 
   const own = untrack(
@@ -463,7 +459,6 @@
       {#snippet view(side: Side)}
         <FileSide
           {side}
-          {canDownload}
           titled={side !== own || two}
           onCopy={two && other ? (rows) => void copy(side, rows) : undefined}
           onEdit={(name) => void edit(side, name)}
