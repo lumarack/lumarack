@@ -321,6 +321,8 @@ func (t *heldTerminal) watch() sshx.EndReason {
 			}
 		case <-deadlineC:
 			return sshx.EndDetachExpired
+		case <-t.h.attachOver:
+			return sshx.EndDetachExpired
 		}
 	}
 }

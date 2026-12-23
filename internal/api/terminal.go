@@ -84,7 +84,9 @@ type terminalHandlers struct {
 	pingIn  time.Duration
 	// attachIn ends a detached terminal nobody attached (T9.2a).
 	attachIn time.Duration
-	tickets  *reattachTickets
+	// attachOver is a test's deadline; nil, so never, in the app.
+	attachOver <-chan struct{}
+	tickets    *reattachTickets
 	// mx serves MultiExec groups (T9.4).
 	mx *multiExec
 }

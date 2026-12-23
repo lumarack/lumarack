@@ -370,7 +370,7 @@ func TestAuditExportCarriesNoSecrets(t *testing.T) {
 	ectx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); exp.Run(ectx) }()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for exp.Stats()[0].Seq < head.Seq && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

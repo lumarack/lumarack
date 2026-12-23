@@ -69,7 +69,8 @@ func (e *env) lastSeq(t *testing.T) int64 {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// A bound for a failure, not a pace: a loaded machine is slow, not wrong.
+	deadline := time.Now().Add(time.Minute)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

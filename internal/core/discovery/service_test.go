@@ -172,7 +172,7 @@ func (e *env) allow(t *testing.T, ws, cidr string) {
 // wait polls the run until it is no longer running.
 func (e *env) wait(t *testing.T, ws, id string) Run {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		r, err := e.Run(t.Context(), "ops", ws, id)
 		if err != nil {

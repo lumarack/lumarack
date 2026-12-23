@@ -806,7 +806,7 @@ func TestInFlightCap(t *testing.T) {
 		})
 	}
 	// Wait until every slot is taken.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		fa.mu.Lock()
 		n := len(h.inFlightSlots())

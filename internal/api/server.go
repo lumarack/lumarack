@@ -243,6 +243,9 @@ type Config struct {
 	terminalCheckInterval, terminalPingInterval time.Duration
 	// terminalAttachTimeout shortens the detached terminals' deadline.
 	terminalAttachTimeout time.Duration
+	// terminalAttachOver, once closed, is that deadline for every detached
+	// terminal, so that a test need not race a clock.
+	terminalAttachOver <-chan struct{}
 	// filesCheckInterval, filesIdle and transferStall shorten the SFTP
 	// connections' checks, idle time and stall limit in tests.
 	filesCheckInterval, filesIdle, transferStall time.Duration
@@ -500,6 +503,7 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.terminalAttachTimeout > 0 {
 		th.attachIn = s.cfg.terminalAttachTimeout
 	}
+	th.attachOver = s.cfg.terminalAttachOver
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
 	(&assistantHandlers{s: s.cfg.Assistant, logger: s.logger}).register(rt)

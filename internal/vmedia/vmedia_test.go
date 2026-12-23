@@ -420,7 +420,7 @@ func TestRevokeDuringFirstFetch(t *testing.T) {
 	}()
 	<-w.started
 	close(w.release) // the first write completes, then the read goes on
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for len(e.events(t, ActionFetch)) == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

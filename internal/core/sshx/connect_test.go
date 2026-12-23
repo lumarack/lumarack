@@ -820,18 +820,34 @@ func TestHandshakeBoundBehindJumpHost(t *testing.T) {
 	j, jEP := e.mkHost(t, e.ws, "jump", "198.51.100.21")
 	e.override(t, tgt.ID, org.Settings{SSHCredentialProfile: &p, JumpHost: &j.ID})
 	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &p})
-	e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "pw", stall: true})
+	jump := e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "pw", stall: true})
 	if _, err := e.connect(t, e.oper, tgt.ID, tgtEP.ID); !errors.Is(err, ErrHostKeyUnconfirmed) {
 		t.Fatalf("connect: %v", err)
 	}
 	e.confirmPending(t, j.ID, jEP.ID)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	// The caller gives up once the link is dead, however long the way there
+	// took.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
+	var gaveUp atomic.Int64
+	go func() {
+		for ctx.Err() == nil {
+			jump.mu.Lock()
+			dead := jump.hole != nil && jump.hole.stopped.Load()
+			jump.mu.Unlock()
+			if dead {
+				time.Sleep(100 * time.Millisecond)
+				gaveUp.Store(time.Now().UnixNano())
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 	if _, err := e.s.Connect(ctx, e.oper, e.ws, tgt.ID, tgtEP.ID); !errors.Is(err, ErrHandshake) {
 		t.Fatalf("connect: %v", err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(time.Unix(0, gaveUp.Load())); d > 5*time.Second {
 		t.Errorf("took %v", d)
 	}
 	e.wantEvent(t, ActionConnect, "failure")

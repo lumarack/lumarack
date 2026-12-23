@@ -40,7 +40,7 @@ func TestEndToEnd(t *testing.T) {
 		c.Run(ctx)
 	}()
 	var st rf.Status
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	for deadline := time.Now().Add(time.Minute); ; {
 		if st, err = svc.Status(ctx, e.Admin, e.WS, e.Host.ID, e.Endpoint.ID); err == nil && st.State == rf.StateOK {
 			break
 		}

@@ -195,9 +195,9 @@ func TestTerminalAttachRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// The refused attach must land before the detached terminal
-			// expires, so the window has to outlast a slow machine's
-			// dials: the real one is 30 seconds.
-			th := newTerminalHarnessWith(t, func(c *Config) { c.terminalAttachTimeout = 3 * time.Second })
+			// expires, on the slowest machine too: the test ends the window.
+			over := make(chan struct{})
+			th := newTerminalHarnessWith(t, func(c *Config) { c.terminalAttachTimeout, c.terminalAttachOver = time.Hour, over })
 			c1 := th.open(t, th.ops)
 			v := detachTerm(t, c1)
 			c, _, err := th.dial(t, tc.opts(t, th, v))
@@ -215,6 +215,7 @@ func TestTerminalAttachRefused(t *testing.T) {
 				}
 				refused(t, c)
 			}
+			close(over)
 			// The old socket gets the end reason; the chain closes.
 			if code, reason := closed(t, c1); code != websocket.StatusNormalClosure || reason != "detach_expired" {
 				t.Fatalf("close %d %q", code, reason)

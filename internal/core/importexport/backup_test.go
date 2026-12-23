@@ -236,7 +236,7 @@ func TestBackupBusy(t *testing.T) {
 			t.Errorf("first: %v", err)
 		}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		if b.mu.TryLock() {
 			b.mu.Unlock()

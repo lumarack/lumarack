@@ -616,16 +616,24 @@ func TestHandshakeBounds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			e.net.serve(epAddr+":22", h)
-			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			// The caller gives up while the server is at it, however long the
+			// way there took.
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			start := time.Now()
+			var gaveUp atomic.Int64
+			e.net.serve(epAddr+":22", func(c net.Conn) {
+				time.AfterFunc(300*time.Millisecond, func() {
+					gaveUp.Store(time.Now().UnixNano())
+					cancel()
+				})
+				h(c)
+			})
 			_, err := e.s.ScanHostKey(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
 			if !errors.Is(err, ErrHandshake) {
 				t.Fatalf("scan: %v", err)
 			}
-			if d := time.Since(start); d > 5*time.Second {
-				t.Errorf("took %v", d)
+			if at := gaveUp.Load(); at > 0 && time.Since(time.Unix(0, at)) > 5*time.Second {
+				t.Errorf("took %v", time.Since(time.Unix(0, at)))
 			}
 		})
 	}
