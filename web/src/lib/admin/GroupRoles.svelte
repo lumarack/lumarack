@@ -261,9 +261,17 @@
     gap: var(--space-2);
   }
 
+  td {
+    padding: var(--space-2) var(--space-3);
+  }
+
   td,
   p {
     overflow-wrap: anywhere;
+  }
+
+  td:last-child {
+    overflow-wrap: normal;
   }
 
   select {

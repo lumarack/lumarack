@@ -37,8 +37,8 @@
 /* Input */
 .lr-field { display: flex; flex-direction: column; gap: var(--space-1); }
 .lr-field__label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-100); }
-.lr-field__help { font-size: 12px; line-height: 16px; color: var(--ink-200); }
-.lr-field__error { font-size: 12px; line-height: 16px; color: var(--status-crit); }
+.lr-field__help { font-size: 12px; line-height: 16px; color: var(--ink-200); margin: 0; }
+.lr-field__error { font-size: 12px; line-height: 16px; color: var(--status-crit); margin: 0; }
 .lr-input { min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--border-200); background: var(--bg-100); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-input::placeholder { color: var(--ink-200); }
 .lr-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -203,7 +203,7 @@
 .lr-palette__detail { white-space: normal; overflow-wrap: anywhere; }
 
 /* Page: a screen with a header and sections. It scrolls at the window's edge; its content keeps a readable width on the left, and running text wraps. --page-max narrows a page of forms. */
-.lr-page { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.lr-page { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .lr-page > * { box-sizing: border-box; min-width: 0; max-width: var(--page-max, 80rem); }
 .lr-page p { max-width: 48rem; overflow-wrap: anywhere; }
 .lr-page .lr-empty { align-items: flex-start; padding: var(--space-3) 0; text-align: left; }

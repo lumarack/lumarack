@@ -36,6 +36,7 @@ export interface DirectoryView extends DirectoryConfig {
 
 export interface Step {
   name: string;
+  /** The server asked, or the search base. */
   server?: string;
   /** A constant code, or empty when the step went well. */
   problem: string;
@@ -168,7 +169,7 @@ const problems: Record<string, string> = {
   sealed: 'The vault is sealed.',
   failed: 'Something went wrong on the server. Check the server log.',
   unknown_user: 'No user, or more than one, matches in the search base with the user filter.',
-  wrong_password: 'The password is wrong.',
+  wrong_password: 'The password is wrong, or the directory wants it changed first.',
   paused: 'Too many wrong passwords for this user. Wait 30 minutes.',
   disabled: 'The user is disabled or locked in the directory.',
   expired: 'The user’s account has expired in the directory.',

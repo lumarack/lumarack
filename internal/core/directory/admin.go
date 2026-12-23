@@ -172,7 +172,7 @@ func (s *Service) test(ctx context.Context, ch Change, login string, password []
 		if err == nil && len(list) == 0 {
 			err = problem(CodeNoBase)
 		}
-		if ok, err := step(StepBase, "", err); err != nil || !ok {
+		if ok, err := step(StepBase, base, err); err != nil || !ok {
 			return res, err
 		}
 		if cfg.groupBase() == cfg.BaseDN {

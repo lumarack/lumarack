@@ -353,6 +353,10 @@
     margin: 0;
   }
 
+  td {
+    padding: var(--space-2) var(--space-3);
+  }
+
   .actions {
     display: flex;
     flex-wrap: wrap;

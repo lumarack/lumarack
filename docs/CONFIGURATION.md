@@ -332,7 +332,7 @@ The desktop app has one local user with no password, so it has no two-factor log
 
 ## Single sign-on (OpenID Connect)
 
-Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack. Single sign-on is for the server only: the desktop app has one local user and no login.
+Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack, unless you give roles to the groups it sends (`groups_claim` below). For signing in with LDAP or Active Directory directly, see `DIRECTORY.md`. Single sign-on is for the server only: the desktop app has one local user and no login.
 
 Password login stays. By default everyone may still use a password; an instance admin can set **Password sign-in** to *Instance admins only* under Administration, Users and sign-in, so that other users must use the IdP while admins keep a password as a break-glass path. Do not make every account passwordless: during an IdP outage Lumarack is the tool you need. Give the break-glass admins long passwords and have them turn on two-factor login (below). `lumarack admin reset-password` works for anyone regardless of the policy.
 
@@ -357,6 +357,7 @@ oidc:
       required_claim: ""                        # optional (required with provision): an ID token claim that limits who may sign in
       required_claim_values: []                 # the values it may have, for example [example.com]
       max_provisions_per_hour: 50               # optional: users this provider may create an hour (default 50)
+      groups_claim: ""                          # optional: an ID token claim with the user's groups, for "Roles for groups"
       ca_file: ""                               # optional PEM bundle for a private IdP (replaces the system roots for it)
 ```
 
@@ -365,6 +366,7 @@ oidc:
 - **Issuer:** exactly the `issuer` string in the IdP's `/.well-known/openid-configuration`, with no trailing slash unless the IdP has one. A different value makes the provider unavailable.
 - **Signing algorithms:** `RS256` and `ES256`. Set the IdP's ID token signature algorithm to one of them.
 - **`required_claim`** limits who may sign in at all, not only who may be created: the ID token must carry a claim of that name whose value (a string, or an array of strings with at least one match) is one of `required_claim_values`. Examples: `hd` with your Google Workspace domain, `tid` with your Entra tenant ID, `groups` with a group that holds the people who may use Lumarack. Only claims in the ID token count (not the userinfo endpoint), so make sure the IdP puts the claim there. A token without the claim, or with another value, is refused as `token_invalid`.
+- **`groups_claim`** names an ID token claim with a list of group names. An instance admin gives these groups roles under Administration, *Roles for groups* (see `DIRECTORY.md`). They are applied at each sign-in and hold until the session ends. A token without the claim counts as no groups.
 - **`provision: true` needs `required_claim`.** Without it, anyone with an account at a public IdP could create a user here; the server refuses to start with `provision` and no `required_claim` (`required_acr` and `required_amr` say how someone signed in, not who they are). Provisioning is also capped at `max_provisions_per_hour` new users per provider (default 50); above it, new sign-ins are refused as `throttled` until the hour moves on. Raise it before onboarding a large group at once.
 - The server logs the redirect base and each provider's ID, issuer, `provision`, `required_acr`, `required_amr`, `required_claim`, its values and the provisioning cap at start. It never logs a secret or its path.
 - **Sign-in start limits.** `GET /auth/oidc/<id>/start` needs no session, so it is limited to 5 starts a minute per client (IPv4 address or IPv6 /64), 30 per IPv6 /48 and 600 overall; above that it answers 429. At most 10,000 sign-ins (5,000 per provider) wait at once: when the store is full, the oldest *login* attempts, which live 5 minutes, give way to new ones, so a flood of starts can at worst make people begin their sign-in again. Link-mode attempts (a signed-in user linking their account, 10 minutes) are never evicted. A start from another site (or a same-site host such as a BMC proxy) is refused with 409 while this browser has a sign-in or link in progress.
@@ -373,9 +375,9 @@ oidc:
 
 An identity is the pair *(issuer, `sub`)*. Email addresses, usernames and names are **never** used to find an existing user, because anyone who can set them at the IdP could otherwise take over an account. Link an account in one of three ways:
 
-1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Single sign-on only* also removes the password.
+1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Remove the Lumarack password* also removes the password.
 2. The user links it: Account, *Linked sign-in*. Lumarack asks for the password, sends the user to the IdP (which must sign them in again), shows the verified identifier, and links only after the user confirms. A user whose account is already linked cannot replace the link; ask an admin.
-3. With `provision: true` (and `required_claim`), an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace.
+3. With `provision: true` (and `required_claim`), an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace, unless a group gives them a role.
 
 **Provisioned usernames are chosen at the IdP.** Many IdPs let users edit `preferred_username`, so someone could create the account `alice` before the real Alice signs in, and a workspace admin who then types `alice` would add the wrong person. Pick a `username_claim` that users cannot edit, and check the provider before adding a member: the admin users list shows each SSO account's provider and subject, and the workspace member list carries a `provider` field for linked and provisioned users.
 
