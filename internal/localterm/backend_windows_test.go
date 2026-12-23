@@ -208,17 +208,31 @@ func TestShellsStartWithThePrompt(t *testing.T) {
 					}
 				}
 			}()
-			time.Sleep(6 * time.Second)
+			// cmd has no environment to show; the others name the user.
+			user := strings.ToLower(os.Getenv("USERNAME"))
+			if s.ID == "cmd" || strings.HasPrefix(s.ID, "wsl-") {
+				user = ""
+			}
+			shown := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(out) > 0 && strings.Contains(strings.ToLower(string(out)), user)
+			}
+			// A first start can take long on a busy machine, so the wait
+			// ends with the prompt, not after a guessed time.
+			for deadline := time.Now().Add(time.Minute); !shown() && time.Now().Before(deadline); {
+				time.Sleep(100 * time.Millisecond)
+			}
+			ok := shown()
 			if os.Getenv("LUMARACK_PROMPT_SHOW") != "" {
+				time.Sleep(time.Second)
 				mu.Lock()
 				t.Logf("%q", out)
 				mu.Unlock()
 			}
 			_ = p.Close()
 			<-done
-			// cmd has no environment to show; the others name the user.
-			user := os.Getenv("USERNAME")
-			if s.ID != "cmd" && !strings.HasPrefix(s.ID, "wsl-") && !strings.Contains(strings.ToLower(string(out)), strings.ToLower(user)) {
+			if !ok {
 				t.Errorf("no prompt: %q", out)
 			}
 		})
