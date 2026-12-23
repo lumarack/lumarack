@@ -138,7 +138,8 @@ func newRig(t *testing.T) rig {
 	s := New(Deps{DB: db.DB, Inv: fakeInv{"h1": "web-01", "hidden": "secret-db"}, Authz: fakeAuthz{},
 		Vault: v, Audit: a, Guard: netguard.Guard{
 			Resolver: publicResolver{"api.example.com": "203.0.113.7", "api.anthropic.com": "203.0.113.8",
-				"inside.example.com": "127.0.0.1", "lan": "10.0.0.5", "meta": "169.254.169.254"},
+				"generativelanguage.googleapis.com": "203.0.113.9",
+				"inside.example.com":                "127.0.0.1", "lan": "10.0.0.5", "meta": "169.254.169.254"},
 			Own: func() ([]netip.Prefix, error) { return nil, nil },
 		}})
 	return rig{s, v, a}
@@ -360,6 +361,30 @@ func TestClaudeRequest(t *testing.T) {
 	req, _ = newRequest(t.Context(), cfg, Preview{}, nil)
 	if req.Header.Get("Anthropic-Beta") != "" {
 		t.Error("fallback asked of a gateway")
+	}
+}
+
+// Gemini has one fixed address and needs a key, which goes only there.
+func TestGemini(t *testing.T) {
+	t.Parallel()
+	s := newRig(t)
+	ch := Change{Enabled: true, Provider: ProviderGemini, BaseURL: "https://elsewhere.example.com", Model: "gemini-x", DailyLimit: 10}
+	if _, err := s.Configure(t.Context(), "admin", ch); !errors.Is(err, ErrInvalid) {
+		t.Fatal("turned on without a key:", err)
+	}
+	ch.Key = []byte("g-test")
+	cfg, err := s.Configure(t.Context(), "admin", ch)
+	if err != nil || cfg.BaseURL != GeminiURL || !cfg.HasKey {
+		t.Fatal(cfg, err)
+	}
+	req, err := newRequest(t.Context(), cfg, Preview{System: "s", Message: "m"}, []byte("g-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(req.Body)
+	if req.URL.String() != GeminiURL+"/chat/completions" || req.Header.Get("Authorization") != "Bearer g-test" ||
+		req.Header.Get("X-Api-Key") != "" || !strings.Contains(string(body), `"stream":true`) {
+		t.Errorf("%s %v %s", req.URL, req.Header, body)
 	}
 }
 

@@ -24,11 +24,14 @@
     danger?: boolean;
     /** For an item that names a host: its environment tag, always shown. */
     environment?: Environment | null;
+    /** The page on screen: marked, and said to screen readers. */
+    current?: boolean;
   }
 </script>
 
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Check from '@lucide/svelte/icons/check';
   import EnvironmentTag from './EnvironmentTag.svelte';
 
   interface Props {
@@ -105,7 +108,7 @@
   {#each items as item (item.id)}
     {#if item.separator}<div class="lr-menu__separator" role="separator"></div>{/if}
     {#if item.href}
-      <a class="lr-menu__item" role="menuitem" tabindex="-1" href={item.href} onclick={() => choose(item)}>
+      <a class="lr-menu__item" role="menuitem" tabindex="-1" aria-current={item.current ? 'page' : undefined} href={item.href} onclick={() => choose(item)}>
         {@render body(item)}
       </a>
     {:else}
@@ -119,4 +122,5 @@
 {#snippet body(item: MenuItem)}
   {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
   {#if item.environment !== undefined}<EnvironmentTag environment={item.environment} />{/if}
+  {#if item.current}<Check class="lr-menu__current" aria-hidden="true" />{/if}
 {/snippet}

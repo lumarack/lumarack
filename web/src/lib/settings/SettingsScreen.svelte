@@ -13,11 +13,12 @@
   import ShellPromptSetting from './ShellPromptSetting.svelte';
   import AssistantSettings from '../assistant/AssistantSettings.svelte';
   import { forgetPromptPrefs } from '../terminal/prompt';
+  import { statsSize, type StatsSize } from '../terminal/stats-size.svelte';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
-  import { applyTerminalTheme, applyTheme, type ThemeChoice } from '../shell';
+  import { applyTerminalTheme, chooseTheme, type ThemeChoice } from '../shell';
   import { listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
   import {
     defaultScrollback,
@@ -110,7 +111,7 @@
   }
 
   async function pickTheme(choice: ThemeChoice) {
-    applyTheme(choice);
+    chooseTheme(choice);
     await save({ theme: choice });
   }
 
@@ -133,8 +134,9 @@
   async function reset() {
     confirmReset = false;
     saved = '';
-    applyTheme('system');
+    chooseTheme('system');
     applyTerminalTheme('app');
+    statsSize.set('compact');
     forgetPromptPrefs();
     resets++;
     error = await settings.reset();
@@ -380,6 +382,21 @@
         ['bottom', 'Bottom'],
       ],
       (x) => save({ statsPlacement: x as Settings['statsPlacement'] }),
+    )}
+    {@render select(
+      'stats-size',
+      'Statistics size',
+      statsSize.value,
+      [
+        ['compact', 'Compact, one line'],
+        ['comfortable', 'Comfortable, with graphs'],
+      ],
+      (x) => {
+        statsSize.set(x as StatsSize);
+        error = '';
+        saved = 'Saved on this device.';
+      },
+      'This device only.',
     )}
   </section>
 

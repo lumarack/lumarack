@@ -335,7 +335,7 @@ describe('workspace', () => {
     start();
     await tree();
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    await screen.findByRole('option', { name: 'Toggle light and dark theme' });
+    await screen.findByRole('option', { name: 'Switch to dark theme' });
     expect(!!screen.queryByRole('option', { name: 'Discover devices' })).toBe(shown);
   });
 
@@ -368,7 +368,7 @@ describe('workspace', () => {
     expect(itemNames(await openMenu('Tools'))).toEqual(['Export workspace…']);
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    await screen.findByRole('option', { name: 'Toggle light and dark theme' });
+    await screen.findByRole('option', { name: 'Switch to dark theme' });
     expect(screen.queryByRole('option', { name: /Run command/ })).not.toBeInTheDocument();
   });
 });

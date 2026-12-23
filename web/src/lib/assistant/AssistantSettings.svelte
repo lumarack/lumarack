@@ -93,8 +93,8 @@
   void load();
 </script>
 
-<section aria-labelledby="{uid}-title">
-  <h2 id="{uid}-title" class="heading-2">Assistant</h2>
+<section id="assistant" aria-labelledby="{uid}-title">
+  <h2 id="{uid}-title" class="heading-2" tabindex="-1">Assistant</h2>
   <p class="small">
     It proposes commands, macros and runbooks and explains selected text. Nothing is sent until a user asks and sees what will be sent. This
     setting holds for everyone on this server.
@@ -118,16 +118,21 @@
           id="{uid}-provider"
           class="lr-input"
           value={provider}
-          aria-describedby={provider === 'claude' ? `${uid}-provider-help` : undefined}
+          aria-describedby={provider === 'claude' || provider === 'gemini' ? `${uid}-provider-help` : undefined}
           onchange={(e) => pickProvider(e.currentTarget.value as Provider)}
         >
           {#each Object.entries(providerNames) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select>
         {#if provider === 'claude'}
           <p id="{uid}-provider-help" class="lr-field__help">The model may require 30-day data retention to be turned on for the account.</p>
+        {:else if provider === 'gemini'}
+          <p id="{uid}-provider-help" class="lr-field__help">
+            Create an API key in Google AI Studio and use the model name shown there. On Google's free tier, what you send may be used to improve
+            its products.
+          </p>
         {/if}
       </div>
-      <Input label="Address" mono bind:value={address} maxlength={300} autocomplete="off" spellcheck={false} required />
+      <Input label="Address" mono bind:value={address} readonly={provider === 'gemini'} maxlength={300} autocomplete="off" spellcheck={false} required />
       <Input label="Model" mono bind:value={model} maxlength={120} autocomplete="off" spellcheck={false} required />
       <Input
         label="Requests per day"

@@ -188,6 +188,14 @@
 .lr-menu__item { gap: var(--space-2); }
 .lr-menu__item svg, .lr-palette__option svg { flex: none; width: 16px; height: 16px; color: var(--ink-200); }
 .lr-menu__item--danger svg { color: inherit; }
+.lr-menu__item[aria-current] { background: var(--accent-subtle); font-weight: 600; }
+.lr-menu__item .lr-menu__current { margin-left: auto; color: var(--ink-100); }
+
+/* The page on screen, in the top bar: a line below, a raised ground and full-strength text; the others stay quieter. */
+.lr-navlink { position: relative; color: var(--ink-200); }
+.lr-navlink:hover { color: var(--ink-100); }
+.lr-navlink[aria-current] { background: var(--bg-200); color: var(--ink-100); }
+.lr-navlink[aria-current]::after { content: ''; position: absolute; inset: auto var(--space-2) 0; border-bottom: 3px solid var(--accent-text); border-radius: var(--radius-sm); }
 
 /* Nothing in the palette is cut off: long names wrap. */
 .lr-palette__option { flex-wrap: wrap; padding-block: var(--space-1); }

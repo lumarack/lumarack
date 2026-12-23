@@ -449,7 +449,7 @@ The maintainer's feedback on `v0.11.0-rc.1`, saved VNC passwords, the desktop as
 
 The maintainer's feedback on `v0.12.0-rc.1`, logins that are easy to add and change, LDAP and Active Directory sign-in, and the remaining plan tasks as far as they go without hardware, as one branch, one PR and one release (`docs/tasks/R0.13-logins-directory.md`, which holds the decisions and the progress table). Security threats T154–T175 (`docs/THREAT_MODEL.md` section 6.18). Plugins and scripting are planned for after 1.0.
 
-- [ ] R0.13A Feedback on 0.12: compact statistics bar, current page in the top bar, theme button, multi-screen view, assistant button and Gemini
+- [x] R0.13A Feedback on 0.12: compact statistics bar, current page in the top bar, theme button, multi-screen view, assistant button and Gemini
 - [ ] R0.13B Logins with the host, changing passwords and keys, changed and replaced hosts
 - [ ] R0.13C LDAP and Active Directory sign-in, group mapping for LDAP and OIDC
 - [ ] R0.13D Experimental BMC drivers where documentation supports them, and the capture kit

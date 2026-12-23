@@ -33,7 +33,8 @@
   import Radar from '@lucide/svelte/icons/radar';
   import Radio from '@lucide/svelte/icons/radio';
   import Send from '@lucide/svelte/icons/send';
-  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Sun from '@lucide/svelte/icons/sun';
   import LogOut from '@lucide/svelte/icons/log-out';
   import Lock from '@lucide/svelte/icons/lock';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
@@ -55,7 +56,7 @@
   import MenuButton from '../components/MenuButton.svelte';
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
-  import { getShell, storeCollapsed, storedCollapsed, toggleTheme, type PaneSide } from '../shell';
+  import { getShell, storeCollapsed, otherScheme, storedCollapsed, themeSwitchLabel, toggleTheme, type PaneSide } from '../shell';
   import { SvelteMap } from 'svelte/reactivity';
   import {
     canEdit,
@@ -123,6 +124,7 @@
   import ButtonBar from '../macros/ButtonBar.svelte';
   import { handOff, handOffRunbook } from '../macros/handoff';
   import AssistantDialog from '../assistant/AssistantDialog.svelte';
+  import SetupHint from '../assistant/SetupHint.svelte';
   import { assistantEnabled } from '../assistant/api';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import { isSnippet, linesOf, shortcutOf, type Macro } from '../macros/macro';
@@ -1783,10 +1785,17 @@
 
   /** The workspace whose users may ask the assistant (R0.12), while it is on. */
   let assistantIn = $state('');
+  /** The workspace whose assistant the server says is off, for the hint to who can set it up. */
+  let assistantOffIn = $state('');
+  const assistantHint = $derived(!teamId && !!current && assistantOffIn === current.id && (desktop || (shell?.instanceAdmin() ?? false)));
+  let hinting = $state(false);
+  let tabsArea = $state<HTMLElement>();
   const assistantOn = $derived(canConnect && !!current && assistantIn === current.id);
   async function readAssistant(ws: string) {
     const on = await assistantEnabled(api, ws);
-    if (current?.id === ws) assistantIn = on ? ws : '';
+    if (current?.id !== ws) return;
+    assistantIn = on ? ws : '';
+    assistantOffIn = on === false ? ws : '';
   }
   /** What the open assistant panel started with. */
   let asking = $state.raw<{ workspace: string; hosts: { id: string; name: string }[]; text: string } | null>(null);
@@ -2025,7 +2034,7 @@
       for (const m of macros.macros) out.push({ id: `macro:${m.id}`, icon: Send, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
     if (assistantOn) out.push({ id: 'assistant', label: 'Ask the assistant…', icon: Sparkles, run: askAssistant });
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void settings.update({ theme: toggleTheme() }) });
+    out.push({ id: 'theme', label: themeSwitchLabel(otherScheme()), icon: otherScheme() === 'light' ? Sun : Moon, run: () => void settings.update({ theme: toggleTheme() }) });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', icon: desktop ? Lock : LogOut, run: shell.logout });
     for (const w of workspaces) {
       if (w.id !== current?.id) out.push({ id: `ws:${w.id}`, icon: ArrowLeftRight, label: `Switch to workspace ${w.name} (${roleLabel(w)})`, run: () => void open(w) });
@@ -2149,9 +2158,6 @@
           <MenuButton label="Add" variant="primary" items={addItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
         {/if}
         <MenuButton label="Tools" items={toolItems}>{#snippet icon()}<Wrench />{/snippet}</MenuButton>
-        {#if assistantOn}
-          <Button onclick={askAssistant}>{#snippet icon()}<Sparkles />{/snippet}Assistant</Button>
-        {/if}
       </div>
 
       {#if treeError}
@@ -2223,7 +2229,7 @@
     </section>
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
-  <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet}>
+  <section class="pane tabs" class:open={tabs.tabs.length > 0} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
     {#if notice}
       {@const n = notice}
       <div class="open-notice">
@@ -2234,7 +2240,17 @@
     {/if}
     {#if recovery}<RecoveryOffer {recovery} />{/if}
     {#if windows}<OtherWindows {windows} />{/if}
-    {#if current}<LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} />{/if}
+    {#if current}
+      <LayoutBar layouts={saved} workspace={current.id} {tabs} {canConnect} hosts={canConnect ? paneHosts : undefined} area={tabsArea}>
+        {#if assistantOn || assistantHint}
+          <Button
+            variant={assistantOn ? 'secondary' : 'ghost'}
+            title={assistantOn ? 'Ask for a command, macro or runbook, or have text explained' : 'The assistant is not set up yet'}
+            onclick={() => (assistantOn ? askAssistant() : (hinting = true))}>{#snippet icon()}<Sparkles />{/snippet}Assistant</Button
+          >
+        {/if}
+      </LayoutBar>
+    {/if}
     {#if tabs.tabs.length > 0}
       {#if macroBarStore && settings.macroBarPlacement === 'top'}
         {@render macroBar(macroBarStore)}
@@ -2381,6 +2397,16 @@
     onClose={() => {
       paletteOpen = false;
       paletteOpens = false;
+    }}
+  />
+{/if}
+
+{#if hinting}
+  <SetupHint
+    onClose={() => (hinting = false)}
+    onSettings={() => {
+      hinting = false;
+      void goto('/settings#assistant');
     }}
   />
 {/if}

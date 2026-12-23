@@ -330,7 +330,7 @@ describe('terminal tabs', () => {
     expect(within(aside()).queryByRole('button', { name: /Open terminal/ })).not.toBeInTheDocument();
     await shortcut('KeyT');
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(await screen.findByRole('option', { name: /Toggle light/ })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: /Switch to (light|dark) theme/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Open terminal/ })).not.toBeInTheDocument();
     expect(FakeSocket.all).toHaveLength(0);
   });
@@ -674,6 +674,17 @@ describe('host statistics bar (T9.1)', () => {
   beforeEach(() => {
     localStorage.removeItem('lumarack-stats-bar');
     localStorage.removeItem('lumarack-stats-hidden');
+  });
+
+  it('is one compact line until the user makes it larger, and remembers it', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    expect(statsBar()).toHaveClass('compact');
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Make the statistics bar larger' }));
+    expect(statsBar()).not.toHaveClass('compact');
+    expect(localStorage.getItem('lumarack-stats-size')).toBe('comfortable');
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Make the statistics bar one compact line' }));
+    expect(localStorage.getItem('lumarack-stats-size')).toBeNull();
   });
 
   it('says high and critical in words, and opens a detail view that chooses what the bar shows', async () => {
@@ -1087,8 +1098,8 @@ describe('saved layouts (T9.2d)', () => {
     const sock = await openFromDetail('10.0.0.5');
     sock.receive('{"type":"connected"}');
     routes[`POST ${ws}/layouts`] = { status: 201, body: { ...summary, openAtStart: false } };
-    await fireEvent.click(screen.getByRole('button', { name: 'Layouts' }));
-    const dialog = screen.getByRole('dialog', { name: 'Layouts' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Saved layouts' }));
+    const dialog = screen.getByRole('dialog', { name: 'Saved layouts' });
     await within(dialog).findByText('No saved layouts in this workspace.');
     await fireEvent.input(within(dialog).getByLabelText('Save the current windows as'), { target: { value: ' ' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -1384,9 +1395,11 @@ describe('split layouts (R0.10)', () => {
       more: { [`POST ${ws}/hosts/filter?limit=1000`]: { status: 200, body: { hosts: [host('h3', 'lab-01', 'lab')], next: null } } },
     });
     await openFromDetail('10.0.0.5');
-    await fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Layout' });
-    await fireEvent.click(within(dialog).getByLabelText('Open panes'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Multi-screen' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Multi-screen' });
+    // The front tab's terminal is chosen already.
+    expect(within(dialog).getByRole('checkbox', { name: /db-01/ })).toBeChecked();
+    await fireEvent.click(within(dialog).getByRole('radio', { name: '4 panes' }));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Open 4 panes' }));
     await waitFor(() => expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(3));
     expect(FakeSocket.all).toHaveLength(1);
@@ -1399,6 +1412,28 @@ describe('split layouts (R0.10)', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
     expect(pane('lab-01')).toBeInTheDocument();
     expect(screen.getAllByRole('region', { name: 'Empty pane' })).toHaveLength(2);
+  });
+});
+
+describe('multi-screen (R0.13)', () => {
+  it('takes open terminals and hosts in one list, in the chosen order, and grows with them', async () => {
+    await start('operator', {
+      more: { [`POST ${ws}/hosts/filter?limit=1000`]: { status: 200, body: { hosts: [host('h3', 'lab-01', 'lab')], next: null } } },
+    });
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(screen.getByRole('button', { name: 'Multi-screen' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Multi-screen' });
+    await fireEvent.click(await within(dialog).findByRole('checkbox', { name: /lab-01/ }));
+    const order = () => within(within(dialog).getByRole('list', { name: 'On screen, in this order' })).getAllByRole('listitem').map((l) => l.textContent);
+    expect(order()[0]).toContain('db-01');
+    expect(order()[1]).toContain('lab-01');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Move lab-01 earlier' }));
+    expect(order()[0]).toContain('lab-01');
+    expect(within(dialog).getByRole('status')).toHaveTextContent('lab-01 is in pane 1.');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open 2 panes' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[0].closedWith).toBeUndefined();
+    expect(screen.queryAllByRole('region', { name: 'Empty pane' })).toHaveLength(0);
   });
 });
 

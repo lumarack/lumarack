@@ -6,12 +6,15 @@
   own click ("Open window 2 of 3"). Connect all lists the hosts first.
 -->
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import EmptyState from '../components/EmptyState.svelte';
-  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+  import Bookmark from '@lucide/svelte/icons/bookmark';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import ConnectAll from './ConnectAll.svelte';
+  import MultiScreen from './MultiScreen.svelte';
+  import type { PaneHosts } from './pane-hosts';
   import { maxLayouts, maxNameLength, validLayoutName, type LayoutSummary } from './layouts';
   import type { SavedLayouts } from './saved-layouts.svelte';
   import type { TerminalTabs } from './tabs.svelte';
@@ -22,9 +25,14 @@
     tabs: TerminalTabs;
     /** Viewers can save and restore, but no pane of theirs connects. */
     canConnect: boolean;
+    /** The hosts Multi-screen can open. */
+    hosts?: PaneHosts;
+    area?: HTMLElement;
+    /** More buttons, at the end. */
+    children?: Snippet;
   }
 
-  let { layouts, workspace, tabs, canConnect }: Props = $props();
+  let { layouts, workspace, tabs, canConnect, hosts, area, children }: Props = $props();
 
   let open = $state(false);
   let name = $state('');
@@ -71,8 +79,9 @@
 </script>
 
 <div class="bar small">
+  <MultiScreen {tabs} {hosts} {area} />
   <Button variant="ghost" onclick={() => void show()}>
-    {#snippet icon()}<LayoutGrid />{/snippet}Layouts
+    {#snippet icon()}<Bookmark />{/snippet}Saved layouts
   </Button>
   {#if layouts.pending.length > 0}
     <span>The layout has more windows. Each opens with its own click.</span>
@@ -81,10 +90,11 @@
   {/if}
   {#if layouts.notice}<span role="status">{layouts.notice}</span>{/if}
   {#if canConnect}<ConnectAll {tabs} />{/if}
+  {#if children}<span class="end">{@render children()}</span>{/if}
 </div>
 
 {#if open}
-  <Dialog title="Layouts" wide onClose={() => (open = false)}>
+  <Dialog title="Saved layouts" wide onClose={() => (open = false)}>
     <p class="lr-dialog__body">
       A layout keeps your windows, tabs and panes in this workspace, for you only. Restoring one connects nothing: each pane
       waits for Connect.
@@ -100,7 +110,7 @@
     {#if layouts.list === null}
       <p class="small muted" role="status">Loading layouts…</p>
     {:else if layouts.list.length === 0}
-      <EmptyState icon={LayoutGrid} text="No saved layouts in this workspace.">Name the current windows above and choose Save.</EmptyState>
+      <EmptyState icon={Bookmark} text="No saved layouts in this workspace.">Name the current windows above and choose Save.</EmptyState>
     {:else}
       <ul class="list">
         {#each layouts.list as l (l.id)}
@@ -162,6 +172,10 @@
     background: var(--bg-100);
     border-bottom: 1px solid var(--border-100);
     color: var(--ink-100);
+  }
+
+  .end {
+    margin-left: auto;
   }
 
   .save,

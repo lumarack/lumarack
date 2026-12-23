@@ -48,7 +48,7 @@ Lumarack is built around three ideas:
 
 **Not yet:** one-click auto-login to iDRAC, iLO and Supermicro panels. The vendor drivers wait for captures from real hardware; until then users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which controller.
 
-Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: the vendor auto-login drivers, a macOS desktop app, an AI assistant that proposes (never runs) commands, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: the vendor auto-login drivers, a macOS desktop app, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Quick start
 

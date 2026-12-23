@@ -62,7 +62,7 @@ func statusFailure(code int) failure {
 	case code >= 500:
 		return "The provider has a problem or is overloaded. Try again later."
 	default:
-		return failure("The provider refused the request (HTTP " + strconv.Itoa(code) + "). Check the model name.")
+		return failure("The provider refused the request (HTTP " + strconv.Itoa(code) + "). Check the model name and the API key.")
 	}
 }
 

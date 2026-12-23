@@ -851,7 +851,7 @@ describe('user menu', () => {
     fakeServer(signedIn(operator, 'operator'));
     start();
     const menu = await menuOf('oper');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting']);
     expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
     expect(sections()).toEqual(links);
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
@@ -862,7 +862,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Toggle light and dark theme', 'Members', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Members', 'Administration']);
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
     expect(sections()).toEqual(links);
@@ -876,7 +876,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Toggle light and dark theme', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Administration']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 
@@ -885,7 +885,15 @@ describe('user menu', () => {
     start();
     await screen.findByText('Workspace content');
     const before = document.documentElement.dataset.theme;
-    await chooseItem('oper', 'Toggle light and dark theme');
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
     expect(document.documentElement.dataset.theme).not.toBe(before);
+    expect(await screen.findByRole('button', { name: 'Switch to light theme' })).toBeInTheDocument();
+  });
+
+  it('marks the page on screen in the bar', async () => {
+    fakeServer(signedIn(operator, 'operator'));
+    start();
+    const nav = await screen.findByRole('navigation', { name: 'Sections' });
+    expect(within(nav).getByRole('link', { current: 'page' })).toHaveTextContent('Hosts');
   });
 });

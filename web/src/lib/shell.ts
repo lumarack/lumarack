@@ -67,6 +67,9 @@ export type ThemeChoice = Theme | 'system';
 
 export const themeKey = 'lumarack-theme';
 export const terminalThemeKey = 'lumarack-terminal-theme';
+/** The light and the dark theme last on screen, and whether the user follows the system. */
+const lastThemeKey: Record<Scheme, string> = { light: 'lumarack-theme-light', dark: 'lumarack-theme-dark' };
+const followKey = 'lumarack-theme-follow';
 
 const isTheme = (v: unknown): v is Theme => typeof v === 'string' && Object.hasOwn(themeSchemes, v);
 
@@ -79,19 +82,29 @@ function remember(key: string, value: string | null) {
   }
 }
 
+const systemScheme = (): Scheme => (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
 /** The light or dark of what is on screen: the chosen theme's, else the system's. */
 export function currentScheme(): Scheme {
   const set = document.documentElement.dataset.theme;
-  if (isTheme(set)) return themeSchemes[set];
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return isTheme(set) ? themeSchemes[set] : systemScheme();
 }
 
 /** Puts a theme on screen and remembers it on this device, for the sign-in page. */
 export function applyTheme(choice: ThemeChoice) {
   const theme = isTheme(choice) ? choice : null;
-  if (theme) document.documentElement.dataset.theme = theme;
-  else delete document.documentElement.dataset.theme;
+  if (theme) {
+    document.documentElement.dataset.theme = theme;
+    // The one the theme button comes back to.
+    remember(lastThemeKey[themeSchemes[theme]], theme);
+  } else delete document.documentElement.dataset.theme;
   remember(themeKey, theme);
+}
+
+/** The theme picked in Settings: the button keeps following the system only while that is the choice. */
+export function chooseTheme(choice: ThemeChoice) {
+  remember(followKey, choice === 'system' ? '1' : null);
+  applyTheme(choice);
 }
 
 /** Puts a terminal colour scheme on screen; 'app' follows the app's theme. */
@@ -116,9 +129,25 @@ export function applyStoredTheme() {
   if (terminal) applyTerminalTheme(terminal);
 }
 
-/** Switches between the light and the dark theme. The caller saves the answer to the user's settings. */
-export function toggleTheme(): Theme {
-  const next: Theme = currentScheme() === 'dark' ? 'light' : 'dark';
+/** The scheme the theme button switches to. */
+export const otherScheme = (): Scheme => (currentScheme() === 'dark' ? 'light' : 'dark');
+
+/** What the theme button and the palette entry say. */
+export const themeSwitchLabel = (to: Scheme) => `Switch to ${to} theme`;
+
+/**
+ * Switches between the user's light and dark theme: Midnight, Paper and High
+ * contrast come back as they were. A user who follows the system goes on
+ * following it once the switch arrives at what the system shows. The caller
+ * saves the answer to the user's settings.
+ */
+export function toggleTheme(): ThemeChoice {
+  const to = otherScheme();
+  // Following the system leaves no theme on the page.
+  if (!isTheme(document.documentElement.dataset.theme)) remember(followKey, '1');
+  const last = read(lastThemeKey[to]);
+  const next: ThemeChoice =
+    read(followKey) === '1' && systemScheme() === to ? 'system' : isTheme(last) && themeSchemes[last] === to ? last : to;
   applyTheme(next);
   return next;
 }
