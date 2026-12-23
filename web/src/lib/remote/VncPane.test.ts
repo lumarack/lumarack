@@ -33,13 +33,22 @@ const settings = (env: string): Reply => {
   };
 };
 
+const hostWithPassword: Reply = {
+  status: 200,
+  body: {
+    host: { id: 'h1', folderId: null, name: 'kvm-01', notes: '', tags: { own: [], inherited: { value: [], source: 'default' } } },
+    endpoints: [{ id: 'e9', hostId: 'h1', kind: 'vnc', address: '127.0.0.1', port: 5900, via: 'network', credential: 'p9' }],
+  },
+};
+
 let tabs: TerminalTabs;
 let server: ReturnType<typeof fakeServer>;
 
-async function start({ env = 'lab', restored = false, isShortcut = (_: KeyboardEvent) => false as boolean } = {}) {
+async function start({ env = 'lab', restored = false, isShortcut = (_: KeyboardEvent) => false as boolean, stored = false } = {}) {
   server = fakeServer({
     'GET /api/session': { status: 200, body: operator },
     'GET /api/workspaces/w1/hosts/h1/settings': settings(env),
+    ...(stored ? { 'GET /api/workspaces/w1/hosts/h1': hostWithPassword } : {}),
   });
   const api = new Api(() => {});
   await api.session();
@@ -125,6 +134,35 @@ describe('a VNC pane', () => {
     s.end(1000, 'error');
     expect(await within(region()).findByRole('alert')).toHaveTextContent('The host did not answer.');
     expect(within(region()).getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+  });
+
+  it('offers the stored password before connecting, and asks the server to use it', async () => {
+    await start({ stored: true });
+    const use = await screen.findByRole('button', { name: 'Use stored password' });
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(within(region()).getByText(/first 8 characters/)).toBeInTheDocument();
+    await fireEvent.click(use);
+    const s = await socket();
+    expect(s.url).toMatch(/\/endpoints\/e9\/vnc\?password=stored$/);
+    s.receive(JSON.stringify({ type: 'error', code: 'unverified_path', message: 'The stored password is not used here.' }));
+    s.end(1000, 'unverified_path');
+    expect(await within(region()).findByRole('alert')).toHaveTextContent('The stored password is not used here.');
+  });
+
+  it('still takes a typed password where one is stored', async () => {
+    await start({ stored: true });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Type a password' }));
+    expect((await socket()).url).toMatch(/\/vnc$/);
+  });
+
+  it('confirms a prod host after the choice, keeping it', async () => {
+    await start({ env: 'prod', stored: true });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use stored password' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Open VNC on prod host kvm-01?' });
+    expect(FakeSocket.all).toHaveLength(0);
+    await fireEvent.input(within(dialog).getByLabelText('Type the host name to confirm'), { target: { value: 'kvm-01' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open VNC' }));
+    expect((await socket()).url).toContain('/vnc?confirm=prod&password=stored');
   });
 
   it('sends a typed password to the viewer only', async () => {

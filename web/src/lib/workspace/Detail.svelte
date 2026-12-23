@@ -206,7 +206,8 @@
     if (o.kind === 'icon') text = host?.host.icon ?? '';
     if (o.kind === 'notes') text = host?.host.notes ?? '';
     if (o.kind === 'tags') text = host?.host.ownTags.join('\n') ?? '';
-    if (o.kind === 'settings' && !profiles) void loadProfiles();
+    // Read again for an endpoint, so that a new VNC profile is offered.
+    if ((o.kind === 'settings' && !profiles) || o.kind === 'endpoint') void loadProfiles();
   }
 
   async function loadProfiles() {
@@ -554,6 +555,10 @@
     endpoint={open.endpoint}
     hasSsh={!!host?.endpoints.some((e) => e.kind === 'ssh')}
     hasJump={!!settings?.resolved.jump_host.value || !!settings?.resolved.jump_host.valueHidden}
+    {isAdmin}
+    {profiles}
+    {profilesError}
+    jumpHost={!settings || settings.resolved.jump_host.valueHidden ? null : String(settings.resolved.jump_host.value ?? '')}
     {busy}
     error={formError}
     onSave={saveEndpoint}

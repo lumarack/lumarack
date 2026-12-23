@@ -1,7 +1,8 @@
 <!--
   Adds or edits one endpoint of a host. The kind is chosen when it is
   added; a BMC endpoint has a driver, a VNC or RDP one its path (and RDP a
-  user name and sharing). The server checks the address and port and its
+  user name and sharing). A VNC one may name a stored password (R0.12),
+  which only an admin changes. The server checks the address and port and its
   message is shown in the dialog.
 -->
 <script lang="ts">
@@ -11,7 +12,8 @@
   import Input from '../components/Input.svelte';
   import { isRemoteKind } from '../remote/remote';
   import RemoteFields from '../remote/RemoteFields.svelte';
-  import { bmcDrivers, endpointKinds, type Endpoint, type EndpointInput, type EndpointKind } from './api';
+  import VncCredential from '../remote/VncCredential.svelte';
+  import { bmcDrivers, endpointKinds, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
   import { defaultPorts } from './newhost';
 
   interface Props {
@@ -25,9 +27,17 @@
     /** The host has an SSH endpoint, or a jump host: VNC and RDP can go through them. */
     hasSsh?: boolean;
     hasJump?: boolean;
+    /** Only admins assign stored passwords (T45). */
+    isAdmin?: boolean;
+    /** Null while loading or after a failed load (profilesError says why). */
+    profiles?: ProfileName[] | null;
+    profilesError?: string;
+    /** The host's resolved jump host: '' for none, null when not known. */
+    jumpHost?: string | null;
   }
 
-  let { hostName, endpoint, busy, error, onSave, onClose, hasSsh = false, hasJump = false }: Props = $props();
+  let { hostName, endpoint, busy, error, onSave, onClose, hasSsh = false, hasJump = false, isAdmin = false, profiles = null, profilesError = '', jumpHost = null }: Props =
+    $props();
 
   const uid = $props.id();
   const start = untrack(() => endpoint);
@@ -40,6 +50,26 @@
   let domain = $state(start?.domain ?? '');
   let share = $state({ ...start?.share });
   let localError = $state('');
+  let credential = $state(start?.credential ?? '');
+  let consent = $state(false);
+
+  /** The path as the server names it for a consent; null when it cannot be told. */
+  const pathOf = (v: string) => (v === 'ssh' ? 'ssh' : jumpHost === null ? null : jumpHost ? `jump:${jumpHost}` : 'direct');
+  const loopback = (a: string) => /^(localhost|::1|127(\.\d{1,3}){3})$/i.test(a.trim());
+  /** Through SSH to the host itself, the pinned SSH connection proves who answers. */
+  const proven = $derived(via === 'ssh' && loopback(address));
+  /** A consent given for a path the endpoint no longer takes. */
+  const stale = $derived.by(() => {
+    if (!start?.credentialUnverified || (start.via === 'ssh' && loopback(start.address))) return false;
+    const now = pathOf(start.via ?? 'network');
+    return now !== null && start.credentialPath !== now;
+  });
+  const moved = $derived(!!start && (address.trim() !== start.address || port.trim() !== String(start.port) || via !== start.via));
+  // A consent is for one destination and path: a changed one is asked again.
+  $effect.pre(() => {
+    void [address, port, via];
+    consent = untrack(() => !moved && !stale && !!start?.credentialUnverified);
+  });
 
   const driverLabel = (d: string) => (d === '' ? 'Detect automatically' : d);
 
@@ -65,7 +95,12 @@
     localError = '';
     const remote =
       kind === 'vnc' ? { via } : kind === 'rdp' ? { via, username: username.trim(), domain: domain.trim(), share } : {};
-    onSave(kind, { address: address.trim(), port: Number(p), driver: kind === 'bmc' ? driver : '', ...remote });
+    // Sent only by those who may change it, and only when there is something to say.
+    const stored =
+      kind === 'vnc' && isAdmin && (credential || start?.credential)
+        ? { credential, credentialUnverified: !!credential && !proven && consent }
+        : {};
+    onSave(kind, { address: address.trim(), port: Number(p), driver: kind === 'bmc' ? driver : '', ...remote, ...stored });
   }
 </script>
 
@@ -91,6 +126,18 @@
     {/if}
     {#if isRemoteKind(kind)}
       <RemoteFields {kind} bind:via bind:username bind:domain bind:share bind:address {hasSsh} {hasJump} />
+    {/if}
+    {#if kind === 'vnc'}
+      <VncCredential
+        bind:credential
+        bind:consent
+        {isAdmin}
+        {profiles}
+        {profilesError}
+        {proven}
+        {stale}
+        removes={!isAdmin && moved && !!start?.credential}
+      />
     {/if}
     {#if localError || error}<p class="lr-field__error" role="alert">{localError || error}</p>{/if}
     <div class="lr-dialog__actions">

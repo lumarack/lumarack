@@ -6,7 +6,8 @@
   keyboard, so Alt+Shift+Up gives it back, and the app's own shortcuts are
   handed on. The clipboard is off in both directions until switched on here.
   A password the server asks for stays in this pane's memory and goes to
-  noVNC only. VNC panes are not part of MultiExec, Run Command or runbooks.
+  noVNC only. An endpoint with a stored password offers it instead (R0.12):
+  the server then answers, and the page never gets it. VNC panes are not part of MultiExec, Run Command or runbooks.
 -->
 <script lang="ts">
   import Columns2 from '@lucide/svelte/icons/columns-2';
@@ -23,7 +24,7 @@
   import type { Edge, Pane } from '../terminal/tabs.svelte';
   import { credentialCodes, hostKeyCodes } from '../terminal/session.svelte';
   import type { Environment } from '../types';
-  import { resolvedSettings } from '../workspace/api';
+  import { getHost, resolvedSettings } from '../workspace/api';
   import { vncPath } from './remote';
   import RemoteConfirm from './RemoteConfirm.svelte';
   import { loadRFB } from './rfb';
@@ -56,6 +57,9 @@
   let session = $state<VncSession | null>(null);
   let failure = $state('');
   let confirming = $state(false);
+  /** Waiting for the user to pick the stored password or to type one. */
+  let choosing = $state(false);
+  let stored = false;
   let fit = $state(true);
   let viewOnly = $state(false);
   /** Not stored: off again for every new connection. */
@@ -89,7 +93,7 @@
       ticket = res.data;
     }
     if (gone || !screen) return;
-    session = new VncSession(api.vncSocket(path, confirmProd, ticket), screen, RFB);
+    session = new VncSession(api.vncSocket(path, confirmProd, ticket, stored), screen, RFB);
   }
 
   const failed = () => {
@@ -105,8 +109,22 @@
       return;
     }
     pane.environment = (res.data.environment.value as Environment | null) ?? null;
+    // Without the host's answer the password is typed, as before.
+    const host = await getHost(api, pane.workspace, pane.hostId);
+    if (gone) return;
+    if (host.ok && host.data.endpoints.some((e) => e.id === pane.endpointId && e.credential)) choosing = true;
+    else await proceed();
+  }
+
+  async function proceed() {
     if (pane.environment === 'prod') confirming = true;
     else await open(false);
+  }
+
+  function choose(useStored: boolean) {
+    stored = useStored;
+    choosing = false;
+    void proceed().catch(failed);
   }
 
   function confirmProd() {
@@ -226,6 +244,8 @@
         <span role="alert">{failure}</span>
       {:else if pane.disconnected}
         <span role="status">Not connected</span>
+      {:else if choosing}
+        <span role="status">Waiting for your choice</span>
       {:else if confirming}
         <span role="status">Waiting for confirmation</span>
       {:else if !session || session.phase === 'connecting'}
@@ -338,8 +358,18 @@
     </div>
   {/if}
 
+  {#if choosing}
+    <div class="login" role="group" aria-label="VNC password">
+      <p class="small">This endpoint has a stored password. VNC reads the first 8 characters of a password only.</p>
+      <div class="lr-dialog__actions">
+        <Button onclick={() => choose(false)}>Type a password</Button>
+        <Button variant="primary" onclick={() => choose(true)}>Use stored password</Button>
+      </div>
+    </div>
+  {/if}
+
   {#if session?.asks}
-    <!-- VNC logins are typed here and never stored. A vault credential would need DES (not decided, not built). -->
+    <!-- A login typed here is never stored. -->
     <form class="login" onsubmit={login} aria-label="VNC login">
       <p class="small">The server asks for a login. It is kept in this pane only and sent to the server, never stored.</p>
       {#if session.asks.includes('username')}
@@ -352,6 +382,9 @@
         <label class="lr-field__label" for="{uid}-password">Password</label>
         <input id="{uid}-password" class="lr-input" type="password" autocomplete="off" bind:value={password} oninput={onUsed} />
       </div>
+      {#if !session.asks.includes('username')}
+        <p class="small">VNC reads the first 8 characters of a password only.</p>
+      {/if}
       <div class="lr-dialog__actions">
         <Button onclick={() => session?.close()}>Cancel</Button>
         <Button type="submit" variant="primary">Log in</Button>

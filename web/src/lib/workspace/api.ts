@@ -512,6 +512,9 @@ export interface RemoteSettings {
   username?: string;
   domain?: string;
   share?: { drives?: boolean; printers?: boolean; clipboard?: boolean };
+  /** VNC only (R0.12): the profile with the stored password, and an admin's consent to use it unverified. */
+  credential?: string;
+  credentialUnverified?: boolean;
 }
 
 export interface Endpoint extends RemoteSettings {
@@ -520,13 +523,20 @@ export interface Endpoint extends RemoteSettings {
   address: string;
   port: number;
   driver: string;
+  /** The path a VNC endpoint's consent was given for: "ssh", "direct" or "jump:<host ID>". */
+  credentialPath?: string;
 }
 
 function remoteOf(v: Obj, kind: string): RemoteSettings | null {
   if (kind !== 'vnc' && kind !== 'rdp') return {};
   const out: RemoteSettings = { via: v.via === 'ssh' ? 'ssh' : 'network' };
   if (v.via !== undefined && v.via !== 'ssh' && v.via !== 'network') return null;
-  if (kind === 'vnc') return out;
+  if (kind === 'vnc') {
+    if (v.credential !== undefined && !isStr(v.credential)) return null;
+    if (v.credential) out.credential = v.credential as string;
+    if (v.credentialUnverified === true) out.credentialUnverified = true;
+    return out;
+  }
   if ((v.username !== undefined && !isStr(v.username)) || (v.domain !== undefined && !isStr(v.domain))) return null;
   if (v.username) out.username = v.username as string;
   if (v.domain) out.domain = v.domain as string;
@@ -540,7 +550,9 @@ function endpointOf(v: unknown): Endpoint | null {
   const driver = v.driver ?? '';
   if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(driver)) return null;
   const remote = remoteOf(v, v.kind);
-  return remote && { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...remote };
+  if (!remote) return null;
+  const path = v.kind === 'vnc' && isStr(v.credentialPath) && v.credentialPath ? { credentialPath: v.credentialPath } : {};
+  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...remote, ...path };
 }
 
 function endpointRefOf(v: unknown): EndpointRef | null {
@@ -614,11 +626,11 @@ export function deleteEndpoint(api: Api, ws: string, host: string, id: string) {
 export interface ProfileName {
   id: string;
   name: string;
-  kind: 'ssh' | 'bmc';
+  kind: 'ssh' | 'bmc' | 'vnc';
 }
 
 function profileNameOf(v: unknown): ProfileName | null {
-  if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || (v.kind !== 'ssh' && v.kind !== 'bmc')) return null;
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || (v.kind !== 'ssh' && v.kind !== 'bmc' && v.kind !== 'vnc')) return null;
   return { id: v.id, name: v.name, kind: v.kind };
 }
 
