@@ -655,7 +655,13 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
+    /* The name stays whole at the smallest window: the sections wrap instead. */
+    flex: none;
+    max-width: 16rem;
+  }
+
+  .account:has(.team-server) {
+    max-width: 55%;
   }
 
   .screens {

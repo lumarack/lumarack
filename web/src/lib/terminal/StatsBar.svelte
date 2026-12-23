@@ -170,7 +170,8 @@
         {@const level = st.mem ? levelOf('memory', percent(st.mem)) : 'ok'}
         {#snippet memGroup()}
           <span class="name">Mem</span>
-          <span class="num">{st!.mem ? `${sizeText(st!.mem.used)} / ${sizeText(st!.mem.total)}` : una}</span>
+          <span class="num sizes">{st!.mem ? `${sizeText(st!.mem.used)} / ${sizeText(st!.mem.total)}` : una}</span>
+          {#if st!.mem}<span class="num share" aria-hidden="true">{percent(st!.mem)}%</span>{/if}
           {#if st!.mem}
             <Meter value={percent(st!.mem)} {level} label="Memory {percent(st!.mem)}%" />
             <LevelMark {level} />
@@ -293,6 +294,8 @@
   .bar {
     container-type: inline-size;
     display: flex;
+    /* A crowded column squeezes the terminal, never the bar over its neighbours. */
+    flex: none;
     align-items: center;
     gap: var(--space-2);
     padding: var(--space-1) var(--space-2);
@@ -353,6 +356,11 @@
   .num {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
+  }
+
+  /* The memory's share stands in for its sizes in the narrowest bar. */
+  .share {
+    display: none;
   }
 
   /* A rate changes its length often: it keeps its room. */
@@ -468,6 +476,33 @@
       height: 1px;
       overflow: hidden;
       clip-path: inset(50%);
+    }
+
+    /* One row, so the terminal keeps its height. What is high comes first. */
+    .values {
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+
+    .stat {
+      gap: var(--space-1);
+      padding: var(--space-1);
+    }
+
+    .stat.alert {
+      order: -1;
+    }
+
+    .sizes {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .share {
+      display: inline;
     }
   }
 </style>
