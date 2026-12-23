@@ -124,7 +124,9 @@ type Deps struct {
 type Service struct {
 	Deps
 	jobs jobs
-	now  func() time.Time
+	// recheck is how often a running request's rights are checked again.
+	recheck time.Duration
+	now     func() time.Time
 }
 
 // New returns the service.
@@ -138,7 +140,7 @@ func New(d Deps) *Service {
 	if d.Guard.Timeout <= 0 {
 		d.Guard.Timeout = dialTimeout
 	}
-	return &Service{Deps: d, now: time.Now, jobs: jobs{byID: map[string]*job{}}}
+	return &Service{Deps: d, now: time.Now, recheck: 3 * time.Second, jobs: jobs{byID: map[string]*job{}}}
 }
 
 // Config is the instance's configuration. It never carries the key.

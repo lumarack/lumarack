@@ -46,7 +46,6 @@ const (
 	errBadReply = failure("The provider’s answer could not be read. Check that the address and the provider match.")
 	errCutShort = failure("The provider’s answer ended early.")
 	errTooLong  = failure("The answer is too long.")
-	errSealed   = failure("The vault was sealed, so the request was stopped.")
 )
 
 // statusFailure explains a provider's HTTP status.
@@ -85,6 +84,9 @@ func (s *Service) httpClient(local, loopbackOnly bool) *http.Client {
 					return nil, fmt.Errorf("dialling the provider: %w", err)
 				}
 				if loopbackOnly && !loopbackHost(host) {
+					return nil, netguard.ErrDenied
+				}
+				if local && slices.Contains(s.OwnPorts, port) && s.onThisComputer(ctx, host) {
 					return nil, netguard.ErrDenied
 				}
 				if local {

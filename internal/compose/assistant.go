@@ -10,9 +10,11 @@ import (
 
 // Assistant builds the AI assistant (R0.12). A provider that is not a local
 // model is held to the addresses Telnet may reach.
-func Assistant(c TelnetConfig) *assistant.Service {
+// ownPorts are listeners of Lumarack that Self does not name (the desktop's
+// loopback listener).
+func Assistant(c TelnetConfig, ownPorts ...int) *assistant.Service {
 	g := netguard.Guard{Resolver: net.DefaultResolver, Dialer: &net.Dialer{}, Own: OwnPrefixes}
-	var ports []int
+	ports := ownPorts
 	if c.Self != nil {
 		g.Reserved = c.Self.Prefixes
 		for _, l := range c.Self.Listen {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -258,12 +259,12 @@ func (s *Service) Start(ctx context.Context, userID, workspaceID, session string
 func (s *Service) run(ctx context.Context, j *job, cfg Config, p Preview, key []byte) {
 	defer j.cancel()
 	defer clear(key)
+	done := make(chan struct{})
+	defer close(done)
+	go s.watch(ctx, j, done)
 	truncated, err := s.ask(ctx, cfg, p, key, func(text string) error {
 		s.jobs.mu.Lock()
 		defer s.jobs.mu.Unlock()
-		if s.unsealed(ctx) != nil {
-			return errSealed
-		}
 		if j.text.Len()+len(text) > maxAnswerBytes {
 			return errTooLong
 		}
@@ -271,6 +272,26 @@ func (s *Service) run(ctx context.Context, j *job, cfg Config, p Preview, key []
 		return nil
 	})
 	s.record(context.WithoutCancel(ctx), j, s.finish(ctx, j, truncated, err))
+}
+
+// watch stops a running request when the vault seals or its owner loses the
+// right to connect, neither of which the request would notice itself.
+func (s *Service) watch(ctx context.Context, j *job, done <-chan struct{}) {
+	t := time.NewTicker(s.recheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		if s.unsealed(ctx) != nil || s.Authz.AuthorizeSomeHost(ctx, j.userID, rbac.PermConnect, j.workspaceID) != nil {
+			s.jobs.mu.Lock()
+			s.jobs.stop(j)
+			s.jobs.mu.Unlock()
+			return
+		}
+	}
 }
 
 // record writes how a request ended, never its text.

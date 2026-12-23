@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -527,6 +528,20 @@ func TestSealedAndEndedSessions(t *testing.T) {
 		t.Fatalf("sealed: %v", err)
 	}
 	s.vault.sealed = false
+	s.recheck = 10 * time.Millisecond
+	sealing, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.vault.mu.Lock()
+	s.vault.sealed = true
+	s.vault.mu.Unlock()
+	if got := wait(t, s.Service, sealing.ID); got.State != StateCancelled {
+		t.Errorf("sealed while running: %+v", got)
+	}
+	s.vault.mu.Lock()
+	s.vault.sealed = false
+	s.vault.mu.Unlock()
 	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
@@ -619,5 +634,31 @@ func TestRedact(t *testing.T) {
 		if out, _ := redact(plain); out != plain {
 			t.Errorf("%q -> %q", plain, out)
 		}
+	}
+}
+
+// The vault itself holds the key to the address it was entered for: an
+// edited row cannot send it anywhere else (T8, T150).
+func TestKeyIsBoundToItsAddress(t *testing.T) {
+	t.Parallel()
+	asked := false
+	srv := provider(t, func(http.ResponseWriter, *http.Request) { asked = true })
+	s := newRig(t)
+	v := vault.New(s.DB)
+	if err := v.Initialize(t.Context(), vault.InitOptions{Key: bytes.Repeat([]byte{7}, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	s.Vault = v
+	local(t, s.Service, "http://127.0.0.1:9")
+	in := Input{Kind: KindCommand, Question: "q"}
+	if _, err := s.DB.ExecContext(t.Context(), `UPDATE assistant_config SET base_url = ?`, srv.URL+"/v1"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Preview(t.Context(), "u", "w", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrCorrupt) || asked {
+		t.Fatalf("%v, asked %v", err, asked)
 	}
 }

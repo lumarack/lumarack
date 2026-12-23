@@ -324,7 +324,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Terminals:       ssh,
 		Telnet:          telnet,
 		Remote:          remote,
-		Assistant:       compose.Assistant(telnetCfg),
+		Assistant:       compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
 		RDPClient:       rdp,
 		Recordings:      recordings,
 		Runs:            runs,
@@ -471,4 +471,16 @@ func BrowserArgs(port int) []string {
 		"--proxy-bypass-list=<-loopback>;" + api.DesktopHost,
 		`--host-resolver-rules="MAP ` + api.DesktopHost + " 127.0.0.1:" + strconv.Itoa(port) + `, MAP * ~NOTFOUND"`,
 	}
+}
+
+// listenerPorts is the port of the loopback listener, which a local model may
+// not be given.
+func listenerPorts(l net.Listener) []int {
+	if l == nil {
+		return nil
+	}
+	if a, ok := l.Addr().(*net.TCPAddr); ok {
+		return []int{a.Port}
+	}
+	return nil
 }

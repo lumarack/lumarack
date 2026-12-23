@@ -43,7 +43,7 @@ func TestAssistantSettings(t *testing.T) {
 	}
 	big := `{"kind":"explain","text":"` + strings.Repeat("a", maxAssistantBody) + `"}`
 	if code, _ := send(oh.ops, http.MethodPost, "/api/workspaces/"+oh.a.ID+"/assistant/preview", "application/json",
-		big); code != http.StatusRequestEntityTooLarge && code != http.StatusBadRequest {
+		big); code != http.StatusRequestEntityTooLarge {
 		t.Errorf("an oversized body: %d", code)
 	}
 }
