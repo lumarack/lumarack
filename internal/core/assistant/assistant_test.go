@@ -56,6 +56,7 @@ type fakeVault struct {
 	mu      sync.Mutex
 	secrets map[string]string
 	n       int
+	sealed  bool
 }
 
 func (v *fakeVault) PutBoundSecretTx(_ context.Context, _ *sql.Tx, _, p []byte) (string, error) {
@@ -78,6 +79,16 @@ func (v *fakeVault) DeleteSecretTx(_ context.Context, _ *sql.Tx, id string) erro
 	defer v.mu.Unlock()
 	delete(v.secrets, id)
 	return nil
+}
+
+// sealed is what the fake vault reports.
+func (v *fakeVault) Status(context.Context) (vault.Status, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.sealed {
+		return vault.Status{State: vault.StateSealed}, nil
+	}
+	return vault.Status{State: vault.StateUnsealed}, nil
 }
 
 type fakeAudit struct {
@@ -196,10 +207,10 @@ func TestAskSendsWhatWasShown(t *testing.T) {
 		strings.ContainsRune(p.Message, 0x1b) || p.Redacted < 2 || !strings.Contains(p.Message, `"web-01"`) {
 		t.Errorf("preview:\n%s", p.Message)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", in, "other"); !errors.Is(err, ErrChanged) {
+	if _, err := s.Start(t.Context(), "u", "w", "sess", in, "other"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a different hash: %v", err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +224,14 @@ func TestAskSendsWhatWasShown(t *testing.T) {
 		t.Errorf("sent %s %s %v", got.path, got.auth, got.body)
 	}
 	// The record says who, where and which hosts, never the text.
-	last := s.log.events[len(s.log.events)-1]
+	s.log.mu.Lock()
+	var last audit.Event
+	for _, e := range s.log.events {
+		if e.Action == ActionRequest {
+			last = e
+		}
+	}
+	s.log.mu.Unlock()
 	b, _ := json.Marshal(last)
 	if last.Action != ActionRequest || last.UserID != "u" || !strings.Contains(string(b), "h1") ||
 		strings.Contains(string(b), "load") || strings.Contains(string(b), "uptime") {
@@ -418,11 +436,11 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", in, p.Hash); !errors.Is(err, ErrBusy) {
+	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second at once: %v", err)
 	}
 	if err := s.Cancel("u", "w", j.ID); err != nil {
@@ -436,7 +454,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		mu.Lock()
 		status = code
 		mu.Unlock()
-		j, err := s.Start(t.Context(), "u", "w", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -446,7 +464,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		}
 	}
 	for range maxPerHour {
-		j, err := s.Start(t.Context(), "u", "w", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
 		if errors.Is(err, ErrLimit) {
 			return
 		}
@@ -464,11 +482,90 @@ func TestDialIsChecked(t *testing.T) {
 	t.Parallel()
 	s := newRig(t)
 	s.Guard.Resolver = publicResolver{"api.example.com": "127.0.0.1"}
-	s.Guard.Dialer = &net.Dialer{}
+	d := &recording{}
+	s.Guard.Dialer = d
+	defer func() {
+		if d.dialled {
+			t.Error("the address was dialled")
+		}
+	}()
 	_, err := s.ask(t.Context(), Config{Provider: ProviderOpenAI, BaseURL: "https://api.example.com/v1", Model: "m"},
 		Preview{}, []byte("sk-test"), func(string) error { return nil })
 	if err == nil || strings.Contains(err.Error(), "sk-test") {
 		t.Fatal(err)
+	}
+}
+
+type recording struct{ dialled bool }
+
+func (r *recording) DialContext(context.Context, string, string) (net.Conn, error) {
+	r.dialled = true
+	return nil, errors.New("refused")
+}
+
+// A sealed vault means no request, with a key or without; a session that ends
+// takes its requests with it (T150).
+func TestSealedAndEndedSessions(t *testing.T) {
+	t.Parallel()
+	srv := provider(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	})
+	s := newRig(t)
+	in := Input{Kind: KindCommand, Question: "q"}
+	if _, err := s.Configure(t.Context(), "admin", Change{Enabled: true, Provider: ProviderLocal, BaseURL: srv.URL,
+		Model: "m", DailyLimit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Preview(t.Context(), "u", "w", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.vault.sealed = true
+	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrSealed) {
+		t.Fatalf("sealed: %v", err)
+	}
+	s.vault.sealed = false
+	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.EndSession("another")
+	if _, err := s.Job("u", "w", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.EndSession("sess")
+	if _, err := s.Job("u", "w", j.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after the session ended: %v", err)
+	}
+}
+
+// The key stays where it was entered (T150).
+func TestKeyNeedsEncryption(t *testing.T) {
+	t.Parallel()
+	s := newRig(t)
+	ch := Change{Enabled: true, Provider: ProviderLocal, BaseURL: "http://lan:11434/v1", Model: "m", DailyLimit: 10,
+		Key: []byte("k")}
+	if _, err := s.Configure(t.Context(), "admin", ch); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a key over plain HTTP on a network: %v", err)
+	}
+	ch.Key = nil
+	if _, err := s.Configure(t.Context(), "admin", ch); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Preview(t.Context(), "u", "w", Input{Kind: KindCommand, Question: "q"})
+	if err != nil || !p.Unencrypted {
+		t.Errorf("%v %v", p.Unencrypted, err)
+	}
+	s.OwnPorts = []int{8443}
+	ch.BaseURL = "http://127.0.0.1:8443/v1"
+	if _, err := s.Configure(t.Context(), "admin", ch); !errors.Is(err, netguard.ErrDenied) {
+		t.Errorf("Lumarack's own listener: %v", err)
+	}
+	last := s.log.events[len(s.log.events)-1]
+	if last.Action != ActionConfigure || last.Result != "failure" {
+		t.Errorf("%+v", last)
 	}
 }
 
@@ -493,8 +590,16 @@ func FuzzRedact(f *testing.F) {
 
 func TestRedact(t *testing.T) {
 	t.Parallel()
-	for in, secret := range map[string]string{
+	for in, secret := range map[string]string{ //nolint:gosec // made-up secrets to be redacted
 		"DB_PASSWORD=s3cret":                             "s3cret",
+		"X-Auth-Token: Bearer abcdefghijk":               "abcdefghijk",
+		"credential: Basic dXNlcjpwYXNz":                 "dXNlcjpwYXNz",
+		`"password": "ab\"cdef"`:                         "cdef",
+		"password=ab,cdefgh":                             "cdefgh",
+		`password="s3cretcut`:                            "s3cretcut",
+		"username x secret 0 foobarbaz":                  "foobarbaz",
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF":  "lQOYBF",
+		"curl -s -u bob:s3cret https://x":                "s3cret",
 		`{"api_key": "abc123def"}`:                       "abc123def",
 		"mysql --password s3cret -h db":                  "s3cret",
 		"git clone https://bob:s3cret@example.com/r.git": "s3cret",

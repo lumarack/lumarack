@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/netguard"
 )
 
 // Bounds on a provider's answer (T153).
@@ -44,6 +46,7 @@ const (
 	errBadReply = failure("The provider’s answer could not be read. Check that the address and the provider match.")
 	errCutShort = failure("The provider’s answer ended early.")
 	errTooLong  = failure("The answer is too long.")
+	errSealed   = failure("The vault was sealed, so the request was stopped.")
 )
 
 // statusFailure explains a provider's HTTP status.
@@ -66,10 +69,7 @@ func statusFailure(code int) failure {
 
 // httpClient dials only what the guard allows, never through a proxy and never
 // after a redirect (T151).
-func (s *Service) httpClient(local bool) *http.Client {
-	if s.client != nil {
-		return s.client
-	}
+func (s *Service) httpClient(local, loopbackOnly bool) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:             nil,
@@ -84,6 +84,9 @@ func (s *Service) httpClient(local bool) *http.Client {
 				if err != nil {
 					return nil, fmt.Errorf("dialling the provider: %w", err)
 				}
+				if loopbackOnly && !loopbackHost(host) {
+					return nil, netguard.ErrDenied
+				}
 				if local {
 					return s.Guard.DialLocal(ctx, host, port)
 				}
@@ -96,6 +99,12 @@ func (s *Service) httpClient(local bool) *http.Client {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// takesFallback reports whether a request asks the provider to let another of
+// its models answer when this one declines: only the Claude API itself.
+func takesFallback(cfg Config) bool {
+	return cfg.Provider == ProviderClaude && cfg.BaseURL == DefaultClaudeURL && slices.Contains(fallbackModels, cfg.Model)
 }
 
 type message struct {
@@ -120,7 +129,7 @@ func newRequest(ctx context.Context, cfg Config, p Preview, key []byte) (*http.R
 		if len(key) > 0 {
 			header.Set("X-Api-Key", string(key))
 		}
-		if cfg.BaseURL == DefaultClaudeURL && slices.Contains(fallbackModels, cfg.Model) {
+		if takesFallback(cfg) {
 			body["fallbacks"] = "default"
 			header.Set("Anthropic-Beta", "server-side-fallback-2026-07-01")
 		}
@@ -155,7 +164,7 @@ func (s *Service) ask(ctx context.Context, cfg Config, p Preview, key []byte, em
 	if err != nil {
 		return false, err
 	}
-	res, err := s.httpClient(cfg.Provider == ProviderLocal).Do(req)
+	res, err := s.httpClient(cfg.Provider == ProviderLocal, len(key) > 0 && req.URL.Scheme == "http").Do(req)
 	if err != nil {
 		return false, failure("The provider cannot be reached at its address.")
 	}

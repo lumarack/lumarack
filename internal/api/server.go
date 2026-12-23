@@ -412,6 +412,7 @@ func (s *Server) routes() http.Handler {
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
+		s.endAssistant(ref)
 		wait := s.jobs.EndSession(ref)
 		if s.cfg.BMC != nil {
 			s.cfg.BMC.EndAppSession(context.Background(), ref)
@@ -603,6 +604,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
+	s.endAssistant(ref)
 	if s.cfg.Team != nil {
 		// No session on another server outlives the lock. Beside the rest, so
 		// that an unreachable one delays nothing here.
@@ -635,6 +637,13 @@ func (s *Server) endLocal(ref string) {
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()
+	}
+}
+
+// endAssistant stops the assistant requests of a session that ended.
+func (s *Server) endAssistant(ref string) {
+	if s.cfg.Assistant != nil {
+		s.cfg.Assistant.EndSession(ref)
 	}
 }
 

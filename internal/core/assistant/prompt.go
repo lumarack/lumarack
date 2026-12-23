@@ -50,8 +50,13 @@ type Preview struct {
 	Message  string `json:"message"`
 	// Redacted counts what was blanked out as looking like a secret.
 	// Redaction can miss some: the user reads the message.
-	Redacted int    `json:"redacted"`
-	Hash     string `json:"hash"`
+	Redacted int `json:"redacted"`
+	// Fallback says that another model of the provider may answer if this
+	// one declines.
+	Fallback bool `json:"fallback"`
+	// Unencrypted says that the text crosses a network without TLS.
+	Unencrypted bool   `json:"unencrypted"`
+	Hash        string `json:"hash"`
 
 	hosts []string
 }
@@ -67,6 +72,14 @@ var systemKinds = map[string]string{
 	KindExplain: "Explain the selected text: what it means, whether anything looks wrong, and what to check next.",
 }
 
+// invisible are characters outside Cc and Cf that show as nothing: line and
+// paragraph separators, variation selectors and fillers.
+var invisible = &unicode.RangeTable{
+	R16: []unicode.Range16{{0x034f, 0x034f, 1}, {0x115f, 0x1160, 1}, {0x17b4, 0x17b5, 1}, {0x180b, 0x180f, 1},
+		{0x2028, 0x2029, 1}, {0x2800, 0x2800, 1}, {0x3164, 0x3164, 1}, {0xfe00, 0xfe0f, 1}, {0xffa0, 0xffa0, 1}},
+	R32: []unicode.Range32{{0xe0000, 0xe0fff, 1}},
+}
+
 // cleanText makes text safe to put in a message: valid UTF-8, with every
 // control character but tab and newline, and every invisible formatting
 // character, replaced, so that the preview shows all that is sent.
@@ -79,7 +92,7 @@ func cleanText(s string) (string, bool) {
 		switch {
 		case r == '\n' || r == '\t':
 			return r
-		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029':
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(invisible, r):
 			return '\ufffd'
 		}
 		return r
@@ -89,14 +102,19 @@ func cleanText(s string) (string, bool) {
 const redaction = "[redacted]"
 
 // secretPatterns find what looks like a secret. Where a pattern has a group
-// named keep, that part stays. They cannot find every secret.
+// named keep, that part stays. They run in this order: a scheme such as
+// "Bearer" is read before the name before it takes one word. They cannot find
+// every secret.
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`),
-	// name = value, name: value, --name value, "name": "value".
-	regexp.MustCompile(`(?i)(?P<keep>[A-Za-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|community)[A-Za-z0-9_.-]*["']?(?:\s*[:=]\s*|\s+))(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;]+)`),
+	regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)`),
 	regexp.MustCompile(`(?i)(?P<keep>\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}`),
 	regexp.MustCompile(`(?i)(?P<keep>\bsshpass\s+-p\s*)\S+`),
+	regexp.MustCompile(`(?P<keep>\bcurl\b[^\n]*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:)[^\s"']+`),
 	regexp.MustCompile(`(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)[^/\s@]+@`),
+	// name = value, name: value, --name value, "name": "value", and a
+	// network device's "secret 0 value". A quoted value may hold escaped
+	// quotes and may be cut off; an unquoted one runs to the next space.
+	regexp.MustCompile(`(?im)(?P<keep>[A-Za-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|community)[A-Za-z0-9_.-]*["']?(?:\s*[:=]\s*|\s+)(?:[0-9]\s+)?(?:(?:bearer|basic)\s+)?)(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s"']+)`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`),
 	regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})`),
 	// crypt(3) hashes, as in /etc/shadow.
@@ -213,7 +231,12 @@ func (s *Service) build(ctx context.Context, cfg Config, userID, workspaceID str
 	section("Selected text", text)
 	p := Preview{Provider: cfg.Provider, Address: cfg.BaseURL, Model: cfg.Model,
 		System: systemCommon + "\n\n" + task, Message: msg.String(), Redacted: n, hosts: ids}
-	b, err := json.Marshal([]string{workspaceID, p.Provider, p.Address, p.Model, p.System, p.Message})
+	p.Fallback = takesFallback(cfg)
+	if ep, err := parseEndpoint(cfg.Provider, cfg.BaseURL); err == nil {
+		p.Unencrypted = ep.url.Scheme == "http" && !loopbackHost(ep.url.Hostname())
+	}
+	b, err := json.Marshal([]string{workspaceID, p.Provider, p.Address, p.Model, p.System, p.Message,
+		strconv.FormatBool(p.Fallback)})
 	if err != nil {
 		return Preview{}, fmt.Errorf("hashing the message: %w", err)
 	}

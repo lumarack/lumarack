@@ -17,8 +17,10 @@ import (
 type Assistant interface {
 	Config(ctx context.Context) (assistant.Config, error)
 	Configure(ctx context.Context, actorID string, ch assistant.Change) (assistant.Config, error)
+	Status(ctx context.Context, userID, workspaceID string) (assistant.Config, error)
+	EndSession(ref string)
 	Preview(ctx context.Context, userID, workspaceID string, in assistant.Input) (assistant.Preview, error)
-	Start(ctx context.Context, userID, workspaceID string, in assistant.Input, hash string) (assistant.Job, error)
+	Start(ctx context.Context, userID, workspaceID, session string, in assistant.Input, hash string) (assistant.Job, error)
 	Job(userID, workspaceID, id string) (assistant.Job, error)
 	Cancel(userID, workspaceID, id string) error
 }
@@ -124,9 +126,10 @@ func (h *assistantHandlers) configure(w http.ResponseWriter, r *http.Request) {
 
 // status is what a user may know: whether it is on, and where text goes.
 func (h *assistantHandlers) status(w http.ResponseWriter, r *http.Request) {
-	cfg, err := h.s.Config(r.Context())
+	sess, _ := sessionFrom(r.Context())
+	cfg, err := h.s.Status(r.Context(), sess.User.ID, r.PathValue(workspacePathValue))
 	if err != nil {
-		h.fail(w, "reading the assistant's configuration", err)
+		h.fail(w, "reading the assistant's status", err)
 		return
 	}
 	out := map[string]any{"enabled": cfg.Enabled}
@@ -161,7 +164,13 @@ func (h *assistantHandlers) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
-	job, err := h.s.Start(r.Context(), sess.User.ID, r.PathValue(workspacePathValue), body.Input, body.Hash)
+	c, err := r.Cookie(SessionCookie)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "Log in to continue.")
+		return
+	}
+	job, err := h.s.Start(r.Context(), sess.User.ID, r.PathValue(workspacePathValue), sessionRef(c.Value),
+		body.Input, body.Hash)
 	if err != nil {
 		h.fail(w, "asking the assistant", err)
 		return

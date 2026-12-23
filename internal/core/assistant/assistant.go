@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,13 +50,18 @@ const (
 	dialTimeout   = 10 * time.Second
 )
 
-// keyBinding binds the stored key to this use.
-var keyBinding = []byte("assistant/api-key")
+// keyBinding binds the stored key to the provider and address it was entered
+// for: an edited row or a restored one cannot send it anywhere else (T150).
+func keyBinding(provider, base string) []byte {
+	return []byte("assistant/api-key\x00" + provider + "\x00" + base)
+}
 
 // Audit actions.
 const (
 	ActionConfigure = "assistant.configure"
 	ActionRequest   = "assistant.request"
+	// ActionAnswer records how a request ended.
+	ActionAnswer = "assistant.answer"
 )
 
 // Errors.
@@ -92,6 +98,7 @@ type Vault interface {
 	PutBoundSecretTx(ctx context.Context, tx *sql.Tx, binding, plaintext []byte) (string, error)
 	BoundSecret(ctx context.Context, q vault.Querier, secretID string, binding []byte) ([]byte, error)
 	DeleteSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error
+	Status(ctx context.Context) (vault.Status, error)
 }
 
 // AuditLog records configuration and requests, never their text.
@@ -108,14 +115,16 @@ type Deps struct {
 	Vault Vault
 	Audit AuditLog
 	Guard netguard.Guard
+	// OwnPorts are the ports Lumarack listens on: a local model may not be
+	// at one of them on this computer (T151).
+	OwnPorts []int
 }
 
 // Service is the assistant.
 type Service struct {
 	Deps
-	client *http.Client
-	jobs   jobs
-	now    func() time.Time
+	jobs jobs
+	now  func() time.Time
 }
 
 // New returns the service.
@@ -158,9 +167,15 @@ type Change struct {
 }
 
 // Config returns the configuration; the zero provider means none yet.
-func (s *Service) Config(ctx context.Context) (Config, error) {
+func (s *Service) Config(ctx context.Context) (Config, error) { return config(ctx, s.DB) }
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func config(ctx context.Context, q queryRower) (Config, error) {
 	var c Config
-	err := s.DB.QueryRowContext(ctx, `SELECT enabled, provider, base_url, model, secret_id, daily_limit
+	err := q.QueryRowContext(ctx, `SELECT enabled, provider, base_url, model, secret_id, daily_limit
 		FROM assistant_config WHERE id = 1`).
 		Scan(&c.Enabled, &c.Provider, &c.BaseURL, &c.Model, &c.secretID, &c.DailyLimit)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -171,6 +186,18 @@ func (s *Service) Config(ctx context.Context) (Config, error) {
 	}
 	c.HasKey = c.secretID != ""
 	return c, nil
+}
+
+// Status is what a user may know before asking: whether the assistant is on
+// and where text would go. It needs the right to connect to some host.
+func (s *Service) Status(ctx context.Context, userID, workspaceID string) (Config, error) {
+	if err := s.Authz.AuthorizeSomeHost(ctx, userID, rbac.PermConnect, workspaceID); err != nil {
+		if errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotFound) {
+			return Config{}, nil
+		}
+		return Config{}, fmt.Errorf("checking the hosts: %w", err)
+	}
+	return s.Config(ctx)
 }
 
 // endpoint is a checked provider address.
@@ -215,8 +242,32 @@ func validModel(m string) bool {
 }
 
 // Configure stores the configuration. The caller has checked that actorID may
-// manage instance settings.
+// manage instance settings. A refused change is recorded too.
 func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Config, error) {
+	cfg, err := s.configure(ctx, actorID, ch)
+	if err != nil {
+		provider := ch.Provider
+		if !slices.Contains([]string{ProviderClaude, ProviderOpenAI, ProviderLocal}, provider) {
+			provider = "unknown"
+		}
+		reason := "failed"
+		switch {
+		case errors.Is(err, ErrInvalid):
+			reason = "not valid"
+		case errors.Is(err, netguard.ErrDenied):
+			reason = "address not allowed"
+		case errors.Is(err, netguard.ErrUnreachable):
+			reason = "address not resolved"
+		}
+		if aerr := s.Audit.Append(ctx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure,
+			Result: "failure", Details: map[string]any{"provider": provider, "reason": reason}}); aerr != nil {
+			return Config{}, errors.Join(err, fmt.Errorf("recording the refusal: %w", aerr))
+		}
+	}
+	return cfg, err
+}
+
+func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Config, error) {
 	switch ch.Provider {
 	case ProviderClaude, ProviderOpenAI, ProviderLocal:
 	default:
@@ -236,35 +287,45 @@ func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Con
 		strings.ContainsFunc(string(ch.Key), func(r rune) bool { return r <= ' ' || r > '~' })) {
 		return Config{}, invalid("API key")
 	}
-	if err := s.Guard.Check(ctx, ep.url.Hostname(), ch.Provider == ProviderLocal); err != nil {
+	local := ch.Provider == ProviderLocal
+	if err := s.Guard.Check(ctx, ep.url.Hostname(), local); err != nil {
 		return Config{}, fmt.Errorf("checking the address: %w", err)
 	}
-	old, err := s.Config(ctx)
-	if err != nil {
-		return Config{}, err
+	if local && slices.Contains(s.OwnPorts, ep.port) && s.onThisComputer(ctx, ep.url.Hostname()) {
+		return Config{}, netguard.ErrDenied
 	}
 	base := ep.url.String()
-	secretID := old.secretID
-	moved := old.Provider != ch.Provider || old.BaseURL != base
-	drop := secretID != "" && (ch.RemoveKey || len(ch.Key) > 0 || moved)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Config{}, fmt.Errorf("saving the assistant's configuration: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Read under the write lock, so that two changes cannot both start from
+	// the same key.
+	old, err := config(ctx, tx)
+	if err != nil {
+		return Config{}, err
+	}
+	secretID := old.secretID
+	moved := old.Provider != ch.Provider || old.BaseURL != base
+	drop := secretID != "" && (ch.RemoveKey || len(ch.Key) > 0 || moved)
 	if drop {
-		if err := s.Vault.DeleteSecretTx(ctx, tx, secretID); err != nil {
+		if err := s.Vault.DeleteSecretTx(ctx, tx, secretID); err != nil && !errors.Is(err, vault.ErrNotFound) {
 			return Config{}, fmt.Errorf("removing the old key: %w", err)
 		}
 		secretID = ""
 	}
 	if len(ch.Key) > 0 {
-		if secretID, err = s.Vault.PutBoundSecretTx(ctx, tx, keyBinding, ch.Key); err != nil {
+		if secretID, err = s.Vault.PutBoundSecretTx(ctx, tx, keyBinding(ch.Provider, base), ch.Key); err != nil {
 			return Config{}, fmt.Errorf("storing the key: %w", err)
 		}
 	}
 	if ch.Enabled && ch.Provider == ProviderClaude && secretID == "" {
 		return Config{}, invalid("API key")
+	}
+	// A key never crosses a network unencrypted (T150).
+	if secretID != "" && ep.url.Scheme == "http" && !loopbackHost(ep.url.Hostname()) {
+		return Config{}, invalid("API key: it needs https unless the model is on this computer")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_config
 		(id, enabled, provider, base_url, model, secret_id, daily_limit, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
@@ -284,4 +345,29 @@ func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Con
 	}
 	s.jobs.cancelAll()
 	return s.Config(ctx)
+}
+
+// loopbackHost reports whether host names this computer by itself, without a
+// lookup.
+func loopbackHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	return host == "localhost"
+}
+
+// onThisComputer reports whether host is, or resolves to, a loopback or
+// interface address of this computer.
+func (s *Service) onThisComputer(ctx context.Context, host string) bool {
+	self, err := s.Guard.Self(ctx)
+	if err != nil {
+		return true
+	}
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{ip}
+	} else if addrs, err = s.Guard.Resolver.LookupNetIP(ctx, "ip", host); err != nil {
+		return true
+	}
+	return slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.Unmap().IsLoopback() || self(a) })
 }
