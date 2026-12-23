@@ -18,14 +18,12 @@ describe('statistics history (R0.10)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('draws the second series dashed and says the range in words', () => {
+  it('draws one series and says the range in words', () => {
     const label = historyText('CPU', [null, 3, 80], (v) => `${v}%`);
     expect(label).toBe('CPU over the last 2 samples: lowest 3%, highest 80%');
-    render(Sparkline, { props: { tone: 'network', label, values: [null, 3, 80], second: [1, 2, 3] } });
+    render(Sparkline, { props: { label, values: [null, 3, 80] } });
     const svg = screen.getByRole('img', { name: label });
-    const [first, second] = svg.querySelectorAll('polyline');
-    expect(first.getAttribute('points')!.split(' ')).toHaveLength(2);
-    expect(second).toHaveClass('second');
+    expect(svg.querySelector('polyline')!.getAttribute('points')!.split(' ')).toHaveLength(2);
     expect(svg.outerHTML).not.toContain('style=');
   });
 });

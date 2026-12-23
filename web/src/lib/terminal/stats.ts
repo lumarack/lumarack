@@ -169,6 +169,59 @@ function safeStorage(): Storage | null {
   }
 }
 
+/** The statistics the bar can show (R0.12), in the order it shows them. */
+export const statKeys = ['cpu', 'memory', 'swap', 'disk', 'load', 'uptime', 'network', 'hardware'] as const;
+export type StatKey = (typeof statKeys)[number];
+
+export const statNames: Record<StatKey, string> = {
+  cpu: 'CPU',
+  memory: 'Memory',
+  swap: 'Swap',
+  disk: 'Disk',
+  load: 'Load',
+  uptime: 'Uptime',
+  network: 'Network',
+  hardware: 'Hardware',
+};
+
+export type Level = 'ok' | 'warn' | 'crit';
+
+/** From these percentages a share is high, then critical. Swap in use matters sooner. */
+const limits = { cpu: [80, 90], memory: [80, 90], swap: [50, 80], disk: [80, 90] } as const;
+
+export function levelOf(key: keyof typeof limits, pct: number): Level {
+  const [warn, crit] = limits[key];
+  return pct >= crit ? 'crit' : pct >= warn ? 'warn' : 'ok';
+}
+
+export const levelWords = { warn: 'High', crit: 'Critical' } as const;
+
+/**
+ * Which statistics the user left out. Kept per device in localStorage: the
+ * server's stored settings take no key it does not know. What is kept are the
+ * hidden ones, so a new statistic shows by default.
+ */
+export const hiddenKey = 'lumarack-stats-hidden';
+
+export function loadHidden(storage: Pick<Storage, 'getItem'> | null = safeStorage()): StatKey[] {
+  try {
+    const raw = storage?.getItem(hiddenKey);
+    if (!raw || raw.length > 200) return [];
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? statKeys.filter((k) => v.includes(k)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHidden(hidden: StatKey[], storage: Pick<Storage, 'setItem'> | null = safeStorage()) {
+  try {
+    storage?.setItem(hiddenKey, JSON.stringify(hidden));
+  } catch {
+    // Kept for this page only.
+  }
+}
+
 /** The hardware chip: power, health and the hottest temperature from the Redfish cache. */
 export interface Hardware {
   power: PowerState;

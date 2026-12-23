@@ -665,7 +665,33 @@ describe('host statistics bar (T9.1)', () => {
   const statsBar = () => screen.getByRole('region', { name: /^Host statistics/ });
   const statsSent = (s: FakeSocket) => s.controls().filter((m) => m.type === 'stats');
 
-  beforeEach(() => localStorage.removeItem('lumarack-stats-bar'));
+  beforeEach(() => {
+    localStorage.removeItem('lumarack-stats-bar');
+    localStorage.removeItem('lumarack-stats-hidden');
+  });
+
+  it('says high and critical in words, and opens a detail view that chooses what the bar shows', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await waitFor(() => expect(statsSent(sock)).toHaveLength(1));
+    sock.receive('{"type":"stats","cpu":85,"mem_total":100,"mem_used":95,"disk_total":100,"disk_used":10,"rx":500,"tx":2048}');
+    const group = (name: string) => within(statsBar()).queryByRole('group', { name });
+    await waitFor(() => expect(group('CPU')).toHaveTextContent('High'));
+    expect(group('Memory')).toHaveTextContent('Critical');
+    expect(group('Disk')).not.toHaveTextContent(/High|Critical/);
+    expect(group('Network')).toHaveTextContent(/Received\s*500 B\/s.*Sent\s*2 KiB\/s/);
+
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Show statistics details for db-01' }));
+    const dialog = screen.getByRole('dialog', { name: 'Statistics of db-01' });
+    expect(within(dialog).getByRole('img', { name: /^CPU over the last 1 sample/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('img', { name: /^Sent over the last/ })).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'CPU' }));
+    expect(group('CPU')).toBeNull();
+    expect(localStorage.getItem('lumarack-stats-hidden')).toBe('["cpu"]');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Close dialog' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 
   it('follows the focused pane, turns off on a hidden page, and keeps its place per device', async () => {
     await start();
@@ -675,13 +701,15 @@ describe('host statistics bar (T9.1)', () => {
     expect(within(statsBar()).getByText('db-01')).toBeInTheDocument();
     expect(within(statsBar()).getByText('prod')).toHaveClass('lr-env--prod');
     first.receive('{"type":"stats","cpu":42,"mem_total":8000,"mem_used":6000,"disk_total":1000,"disk_used":400,"load":[0.25,0.5,1],"uptime":3600}');
-    expect(await within(statsBar()).findByText(/Mem 5.9 MiB \/ 7.8 MiB/)).toBeInTheDocument();
-    expect(within(statsBar()).getByText(/Disk \/ 40%/)).toBeInTheDocument();
-    expect(within(statsBar()).getByText('Up 1 h 0 min')).toBeInTheDocument();
+    const group = (name: string) => within(statsBar()).getByRole('group', { name });
+    await waitFor(() => expect(group('Memory')).toHaveTextContent('5.9 MiB / 7.8 MiB'));
+    expect(group('Disk')).toHaveTextContent('Disk / 40%');
+    expect(group('Uptime')).toHaveTextContent('Up 1 h 0 min');
+    expect(within(statsBar()).queryByText(/solid|dashed/)).toBeNull();
     // Hostile values from a buggy server read as unavailable.
     first.receive('{"type":"stats","cpu":-1,"mem_total":-5,"mem_used":1,"load":"x","uptime":1e400}');
-    expect(await within(statsBar()).findByText('Mem unavailable')).toBeInTheDocument();
-    expect(within(statsBar()).getByText('Load unavailable')).toBeInTheDocument();
+    await waitFor(() => expect(group('Memory')).toHaveTextContent('Mem unavailable'));
+    expect(group('Load')).toHaveTextContent('Load unavailable');
 
     // A split moves the focus: the new pane is on, the old one off.
     await shortcut('Equal');
