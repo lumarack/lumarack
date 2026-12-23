@@ -553,13 +553,13 @@ func TestProfilesStayInWorkspace(t *testing.T) {
 		t.Errorf("B lists %+v", list)
 	}
 	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
-	if err := e.s.MarkUsed(t.Context(), b, p.ID, at); !errors.Is(err, ErrNotFound) {
+	if err := e.s.MarkUsed(t.Context(), b, p.ID, p.Revision, at); !errors.Is(err, ErrNotFound) {
 		t.Errorf("mark used through B: %v", err)
 	}
 	if got, _ := e.s.Profile(t.Context(), a, p.ID); got.LastUsedAt != nil {
 		t.Errorf("marked used through B: %v", got.LastUsedAt)
 	}
-	if err := e.s.MarkUsed(t.Context(), a, p.ID, at); err != nil {
+	if err := e.s.MarkUsed(t.Context(), a, p.ID, p.Revision, at); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.s.Profile(t.Context(), a, p.ID); got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {

@@ -50,7 +50,7 @@ func (f *fakeDirectory) SignIn(_ context.Context, login string, password []byte,
 }
 
 func (f *fakeDirectory) Config(context.Context) (directory.View, error) {
-	return directory.View{Config: directory.Config{Name: "Corp"}, Configured: true, HasSecret: true}, nil
+	return directory.View{Config: directory.Config{Name: "Corp"}, Configured: true, HasSecret: true, Issuer: "directory:x"}, nil
 }
 
 func (f *fakeDirectory) Configure(_ context.Context, _ string, ch directory.Change) error {

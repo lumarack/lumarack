@@ -82,6 +82,8 @@ func (h *oidcHandlers) register(rt *router) {
 type providerJSON struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// issuer is never sent.
+	issuer string
 }
 
 func (h *oidcHandlers) providers(w http.ResponseWriter, _ *http.Request) {

@@ -42,6 +42,10 @@ type fakeDir struct {
 	refs []string
 	// hide leaves attributes out of answers.
 	hide map[string]bool
+	// code, when set, ends every search; cut breaks the connection at a
+	// search whose filter contains it.
+	code int64
+	cut  string
 	// open is how many connections were made.
 	open int
 }
@@ -225,6 +229,14 @@ func (f *fakeDir) search(c net.Conn, id int64, op *ber.Packet, bound bool) {
 	limit, _ := op.Children[3].Value.(int64)
 	text, _ := ldap.DecompileFilter(op.Children[6])
 	f.filters = append(f.filters, text)
+	if f.cut != "" && strings.Contains(text, f.cut) {
+		_ = c.Close()
+		return
+	}
+	if f.code != 0 {
+		done(f.code)
+		return
+	}
 	if _, ok := f.entries[base]; !ok {
 		done(ldap.LDAPResultNoSuchObject)
 		return

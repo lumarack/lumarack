@@ -18,6 +18,8 @@ const (
 	reuseConn = connLife / 2
 	// recheckTimeout bounds one round.
 	recheckTimeout = 4 * time.Minute
+	// maxLost is how many lost connections one round goes on after.
+	maxLost = 3
 )
 
 // Run rechecks the signed-in users every RecheckEvery, and after Kick, until
@@ -44,8 +46,8 @@ func (s *Service) Kick() {
 	}
 }
 
-// Recheck asks the directory about every user with a session it opened
-// (T169). One who is gone, disabled, expired or outside the search loses
+// Recheck asks the directory about every user with a session it opened, and
+// about the signed-in others with rights through its groups (T169). One who is gone, disabled, expired or outside the search loses
 // those sessions and the rights of their groups; the others get their groups
 // as they are now. Without an answer nothing changes, and the sessions end
 // by themselves after half an hour.
@@ -77,7 +79,7 @@ func (s *Service) Recheck(ctx context.Context) {
 // recheck returns how many users were confirmed or ended, and whether there
 // was anyone to ask about.
 func (s *Service) recheck(ctx context.Context) (n int, asked bool, err error) {
-	users, err := s.Accounts.DirectorySessions(ctx)
+	users, err := s.signedIn(ctx)
 	if err != nil || len(users) == 0 {
 		return 0, false, err
 	}
@@ -100,6 +102,7 @@ func (s *Service) recheck(ctx context.Context) (n int, asked bool, err error) {
 		cn     *conn
 		opened time.Time
 		failed error
+		lost   int
 	)
 	defer func() {
 		if cn != nil {
@@ -129,14 +132,43 @@ func (s *Service) recheck(ctx context.Context) (n int, asked bool, err error) {
 		switch {
 		case err == nil:
 			n++
-		case errors.As(err, &p) && p.Code != CodeConnect:
+		case errors.As(err, &p) && p.Code != CodeConnect && p.Code != CodeSlow:
 			// This one user cannot be read; the others may.
 			failed = err
+		case errors.As(err, &p) && ctx.Err() == nil && lost < maxLost:
+			// Perhaps it was this user's answer that broke the connection.
+			failed = err
+			lost++
+			cn.close()
+			cn = nil
 		default:
 			return n, true, err
 		}
 	}
 	return n, true, failed
+}
+
+// signedIn lists whom to ask about: first those whose session ends soonest
+// without an answer.
+func (s *Service) signedIn(ctx context.Context) ([]auth.DirectoryUser, error) {
+	users, err := s.Accounts.DirectorySessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	others, err := s.Groups.GroupUsers(ctx, auth.ProviderDirectory)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(users))
+	for _, u := range users {
+		seen[u.UserID] = true
+	}
+	for _, u := range others {
+		if !seen[u.UserID] {
+			users = append(users, auth.DirectoryUser{UserID: u.UserID, Identity: auth.Identity(u.GroupIdentity)})
+		}
+	}
+	return users, nil
 }
 
 func (s *Service) recheckUser(ctx context.Context, cn *conn, u auth.DirectoryUser, before time.Time) error {
@@ -153,12 +185,17 @@ func (s *Service) recheckUser(ctx context.Context, cn *conn, u auth.DirectoryUse
 	if err != nil {
 		return err
 	}
-	err = s.Groups.ApplyGroups(ctx, u.UserID, u.Identity.Provider, u.Identity.Subject, groups)
+	err = s.Groups.ApplyGroups(ctx, u.UserID, rbac.GroupIdentity(u.Identity), rbac.GroupAnswer{Keys: groups, Asked: before})
 	if errors.Is(err, rbac.ErrNotLinked) {
 		return s.drop(ctx, u.UserID, "unlinked")
 	}
 	if err != nil {
 		return err
+	}
+	// Turned off or replaced meanwhile: what cleared the rights then may have
+	// run before they were written here.
+	if now, err := s.active(ctx); errors.Is(err, ErrOff) || err == nil && now.issuer != u.Identity.Issuer {
+		return s.drop(context.WithoutCancel(ctx), u.UserID, "off")
 	}
 	return s.Accounts.ConfirmDirectory(ctx, u.UserID, u.Identity, before.Add(unconfirmedLife))
 }

@@ -141,7 +141,7 @@
             <td><span title={m.groupKey}>{m.groupName}</span> <span class="small">({name(m.provider)})</span></td>
             <td>{roleText[m.role]}{m.fleet ? ', may run commands on many hosts' : ''}</td>
             <td>{where(m)}</td>
-            <td>{m.holders}</td>
+            <td>{m.inactive ? 'Not in use: this group is from an earlier setup of the provider' : m.holders}</td>
             <td><Button variant="ghost" disabled={busy} aria-label="Remove the role of {m.groupName} ({where(m)})" onclick={() => (removing = m)}>Remove</Button></td>
           </tr>
         {/each}

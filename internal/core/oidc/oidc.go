@@ -30,6 +30,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ActionLogin is the audit action of every OIDC sign-in attempt.
@@ -158,7 +159,7 @@ type Option func(*Service)
 
 // Groups gives users the rights mapped to their groups.
 type Groups interface {
-	ApplyGroups(ctx context.Context, userID, provider, subject string, keys []string) error
+	ApplyGroups(ctx context.Context, userID string, from rbac.GroupIdentity, a rbac.GroupAnswer) error
 }
 
 // WithGroups applies the groups of each sign-in.
@@ -267,13 +268,16 @@ type Public struct {
 	ID, Name string
 	// Groups: the provider's tokens carry groups.
 	Groups bool
+	// Issuer is for the group mappings; the login screen does not show it.
+	Issuer string
 }
 
 // Providers lists the configured providers in config order.
 func (s *Service) Providers() []Public {
 	out := make([]Public, 0, len(s.order))
 	for _, id := range s.order {
-		out = append(out, Public{ID: id, Name: s.providers[id].cfg.Name, Groups: s.providers[id].cfg.GroupsClaim != ""})
+		out = append(out, Public{ID: id, Name: s.providers[id].cfg.Name, Groups: s.providers[id].cfg.GroupsClaim != "",
+			Issuer: s.providers[id].cfg.Issuer})
 	}
 	return out
 }
@@ -557,6 +561,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		return fail(ReasonIDPError)
 	}
 	raw, _ := tok.Extra("id_token").(string)
+	asked := s.now()
 	var freshSince time.Time
 	if a.mode == modeLink {
 		freshSince = a.started
@@ -609,7 +614,8 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		// The browser has no session yet, so none starts with the rights of a
 		// group the user has left. Without a groups claim they have none.
 		if s.groups != nil {
-			if err := s.groups.ApplyGroups(ctx, sess.User.ID, id, subject, claims.groups(p.cfg.GroupsClaim)); err != nil {
+			if err := s.groups.ApplyGroups(ctx, sess.User.ID, rbac.GroupIdentity{Provider: id, Issuer: identity.Issuer, Subject: subject},
+				rbac.GroupAnswer{Keys: claims.groups(p.cfg.GroupsClaim), Asked: asked}); err != nil {
 				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
 				return Outcome{}, "", sess.User.ID, subject, true,

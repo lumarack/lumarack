@@ -150,7 +150,8 @@ type DirectoryUser struct {
 func (s *Service) DirectorySessions(ctx context.Context) ([]DirectoryUser, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT u.id, ifnull(u.external_provider, ''), ifnull(u.external_issuer, ''),
 		ifnull(u.external_subject, '') FROM users u
-		WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id AND s.via = 'directory') ORDER BY u.id`)
+		WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id AND s.via = 'directory')
+		ORDER BY (SELECT min(ifnull(s.recheck_by, s.expires_at)) FROM sessions s WHERE s.user_id = u.id AND s.via = 'directory'), u.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing directory sessions: %w", err)
 	}

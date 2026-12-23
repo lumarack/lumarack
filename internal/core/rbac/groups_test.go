@@ -18,7 +18,7 @@ func (e env) linked(t *testing.T, userID, subject string) {
 
 func (e env) mapping(t *testing.T, group, ws, folder string, role Role, fleet bool) Mapping {
 	t.Helper()
-	m, err := e.s.CreateMapping(t.Context(), "actor", Mapping{Provider: ProviderDirectory, GroupKey: group, GroupName: "Group " + group,
+	m, err := e.s.CreateMapping(t.Context(), "actor", Mapping{Provider: ProviderDirectory, Issuer: "directory:x", GroupKey: group, GroupName: "Group " + group,
 		WorkspaceID: ws, FolderID: folder, Role: role, Fleet: fleet})
 	if err != nil {
 		t.Fatalf("mapping %s: %v", group, err)
@@ -26,9 +26,13 @@ func (e env) mapping(t *testing.T, group, ws, folder string, role Role, fleet bo
 	return m
 }
 
+func from(subject string) GroupIdentity {
+	return GroupIdentity{Provider: ProviderDirectory, Issuer: "directory:x", Subject: subject}
+}
+
 func (e env) apply(t *testing.T, userID string, groups ...string) {
 	t.Helper()
-	if err := e.s.ApplyGroups(t.Context(), userID, ProviderDirectory, "sub-"+userID, groups); err != nil {
+	if err := e.s.ApplyGroups(t.Context(), userID, from("sub-"+userID), GroupAnswer{Keys: groups, Asked: time.Now()}); err != nil {
 		t.Fatalf("applying %v: %v", groups, err)
 	}
 }
@@ -153,15 +157,15 @@ func TestGroupsNeverTouchHand(t *testing.T) {
 	if allowed(PermConnect, "w") {
 		t.Fatal("a relinked account keeps the groups")
 	}
-	if err := e.s.ApplyGroups(ctx, "u", ProviderDirectory, "sub-u", []string{"ops"}); !errors.Is(err, ErrNotLinked) {
+	if err := e.s.ApplyGroups(ctx, "u", from("sub-u"), GroupAnswer{Keys: []string{"ops"}, Asked: time.Now()}); !errors.Is(err, ErrNotLinked) {
 		t.Fatalf("groups of another account: %v", err)
 	}
 	e.linked(t, "u", "sub-u")
 	e.exec(t, `UPDATE users SET disabled = 1 WHERE id = 'u'`)
-	if err := e.s.ApplyGroups(ctx, "u", ProviderDirectory, "sub-u", []string{"ops"}); !errors.Is(err, ErrNotLinked) {
+	if err := e.s.ApplyGroups(ctx, "u", from("sub-u"), GroupAnswer{Keys: []string{"ops"}, Asked: time.Now()}); !errors.Is(err, ErrNotLinked) {
 		t.Fatalf("groups of a disabled account: %v", err)
 	}
-	if got := e.events(t, "group_right."); len(got) != 6 || !strings.Contains(got[0], "user:u") {
+	if got := e.events(t, "group_right."); len(got) != 7 || !strings.Contains(got[0], "user:u") {
 		t.Fatalf("events = %q", got)
 	}
 }
@@ -173,7 +177,7 @@ func TestMappingRules(t *testing.T) {
 	e.workspace(t, "w")
 	e.workspace(t, "w2")
 	e.tree(t, "w")
-	ok := Mapping{Provider: "directory", GroupKey: "k", GroupName: "n", WorkspaceID: "w", Role: RoleOperator}
+	ok := Mapping{Provider: "directory", Issuer: "directory:x", GroupKey: "k", GroupName: "n", WorkspaceID: "w", Role: RoleOperator}
 	e.mapping(t, "k", "w", "", RoleViewer, false)
 	for name, tc := range map[string]struct {
 		change func(*Mapping)
@@ -188,6 +192,7 @@ func TestMappingRules(t *testing.T) {
 		"role":            {func(m *Mapping) { m.Role = "owner" }, ErrInvalidMapping},
 		"none":            {func(m *Mapping) { m.Role = RoleNone }, ErrInvalidMapping},
 		"fleet viewer":    {func(m *Mapping) { m.Role, m.Fleet = RoleViewer, true }, ErrInvalidMapping},
+		"no issuer":       {func(m *Mapping) { m.Issuer = "" }, ErrInvalidMapping},
 		"empty group":     {func(m *Mapping) { m.GroupKey = "" }, ErrInvalidMapping},
 		"line break":      {func(m *Mapping) { m.GroupName = "a\nb" }, ErrInvalidMapping},
 	} {
@@ -206,6 +211,47 @@ func TestMappingRules(t *testing.T) {
 	e.exec(t, `DELETE FROM folders WHERE id = 'w-B'`)
 	if list, err := e.s.Mappings(ctx); err != nil || len(list) != 1 {
 		t.Errorf("mappings = %+v, %v", list, err)
+	}
+}
+
+// An older answer never replaces a newer one, another issuer's group of the
+// same name gives nothing, and a deleted mapping names who had it.
+func TestGroupAnswerOrder(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.workspace(t, "w")
+	e.user(t, "u", false)
+	e.linked(t, "u", "sub-u")
+	m := e.mapping(t, "ops", "w", "", RoleOperator, false)
+	may := func() bool { return e.s.Authorize(ctx, "u", PermConnect, "w") == nil }
+	now := time.Now()
+	apply := func(at time.Time, keys ...string) {
+		t.Helper()
+		if err := e.s.ApplyGroups(ctx, "u", from("sub-u"), GroupAnswer{Keys: keys, Asked: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(now)
+	if apply(now.Add(-time.Second), "ops"); may() {
+		t.Fatal("an older answer gave a right back")
+	}
+	if apply(now.Add(time.Second), "ops"); !may() {
+		t.Fatal("a newer answer gives nothing")
+	}
+	before := len(e.events(t, ActionGroupRevoke))
+	if err := e.s.DeleteMapping(ctx, "actor", m.ID); err != nil || may() {
+		t.Fatalf("deleting: %v", err)
+	}
+	if got := e.events(t, ActionGroupRevoke); len(got) != before+1 || !strings.Contains(got[len(got)-1], "user:u") {
+		t.Fatalf("events = %q", got)
+	}
+	if _, err := e.s.CreateMapping(ctx, "actor", Mapping{Provider: ProviderDirectory, Issuer: "directory:y", GroupKey: "ops",
+		GroupName: "ops", WorkspaceID: "w", Role: RoleOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if apply(now.Add(2*time.Second), "ops"); may() {
+		t.Fatal("another issuer's group counts")
 	}
 }
 

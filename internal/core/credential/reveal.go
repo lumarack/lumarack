@@ -53,6 +53,8 @@ type Credential struct {
 	Username   string
 	SecretType SecretType
 	Secret     []byte
+	// Revision is the profile's when the secret was read (MarkUsed).
+	Revision int
 }
 
 // Clear overwrites the secret.
@@ -97,7 +99,7 @@ func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID strin
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
+	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret, Revision: p.Revision}, nil
 }
 
 // UseForHost is Use for a connection actorID makes to hostID (T10.1b2): it
@@ -128,7 +130,7 @@ func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, 
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
+	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret, Revision: p.Revision}, nil
 }
 
 // UseUnattended returns a profile's credential for a request no user
@@ -150,7 +152,7 @@ func (s *Service) UseUnattended(ctx context.Context, workspaceID, profileID stri
 	if err != nil {
 		return Credential{}, err
 	}
-	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret}, nil
+	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret, Revision: p.Revision}, nil
 }
 
 // authorize wraps a refusal so that it is audited with its constant text;

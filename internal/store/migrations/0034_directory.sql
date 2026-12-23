@@ -14,6 +14,13 @@ CREATE TABLE directory_config (
 	updated_at TEXT NOT NULL
 ) STRICT;
 
+-- The name a user last signed in with, needed to ask again for their password
+-- when there is no service account.
+CREATE TABLE directory_logins (
+	user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+	login   TEXT NOT NULL CHECK (length(login) BETWEEN 1 AND 512)
+) STRICT;
+
 -- How a session was opened, and until when the directory must have confirmed
 -- its user again (NULL: never needed).
 ALTER TABLE sessions ADD COLUMN via TEXT NOT NULL DEFAULT 'password'

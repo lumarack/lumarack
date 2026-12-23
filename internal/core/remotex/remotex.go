@@ -166,7 +166,7 @@ func (d SSHDialer) DialFrom(ctx context.Context, actorID, workspaceID, hostID st
 // its own check of connect on the host.
 type Credentials interface {
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
-	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
+	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 
 // Auditor appends audit events.
@@ -456,7 +456,7 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	if _, err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
 		return err
 	}
-	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, x.s.cfg.Now()); err != nil {
+	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, cred.Revision, x.s.cfg.Now()); err != nil {
 		slog.WarnContext(ctx, "recording the use of a VNC profile", "err", err)
 	}
 	return nil

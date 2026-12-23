@@ -33,6 +33,7 @@ const (
 	maxGroupKey    = 255
 	maxGroupName   = 255
 	maxGroupKeys   = 5000
+	maxIssuer      = 512
 	groupRightsAge = time.Hour
 )
 
@@ -58,6 +59,9 @@ var (
 type Mapping struct {
 	ID       string
 	Provider string
+	// Issuer is the provider's when the mapping was made. Under another one
+	// the mapping gives nothing: its groups are someone else's.
+	Issuer string
 	// GroupKey is the group's SID or entryUUID, or the exact claim value.
 	GroupKey  string
 	GroupName string
@@ -85,7 +89,7 @@ func groupText(v string, limit int) bool {
 }
 
 func (m Mapping) validate() error {
-	ok := groupText(m.Provider, 32) && groupText(m.GroupKey, maxGroupKey) && groupText(m.GroupName, maxGroupName) &&
+	ok := groupText(m.Provider, 32) && groupText(m.Issuer, maxIssuer) && groupText(m.GroupKey, maxGroupKey) && groupText(m.GroupName, maxGroupName) &&
 		(!m.Fleet || m.Role == RoleOperator)
 	switch m.Role {
 	case RoleInstanceAdmin:
@@ -137,9 +141,9 @@ func (s *Service) CreateMapping(ctx context.Context, actorID string, m Mapping) 
 	var workspaces, folders, same, all int
 	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM workspaces WHERE id = ?1),
 		(SELECT count(*) FROM folders WHERE workspace_id = ?1 AND id = ?2),
-		(SELECT count(*) FROM group_mappings WHERE provider = ?3 AND group_key = ?4
+		(SELECT count(*) FROM group_mappings WHERE provider = ?3 AND group_key = ?4 AND issuer = ?5
 			AND ifnull(workspace_id, '') = ?1 AND ifnull(folder_id, '') = ?2),
-		(SELECT count(*) FROM group_mappings)`, m.WorkspaceID, m.FolderID, m.Provider, m.GroupKey).
+		(SELECT count(*) FROM group_mappings)`, m.WorkspaceID, m.FolderID, m.Provider, m.GroupKey, m.Issuer).
 		Scan(&workspaces, &folders, &same, &all); err != nil {
 		return fail(fmt.Errorf("checking the mapping: %w", err))
 	}
@@ -154,8 +158,8 @@ func (s *Service) CreateMapping(ctx context.Context, actorID string, m Mapping) 
 		return fail(ErrTooManyMappings)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO group_mappings
-		(id, provider, group_key, group_name, workspace_id, folder_id, role, fleet, created_at)
-		VALUES (?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?)`, m.ID, m.Provider, m.GroupKey, m.GroupName,
+		(id, provider, issuer, group_key, group_name, workspace_id, folder_id, role, fleet, created_at)
+		VALUES (?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?, ?)`, m.ID, m.Provider, m.Issuer, m.GroupKey, m.GroupName,
 		m.WorkspaceID, m.FolderID, string(m.Role), boolInt(m.Fleet), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return fail(fmt.Errorf("storing the mapping: %w", err))
 	}
@@ -180,9 +184,13 @@ func (s *Service) DeleteMapping(ctx context.Context, actorID, mappingID string) 
 	if err == nil && len(list) == 0 {
 		err = ErrNotFound
 	}
+	var holders []string
 	if err == nil {
 		ev = list[0].event(ActionMappingDelete, actorID)
 		ev.Details["holders"] = list[0].Holders
+		holders, err = mappingHolders(ctx, tx, mappingID)
+	}
+	if err == nil {
 		_, err = tx.ExecContext(ctx, `DELETE FROM group_mappings WHERE id = ?`, mappingID)
 	}
 	if err != nil {
@@ -192,10 +200,38 @@ func (s *Service) DeleteMapping(ctx context.Context, actorID, mappingID string) 
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return err
 	}
+	// The log must say who lost the right (G4).
+	for _, user := range holders {
+		lost := list[0].event(ActionGroupRevoke, actorID)
+		lost.Target = "user:" + auditID(user)
+		if err := s.audit.AppendTx(ctx, tx, lost); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return s.auditFailure(ctx, ev, fmt.Errorf("deleting the mapping: %w", err))
 	}
 	return nil
+}
+
+func mappingHolders(ctx context.Context, tx *sql.Tx, mappingID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM group_holders WHERE mapping_id = ? ORDER BY user_id`, mappingID)
+	if err != nil {
+		return nil, fmt.Errorf("listing group rights: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var user string
+		if err := rows.Scan(&user); err != nil {
+			return nil, fmt.Errorf("listing group rights: %w", err)
+		}
+		out = append(out, user)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing group rights: %w", err)
+	}
+	return out, nil
 }
 
 // Mappings returns every mapping, ordered by group and target.
@@ -206,7 +242,7 @@ type querier interface {
 }
 
 func mappings(ctx context.Context, q querier, where string, args ...any) ([]Mapping, error) {
-	rows, err := q.QueryContext(ctx, `SELECT g.id, g.provider, g.group_key, g.group_name, ifnull(g.workspace_id, ''),
+	rows, err := q.QueryContext(ctx, `SELECT g.id, g.provider, g.issuer, g.group_key, g.group_name, ifnull(g.workspace_id, ''),
 		ifnull(g.folder_id, ''), ifnull((SELECT name FROM workspaces WHERE id = g.workspace_id), ''),
 		ifnull((SELECT name FROM folders WHERE id = g.folder_id AND workspace_id = g.workspace_id), ''), g.role, g.fleet, (SELECT count(*) FROM group_holders h WHERE h.mapping_id = g.id)
 		FROM group_mappings g `+where+` ORDER BY g.group_name COLLATE NOCASE, g.group_key, g.created_at, g.id`, args...)
@@ -217,7 +253,7 @@ func mappings(ctx context.Context, q querier, where string, args ...any) ([]Mapp
 	out := []Mapping{}
 	for rows.Next() {
 		var m Mapping
-		if err := rows.Scan(&m.ID, &m.Provider, &m.GroupKey, &m.GroupName, &m.WorkspaceID, &m.FolderID,
+		if err := rows.Scan(&m.ID, &m.Provider, &m.Issuer, &m.GroupKey, &m.GroupName, &m.WorkspaceID, &m.FolderID,
 			&m.Workspace, &m.Folder, &m.Role, &m.Fleet, &m.Holders); err != nil {
 			return nil, fmt.Errorf("listing group mappings: %w", err)
 		}
@@ -229,24 +265,52 @@ func mappings(ctx context.Context, q querier, where string, args ...any) ([]Mapp
 	return out, nil
 }
 
-// ApplyGroups makes userID's rights from provider's groups those of keys, a
-// complete list of the groups the account linked as subject is in. The
-// caller must not call it with an incomplete one (T172). Rights given by
-// hand do not change. Each right that comes or goes is audited.
-func (s *Service) ApplyGroups(ctx context.Context, userID, provider, subject string, keys []string) error {
+// GroupIdentity is the account of a provider that groups were read for.
+type GroupIdentity struct{ Provider, Issuer, Subject string }
+
+// GroupAnswer is a provider's complete list of the groups of an account, and
+// when it was asked for.
+type GroupAnswer struct {
+	Keys  []string
+	Asked time.Time
+}
+
+// checkedLayout has a fixed length, so that times compare as text.
+const checkedLayout = "2006-01-02T15:04:05.000Z"
+
+func checkedAt(t time.Time) string { return t.UTC().Format(checkedLayout) }
+
+// errOlderAnswer ends a change that a newer answer has overtaken.
+var errOlderAnswer = errors.New("a newer answer is stored")
+
+// ApplyGroups makes userID's rights from the provider's groups those of a,
+// if the account is linked to from. The caller must not call it with an
+// incomplete answer (T172); one older than the last is ignored. Rights given
+// by hand do not change. Each right that comes or goes is audited.
+func (s *Service) ApplyGroups(ctx context.Context, userID string, from GroupIdentity, a GroupAnswer) error {
+	keys := a.Keys
 	if len(keys) > maxGroupKeys {
 		return ErrInvalidMapping
 	}
-	return s.changeHolders(ctx, userID, provider, func(tx *sql.Tx) (map[string]bool, error) {
+	err := s.changeHolders(ctx, userID, from.Provider, a.Asked, func(tx *sql.Tx) (map[string]bool, error) {
 		var linked int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE id = ? AND disabled = 0
-			AND external_provider = ? AND external_subject = ?`, userID, provider, subject).Scan(&linked); err != nil {
+			AND external_provider = ? AND external_issuer = ? AND external_subject = ?`,
+			userID, from.Provider, from.Issuer, from.Subject).Scan(&linked); err != nil {
 			return nil, fmt.Errorf("reading user: %w", err)
 		}
 		if linked == 0 {
 			return nil, ErrNotLinked
 		}
-		all, err := mappings(ctx, tx, `WHERE g.provider = ?`, provider)
+		var newer int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM group_checks WHERE user_id = ? AND provider = ? AND checked_at > ?`,
+			userID, from.Provider, checkedAt(a.Asked)).Scan(&newer); err != nil {
+			return nil, fmt.Errorf("reading group rights: %w", err)
+		}
+		if newer > 0 {
+			return nil, errOlderAnswer
+		}
+		all, err := mappings(ctx, tx, `WHERE g.provider = ? AND g.issuer = ?`, from.Provider, from.Issuer)
 		if err != nil {
 			return nil, err
 		}
@@ -262,16 +326,51 @@ func (s *Service) ApplyGroups(ctx context.Context, userID, provider, subject str
 		}
 		return want, nil
 	})
+	if errors.Is(err, errOlderAnswer) {
+		return nil
+	}
+	return err
+}
+
+// GroupUser is a user whose groups a provider was asked about.
+type GroupUser struct {
+	UserID string
+	GroupIdentity
+}
+
+// GroupUsers lists the users with an answer of provider on record who are
+// signed in, in whatever way: their rights must stay current too.
+func (s *Service) GroupUsers(ctx context.Context, provider string) ([]GroupUser, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT u.id, u.external_provider, ifnull(u.external_issuer, ''), ifnull(u.external_subject, '')
+		FROM group_checks c JOIN users u ON u.id = c.user_id AND u.external_provider = c.provider
+		WHERE c.provider = ? AND EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id) ORDER BY c.checked_at, u.id`, provider)
+	if err != nil {
+		return nil, fmt.Errorf("listing group rights: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []GroupUser
+	for rows.Next() {
+		var u GroupUser
+		if err := rows.Scan(&u.UserID, &u.Provider, &u.Issuer, &u.Subject); err != nil {
+			return nil, fmt.Errorf("listing group rights: %w", err)
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing group rights: %w", err)
+	}
+	return out, nil
 }
 
 // ClearGroups takes away what userID has through provider's groups.
 func (s *Service) ClearGroups(ctx context.Context, userID, provider string) error {
-	return s.changeHolders(ctx, userID, provider, nil)
+	return s.changeHolders(ctx, userID, provider, time.Time{}, nil)
 }
 
 // changeHolders replaces userID's group rights of provider by the mappings
-// want returns; a nil want removes them all and the record of the check.
-func (s *Service) changeHolders(ctx context.Context, userID, provider string, want func(tx *sql.Tx) (map[string]bool, error)) error {
+// want returns, asked for at asked; a nil want removes them all and the record
+// of the check.
+func (s *Service) changeHolders(ctx context.Context, userID, provider string, asked time.Time, want func(tx *sql.Tx) (map[string]bool, error)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("starting transaction: %w", err)
@@ -324,7 +423,7 @@ func (s *Service) changeHolders(ctx context.Context, userID, provider string, wa
 	} else {
 		_, err = tx.ExecContext(ctx, `INSERT INTO group_checks (user_id, provider, checked_at) VALUES (?, ?, ?)
 			ON CONFLICT (user_id, provider) DO UPDATE SET checked_at = excluded.checked_at`,
-			userID, provider, time.Now().UTC().Format(time.RFC3339))
+			userID, provider, checkedAt(asked))
 	}
 	if err != nil {
 		return fmt.Errorf("storing group rights: %w", err)
@@ -361,7 +460,7 @@ func (s *Service) ClearProvider(ctx context.Context, provider string) error {
 func (s *Service) DropStaleGroups(ctx context.Context) error {
 	return s.clearWhere(ctx, `checked_at <= ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = c.user_id
 		AND s.via = iif(c.provider = '`+ProviderDirectory+`', 'directory', 'oidc'))`,
-		time.Now().Add(-groupRightsAge).UTC().Format(time.RFC3339))
+		checkedAt(time.Now().Add(-groupRightsAge)))
 }
 
 func (s *Service) clearWhere(ctx context.Context, where, arg string) error {

@@ -182,6 +182,14 @@ func (h *directoryHandlers) login(w http.ResponseWriter, r *http.Request) {
 		ah.giveBack(pairTry, userTry)
 		ev.Reason = problemCode(err)
 		ah.report(ctx, ev, ResultError)
+		var p *directory.Problem
+		if errors.As(err, &p) {
+			// What is wrong with the directory is for the admins: the audit
+			// log and the administration page say it.
+			h.logger.Warn("signing in with the directory", "problem", p.Code)
+			writeError(w, http.StatusBadGateway, directoryDownMsg)
+			return
+		}
 		h.fail(w, "signing in with the directory", err)
 	}
 }
@@ -416,14 +424,19 @@ func (h *directoryHandlers) test(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, "listing group mappings", err)
 		return
 	}
+	sources, err := h.sources(r.Context())
+	if err != nil {
+		h.fail(w, "reading the directory configuration", err)
+		return
+	}
 	in := map[string]bool{}
 	for _, k := range res.Groups {
 		in[k] = true
 	}
 	mapped := []mappingJSON{}
 	for _, m := range known {
-		if m.Provider == rbac.ProviderDirectory && in[m.GroupKey] {
-			mapped = append(mapped, toMappingJSON(m))
+		if j := toMappingJSON(m, sources); m.Provider == rbac.ProviderDirectory && in[m.GroupKey] && !j.Inactive {
+			mapped = append(mapped, j)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"steps": res.Steps, "user": res.User, "groupCount": len(res.Groups), "roles": mapped})
@@ -463,7 +476,10 @@ func (h *directoryHandlers) findGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 type mappingJSON struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Inactive: made for an earlier issuer of the provider, so it gives
+	// nothing.
+	Inactive  bool   `json:"inactive,omitempty"`
 	Provider  string `json:"provider"`
 	GroupKey  string `json:"groupKey"`
 	GroupName string `json:"groupName"`
@@ -478,8 +494,21 @@ type mappingJSON struct {
 	Holders     int       `json:"holders"`
 }
 
-func toMappingJSON(m rbac.Mapping) mappingJSON {
-	return mappingJSON{ID: m.ID, Provider: m.Provider, GroupKey: m.GroupKey, GroupName: m.GroupName, WorkspaceID: m.WorkspaceID,
+// issuerOf returns the present issuer of a provider that sends groups, or "".
+func issuerOf(sources []providerJSON, provider string) string {
+	for _, s := range sources {
+		if s.ID == provider {
+			return s.issuer
+		}
+	}
+	return ""
+}
+
+// toMappingJSON marks a mapping of an issuer the provider no longer has: it
+// gives nothing (T171).
+func toMappingJSON(m rbac.Mapping, sources []providerJSON) mappingJSON {
+	return mappingJSON{ID: m.ID, Inactive: issuerOf(sources, m.Provider) != m.Issuer, Provider: m.Provider,
+		GroupKey: m.GroupKey, GroupName: m.GroupName, WorkspaceID: m.WorkspaceID,
 		Workspace: m.Workspace, FolderID: m.FolderID, Folder: m.Folder, Role: m.Role, Fleet: m.Fleet, Holders: m.Holders}
 }
 
@@ -491,12 +520,12 @@ func (h *directoryHandlers) sources(ctx context.Context) ([]providerJSON, error)
 	}
 	out := []providerJSON{}
 	if v.Configured {
-		out = append(out, providerJSON{ID: rbac.ProviderDirectory, Name: v.Name})
+		out = append(out, providerJSON{ID: rbac.ProviderDirectory, Name: v.Name, issuer: v.Issuer})
 	}
 	if h.sso != nil {
 		for _, p := range h.sso.Providers() {
 			if p.Groups {
-				out = append(out, providerJSON{ID: p.ID, Name: p.Name})
+				out = append(out, providerJSON{ID: p.ID, Name: p.Name, issuer: p.Issuer})
 			}
 		}
 	}
@@ -516,7 +545,7 @@ func (h *directoryHandlers) mappings(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]mappingJSON, 0, len(list))
 	for _, m := range list {
-		out = append(out, toMappingJSON(m))
+		out = append(out, toMappingJSON(m, sources))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mappings": out, "providers": sources})
 }
@@ -547,22 +576,19 @@ func (h *directoryHandlers) createMapping(w http.ResponseWriter, r *http.Request
 		h.fail(w, "reading the directory configuration", err)
 		return
 	}
-	known := false
-	for _, s := range sources {
-		known = known || s.ID == body.Provider
-	}
-	if !known {
+	issuer := issuerOf(sources, body.Provider)
+	if issuer == "" {
 		writeError(w, http.StatusBadRequest, "Choose the directory or a sign-in provider that sends groups.")
 		return
 	}
-	m, err := h.groups.CreateMapping(r.Context(), actor(r), rbac.Mapping{Provider: body.Provider, GroupKey: body.GroupKey,
+	m, err := h.groups.CreateMapping(r.Context(), actor(r), rbac.Mapping{Provider: body.Provider, Issuer: issuer, GroupKey: body.GroupKey,
 		GroupName: body.GroupName, WorkspaceID: body.WorkspaceID, FolderID: body.FolderID, Role: role, Fleet: body.Fleet})
 	if err != nil {
 		h.fail(w, "storing a group mapping", err)
 		return
 	}
 	h.d.Kick() // users signed in through the directory get it now
-	writeJSON(w, http.StatusCreated, toMappingJSON(m))
+	writeJSON(w, http.StatusCreated, toMappingJSON(m, sources))
 }
 
 func (h *directoryHandlers) deleteMapping(w http.ResponseWriter, r *http.Request) {

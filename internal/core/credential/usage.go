@@ -8,19 +8,22 @@ import (
 	"time"
 )
 
-// MarkUsed records that the workspace's profile authenticated a connection
-// at the given time (T3.1b). It writes no audit event: the connection's
+// MarkUsed records that the workspace's profile, as it was at revision,
+// authenticated a connection at the given time (T3.1b). A login that was
+// changed meanwhile proved nothing about the present one, so it stays
+// unmarked (T160). It writes no audit event: the connection's
 // event names the profile. A profile not in the workspace is ErrNotFound.
-func (s *Service) MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE credential_profiles SET last_used_at = ? WHERE workspace_id = ? AND id = ?`,
-		at.UTC().Format(time.RFC3339Nano), workspaceID, profileID)
+func (s *Service) MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE credential_profiles SET last_used_at = ? WHERE workspace_id = ? AND id = ? AND revision = ?`,
+		at.UTC().Format(time.RFC3339Nano), workspaceID, profileID, revision)
 	if err != nil {
 		return fmt.Errorf("marking profile used: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("marking profile used: %w", err)
 	} else if n == 0 {
-		return ErrNotFound
+		_, err := profile(ctx, s.db, workspaceID, profileID)
+		return err
 	}
 	return nil
 }

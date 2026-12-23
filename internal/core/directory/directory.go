@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -43,6 +44,8 @@ const (
 	reasonPassword     = "wrong_password"
 	reasonPaused       = "paused"
 	reasonNotLinked    = "not_linked"
+	reasonIncomplete   = "incomplete"
+	reasonName         = "name_not_supported"
 	ReasonUsername     = "username_not_usable"
 	ReasonProvisionCap = "too_many_new_users"
 	ReasonDisabledHere = "disabled_here"
@@ -78,7 +81,8 @@ type Accounts interface {
 
 // Groups stores what a user has through groups.
 type Groups interface {
-	ApplyGroups(ctx context.Context, userID, provider, subject string, keys []string) error
+	ApplyGroups(ctx context.Context, userID string, from rbac.GroupIdentity, a rbac.GroupAnswer) error
+	GroupUsers(ctx context.Context, provider string) ([]rbac.GroupUser, error)
 	ClearGroups(ctx context.Context, userID, provider string) error
 	ClearProvider(ctx context.Context, provider string) error
 }
@@ -118,9 +122,12 @@ type Service struct {
 	failures, refusals *tries
 	provisions         *tries
 	slots              chan struct{}
-	kick               chan struct{}
-	checking           sync.Mutex
-	lastCheck          atomic.Pointer[Check]
+	// binds are the places for sign-ins of the service account: with two at
+	// a time, a password that just stopped working is not sent by everyone.
+	binds     chan struct{}
+	kick      chan struct{}
+	checking  sync.Mutex
+	lastCheck atomic.Pointer[Check]
 	// accepted is the binding of the saved service account whose password
 	// the directory took last.
 	accepted atomic.Pointer[string]
@@ -134,7 +141,8 @@ func New(d Deps) *Service {
 	if d.Dialer == nil {
 		d.Dialer = &net.Dialer{}
 	}
-	s := &Service{Deps: d, now: time.Now, slots: make(chan struct{}, maxAtOnce), kick: make(chan struct{}, 1)}
+	s := &Service{Deps: d, now: time.Now, slots: make(chan struct{}, maxAtOnce),
+		binds: make(chan struct{}, 2), kick: make(chan struct{}, 1)}
 	clock := func() time.Time { return s.now() }
 	s.failures, s.refusals = newTries(failureWindow, clock), newTries(failureWindow, clock)
 	s.provisions = newTries(provisionWindow, clock)
@@ -221,6 +229,12 @@ func (s *Service) client(ctx context.Context, st stored) (c *client, release fun
 // service signs the service account in, unless its password was refused so
 // often lately that another try could lock it.
 func (s *Service) service(ctx context.Context, c *client) (*conn, error) {
+	select {
+	case s.binds <- struct{}{}:
+		defer func() { <-s.binds }()
+	case <-ctx.Done():
+		return nil, problem(CodeConnect)
+	}
 	account, place := strings.ToLower(c.cfg.BindDN), string(c.cfg.binding())
 	refused := func(err error) bool {
 		var p *Problem
@@ -275,6 +289,12 @@ func (s *Service) prove(ctx context.Context, st stored, login string, password [
 	}
 	defer cn.close()
 	e, err := cn.find(st.loginFilter(login))
+	var p *Problem
+	if errors.As(err, &p) && p.Code == CodeIncomplete {
+		// Answered like a wrong password: another answer would say that the
+		// user exists.
+		e, err = &entry{off: reasonIncomplete}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -327,14 +347,22 @@ func (s *Service) proveEntry(ctx context.Context, c *client, cn *conn, e *entry,
 
 // proveDirect binds as login@suffix, then finds the entry with the user's own
 // rights and binds as that, which shows that it is the same account.
+//
+// Nothing can be looked up first, so failures count by the name typed. Active
+// Directory takes two names for one account, the userPrincipalName and
+// sAMAccountName@domain, so each gets half of the failures allowed (T166).
 func (s *Service) proveDirect(ctx context.Context, c *client, login string, password []byte) (*proof, error) {
 	name, suffix, given := strings.Cut(login, "@")
 	if given && !strings.EqualFold(suffix, c.cfg.UPNSuffix) || strings.Contains(suffix, "@") || name == "" {
 		return nil, refuse(reasonUnknown)
 	}
 	upn := name + "@" + c.cfg.UPNSuffix
-	key := "upn:" + strings.ToLower(upn)
-	giveBack, ok := s.failures.take(key, c.cfg.MaxFailures)
+	folded, ok := foldLogin(upn)
+	if !ok {
+		return nil, refuse(reasonName)
+	}
+	key := "upn:" + folded
+	giveBack, ok := s.failures.take(key, (c.cfg.MaxFailures+1)/2)
 	if !ok {
 		return nil, refuse(reasonPaused)
 	}
@@ -428,7 +456,7 @@ func (s *Service) SignIn(ctx context.Context, login string, password []byte, ip 
 	}
 	// Before the session: it must not start with the rights of a group the
 	// user has left (T172).
-	if err := s.Groups.ApplyGroups(ctx, user.ID, identity.Provider, identity.Subject, p.groups); err != nil {
+	if err := s.Groups.ApplyGroups(ctx, user.ID, rbac.GroupIdentity(identity), rbac.GroupAnswer{Keys: p.groups, Asked: asked}); err != nil {
 		if errors.Is(err, rbac.ErrNotLinked) {
 			err = &Refusal{Reason: reasonNotLinked, Accepted: true}
 		}
@@ -437,6 +465,9 @@ func (s *Service) SignIn(ctx context.Context, login string, password []byte, ip 
 	limits := auth.DirectoryLimits{RecheckBy: asked.Add(unconfirmedLife)}
 	if st.Bind == BindDirect {
 		limits = auth.DirectoryLimits{Until: asked.Add(directLife)}
+		if err := s.rememberLogin(ctx, user.ID, login); err != nil {
+			return auth.LoginResult{}, err
+		}
 	}
 	res, err := s.Accounts.LoginDirectory(ctx, identity, limits, ip)
 	if err != nil {
@@ -529,9 +560,14 @@ func (s *Service) proveUser(ctx context.Context, user auth.User, password []byte
 		return nil, refuse(reasonPassword)
 	}
 	if st.Bind == BindDirect {
-		// Without a service account the name kept here is all there is to
-		// ask with; the entry's ID then decides.
-		p, err := s.prove(ctx, st, user.Username, password)
+		// Without a service account the name of the last sign-in is all there
+		// is to ask with, never the Lumarack name: that may be somebody
+		// else's in the directory. The entry's ID then decides.
+		login, err := s.lastLogin(ctx, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		p, err := s.prove(ctx, st, login, password)
 		if err == nil && p.entry.id != user.External.Subject {
 			return nil, refuse(reasonUnknown)
 		}
@@ -552,6 +588,27 @@ func (s *Service) proveUser(ctx context.Context, user auth.User, password []byte
 		return nil, err
 	}
 	return s.proveEntry(ctx, c, cn, e, password)
+}
+
+// rememberLogin keeps the name userID signed in with, for lastLogin.
+func (s *Service) rememberLogin(ctx context.Context, userID, login string) error {
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO directory_logins (user_id, login) VALUES (?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET login = excluded.login`, userID, login); err != nil {
+		return fmt.Errorf("keeping the directory name: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) lastLogin(ctx context.Context, userID string) (string, error) {
+	var login string
+	err := s.DB.QueryRowContext(ctx, `SELECT login FROM directory_logins WHERE user_id = ?`, userID).Scan(&login)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", refuse(reasonUnknown)
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the directory name: %w", err)
+	}
+	return login, nil
 }
 
 // VerifyOwner checks the Lumarack password of a user who is about to Link.

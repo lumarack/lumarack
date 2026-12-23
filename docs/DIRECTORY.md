@@ -23,7 +23,7 @@ Administration, *Directory (LDAP, Active Directory)*, *Set up a directory*. *Tes
 
 Users type their account name (`ada`) or their user principal name (`ada@example.com`). `EXAMPLE\ada` is not accepted.
 
-**Without a service account:** choose *With the user's own sign-in* and give the domain. Nobody can be asked about a user later, so a session then lasts one hour at most, and somebody disabled in the directory may work that long.
+**Without a service account:** choose *With the user's own sign-in* and give the domain. Nobody can be asked about a user later, so a session then lasts one hour at most, and somebody disabled in the directory may work that long. Names can hold only Latin letters then.
 
 ### OpenLDAP and others
 
@@ -62,6 +62,7 @@ Administration, *Roles for groups*. A group can be viewer, operator or admin of 
 - Folders can be chosen only in workspaces you are a member of yourself.
 - "Run commands on many hosts" given for a folder does not extend to the rest of a workspace where the user is an operator.
 - A group is remembered by its ID in the directory, so renaming it changes nothing. A single sign-on group is remembered by the text the provider sends: rename it there, and the role is gone.
+- A role belongs to the directory or provider it was made for. After you remove the directory, or give a provider another issuer, the list shows the old roles as not in use. Make them again if the new one's groups should have them.
 
 ## How soon changes arrive
 
@@ -72,16 +73,17 @@ Administration, *Roles for groups*. A group can be viewer, operator or admin of 
 | Account locked after wrong passwords, or password changed | New sign-ins are refused; an open session goes on |
 | Directory does not answer, or the vault is sealed | No new sign-ins; open sessions end after about half an hour |
 | Without a service account | All of this at the end of the session, one hour at most |
+| User who also has a Lumarack password, signed in with that | Roles by group follow the directory as above. Disabling them there does not end this session or that password: disable them in Lumarack too |
 
 Single sign-on is different: the provider is asked only at sign-in. Groups from it are applied then and hold until the session ends, 12 hours at most. To end access at once, disable the user under *Users and sign-in*.
 
 ## Wrong passwords and lockout
 
-After three wrong passwords for a user (you can change the number), Lumarack stops asking the directory about them for 30 minutes. Keep the number lower than the directory's own lockout, so that nobody can lock accounts from Lumarack's sign-in page. The count starts again when the server restarts. The service account is protected the same way: after three refusals Lumarack waits.
+After three wrong passwords for a user (you can change the number), Lumarack stops asking the directory about them for 30 minutes. Without a service account Lumarack cannot tell that `ada` and `ada.lovelace@example.com` are one account, so each name gets half of that number, rounded up. Keep the number lower than the directory's own lockout, so that nobody can lock accounts from Lumarack's sign-in page. The count starts again when the server restarts. The service account is protected the same way: after three refusals Lumarack waits.
 
 ## When it does not work
 
-The sign-in page never says whether a user exists. The reason is in the audit log, action `auth.directory_login`: `unknown_user`, `wrong_password`, `paused`, `not_linked`, `username_not_usable`, `too_many_new_users` or `disabled_here`. A user who has to change their password first is refused as `wrong_password`, because the directory refuses them until then.
+The sign-in page never says whether a user exists. The reason is in the audit log, action `auth.directory_login`: `unknown_user`, `wrong_password`, `paused`, `not_linked`, `username_not_usable`, `name_not_supported`, `incomplete` (the service account cannot read what decides about the user), `too_many_new_users` or `disabled_here`. A user who has to change their password first is refused as `wrong_password`, because the directory refuses them until then.
 
 Removing the directory signs its users out. A directory you set up afterwards counts as a new one, even with the same address: link the accounts again.
 

@@ -403,6 +403,17 @@ func (h *totpHandlers) event(r *http.Request, action string) (auth.Session, Auth
 		UserID: sess.User.ID}
 }
 
+// leaveFor gives the place of a password check back: at once for a user whose
+// password the directory checks, since a slow one must not hold the places of
+// the password login, and otherwise when the returned function runs.
+func (h *totpHandlers) leaveFor(ctx context.Context, userID string) func() {
+	if st, err := h.tf.TOTPStatus(ctx, userID); err == nil && st.DirectoryPassword {
+		h.auth.leave()
+		return func() {}
+	}
+	return h.auth.leave
+}
+
 func (h *totpHandlers) enrol(w http.ResponseWriter, r *http.Request) {
 	if !h.enrolment {
 		writeErrorCode(w, http.StatusNotFound, codeTOTPUnavailable, totpUnavailableMsg)
@@ -420,7 +431,7 @@ func (h *totpHandlers) enrol(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer h.auth.leave()
+	defer h.leaveFor(ctx, sess.User.ID)()
 
 	secret, err := h.tf.BeginTOTPEnrolment(ctx, sess.User.ID, live.key, []byte(req.Password))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
@@ -500,7 +511,7 @@ func (h *totpHandlers) reauthenticated(w http.ResponseWriter, r *http.Request, a
 	if !ok {
 		return false
 	}
-	defer h.auth.leave()
+	defer h.leaveFor(ctx, sess.User.ID)()
 	passwordOK := func() {
 		h.auth.giveBack(pairTry, userTry)
 		h.auth.byIP.refund(ev.IP)

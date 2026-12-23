@@ -68,6 +68,8 @@ export interface GroupMapping {
   role: 'admin' | 'operator' | 'viewer' | 'instance_admin';
   fleet: boolean;
   holders: number;
+  /** Made for an earlier setup of the provider: it gives nothing. */
+  inactive?: boolean;
 }
 
 export interface TestResult {
@@ -164,11 +166,13 @@ const problems: Record<string, string> = {
   base_not_found: 'This search base does not exist, or the service account cannot read it.',
   search_refused: 'The directory refused the search. Check what the service account may read.',
   too_much: 'The directory’s answer is too large.',
+  too_slow: 'The directory stopped the search before it was done. An index on the ID, name and member attributes helps.',
   incomplete: 'The directory left out what is needed: the stable ID, the account state or the groups. Let the service account read them.',
   bad_answer: 'The directory’s answer cannot be read.',
   sealed: 'The vault is sealed.',
   failed: 'Something went wrong on the server. Check the server log.',
   unknown_user: 'No user, or more than one, matches in the search base with the user filter.',
+  name_not_supported: 'Without a service account, names can hold only Latin letters.',
   wrong_password: 'The password is wrong, or the directory wants it changed first.',
   paused: 'Too many wrong passwords for this user. Wait 30 minutes.',
   disabled: 'The user is disabled or locked in the directory.',

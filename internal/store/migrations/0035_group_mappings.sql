@@ -11,6 +11,9 @@
 CREATE TABLE group_mappings (
 	id           TEXT PRIMARY KEY,
 	provider     TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32),
+	-- The issuer the provider had: the same group name at another issuer is
+	-- another group.
+	issuer       TEXT NOT NULL CHECK (length(issuer) BETWEEN 1 AND 512),
 	-- The group's SID or entryUUID, or the exact value of the claim.
 	group_key    TEXT NOT NULL CHECK (length(group_key) BETWEEN 1 AND 255),
 	group_name   TEXT NOT NULL CHECK (length(group_name) BETWEEN 1 AND 255),
@@ -24,7 +27,7 @@ CREATE TABLE group_mappings (
 	FOREIGN KEY (workspace_id, folder_id) REFERENCES folders (workspace_id, id) ON DELETE CASCADE
 ) STRICT;
 CREATE UNIQUE INDEX group_mappings_target
-	ON group_mappings (provider, group_key, ifnull(workspace_id, ''), ifnull(folder_id, ''));
+	ON group_mappings (provider, issuer, group_key, ifnull(workspace_id, ''), ifnull(folder_id, ''));
 CREATE INDEX group_mappings_workspace ON group_mappings (workspace_id, folder_id);
 
 -- Who is in a mapped group, as the last complete answer of the provider

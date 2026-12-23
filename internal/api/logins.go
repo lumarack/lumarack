@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,10 +37,10 @@ const (
 	loginTestsPerUser = 10
 	loginTestWindow   = time.Minute
 	// Refused tests of one login on one endpoint, and of all logins on it,
-	// whoever runs them, in fixed windows: fewer than the five failures in a
-	// row that commonly lock an account (T157).
+	// whoever runs them, in any stretch of refusedWindow: fewer than the five
+	// failures in a row that commonly lock an account (T157).
 	refusedPerLogin    = 3
-	refusedPerEndpoint = 6
+	refusedPerEndpoint = 4
 	refusedWindow      = 15 * time.Minute
 )
 
@@ -98,7 +99,7 @@ type loginHandlers struct {
 	logger  *slog.Logger
 	perUser *limiter
 	// Refused tests, by endpoint and user name, and by endpoint.
-	byLogin, byEndpoint *limiter
+	byLogin, byEndpoint *slidingLimiter
 
 	mu      sync.Mutex
 	testing map[string]bool // workspace and endpoint IDs of running tests
@@ -107,8 +108,8 @@ type loginHandlers struct {
 func newLoginHandlers(l Logins, hosts *inventoryHandlers, logger *slog.Logger, now func() time.Time) *loginHandlers {
 	return &loginHandlers{logins: l, hosts: hosts, logger: logger, testing: map[string]bool{},
 		perUser:    newLimiter(loginTestsPerUser, loginTestWindow, limiterKeys, now),
-		byLogin:    newLimiter(refusedPerLogin, refusedWindow, limiterKeys, now),
-		byEndpoint: newLimiter(refusedPerEndpoint, refusedWindow, limiterKeys, now)}
+		byLogin:    newSlidingLimiter(refusedPerLogin, refusedWindow, limiterKeys, now),
+		byEndpoint: newSlidingLimiter(refusedPerEndpoint, refusedWindow, limiterKeys, now)}
 }
 
 func (h *loginHandlers) register(rt *router) {
@@ -217,10 +218,11 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 	defer h.end(key)
 	// Counted before the try and given back only when the login worked or
 	// was never sent.
-	name := sha256.Sum256([]byte(body.Kind + "\x00" + body.Username))
+	// Many devices ignore the case of a user name.
+	name := sha256.Sum256([]byte(body.Kind + "\x00" + strings.ToLower(body.Username)))
 	loginKey := key + "\x00" + string(name[:])
 	for _, l := range []struct {
-		l   *limiter
+		l   *slidingLimiter
 		key string
 	}{{h.byLogin, loginKey}, {h.byEndpoint, key}} {
 		if ok, wait := l.l.take(l.key); !ok {

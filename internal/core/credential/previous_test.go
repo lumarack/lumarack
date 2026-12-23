@@ -125,7 +125,19 @@ func TestPreviousKeepsLastProven(t *testing.T) {
 	if err != nil || e.secretOf(t, back) != "first-password" {
 		t.Fatalf("restored %v", err)
 	}
-	if err := e.s.MarkUsed(ctx, ws, p.ID, time.Now().Add(time.Second)); err != nil {
+	// A connection that used the login before the change proves nothing about
+	// the one after it.
+	wrong := change("wrong-three")
+	if err := e.s.MarkUsed(ctx, ws, p.ID, wrong.Revision-1, time.Now().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if up = change("wrong-four"); up.LastUsedAt != nil {
+		t.Fatalf("marked: %v", up.LastUsedAt)
+	}
+	if back, err = e.s.RestorePrevious(ctx, "admin", ws, p.ID, up.Revision); err != nil || e.secretOf(t, back) != "first-password" {
+		t.Fatalf("restored after an old connection: %v", err)
+	}
+	if err := e.s.MarkUsed(ctx, ws, p.ID, back.Revision, time.Now().Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	up = change("third-password")

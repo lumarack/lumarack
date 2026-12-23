@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/credential"
@@ -219,6 +220,45 @@ func TestLoginTestRefusals(t *testing.T) {
 	}
 	if a, b := try(0, "other"), try(1, "root"); a != http.StatusOK || b != http.StatusOK {
 		t.Fatalf("another login %d, another device %d", a, b)
+	}
+	// The device has its own limit, whatever the name.
+	if code := try(0, "third"); code != http.StatusTooManyRequests {
+		t.Fatalf("a fifth refusal on one device: %d", code)
+	}
+}
+
+// In no stretch of the window more than the limit get through.
+func TestSlidingLimiter(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	l := newSlidingLimiter(3, time.Minute, 2, func() time.Time { return now })
+	take := func(want bool) {
+		t.Helper()
+		if ok, wait := l.take("a"); ok != want || !ok && (wait <= 0 || wait > time.Minute) {
+			t.Fatalf("take: %t, wait %s", ok, wait)
+		}
+	}
+	take(true)
+	now = now.Add(59 * time.Second)
+	take(true)
+	take(true)
+	take(false)
+	now = now.Add(2 * time.Second)
+	take(true)
+	take(false)
+	l.refund("a")
+	take(true)
+	if ok, _ := l.take("b"); !ok {
+		t.Fatal("no room for a second key")
+	}
+	if ok, _ := l.take("c"); ok {
+		t.Fatal("more keys than allowed")
+	}
+	if now = now.Add(time.Minute); len(l.at) != 2 {
+		t.Fatalf("%d keys", len(l.at))
+	}
+	if ok, _ := l.take("c"); !ok || len(l.at) != 1 {
+		t.Fatalf("old keys stay: %d", len(l.at))
 	}
 }
 

@@ -622,7 +622,7 @@ func TestGroupsClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		authz := rbac.New(f.db.DB, f.audit)
-		if _, err := authz.CreateMapping(t.Context(), "admin", rbac.Mapping{Provider: "corp", GroupKey: "/ops", GroupName: "/ops",
+		if _, err := authz.CreateMapping(t.Context(), "admin", rbac.Mapping{Provider: "corp", Issuer: f.idp.srv.URL, GroupKey: "/ops", GroupName: "/ops",
 			WorkspaceID: "w", Role: rbac.RoleOperator}); err != nil {
 			t.Fatal(err)
 		}

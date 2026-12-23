@@ -88,7 +88,7 @@ type Settings interface {
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
-	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
+	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 
 // AuditLog receives the pool's events.
@@ -556,7 +556,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 		e.jar.Clear()
 		return nil, nil, "bmc_error", drivers.ErrBMC
 	}
-	if err := p.cfg.Credentials.MarkUsed(ctx, k.workspaceID, k.profileID, p.cfg.Now()); err != nil {
+	if err := p.cfg.Credentials.MarkUsed(ctx, k.workspaceID, k.profileID, cred.Revision, p.cfg.Now()); err != nil {
 		p.cfg.Logger.Error("marking a BMC credential profile used", "profile", k.profileID, "err", err)
 	}
 	return auth, sc, "", nil

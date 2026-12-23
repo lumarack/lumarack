@@ -322,9 +322,24 @@ func (e *env) alive(t *testing.T, res auth.LoginResult) bool {
 	return err == nil
 }
 
+func (e *env) issuer(t *testing.T) string {
+	t.Helper()
+	v, err := e.Config(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Issuer
+}
+
+func (e *env) fakeState(change func(f *fakeDir)) {
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	change(e.f)
+}
+
 func (e *env) mapGroup(t *testing.T, key string, role rbac.Role) {
 	t.Helper()
-	if _, err := e.authz.CreateMapping(t.Context(), "admin", rbac.Mapping{Provider: auth.ProviderDirectory, GroupKey: key, GroupName: key,
+	if _, err := e.authz.CreateMapping(t.Context(), "admin", rbac.Mapping{Provider: auth.ProviderDirectory, Issuer: e.issuer(t), GroupKey: key, GroupName: key,
 		WorkspaceID: "w", Role: role}); err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +401,89 @@ func TestGroupsAndRecheck(t *testing.T) {
 	}
 	if c := e.lastCheck.Load(); c.Problem != "" || c.Users != 2 {
 		t.Fatalf("check = %+v", c)
+	}
+}
+
+// A directory that gives up has not said that anyone is gone (T172).
+func TestSlowDirectoryEndsNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, openLDAP(t, true))
+	ctx := t.Context()
+	e.configure(t, nil)
+	res, err := e.signIn(t, "alice", "alice-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []int64{3, 11, 51} {
+		e.fakeState(func(f *fakeDir) { f.code = code })
+		e.Recheck(ctx)
+		if c := e.lastCheck.Load(); !e.alive(t, res) || c.Problem != CodeSlow {
+			t.Fatalf("result %d: alive %t, %+v", code, e.alive(t, res), c)
+		}
+		e.want(t, "alice", "alice-password", CodeSlow)
+	}
+}
+
+// One user whose answer breaks the connection does not keep the others from
+// being checked.
+func TestRecheckGoesOn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, openLDAP(t, true))
+	e.configure(t, nil)
+	alice, err := e.signIn(t, "alice", "alice-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := e.signIn(t, "bob", "bob-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.f.remove(bobDN)
+	e.fakeState(func(f *fakeDir) { f.cut = aliceID })
+	e.Recheck(t.Context())
+	if !e.alive(t, alice) || e.alive(t, bob) {
+		t.Fatalf("alice %t, bob %t, %+v", e.alive(t, alice), e.alive(t, bob), e.lastCheck.Load())
+	}
+}
+
+// Rights through groups are kept current for someone who goes on with their
+// Lumarack password, and those of an earlier configuration count no more.
+func TestRecheckPasswordSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, openLDAP(t, true))
+	ctx := t.Context()
+	if _, err := e.db.ExecContext(ctx, `INSERT INTO workspaces (id, name) VALUES ('w', 'w')`); err != nil {
+		t.Fatal(err)
+	}
+	e.configure(t, nil)
+	e.f.add("cn=g1,ou=groups,dc=corp,dc=test", map[string][]string{"cn": {"g1"}, "entryUUID": {groupID(1)},
+		"objectClass": {"groupOfNames"}, "member": {aliceDN}})
+	e.mapGroup(t, groupID(1), rbac.RoleOperator)
+	res, err := e.signIn(t, "alice", "alice-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res.Session.User.ID
+	may := func() bool { return e.authz.Authorize(ctx, id, rbac.PermConnect, "w") == nil }
+	if _, err := e.db.ExecContext(ctx, `UPDATE sessions SET via = 'password', recheck_by = NULL`); err != nil || !may() {
+		t.Fatal(err)
+	}
+	e.f.set("cn=g1,ou=groups,dc=corp,dc=test", "member", bobDN)
+	e.Recheck(ctx)
+	if may() || !e.alive(t, res) {
+		t.Fatal("the right outlives the group, or the password session does not")
+	}
+	// Another configuration: its group may have the same key.
+	e.f.set("cn=g1,ou=groups,dc=corp,dc=test", "member", aliceDN)
+	if err := e.Remove(ctx, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	e.configure(t, nil)
+	if _, err := e.db.ExecContext(ctx, `UPDATE users SET external_issuer = ? WHERE id = ?`, e.issuer(t), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.signIn(t, "alice", "alice-password"); err != nil || may() {
+		t.Fatalf("a mapping of the earlier configuration counts: %v", err)
 	}
 }
 
@@ -646,8 +744,8 @@ func TestActiveDirectory(t *testing.T) {
 	if _, err := e.db.ExecContext(ctx, `INSERT INTO workspaces (id, name) VALUES ('w', 'w')`); err != nil {
 		t.Fatal(err)
 	}
-	e.mapGroup(t, "S-1-5-21-1-2-3-1105", rbac.RoleViewer)
 	e.configure(t, e.adConfig)
+	e.mapGroup(t, "S-1-5-21-1-2-3-1105", rbac.RoleViewer)
 	res, err := e.signIn(t, "ann", "ann-password")
 	if err != nil || e.authz.Authorize(ctx, res.Session.User.ID, rbac.PermView, "w") != nil {
 		t.Fatalf("by account name: %v", err)
@@ -697,7 +795,6 @@ func TestDirectBind(t *testing.T) {
 	}
 	e.want(t, "ann@other.test", "ann-password", "unknown_user")
 	e.want(t, "ann", "wrong", "wrong_password")
-	e.want(t, "ann@CORP.test", "wrong", "wrong_password")
 	if err := e.Verify(ctx, res.Session.User, []byte("ann-password")); err != nil {
 		t.Errorf("again: %v", err)
 	}
@@ -708,10 +805,25 @@ func TestDirectBind(t *testing.T) {
 	e.f.mu.Unlock()
 	e.f.set("CN=Ben,DC=corp,DC=test", "sAMAccountName", "carl")
 	e.want(t, "carl", "carl-password", "unknown_user")
-	for range 3 {
-		e.want(t, "ann", "wrong", "wrong_password")
+	// Each of the two names of an account gets half of the failures, whatever
+	// the accents (T166).
+	for _, name := range []string{"ann@CORP.test", "\u00e1nn"} {
+		e.want(t, name, "wrong", "wrong_password")
 	}
 	e.want(t, "ANN", "ann-password", "paused")
+	e.want(t, "\u0410nn", "wrong", "name_not_supported")
+	// The name kept is the directory's, not the Lumarack one.
+	if _, err := e.db.ExecContext(ctx, `UPDATE users SET username = 'someone' WHERE id = ?`, res.Session.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.clock = e.clock.Add(failureWindow)
+	again, err := e.signIn(t, "ann", "ann-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Verify(ctx, again.Session.User, []byte("ann-password")); err != nil {
+		t.Errorf("after a rename here: %v", err)
+	}
 	if _, err := e.FindUser(ctx, "ann"); !errors.Is(err, ErrNeedsAccount) {
 		t.Errorf("lookup: %v", err)
 	}

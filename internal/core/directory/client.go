@@ -50,6 +50,7 @@ const (
 	CodeNoBase     = "base_not_found"
 	CodeRefused    = "search_refused"
 	CodeTooMuch    = "too_much"
+	CodeSlow       = "too_slow"
 	CodeIncomplete = "incomplete"
 	CodeAnswer     = "bad_answer"
 )
@@ -289,8 +290,12 @@ func (c *conn) search(base string, scope int, filter string, limit int, attrs ..
 	switch {
 	case err == nil:
 	case errors.Is(err, ldap.ErrSizeLimitExceeded),
-		ldap.IsErrorAnyOf(err, ldap.LDAPResultSizeLimitExceeded, ldap.LDAPResultTimeLimitExceeded, ldap.LDAPResultAdminLimitExceeded):
+		ldap.IsErrorAnyOf(err, ldap.LDAPResultSizeLimitExceeded):
 		return nil, problem(CodeTooMuch)
+	case ldap.IsErrorAnyOf(err, ldap.LDAPResultTimeLimitExceeded, ldap.LDAPResultAdminLimitExceeded,
+		ldap.LDAPResultBusy, ldap.LDAPResultUnavailable):
+		// The server gave up, which says nothing about what is there.
+		return nil, problem(CodeSlow)
 	case ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject):
 		return nil, problem(CodeNoBase)
 	case ldap.IsErrorWithCode(err, ldap.LDAPResultReferral):
@@ -300,7 +305,7 @@ func (c *conn) search(base string, scope int, filter string, limit int, attrs ..
 		// Active Directory answers "operations error" to a search before a
 		// bind.
 		return nil, problem(CodeRefused)
-	case ldap.IsErrorAnyOf(err, ldap.ErrorNetwork):
+	case ldap.IsErrorAnyOf(err, ldap.ErrorNetwork), c.l.IsClosing():
 		return nil, problem(CodeConnect)
 	default:
 		return nil, problem(CodeAnswer)

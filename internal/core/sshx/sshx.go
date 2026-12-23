@@ -100,7 +100,7 @@ type Inventory interface {
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
-	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
+	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 
 // VaultStatus reports whether the vault is unsealed.

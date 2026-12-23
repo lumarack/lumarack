@@ -43,10 +43,11 @@ func previousBinding(p Profile) []byte {
 // anywhere since. Replacing it again keeps that earlier login, so that two
 // wrong passwords in a row do not lose the last one that worked. The use of
 // a BMC profile is recorded only for driver logins, not for Redfish, so there
-// every login counts as proven. So does a login that was put back.
+// every login counts as proven. So does a login that was put back. A change
+// is recorded to the second: a use within that second proves nothing.
 func (p Profile) unproven() bool {
 	return p.Previous != nil && !p.Previous.restored && p.Kind != KindBMC &&
-		(p.LastUsedAt == nil || p.LastUsedAt.Before(p.Previous.ReplacedAt))
+		(p.LastUsedAt == nil || p.LastUsedAt.Before(p.Previous.ReplacedAt.Add(time.Second)))
 }
 
 // keepPrevious stores p's current login as the restorable one, in place of
