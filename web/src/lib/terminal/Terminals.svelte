@@ -102,9 +102,11 @@
     tools?: Snippet;
     /** A host's chosen and detected icons, where the screen knows them. */
     iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
+    /** Explains text selected in a pane with the assistant (R0.12); absent while it is off. */
+    onExplain?: (pane: Pane, text: string) => void;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, hosts, tools, iconOf }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, hosts, tools, iconOf, onExplain }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -658,6 +660,7 @@
               onTyped={p.kind === 'terminal' || p.kind === 'local' ? (d) => broadcast.mirror(p.id, d) : undefined}
               onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
               recorder={tabs.recorder}
+              onExplain={onExplain ? (text) => onExplain(p, text) : undefined}
             />
           {/key}
           {/if}

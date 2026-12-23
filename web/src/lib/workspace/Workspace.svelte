@@ -121,7 +121,10 @@
   import { SavedLayouts } from '../terminal/saved-layouts.svelte';
   import type { Environment } from '../types';
   import ButtonBar from '../macros/ButtonBar.svelte';
-  import { handOff } from '../macros/handoff';
+  import { handOff, handOffRunbook } from '../macros/handoff';
+  import AssistantDialog from '../assistant/AssistantDialog.svelte';
+  import { assistantEnabled } from '../assistant/api';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
   import { isSnippet, linesOf, shortcutOf, type Macro } from '../macros/macro';
   import Macros from '../macros/Macros.svelte';
   import SendDialog from '../macros/SendDialog.svelte';
@@ -1422,6 +1425,8 @@
     redfish.start();
     macroPanel = false;
     sendingMacro = null;
+    asking = null;
+    void readAssistant(ws.id);
     macros = new MacroStore(api, ws.id);
     void macros.load();
     const m = new TreeModel(api, ws.id);
@@ -1444,7 +1449,9 @@
     edit = null;
     moving = null;
     macroPanel = false;
+    macroPrefill = '';
     sendingMacro = null;
+    asking = null;
     panel = null;
     cancelTelnet();
     serialConfirm = null;
@@ -1486,6 +1493,7 @@
     redfish = new RedfishStatus(api, ws.id);
     redfish.start();
     void macros?.load();
+    void readAssistant(ws.id);
     void loadShells(ws);
     void getTelnetPolicy(api, ws.id).then((r) => {
       if (current?.id === ws.id) telnetPolicy = r.ok ? r.data : null;
@@ -1773,6 +1781,59 @@
   let macroPanel = $state(false);
   let sendingMacro = $state<Macro | null>(null);
 
+  /** The workspace whose users may ask the assistant (R0.12), while it is on. */
+  let assistantIn = $state('');
+  const assistantOn = $derived(canConnect && !!current && assistantIn === current.id);
+  async function readAssistant(ws: string) {
+    const on = await assistantEnabled(api, ws);
+    if (current?.id === ws) assistantIn = on ? ws : '';
+  }
+  /** What the open assistant panel started with. */
+  let asking = $state.raw<{ workspace: string; hosts: { id: string; name: string }[]; text: string } | null>(null);
+  /** A command the assistant's panel hands to the macro editor. */
+  let macroPrefill = $state('');
+
+  /** The chosen hosts, else the selected one, else the focused terminal's. */
+  function assistantHosts(): { id: string; name: string }[] {
+    if (chosen.size > 0) return [...chosen.ids].map((id) => ({ id, name: model?.hostName(id) ?? id }));
+    if (selected?.kind === 'host' && selected.host) return [{ id: selected.host.id, name: selected.host.name }];
+    const p = focusedPane;
+    return p && p.hostId && p.kind !== 'local' && p.workspace === current?.id ? [{ id: p.hostId, name: p.hostName }] : [];
+  }
+  function askAssistant() {
+    if (current && assistantOn) asking = { workspace: current.id, hosts: assistantHosts(), text: '' };
+  }
+  function explain(p: Pane, text: string) {
+    // A pane of another workspace asks there, about its own host only.
+    const hosts = p.hostId && p.kind !== 'local' ? [{ id: p.hostId, name: p.hostName }] : [];
+    asking = { workspace: p.workspace, hosts, text };
+  }
+
+  // The panel carries text into an editor the user could open anyway; the
+  // editor's own preview and confirmations stay. Nothing runs from here.
+  function assistantRun(command: string, hostIds: string[]) {
+    const ws = current;
+    if (!ws) return;
+    asking = null;
+    handOff({ workspace: ws.id, command });
+    const q = new URLSearchParams({ w: ws.id });
+    for (const id of hostIds) q.append('host', id);
+    void goto(`/runs?${q}`);
+  }
+  async function assistantMacro(body: string) {
+    asking = null;
+    // The panel gives the focus back before the editor takes it.
+    await tick();
+    macroPrefill = body;
+    macroPanel = true;
+  }
+  function assistantRunbook(yaml: string) {
+    if (!current) return;
+    asking = null;
+    handOffRunbook(current.id, yaml);
+    openRunbooks();
+  }
+
   /**
    * Where a macro's text can go: the focused terminal pane of this
    * workspace, this window's broadcast group in it, or Run Command. The
@@ -1856,15 +1917,15 @@
     const m = macroOfKey(event);
     if (m) {
       event.preventDefault();
-      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro) useMacro(m);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !macroPanel && !sendingMacro && !asking) useMacro(m);
       return;
     }
     if (isTabShortcut(event)) {
-      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !telnetConfirm && !serialPicker && !serialConfirm && !rdp) tabKey(event);
+      if (!covered() && !edit && !moving && !bulk && !paletteOpen && !transfer && !asking && !telnetConfirm && !serialPicker && !serialConfirm && !rdp) tabKey(event);
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
-    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || telnetConfirm || serialPicker || serialConfirm || rdp) return;
+    if (!model || grid?.closest('[hidden]') || edit || moving || bulk || transfer || macroPanel || sendingMacro || asking || telnetConfirm || serialPicker || serialConfirm || rdp) return;
     event.preventDefault();
     paletteOpen = true;
   }
@@ -1963,6 +2024,7 @@
       out.push({ id: 'macros', label: 'Macros…', icon: Braces, run: () => (macroPanel = true) });
       for (const m of macros.macros) out.push({ id: `macro:${m.id}`, icon: Send, label: `Send macro ${m.name}…`, run: () => (sendingMacro = m) });
     }
+    if (assistantOn) out.push({ id: 'assistant', label: 'Ask the assistant…', icon: Sparkles, run: askAssistant });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void settings.update({ theme: toggleTheme() }) });
     if (shell) out.push({ id: 'logout', label: desktop ? 'Lock (seal the vault)' : 'Log out', icon: desktop ? Lock : LogOut, run: shell.logout });
     for (const w of workspaces) {
@@ -2087,6 +2149,9 @@
           <MenuButton label="Add" variant="primary" items={addItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
         {/if}
         <MenuButton label="Tools" items={toolItems}>{#snippet icon()}<Wrench />{/snippet}</MenuButton>
+        {#if assistantOn}
+          <Button onclick={askAssistant}>{#snippet icon()}<Sparkles />{/snippet}Assistant</Button>
+        {/if}
       </div>
 
       {#if treeError}
@@ -2195,6 +2260,7 @@
         localItems={shellsHere ? localItems : undefined}
         newTabItems={canConnect || shellsHere ? newTabItems : undefined}
         onDuplicate={(id) => void duplicateTab(id)}
+        onExplain={assistantOn ? explain : undefined}
       />
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
         {@render macroBar(macroBarStore)}
@@ -2319,20 +2385,37 @@
   />
 {/if}
 
+{#if asking}
+  {@const a = asking}
+  {@const here = a.workspace === current?.id}
+  <AssistantDialog
+    workspace={a.workspace}
+    hosts={a.hosts}
+    text={a.text}
+    onClose={() => (asking = null)}
+    onRun={here && canRunFleet ? assistantRun : undefined}
+    onMacro={here && canConnect && macros?.phase === 'ready' ? (body) => void assistantMacro(body) : undefined}
+    onRunbook={here && current?.role === 'admin' && !current.limited ? assistantRunbook : undefined}
+  />
+{/if}
+
 {#if macroPanel && macros}
   <Macros
     store={macros}
     canPersonal={canConnect}
     canShared={current?.role === 'admin'}
     recorded={tabs.recorder.result}
+    prefill={macroPrefill}
     onRecordedDone={() => tabs.recorder.cancel()}
     onSend={(m) => {
       macroPanel = false;
+      macroPrefill = '';
       sendingMacro = m;
     }}
     onClose={() => {
       tabs.recorder.cancel();
       macroPanel = false;
+      macroPrefill = '';
     }}
   />
 {/if}

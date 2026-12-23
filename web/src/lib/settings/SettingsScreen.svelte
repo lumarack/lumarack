@@ -11,6 +11,7 @@
   import { pages } from '../pages';
   import { getShell } from '../shell';
   import ShellPromptSetting from './ShellPromptSetting.svelte';
+  import AssistantSettings from '../assistant/AssistantSettings.svelte';
   import { forgetPromptPrefs } from '../terminal/prompt';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { errorText, getApi } from '../api';
@@ -34,6 +35,8 @@
   const uid = $props.id();
   // Account and Members are web only.
   const desktop = getShell()?.desktop?.() ?? false;
+  // The assistant's configuration is the instance's: not from a team window.
+  const configures = !teamId && (desktop || (getShell()?.instanceAdmin() ?? false));
   /** Raised by a reset, so the prompt's choices are read again. */
   let resets = $state(0);
 
@@ -298,6 +301,10 @@
   {#if desktop}
     <LocalSetting />
     <TeamServers />
+  {/if}
+
+  {#if configures}
+    <AssistantSettings />
   {/if}
 
   <section aria-labelledby="{uid}-hosts">

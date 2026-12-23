@@ -18,6 +18,7 @@
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Search from '@lucide/svelte/icons/search';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import Highlighter from '@lucide/svelte/icons/highlighter';
@@ -103,6 +104,8 @@
     recorder?: MacroRecorder;
     /** Fills the app window with this pane (Alt+Shift+F); absent while it already does. */
     onMaximize?: () => void;
+    /** Opens the assistant with the text the user selected here (R0.12); absent while it is off. */
+    onExplain?: (text: string) => void;
   }
 
   let {
@@ -128,6 +131,7 @@
     onTyped,
     recorder,
     onMaximize,
+    onExplain,
   }: Props = $props();
 
   /**
@@ -322,7 +326,21 @@
     }
   }
 
+  const noSelection = 'Select text in this terminal first.';
+
+  /** Only what the user selected goes to the assistant, never the output by itself (T149). */
+  function explain() {
+    const text = term?.selection() ?? '';
+    if (!text.trim()) {
+      notice = noSelection;
+      return;
+    }
+    if (notice === noSelection) notice = '';
+    onExplain?.(text);
+  }
+
   const onMouseup = () => {
+    if (notice === noSelection) notice = '';
     if (settings.copyOnSelect) queueMicrotask(() => void copy(term?.selection() ?? ''));
   };
 
@@ -665,6 +683,18 @@
     >
       <Search size={16} aria-hidden="true" />
     </button>
+    {#if onExplain}
+      <button
+        type="button"
+        class="act"
+        aria-label="Explain selection: terminal on {tab.hostName}"
+        title="Explain the selected text with the assistant"
+        disabled={!ready}
+        onclick={explain}
+      >
+        <Sparkles size={16} aria-hidden="true" />
+      </button>
+    {/if}
     <button
       type="button"
       class="act extra"

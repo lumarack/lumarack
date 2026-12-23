@@ -211,3 +211,17 @@ describe('send dialog', () => {
     expect(run).toHaveBeenCalledWith('cd /tmp\nls -l a', { id: ids[1], revision: 1 });
   });
 });
+
+describe('a command from the assistant', () => {
+  it('opens in the editor to be reviewed, and saves only on Save', async () => {
+    const server = routes({ [`POST ${base}/personal`]: { status: 201, body: snippet } });
+    const { api, s } = await store();
+    render(Macros, { context: apiContext(api), props: { store: s, canPersonal: true, canShared: false, onSend: () => {}, onClose: () => {}, prefill: 'df -h' } });
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Command').value).toBe('df -h');
+    expect(screen.getByText(/came from the assistant/)).toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
+    await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Disk use' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(server.bodyOf('POST', `${base}/personal`)).toMatchObject({ name: 'Disk use', body: 'df -h' }));
+  });
+});
