@@ -234,6 +234,9 @@ func TestHostileTokens(t *testing.T) {
 func TestRequiredACRAndAMR(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, func(p *oidc.ProviderConfig) { p.RequiredACR, p.RequiredAMR = "mfa", "otp" })
+	if u, _, err := f.svc.Start(t.Context(), "corp", ""); err != nil || !strings.Contains(u, "acr_values=mfa") {
+		t.Fatalf("the level is not asked for: %v", err)
+	}
 	f.addUser("alice", "sub-alice")
 	_, err := f.login(tokenSpec{sub: "sub-alice"})
 	f.wantRefusal(err, oidc.ReasonTokenInvalid)

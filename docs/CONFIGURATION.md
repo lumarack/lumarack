@@ -387,12 +387,12 @@ When a sign-in is refused, the page names a constant reason (`state_mismatch`, `
 
 ### Keycloak
 
-Only Keycloak has been tested (26.0.7, with an automated harness and an imported realm; not a login that passes a second factor). The Microsoft Entra ID, Google Workspace and Authentik steps below have **not** been tested against those services.
+Only Keycloak has been tested (26.0.7, with an automated harness and an imported realm, a login with a second factor and roles for groups included). The Microsoft Entra ID, Google Workspace and Authentik steps below have **not** been tested against those services.
 
 1. In the realm, create a client: *Client type* OpenID Connect, *Client authentication* on, *Standard flow* on, other flows off. Set *Valid redirect URIs* to the redirect URI above and *Web origins* empty. Under *Advanced*, set *Proof Key for Code Exchange Code Challenge Method* to `S256`.
 2. Copy the secret from the client's *Credentials* tab into the secret file.
 3. The issuer is `https://<keycloak>/realms/<realm>`. The `sub` is the user's ID shown on the user's page.
-4. For MFA, require the second factor in the realm's authentication flow and set `required_acr` to the level your flow maps (for example `2`), or use `required_amr: otp` if the realm adds `amr`. Test it: a login without the second factor must be refused.
+4. For MFA, require the second factor in the realm's authentication flow and set `required_acr` to the level your flow maps (for example `2`). Lumarack asks for this level when a sign-in starts (`acr_values`), so a flow with *Condition - Level of Authentication* steps asks for the second factor only here. You can also use `required_amr: otp` if the realm adds `amr`. Test it: a login without the second factor must be refused.
 
 ### Microsoft Entra ID
 

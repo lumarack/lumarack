@@ -457,6 +457,11 @@ func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionR
 	if err != nil {
 		return "", "", err
 	}
+	if acr := p.cfg.RequiredACR; acr != "" {
+		// Ask for the level that the token must show, so that a provider
+		// with several asks for the second factor. The token decides.
+		opts = append(opts, oauth2.SetAuthURLParam("acr_values", acr))
+	}
 	return d.oauth.AuthCodeURL(a.state, opts...), handle, nil
 }
 

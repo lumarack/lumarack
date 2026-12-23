@@ -14,9 +14,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1" // #nosec G505 -- what authenticator apps use
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"log/slog"
@@ -60,6 +64,8 @@ const (
 	subCarol     = "00000000-0000-4000-8000-0000000000c3"
 	subEve       = "00000000-0000-4000-8000-0000000000e5"
 	subGrace     = "00000000-0000-4000-8000-000000000007"
+	subIda       = "00000000-0000-4000-8000-000000000009"
+	kcOTPSecret  = "test-only-otp-secret" // #nosec G101 -- test value
 	subMallory   = "00000000-0000-4000-8000-000000000008"
 	defaultCerts = "../../test/keycloak/.certs"
 )
@@ -87,6 +93,7 @@ type stack struct {
 	db      *store.DB
 	users   *auth.Service
 	audit   *audit.Log
+	authz   *rbac.Service
 	roots   *x509.CertPool
 	logs    *syncBuffer
 	adminID string
@@ -146,9 +153,10 @@ func startLumarack(t *testing.T, providers ...oidc.ProviderConfig) *stack {
 	for i := range providers {
 		providers[i].RootCAs = roots
 	}
+	authz := rbac.New(db.DB, auditLog)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	svc, err := oidc.New(oidc.Config{RedirectBase: lumaBase, Providers: providers}, users, auditLog, logger)
+	svc, err := oidc.New(oidc.Config{RedirectBase: lumaBase, Providers: providers}, users, auditLog, logger, oidc.WithGroups(authz))
 	if err != nil {
 		t.Fatalf("oidc: %v", err)
 	}
@@ -166,11 +174,11 @@ func startLumarack(t *testing.T, providers ...oidc.ProviderConfig) *stack {
 	}
 	sctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	s := &stack{t: t, db: db, users: users, audit: auditLog, roots: roots, logs: logs, adminID: admin.ID,
+	s := &stack{t: t, db: db, users: users, audit: auditLog, authz: authz, roots: roots, logs: logs, adminID: admin.ID,
 		secrets: []string{kcSecret, kcPassword, localPW, adminPW}}
 	srv := api.NewServer(api.Config{Now: s.now, OIDC: svc, SSOProviders: svc, Addr: lumaListen, TLSCertificate: cert,
 		AllowedHosts: []string{lumaHost}, Logger: logger, UI: fstest.MapFS{}, Auth: users,
-		Vault: api.VaultService(vlt), RBAC: rbac.New(db.DB, auditLog), Audit: auditLog, Users: users})
+		Vault: api.VaultService(vlt), RBAC: authz, Audit: auditLog, Users: users})
 	go func() {
 		defer close(done)
 		_ = srv.Serve(sctx, ln)
@@ -674,5 +682,104 @@ func TestKeycloakIssuerPinned(t *testing.T) {
 				t.Fatalf("start = %d %q", a.status, a.loc)
 			}
 		})
+	}
+}
+
+// otpCode is the code an authenticator app shows for the realm's test secret.
+func otpCode(t time.Time) string {
+	h := hmac.New(sha1.New, []byte(kcOTPSecret))
+	var step [8]byte
+	binary.BigEndian.PutUint64(step[:], uint64(t.Unix()/30)) // #nosec G115 -- positive
+	h.Write(step[:])
+	sum := h.Sum(nil)
+	at := sum[len(sum)-1] & 0x0f
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:])&0x7fffffff)%1_000_000)
+}
+
+// TestKeycloakSecondFactor is the positive half of the check of required_acr
+// (T10.3, item 5): Lumarack asks for the level, Keycloak asks for the code of
+// an authenticator app, and the sign-in that passes it is accepted.
+func TestKeycloakSecondFactor(t *testing.T) {
+	mfa := func(acr string) func(*oidc.ProviderConfig) {
+		return func(p *oidc.ProviderConfig) { p.ClientID, p.RequiredACR = "lumarack-mfa", acr }
+	}
+	s := startLumarack(t, kcProvider("kcmfa", mfa("2")))
+	idaID, _ := s.addUser("ida")
+	if err := s.users.LinkIdentity(t.Context(), s.adminID, idaID,
+		auth.Identity{Provider: "kcmfa", Issuer: kcIssuer, Subject: subIda}, false); err != nil {
+		t.Fatal(err)
+	}
+	b := s.browser()
+	start := b.start("kcmfa")
+	page := b.keycloakLogin(start, "ida", kcPassword)
+	m := loginAction.FindStringSubmatch(page.body)
+	if page.status != http.StatusOK || m == nil || !strings.Contains(page.body, `name="otp"`) {
+		t.Fatalf("Keycloak did not ask for the code after the password: %d", page.status)
+	}
+	code := func(v string) answer {
+		return b.do(http.MethodPost, html.UnescapeString(m[1]), url.Values{"otp": {v}}, nil, "")
+	}
+	wrong := "000000"
+	if otpCode(time.Now()) == wrong {
+		wrong = "000001"
+	}
+	if page = code(wrong); page.status != http.StatusOK {
+		t.Fatalf("Keycloak took a wrong code: %d", page.status)
+	}
+	if m = loginAction.FindStringSubmatch(page.body); m == nil {
+		t.Fatal("no form after a wrong code")
+	}
+	a := code(otpCode(time.Now()))
+	if a.status/100 != 3 || !strings.HasPrefix(a.loc, lumaBase+"/auth/oidc/kcmfa/callback?") {
+		t.Fatalf("after the right code = %d %q", a.status, redact(a.loc))
+	}
+	b.wantSignedIn(b.callback(a.loc), "ida")
+
+	// The same user in another browser, whose request for the level was taken
+	// out on the way: Keycloak is content with the password, Lumarack is not.
+	c := s.browser()
+	u, err := url.Parse(c.start("kcmfa"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if q.Get("acr_values") != "2" {
+		t.Fatalf("Lumarack asked for level %q", q.Get("acr_values"))
+	}
+	q.Del("acr_values")
+	u.RawQuery = q.Encode()
+	a = c.keycloakLogin(u.String(), "ida", kcPassword)
+	if a.status/100 != 3 {
+		t.Fatalf("a password login without a level = %d", a.status)
+	}
+	s.wantRefused(c, c.callback(a.loc), "token_invalid", "")
+}
+
+// TestKeycloakGroupRoles: the groups in Keycloak's token give a role while
+// the user is in them (R0.13).
+func TestKeycloakGroupRoles(t *testing.T) {
+	s := startLumarack(t, kcProvider("kc", func(p *oidc.ProviderConfig) { p.GroupsClaim = "groups" }))
+	const ws = "operations"
+	if _, err := s.db.ExecContext(t.Context(), `INSERT INTO workspaces (id, name) VALUES (?, ?)`, ws, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.authz.CreateMapping(t.Context(), s.adminID, rbac.Mapping{Provider: "kc", Issuer: kcIssuer, GroupKey: "ops", GroupName: "ops",
+		WorkspaceID: ws, Role: rbac.RoleOperator}); err != nil {
+		t.Fatal(err)
+	}
+	for name, u := range map[string]struct {
+		sub string
+		in  bool
+	}{"alice": {subAlice, true}, "mallory": {subMallory, false}} {
+		id, _ := s.addUser(name)
+		s.link(id, u.sub)
+		b := s.browser()
+		b.wantSignedIn(b.callback(b.authorize("kc", name)), name)
+		if err := s.authz.Authorize(t.Context(), id, rbac.PermConnect, ws); (err == nil) != u.in {
+			t.Errorf("%s may connect: %v, want %t", name, err, u.in)
+		}
+		if err := s.authz.Authorize(t.Context(), id, rbac.PermManageCredentials, ws); err == nil {
+			t.Errorf("%s may manage credentials", name)
+		}
 	}
 }

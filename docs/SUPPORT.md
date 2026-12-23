@@ -42,7 +42,7 @@ These features exist and have automated tests, mostly against fakes, but nobody 
 - **Virtual media** on any BMC (see above).
 - **Serial console** with a real adapter and console device.
 - **Linux desktop isolation**: the manual checklist in [T10.4](tasks/T10.4-desktop-macos-linux.md).
-- **Single sign-on** with anything but Keycloak (Entra ID, Google Workspace, Authentik), and, with any provider, a login that passes `required_acr` with a real second factor.
+- **Single sign-on** with anything but Keycloak (Entra ID, Google Workspace, Authentik).
 - **Runbooks, Run command, MultiExec, host statistics and Telnet** on real hosts.
 - **Windows desktop** manual checks.
 
