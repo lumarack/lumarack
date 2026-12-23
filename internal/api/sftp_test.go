@@ -305,10 +305,15 @@ func TestSFTPUploadRefusals(t *testing.T) {
 		t.Errorf("lost body: %d", resp.status)
 	}
 	// Nor does one that ends early or runs on after its length.
-	for name, body := range map[string]string{"short": "ne", "long": "newer"} {
+	for name, c := range map[string]struct {
+		body string
+		size int64
+	}{"short": {"ne", 3}, "long": {"newer", 3}, "not empty": {"x", 0}} {
+		body := c.body
+		lost.Set("size", strconv.FormatInt(c.size, 10))
 		// Served directly: a client refuses to send a length that lies.
 		r := httptest.NewRequestWithContext(t.Context(), "PUT", fh.base(fh.a.ID)+"/file?"+lost.Encode(), strings.NewReader(body))
-		r.ContentLength = 3
+		r.ContentLength = c.size
 		r.Header.Set("Content-Type", "application/octet-stream")
 		r.Header.Set("Origin", "http://"+testHost)
 		r.Header.Set(CSRFHeader, csrfToken(fh.ops))

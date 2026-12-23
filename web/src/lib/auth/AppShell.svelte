@@ -170,6 +170,7 @@
       userSettings.forget();
       highlightOpen = false;
       forgetHandoff();
+      forgetJobs();
       openTerminals = 0;
     }
     generation++;
@@ -358,6 +359,7 @@
     else {
       // Lock ends the terminals; their scrollback goes too.
       forgetHandoff();
+      forgetJobs();
       epoch++;
     }
     void refreshVault();
@@ -411,6 +413,7 @@
     if (!desktop) return;
     // Another window pressed Lock: this one's scrollback goes too.
     forgetHandoff();
+    forgetJobs();
     openTerminals = 0;
     epoch++;
     awaitLock(lockReads);

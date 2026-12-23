@@ -198,6 +198,13 @@ func (h *sftpHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	tr := h.newTransfer(w, r)
 	defer tr.finish()
 	ctx := tr.ctx
+	// Nothing reads a body of no bytes, so look for one here.
+	if size == 0 {
+		if n, _ := io.ReadFull(r.Body, make([]byte, 1)); n != 0 {
+			h.fail(w, errLongBody)
+			return
+		}
+	}
 	body := &exactReader{r: tr.reader(http.MaxBytesReader(w, r.Body, size+1)), left: size}
 	var full string
 	var n int64
