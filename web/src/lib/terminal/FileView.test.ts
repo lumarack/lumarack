@@ -245,6 +245,7 @@ describe('changes on a host', () => {
     await click(own, 'Edit');
     const d = await dialog();
     const area = await within(d).findByLabelText<HTMLTextAreaElement>('Text of a.txt');
+    await waitFor(() => expect(area).toHaveFocus());
     await fireEvent.input(area, { target: { value: 'one\nTWO\n' } });
     await click(d, 'Save a.txt');
     await within(d).findByText('Saved.');

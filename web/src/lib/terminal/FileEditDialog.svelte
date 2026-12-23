@@ -5,7 +5,7 @@
   own question). The text is only ever a textarea's value.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -37,6 +37,7 @@
   let changed = $state(false);
   let reloading = $state(false);
   let saved = $state(false);
+  let area = $state<HTMLTextAreaElement>();
 
   const dirty = $derived(phase === 'ready' && text !== original);
 
@@ -60,6 +61,10 @@
     changed = false;
     saved = false;
     phase = 'ready';
+    // The text arrives after the dialog opened: the cursor goes into it.
+    await tick();
+    area?.focus();
+    area?.setSelectionRange(0, 0);
   }
 
   async function save() {
@@ -99,7 +104,7 @@
     {#if mixed}<p class="lr-dialog__notice">This file mixes line endings. Saving makes them all the same.</p>{/if}
     <div class="lr-field">
       <label class="lr-field__label" for="{uid}-text">Text of {name}</label>
-      <textarea id="{uid}-text" class="lr-input lr-input--mono editor" rows="16" spellcheck="false" autocomplete="off" bind:value={text}></textarea>
+      <textarea bind:this={area} id="{uid}-text" class="lr-input lr-input--mono editor" rows="16" spellcheck="false" autocomplete="off" bind:value={text}></textarea>
     </div>
   {/if}
   {#if changed}
