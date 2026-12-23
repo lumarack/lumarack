@@ -278,6 +278,22 @@ func TestStreamPutUnknownLength(t *testing.T) {
 	}
 }
 
+// A panel that was open while the app was locked saves nothing (G9).
+func TestSaveDialogLocked(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	exp := &fakeExporter{content: "x"}
+	var h desktopHarness
+	h = newDialogHarness(t, exp, func(context.Context, string) (string, error) {
+		h.s.endLocal("x")
+		return filepath.Join(dir, "inv.csv"), nil
+	}, true)
+	rec := h.do(t, http.MethodPost, savePath, saveCSV, h.csrf(t))
+	if es, _ := os.ReadDir(dir); rec.Code != http.StatusConflict || exp.calls != 0 || len(es) != 0 {
+		t.Errorf("%d %s, %d exports, files %v", rec.Code, rec.Body, exp.calls, es)
+	}
+}
+
 // A team window saves from its own server only (T141).
 func TestSaveFromTeamWindow(t *testing.T) {
 	t.Parallel()

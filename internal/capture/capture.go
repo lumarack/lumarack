@@ -36,8 +36,9 @@ const (
 	maxFrames   = 3   // WebSocket messages described per direction
 	maxNameSize = 64
 	maxParts    = 200     // headers and cookies of a request
-	maxMessages = 20000   // WebSocket messages of a connection
-	maxLine     = 1 << 16 // an address or a header's value
+	maxMessages = 20000   // WebSocket messages, of a connection and of the file
+	maxLine     = 1 << 16 // a header's value, or an address without its data
+	maxURL      = 8 << 20 // an address: pages carry pictures in some
 	maxWalk     = 20000   // values looked at in a body
 	maxSecrets  = 512     // values the last look searches for
 	maxOut      = 4 << 20 // the result; the rest is left out
@@ -199,6 +200,7 @@ func read(in []byte) ([]entry, error) {
 		return nil, ErrNotHAR
 	}
 	var out []entry
+	frames := 0
 	for d.More() {
 		if len(out) == maxEntries {
 			return nil, ErrTooLarge
@@ -208,6 +210,9 @@ func read(in []byte) ([]entry, error) {
 			return nil, ErrTooLarge
 		} else if err != nil {
 			return nil, ErrNotHAR
+		}
+		if frames += len(e.Messages); frames > maxMessages || len(e.Request.URL) > maxURL {
+			return nil, ErrTooLarge
 		}
 		for _, l := range []pairs{e.Request.Headers, e.Request.Cookies, e.Response.Headers, e.Response.Cookies} {
 			for _, p := range l {
@@ -415,6 +420,7 @@ func (s *scrubber) cookies(label string, cs []pair) {
 
 // address is a URL without its host.
 func (s *scrubber) address(raw string) string {
+	raw = raw[:min(len(raw), maxLine)]
 	u, err := url.Parse(raw)
 	if err != nil {
 		s.removed(kindPath)
@@ -448,6 +454,7 @@ func (s *scrubber) address(raw string) string {
 func splitQuery(raw string) []pair {
 	var out []pair
 	var rest []string // of the last value
+	secret := false   // whether the last value is one
 	flush := func() {
 		if len(rest) > 0 {
 			out[len(out)-1].Value += "," + strings.Join(rest, ",")
@@ -457,7 +464,7 @@ func splitQuery(raw string) []pair {
 	raw = raw[:min(len(raw), maxLine)]
 	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' || r == ',' }) {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok && len(out) > 0 && sensitive.MatchString(out[len(out)-1].Name) {
+		if !ok && secret {
 			// The rest of a value with such a sign in it.
 			rest = append(rest, kv)
 			continue
@@ -469,7 +476,7 @@ func splitQuery(raw string) []pair {
 		if d, err := url.QueryUnescape(v); err == nil {
 			v = d
 		}
-		out = append(out, pair{k, v})
+		out, secret = append(out, pair{k, v}), sensitive.MatchString(k)
 	}
 	flush()
 	return out

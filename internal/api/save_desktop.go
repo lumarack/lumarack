@@ -53,6 +53,9 @@ type saveHandlers struct {
 	logger *slog.Logger
 	// open is set while a Save panel is open.
 	open atomic.Bool
+	// locks counts the times the app was locked: a panel that was open
+	// meanwhile saves nothing (G9).
+	locks atomic.Int64
 }
 
 type saveBody struct {
@@ -119,6 +122,7 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
+	locks := h.locks.Load()
 	ctx, cancel := context.WithTimeout(r.Context(), maxDialogWait)
 	path, err := func() (string, error) {
 		defer h.open.Store(false)
@@ -137,10 +141,13 @@ func (h *saveHandlers) save(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("the save panel returned an unusable path")
 		writeError(w, http.StatusInternalServerError, "That place cannot be written. Choose another.")
 		return
+	case h.locks.Load() != locks:
+		writeError(w, http.StatusConflict, "Lumarack was locked meanwhile. Nothing was saved.")
+		return
 	}
 
-	// The panel may have stayed open while the app was locked or the
-	// session ended: the route checks the session again.
+	// The panel may have stayed open while the session ended: the route
+	// checks the session again.
 	f := &savedAnswer{dir: filepath.Dir(path), header: http.Header{}}
 	defer f.discard()
 	aborted := f.serve(h.rt, in)

@@ -103,7 +103,8 @@ func TestScrubRefuses(t *testing.T) {
 	}
 	for name, e := range map[string]string{
 		"a form in very many parts": `{"response":{"content":{"mimeType":"application/x-www-form-urlencoded","text":"x=` + strings.Repeat("&a", 2<<20-2) + `"}}}`,
-		"an address in many parts":  `{"request":{"url":"https://h.example/?token=` + strings.Repeat("a&", 4<<20) + `"}}`,
+		"a long name before many":   `{"request":{"url":"https://h.example/?` + strings.Repeat("n", 32000) + "token=1" + strings.Repeat("&a", 16000) + `"}}`,
+		"an address in many parts":  `{"request":{"url":"https://h.example/?token=` + strings.Repeat("a&", 2<<20) + `"}}`,
 	} {
 		start := time.Now()
 		if _, _, err := Scrub([]byte(`{"log":{"entries":[` + e + `]}}`)); err != nil {
@@ -114,9 +115,10 @@ func TestScrubRefuses(t *testing.T) {
 		}
 	}
 	for name, e := range map[string]string{
-		"many messages": `{"_webSocketMessages":[` + strings.Repeat("{},", maxMessages) + `{}]}`,
-		"many headers":  `{"request":{"headers":[` + strings.Repeat("{},", maxParts) + `{}]}}`,
-		"a long header": `{"request":{"headers":[{"name":"x","value":"` + strings.Repeat("a,", maxLine) + `"}]}}`,
+		"many messages":        `{"_webSocketMessages":[` + strings.Repeat("{},", maxMessages) + `{}]}`,
+		"many messages in all": strings.Repeat(`{"_webSocketMessages":[{},{},{},{},{},{},{},{}]},`, 2501) + "{}",
+		"many headers":         `{"request":{"headers":[` + strings.Repeat("{},", maxParts) + `{}]}}`,
+		"a long header":        `{"request":{"headers":[{"name":"x","value":"` + strings.Repeat("a,", maxLine) + `"}]}}`,
 	} {
 		if _, _, err := Scrub([]byte(`{"log":{"entries":[` + e + `]}}`)); !errors.Is(err, ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)

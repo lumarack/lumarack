@@ -276,6 +276,8 @@ type Server struct {
 	// handoffs hold reattach tickets moving between desktop windows
 	// (T9.2c).
 	handoffs *handoffs
+	// saves are the desktop's open Save panels.
+	saves saveHandlers
 	// loopback is the loopback listener's address once Serve runs.
 	loopback atomic.Pointer[string]
 }
@@ -536,7 +538,8 @@ func (s *Server) routes() http.Handler {
 			}
 		}
 		dh.register(rt)
-		(&saveHandlers{dialog: s.cfg.DesktopSaveDialog, logger: s.logger}).register(rt)
+		s.saves.dialog, s.saves.logger = s.cfg.DesktopSaveDialog, s.logger
+		s.saves.register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
@@ -623,6 +626,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
+	s.saves.locks.Add(1)
 	s.endAssistant(ref)
 	if s.cfg.Team != nil {
 		// No session on another server outlives the lock. Beside the rest, so
