@@ -30,6 +30,8 @@ export interface OfferPane {
   name: string;
   environment: Environment | null;
   detail: string;
+  /** A local terminal: this computer, which has no environment. */
+  local?: true;
 }
 
 export interface Offer {
@@ -253,7 +255,7 @@ export class Recovery {
       if ('skip' in got) continue;
       if ('gone' in got) offer.dropped.push(got.gone);
       else if (got.kind === 'local') {
-        offer.panes.push({ name: got.hostName, environment: null, detail: 'local terminal on this computer, waits for Open again' });
+        offer.panes.push({ name: got.hostName, environment: null, local: true, detail: 'local terminal, waits for Open again' });
       } else {
         const waits = (got.kind === 'telnet' || got.kind === 'serial') && got.environment === 'prod';
         const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', empty: '' }[got.kind];
