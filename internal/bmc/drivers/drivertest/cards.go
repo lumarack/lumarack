@@ -1,0 +1,359 @@
+package drivertest
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/coder/websocket"
+)
+
+// Card is a vendor's fake web panel. It answers what the sources named in
+// the drivers' briefs say, and nothing else: no real card was seen.
+type Card struct {
+	user, password string
+	// proto speaks the vendor's protocol; the card's mu is held.
+	proto func(c *Card, w http.ResponseWriter, r *http.Request, body []byte) bool
+
+	mu       sync.Mutex
+	sessions map[string]string // cookie value to token
+	logins   int
+	logouts  int
+	refuse   string
+	seen     []CardRequest
+}
+
+// CardRequest is one request a Card got. Target is its path and query.
+type CardRequest struct {
+	Method, Target string
+	Header         http.Header
+	Body           string
+}
+
+// Refuse makes the card answer logins as in the case how: "password",
+// "full", "change" or "gone" (404).
+func (c *Card) Refuse(how string) { c.mu.Lock(); defer c.mu.Unlock(); c.refuse = how }
+
+// Counts returns the login requests, the logouts and the open sessions.
+func (c *Card) Counts() (logins, logouts, open int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.logins, c.logouts, len(c.sessions)
+}
+
+// Drop forgets every session, as a restarted card does.
+func (c *Card) Drop() { c.mu.Lock(); defer c.mu.Unlock(); clear(c.sessions) }
+
+// Seen returns the requests so far.
+func (c *Card) Seen() []CardRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]CardRequest(nil), c.seen...)
+}
+
+// Secrets returns the open sessions' cookies and tokens.
+func (c *Card) Secrets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for k, v := range c.sessions {
+		out = append(out, k, v)
+	}
+	return out
+}
+
+func (c *Card) open() (cookie, token string) {
+	cookie, token = randHex()[:32], randHex()[:32]
+	c.sessions[cookie] = token
+	return cookie, token
+}
+
+// login counts an attempt and says what to answer: "" for a good one.
+func (c *Card) login(user, password string) string {
+	c.logins++
+	switch {
+	case c.refuse != "":
+		return c.refuse
+	case user != c.user || password != c.password:
+		return "password"
+	}
+	return ""
+}
+
+// session returns the request's session, checking its token in header.
+func (c *Card) session(r *http.Request, cookie, header string) (id string, ok bool) {
+	ck, err := r.Cookie(cookie)
+	if err != nil {
+		return "", false
+	}
+	token, ok := c.sessions[ck.Value]
+	if ok && header != "" && r.Header.Get(header) != token {
+		return "", false
+	}
+	return ck.Value, ok
+}
+
+// ServeHTTP implements http.Handler.
+func (c *Card) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	c.mu.Lock()
+	c.seen = append(c.seen, CardRequest{Method: r.Method, Target: r.URL.RequestURI(), Header: r.Header.Clone(), Body: string(body)})
+	done := c.proto(c, w, r, body)
+	c.mu.Unlock()
+	if done {
+		return
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}); err == nil {
+			_, _, _ = ws.Read(r.Context())
+			_ = ws.CloseNow()
+		}
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func newCard(proto func(*Card, http.ResponseWriter, *http.Request, []byte) bool) *Card {
+	return &Card{user: "root", password: Password, proto: proto, sessions: map[string]string{}}
+}
+
+func write(w http.ResponseWriter, status int, contentType, body string) bool {
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body) // #nosec G705 -- a fake for tests
+	return true
+}
+
+func setCookie(w http.ResponseWriter, name, value string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+// IDRAC9 is a fake iDRAC9.
+func IDRAC9() *Card {
+	return newCard(func(c *Card, w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		// #nosec G101 -- names
+		const session, cookie, token = "/sysmgmt/2015/bmc/session", "-http-session-", "XSRF-TOKEN"
+		id, ok := c.session(r, cookie, token)
+		switch {
+		case r.URL.Path == "/":
+			w.Header().Set("Location", "/restgui/start.html")
+			w.WriteHeader(http.StatusFound)
+			return true
+		case r.URL.Path == "/restgui/start.html":
+			return write(w, 200, "text/html", "<title>iDRAC9</title>")
+		case r.URL.Path == session && r.Method == http.MethodPost:
+			unquote := func(h string) string { return strings.TrimSuffix(strings.TrimPrefix(r.Header.Get(h), `"`), `"`) }
+			switch c.login(unquote("user"), unquote("password")) {
+			case "":
+			case "password":
+				return write(w, 401, "application/json", `{"authResult":1,"blockingTime":0}`)
+			case "full":
+				return write(w, 200, "application/json", `{"authResult":5}`)
+			case "change":
+				ck, tk := c.open()
+				setCookie(w, cookie, ck)
+				w.Header().Set(token, tk)
+				return write(w, 201, "application/json", `{"authResult":7}`)
+			default:
+				return write(w, 404, "text/html", "gone")
+			}
+			ck, tk := c.open()
+			setCookie(w, cookie, ck)
+			w.Header().Set(token, tk)
+			return write(w, 201, "application/json", `{"authResult":0}`)
+		case !strings.HasPrefix(r.URL.Path, "/sysmgmt/"):
+			return false
+		case !ok:
+			return write(w, 401, "application/json", `{"authResult":1}`)
+		case r.URL.Path == session && r.Method == http.MethodDelete:
+			delete(c.sessions, id)
+			c.logouts++
+			return write(w, 200, "application/json", `{}`)
+		case r.URL.Path == "/sysmgmt/2015/server/vconsole":
+			return write(w, 200, "application/json", `{"Location":"/restgui/vconsole/index.html?ip=`+Addr+`&kvmport=443&title=a%20b&VCSID=1"}`)
+		case r.URL.Path == "/sysmgmt/leak":
+			return write(w, 200, "text/plain", "before "+id+" after")
+		}
+		return write(w, 200, "application/json", `{"ok":true}`)
+	})
+}
+
+// IDRAC8 is a fake iDRAC8. Its pages are stored packed, as on the card.
+func IDRAC8() *Card {
+	return newCard(func(c *Card, w http.ResponseWriter, r *http.Request, body []byte) bool {
+		const cookie = "-http-session-"
+		packed := func(page string) bool {
+			if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				return false
+			}
+			var b bytes.Buffer
+			z := gzip.NewWriter(&b)
+			_, _ = io.WriteString(z, page)
+			_ = z.Close()
+			w.Header().Set("Content-Encoding", "gzip")
+			return write(w, 200, "text/html", b.String())
+		}
+		id, ok := c.session(r, cookie, "ST2")
+		answer := func(result, forward string) bool {
+			return write(w, 200, "text/xml", `<?xml version="1.0" encoding="UTF-8"?> <root> <status>ok</status> <authResult>`+result+
+				`</authResult> <forwardUrl>`+forward+`</forwardUrl> </root>`)
+		}
+		switch {
+		case r.URL.Path == "/login.html":
+			return packed("<html><title>Integrated Dell Remote Access Controller 8 - Login</title></html>")
+		case r.URL.Path == "/index.html":
+			return packed("<html>the panel</html>")
+		case r.URL.Path == "/data/login" && r.Method == http.MethodPost:
+			f := formOf(body)
+			switch c.login(f["user"], f["password"]) {
+			case "":
+				ck, tk := c.open()
+				setCookie(w, cookie, ck)
+				return answer("0", "index.html?ST1="+randHex()[:32]+",ST2="+tk)
+			case "password":
+				return answer("1", "")
+			case "full":
+				return answer("5", "")
+			case "change":
+				ck, _ := c.open()
+				setCookie(w, cookie, ck)
+				return answer("0", "defaultcred.html")
+			}
+			return write(w, 404, "text/html", "gone")
+		case !strings.HasPrefix(r.URL.Path, "/data"):
+			return false
+		case !ok && r.URL.Path != "/data/logout":
+			return write(w, 401, "text/html", "")
+		case r.URL.Path == "/data/logout":
+			if ck, err := r.Cookie(cookie); err == nil {
+				id = ck.Value
+			}
+			delete(c.sessions, id)
+			c.logouts++
+			return write(w, 200, "text/xml", "<root/>")
+		}
+		return write(w, 200, "text/xml", "<root><pwState>1</pwState></root>")
+	})
+}
+
+// ILO is a fake iLO of a generation, such as "iLO 5".
+func ILO(generation string) *Card {
+	return newCard(func(c *Card, w http.ResponseWriter, r *http.Request, body []byte) bool {
+		const cookie = "sessionKey"
+		id, ok := c.session(r, cookie, "")
+		var in struct {
+			Method   string `json:"method"`
+			User     string `json:"user_login"`
+			Password string `json:"password"`
+			Key      string `json:"session_key"`
+		}
+		_ = json.Unmarshal(body, &in)
+		lost := func() bool {
+			return write(w, 403, "application/x-javascript", `{"message":"JS_ERR_LOST_SESSION","details":"Invalid session."}`)
+		}
+		switch {
+		case r.URL.Path == "/redfish/v1/":
+			oem := "Hpe"
+			if generation == "iLO 4" {
+				oem = "Hp"
+			}
+			return write(w, 200, "application/json", fmt.Sprintf(`{"Vendor":"HPE","Oem":{%q:{"Manager":[{"ManagerType":%q,"ManagerFirmwareVersion":"2.72"}]}}}`, oem, generation))
+		case r.URL.Path == "/json/login_session" && r.Method == http.MethodPost && in.Method == "login":
+			switch c.login(in.User, in.Password) {
+			case "":
+			case "password":
+				return write(w, 403, "application/x-javascript", `{"message":"JS_ERR_FAILED_LOGIN_ATTEMPT","details":"Invalid login attempt."}`)
+			default:
+				return write(w, 500, "application/x-javascript", `{"message":"JS_ERR_OTHER"}`)
+			}
+			ck, _ := c.open() // the panel's script sets the cookie
+			return write(w, 200, "application/x-javascript", `{"session_key":"`+ck+`","user_name":"x"}`)
+		case !strings.HasPrefix(r.URL.Path, "/json/"):
+			return false
+		case !ok || r.Method == http.MethodPost && in.Key != id:
+			return lost()
+		case r.URL.Path == "/json/login_session" && in.Method == "logout":
+			delete(c.sessions, id)
+			c.logouts++
+			return write(w, 200, "application/x-javascript", `{}`)
+		case r.URL.Path == "/json/session_info":
+			return write(w, 200, "application/x-javascript; charset=utf-8", `{"session_key":"`+id+`","user_name":"x"}`)
+		case r.URL.Path == "/json/leak":
+			return write(w, 200, "text/plain", "before "+id+" after")
+		}
+		return write(w, 200, "application/x-javascript", `{"ok":true}`)
+	})
+}
+
+// Supermicro is a fake X11 or X12 board; redfish is its service root, or ""
+// for a board that has it turned off.
+func Supermicro(redfish string) *Card {
+	return newCard(func(c *Card, w http.ResponseWriter, r *http.Request, body []byte) bool {
+		const cookie = "SID"
+		const loginPage = `<html>ATEN International<form action="/cgi/login.cgi" method="post"></form></html>`
+		id, ok := c.session(r, cookie, "")
+		switch {
+		case r.URL.Path == "/redfish/v1/":
+			if redfish == "" {
+				return write(w, 404, "text/html", "")
+			}
+			return write(w, 200, "application/json", redfish)
+		case r.URL.Path == "/":
+			return write(w, 200, "text/html", loginPage)
+		case r.URL.Path == "/cgi/login.cgi":
+			f := formOf(body)
+			user, _ := base64.StdEncoding.DecodeString(f["name"])
+			pw, _ := base64.StdEncoding.DecodeString(f["pwd"])
+			how := c.login(string(user), string(pw))
+			if f["check"] != "00" && how == "" {
+				how = "password"
+			}
+			if how == "gone" {
+				return write(w, 404, "text/html", "")
+			}
+			if how != "" {
+				return write(w, 200, "text/html", loginPage)
+			}
+			ck, _ := c.open()
+			setCookie(w, cookie, ck)
+			return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=mainmenu"</script>`)
+		case !strings.HasPrefix(r.URL.Path, "/cgi/"):
+			return false
+		case !ok || r.Header.Get("Referer") == "":
+			// Some firmware says it inside the page only.
+			return write(w, 200, "text/html", `<script>top.location="/"</script>`)
+		case r.URL.Path == "/cgi/logout.cgi":
+			delete(c.sessions, id)
+			c.logouts++
+			return write(w, 200, "text/html", "")
+		case r.Method == http.MethodPost && r.Header.Get("CSRF_TOKEN") != c.sessions[id]:
+			return write(w, 200, "text/html", "refused")
+		case strings.EqualFold(r.URL.Query().Get("url_name"), "topmenu"):
+			return write(w, 200, "text/html", `<script>SmcCsrfInsert ("CSRF_TOKEN", "`+c.sessions[id]+`");</script>`)
+		case r.URL.Query().Get("url_name") == "leak":
+			return write(w, 200, "text/html", "before "+id+" after")
+		}
+		return write(w, 200, "text/html", "page")
+	})
+}
+
+func formOf(body []byte) map[string]string {
+	out := map[string]string{}
+	r, err := http.NewRequest(http.MethodPost, "/", bytes.NewReader(body)) //nolint:noctx // parsed, never sent
+	if err != nil {
+		return out
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if r.ParseForm() == nil {
+		for k := range r.PostForm {
+			out[k] = r.PostForm.Get(k)
+		}
+	}
+	return out
+}

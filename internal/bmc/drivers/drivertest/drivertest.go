@@ -538,7 +538,8 @@ type Env struct {
 	Inventory *inventory.Service
 	Creds     *credential.Service
 	Pins      *tlslegacy.PinService
-	BMC       *BMC
+	// BMC is the fake of this package; nil when EnvOptions named another.
+	BMC *BMC
 
 	WS          string
 	Host        inventory.Host
@@ -573,8 +574,20 @@ func selfSigned(t testing.TB) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// NewEnv builds the environment. The endpoint names driver "idrac".
-func NewEnv(t testing.TB) *Env {
+// EnvOptions choose another card for NewEnvWith.
+type EnvOptions struct {
+	// Driver is the endpoint's driver name.
+	Driver string
+	// Card answers for the BMC.
+	Card http.Handler
+}
+
+// NewEnv builds the environment. The endpoint names driver "idrac", and its
+// switch for untried drivers is on.
+func NewEnv(t testing.TB) *Env { return NewEnvWith(t, EnvOptions{}) }
+
+// NewEnvWith is NewEnv with a vendor's fake card.
+func NewEnvWith(t testing.TB, o EnvOptions) *Env {
 	t.Helper()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
@@ -595,10 +608,14 @@ func NewEnv(t testing.TB) *Env {
 	creds := credential.New(db.DB, lg, v, authz)
 	n := &pipeNet{ch: make(chan net.Conn), done: make(chan struct{})}
 	e := &Env{DB: db, Audit: lg, RBAC: authz, Vault: v, Inventory: inv, Creds: creds,
-		BMC: NewBMC("root", Password), certs: [2]tls.Certificate{selfSigned(t), selfSigned(t)}}
+		certs: [2]tls.Certificate{selfSigned(t), selfSigned(t)}}
 	e.Pins = tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: lg, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: v, Resolver: n, Dialer: n, HandshakeTimeout: 2 * time.Second})
-	srv := &http.Server{Handler: e.BMC, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	if o.Card == nil {
+		e.BMC = NewBMC("root", Password)
+		o.Driver, o.Card = "idrac", e.BMC
+	}
+	srv := &http.Server{Handler: o.Card, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() {
 		_ = srv.Serve(tls.NewListener(n, &tls.Config{MinVersion: tls.VersionTLS12,
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -619,9 +636,10 @@ func NewEnv(t testing.TB) *Env {
 		t.Fatal(err)
 	}
 	if e.Endpoint, err = inv.CreateEndpoint(ctx, "actor", e.WS, e.Host.ID,
-		inventory.NewEndpoint{Kind: "bmc", Address: Addr, Driver: "idrac"}); err != nil {
+		inventory.NewEndpoint{Kind: "bmc", Address: Addr, Driver: o.Driver}); err != nil {
 		t.Fatal(err)
 	}
+	e.SwitchLogin(t, true)
 	e.Profile, err = creds.CreateProfile(ctx, e.Admin, e.WS, credential.NewProfile{Name: "bmc", Kind: credential.KindBMC,
 		SecretType: credential.SecretPassword, Username: "root", Secret: []byte(Password)})
 	if err != nil {
@@ -630,6 +648,15 @@ func NewEnv(t testing.TB) *Env {
 	e.AssignProfile(t, e.Profile.ID)
 	e.ConfirmPin(t)
 	return e
+}
+
+// SwitchLogin turns the endpoint's switch for untried drivers on or off.
+func (e *Env) SwitchLogin(t testing.TB, on bool) {
+	t.Helper()
+	if _, err := e.Inventory.UpdateEndpoint(context.Background(), "actor", e.WS, e.Host.ID, e.Endpoint.ID,
+		inventory.EndpointUpdate{ExperimentalLogin: &on}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Member adds a user with role to the workspace.

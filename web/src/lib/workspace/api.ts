@@ -550,6 +550,9 @@ export const endpointKinds: readonly EndpointKind[] = ['ssh', 'bmc', 'https', 'v
 /** BMC drivers; '' lets discovery choose. Other kinds have no driver. */
 export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const;
 
+/** The drivers that can log in to a panel, each behind a switch per endpoint. */
+export const loginDrivers: Record<string, string> = { idrac: 'iDRAC 8 and 9', ilo: 'iLO 5 and 6', supermicro: 'Supermicro X11 to X13' };
+
 /** What only VNC and RDP endpoints have (R0.11): the path, and RDP's login name and sharing. */
 export interface RemoteSettings {
   via?: 'network' | 'ssh';
@@ -567,6 +570,8 @@ export interface Endpoint extends RemoteSettings {
   address: string;
   port: number;
   driver: string;
+  /** An untried driver may log in to this BMC with the stored login. */
+  experimentalLogin?: true;
   /** The path a VNC endpoint's consent was given for: "ssh", "direct" or "jump:<host ID>". */
   credentialPath?: string;
   /** The key or certificate confirmed before the address or port changed: information, never trust. */
@@ -603,7 +608,7 @@ function endpointOf(v: unknown): Endpoint | null {
   const remote = remoteOf(v, v.kind);
   if (!remote) return null;
   const path = v.kind === 'vnc' && isStr(v.credentialPath) && v.credentialPath ? { credentialPath: v.credentialPath } : {};
-  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...remote, ...path, ...formerOf(v.former) };
+  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...(v.experimentalLogin === true ? { experimentalLogin: true as const } : {}), ...remote, ...path, ...formerOf(v.former) };
 }
 
 function endpointRefOf(v: unknown): EndpointRef | null {
@@ -657,6 +662,8 @@ export interface EndpointInput extends RemoteSettings {
   address: string;
   port: number;
   driver: string;
+  /** Only when editing, and only for those who may change it. */
+  experimentalLogin?: boolean;
 }
 
 export async function createEndpoint(api: Api, ws: string, host: string, kind: EndpointKind, input: EndpointInput) {

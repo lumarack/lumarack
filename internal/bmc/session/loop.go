@@ -109,6 +109,17 @@ func (p *Pool) check(ctx context.Context, e *entry, now time.Time) {
 		p.end(ctx, e, "profile", true)
 		return
 	}
+	// The switch for untried drivers was turned off (T173).
+	switch on, err := p.cfg.Pins.ExperimentalLogin(ctx, e.key.workspaceID, e.key.hostID, e.key.endpointID); {
+	case errors.Is(err, tlslegacy.ErrNotFound):
+		p.end(ctx, e, "endpoint", false)
+		return
+	case err != nil:
+		p.cfg.Logger.Error("checking a BMC session", "bmc_session", e.id, "err", err)
+	case !on:
+		p.end(ctx, e, "switched_off", true)
+		return
+	}
 	if due {
 		p.keepAlive(ctx, e)
 	}

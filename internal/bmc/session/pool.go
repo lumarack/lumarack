@@ -76,6 +76,8 @@ var errWrongSecretType = errors.New("the BMC credential profile does not hold a 
 type Pins interface {
 	proxy.Clients
 	Ready(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (tlslegacy.Ready, error)
+	// ExperimentalLogin is the endpoint's switch as it is now (T173).
+	ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (bool, error)
 	SessionClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg tlslegacy.ClientConfig) (*http.Client, error)
 }
 
@@ -204,6 +206,8 @@ type entry struct {
 	// protected names the cookies the login set; set before the session
 	// is live and read-only afterwards.
 	protected map[string]bool
+	// cookies are their values, which no answer may hold (guard).
+	cookies [][]byte
 
 	// Guarded by the pool's mu.
 	state       int
@@ -218,13 +222,26 @@ type entry struct {
 	kaRunning   bool
 	dropping    bool
 	endedReason string
+	// checked is when a browser at the panel's login last had the session
+	// asked for.
+	checked time.Time
 }
 
-// Open opens the BMC side of a proxy session. An endpoint with a
-// registered driver family, a resolved BMC profile and a BMC that one of
-// the family's drivers detects gets a pooled upstream; any other gets
-// Direct's.
+// Open opens the BMC side of a proxy session. An endpoint whose switch for
+// untried drivers is on, with a registered driver family, a resolved BMC
+// profile and a BMC that one of the family's drivers detects, gets a pooled
+// upstream; any other gets Direct's. So does one whose automatic login
+// fails: the user has the card's own form then, as without a driver, and the
+// failure is audited (T173).
 func (p *Pool) Open(ctx context.Context, s proxy.Session) (proxy.Upstream, error) {
+	u, err := p.open(ctx, s)
+	if errors.Is(err, proxy.ErrBMCLogin) || errors.Is(err, proxy.ErrBMCFull) {
+		return p.cfg.Direct.Open(ctx, s)
+	}
+	return u, err
+}
+
+func (p *Pool) open(ctx context.Context, s proxy.Session) (proxy.Upstream, error) {
 	family := p.cfg.Drivers.Lookup(s.Ready.Driver)
 	if len(family) == 0 || s.Ready.Kind != "bmc" {
 		return p.cfg.Direct.Open(ctx, s)
@@ -233,6 +250,9 @@ func (p *Pool) Open(ctx context.Context, s proxy.Session) (proxy.Upstream, error
 	rd, err := p.cfg.Pins.Ready(ctx, s.UserID, s.WorkspaceID, s.HostID, s.EndpointID)
 	if err != nil {
 		return nil, err
+	}
+	if !rd.ExperimentalLogin {
+		return p.cfg.Direct.Open(ctx, s)
 	}
 	k, ok, err := p.resolve(ctx, s.WorkspaceID, s.HostID, rd)
 	if err != nil {
@@ -402,6 +422,11 @@ func (p *Pool) runLogin(ctx context.Context, s proxy.Session, k key, e *entry) {
 	}
 	// The login's cookies are the session: no user's request may
 	// replace or delete them (T47).
+	for _, v := range e.jar.Values() {
+		if len(v) >= minEcho {
+			e.cookies = append(e.cookies, []byte(v))
+		}
+	}
 	e.protected = map[string]bool{}
 	for _, n := range e.jar.Names() {
 		e.protected[n] = true
@@ -570,6 +595,8 @@ func loginReason(ctx context.Context, err error) string {
 		return "bad_credentials"
 	case errors.Is(err, drivers.ErrSessionLimit):
 		return "session_limit"
+	case errors.Is(err, drivers.ErrUnsupportedSecret):
+		return "unsupported_secret"
 	case proxyAnswers(err):
 		return ""
 	case ctx.Err() != nil, errors.Is(err, tlslegacy.ErrHTTPTimeout):
@@ -589,7 +616,7 @@ func proxyAnswers(err error) bool {
 
 // validAuth checks a driver's session against the pool's bounds.
 func validAuth(a *drivers.Auth) bool {
-	if a == nil || len(a.Headers) > maxAuthHeaders {
+	if a == nil || len(a.Headers) > maxAuthHeaders || len(a.Key) > maxAuthHeaderBytes {
 		return false
 	}
 	for k, vs := range a.Headers {
@@ -693,6 +720,9 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 	for k, v := range auth.Headers {
 		r.Header[k] = append([]string(nil), v...)
 	}
+	if err := u.putKey(r, auth); err != nil {
+		return nil, err
+	}
 	resp, err := u.c.Do(r.WithContext(ctx))
 	if err != nil {
 		return nil, err
@@ -701,6 +731,10 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		_ = resp.Body.Close()
 		u.p.dropped(ctx, u.e)
 		return nil, proxy.ErrUpstreamEnded
+	}
+	// A rewritten answer is checked as a whole (EchoesSecret).
+	if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !u.e.drv.Rewrites(r) {
+		u.guard(r, resp)
 	}
 	return resp, nil
 }
@@ -815,7 +849,13 @@ func (u *upstream) LogoutRequest(r *http.Request) bool { return u.e.drv.LogoutRe
 
 // PanelLogin implements proxy.LoginAnswerer: the driver's answer to the
 // panel's own login, which never reaches the BMC (T4.4 item 5).
-func (u *upstream) PanelLogin(r *http.Request) (drivers.Answer, bool) { return u.e.drv.PanelLogin(r) }
+func (u *upstream) PanelLogin(r *http.Request) (drivers.Answer, bool) {
+	a, ok := u.e.drv.PanelLogin(r)
+	if ok {
+		u.atLogin(r)
+	}
+	return a, ok
+}
 
 // Rewrites implements proxy.ResponseRewriter.
 func (u *upstream) Rewrites(r *http.Request) bool { return u.e.drv.Rewrites(r) }
@@ -853,9 +893,12 @@ func (u *upstream) EchoesSecret(b []byte) bool {
 	u.p.mu.Unlock()
 	var secrets []string
 	if auth != nil {
-		for _, vs := range auth.Headers {
-			secrets = append(secrets, vs...)
+		for k, vs := range auth.Headers {
+			if k != "Referer" { // an address, not a secret
+				secrets = append(secrets, vs...)
+			}
 		}
+		secrets = append(secrets, auth.Key)
 	}
 	secrets = append(secrets, u.e.jar.Values()...)
 	for _, v := range secrets {

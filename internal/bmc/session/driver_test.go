@@ -173,7 +173,7 @@ func TestDropped(t *testing.T) {
 		t.Fatalf("end events %v", ends)
 	}
 	// The loop guard: the next attach waits.
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatalf("attach during the guard's backoff: %v", err)
 	}
 	if logins, _, logouts, _ := e.counts(); logins != 1 || logouts != 0 {
@@ -366,7 +366,7 @@ func TestDroppedEscalates(t *testing.T) {
 		}
 		up.Close("")
 		e.clock.add(wait - time.Second)
-		if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+		if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 			t.Fatalf("drop %d: attach before %v: %v", i, wait, err)
 		}
 		e.clock.add(time.Second)
@@ -417,7 +417,7 @@ func TestDriverPanic(t *testing.T) {
 	}
 	e.drv.SetPanic("login")
 	e.clock.add(backoffMin)
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatalf("panicking login: %v", err)
 	}
 	e.pool.mu.Lock()

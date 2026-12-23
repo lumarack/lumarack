@@ -147,6 +147,8 @@ type endpointJSON struct {
 	Address string `json:"address"`
 	Port    int    `json:"port"`
 	Driver  string `json:"driver"`
+	// ExperimentalLogin: an untried driver may log in to this BMC (R0.13).
+	ExperimentalLogin bool `json:"experimentalLogin,omitempty"`
 	// Via, Username, Domain and Share are a VNC or RDP endpoint's (R0.11).
 	Via      string           `json:"via,omitempty"`
 	Username string           `json:"username,omitempty"`
@@ -204,7 +206,8 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 func toEndpointJSON(e inventory.Endpoint) endpointJSON {
 	out := endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
 		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain, Credential: e.Credential,
-		CredentialUnverified: e.CredentialUnverified, CredentialPath: e.CredentialPath}
+		CredentialUnverified: e.CredentialUnverified, CredentialPath: e.CredentialPath,
+		ExperimentalLogin: e.ExperimentalLogin}
 	if e.Former != nil {
 		v := formerPinJSON(*e.Former)
 		out.Former = &v
@@ -729,6 +732,7 @@ func (h *inventoryHandlers) updateEndpoint(w http.ResponseWriter, r *http.Reques
 
 		Credential           *string `json:"credential"`
 		CredentialUnverified *bool   `json:"credentialUnverified"`
+		ExperimentalLogin    *bool   `json:"experimentalLogin"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -736,7 +740,8 @@ func (h *inventoryHandlers) updateEndpoint(w http.ResponseWriter, r *http.Reques
 	e, err := h.inv.UpdateEndpoint(r.Context(), actor(r), ws, id, eid,
 		inventory.EndpointUpdate{Address: body.Address, Port: body.Port, Driver: body.Driver,
 			Via: body.Via, Username: body.Username, Domain: body.Domain, Share: body.Share,
-			Credential: body.Credential, CredentialUnverified: body.CredentialUnverified})
+			Credential: body.Credential, CredentialUnverified: body.CredentialUnverified,
+			ExperimentalLogin: body.ExperimentalLogin})
 	if err != nil {
 		h.inventoryError(w, "updating endpoint", err)
 		return

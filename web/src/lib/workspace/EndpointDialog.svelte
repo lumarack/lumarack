@@ -1,6 +1,6 @@
 <!--
   Adds or edits one endpoint of a host. The kind is chosen when it is
-  added; a BMC endpoint has a driver, a VNC or RDP one its path (and RDP a
+  added; a BMC endpoint has a driver and, once added, a switch for its login, a VNC or RDP one its path (and RDP a
   user name and sharing). A VNC one may name a stored password (R0.12),
   which only an admin changes. The server checks the address and port and its
   message is shown in the dialog.
@@ -14,7 +14,7 @@
   import { isRemoteKind } from '../remote/remote';
   import RemoteFields from '../remote/RemoteFields.svelte';
   import VncCredential from '../remote/VncCredential.svelte';
-  import { bmcDrivers, endpointKinds, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
+  import { bmcDrivers, endpointKinds, loginDrivers, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
   import { defaultPorts } from './newhost';
 
   interface Props {
@@ -76,6 +76,13 @@
 
   /** The device behind the endpoint may be another one: what was confirmed for it no longer counts. */
   const relocated = $derived(!!start && (address.trim() !== start.address || (port.trim() || String(defaultPorts[kind])) !== String(start.port)));
+  /** The switch for untried drivers: it holds for one device and driver, so a change of either turns it off. */
+  let autoLogin = $state(!!start?.experimentalLogin);
+  $effect.pre(() => {
+    void [relocated, driver];
+    autoLogin = untrack(() => !relocated && driver === start?.driver && !!start?.experimentalLogin);
+  });
+
   // SSH goes through the host's jump host, so the test needs to know it.
   const testable = $derived(!!onTest && !isRemoteKind(kind) && (kind !== 'ssh' || jumpHost !== null));
   let testing = $state(false);
@@ -137,7 +144,8 @@
       kind === 'vnc' && isAdmin && (credential || start?.credential)
         ? { credential, credentialUnverified: !!credential && !proven && consent }
         : {};
-    onSave(kind, { address: address.trim(), port: Number(p), driver: kind === 'bmc' ? driver : '', ...remote, ...stored });
+    const auto = start && isAdmin && kind === 'bmc' && driver in loginDrivers ? { experimentalLogin: autoLogin } : {};
+    onSave(kind, { address: address.trim(), port: Number(p), driver: kind === 'bmc' ? driver : '', ...remote, ...stored, ...auto });
   }
 </script>
 
@@ -183,6 +191,21 @@
           {#each bmcDrivers as d (d)}<option value={d}>{driverLabel(d)}</option>{/each}
         </select>
       </div>
+      {#if start && driver in loginDrivers}
+        <div class="lr-field">
+          <label class="lr-setting__toggle small">
+            <input type="checkbox" bind:checked={autoLogin} disabled={!isAdmin} aria-describedby="{uid}-auto-help" />
+            Log in to the panel by itself (experimental)
+          </label>
+          <p id="{uid}-auto-help" class="lr-field__help">
+            Meant for {loginDrivers[driver]}. This was written from published descriptions and has not been tried with a real
+            card: parts of the panel or its console may not work. Each time a panel opens, the stored BMC login is sent once, after
+            the certificate check. If that fails, you get the card's own login page, as with this turned off. If the card still
+            shows its login page while you are logged in, type anything there: it is not sent.
+            {#if !isAdmin}Only an admin can change this.{/if}
+          </p>
+        </div>
+      {/if}
     {/if}
     {#if isRemoteKind(kind)}
       <RemoteFields {kind} bind:via bind:username bind:domain bind:share bind:address {hasSsh} {hasJump} />

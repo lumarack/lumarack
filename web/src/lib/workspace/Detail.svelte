@@ -465,7 +465,7 @@
                       onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
                     />
                   {/key}
-                  {#if onOpenPanel && e.driver}
+                  {#if onOpenPanel && e.experimentalLogin}
                     <!-- Only a driver's shared session has a console lock (T4.3b). -->
                     <ConsoleLock {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
                   {/if}

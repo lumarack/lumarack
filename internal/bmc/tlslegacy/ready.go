@@ -13,6 +13,8 @@ type Ready struct {
 	HostName                          string
 	EndpointID, Kind, Driver, Address string
 	Port                              int
+	// ExperimentalLogin is the endpoint's switch for untried drivers (T173).
+	ExperimentalLogin bool
 	// Fingerprint and Profile are the confirmed pin's.
 	Fingerprint string
 	Profile     Profile
@@ -45,7 +47,19 @@ func (s *PinService) Ready(ctx context.Context, actorID, workspaceID, hostID, en
 		return Ready{}, ErrPinChanged
 	}
 	return Ready{HostName: t.host.Name, EndpointID: t.ep.ID, Kind: t.ep.Kind, Driver: t.ep.Driver,
-		Address: t.ep.Address, Port: t.ep.Port, Fingerprint: p.pinned.Fingerprint, Profile: p.pinned.Profile}, nil
+		Address: t.ep.Address, Port: t.ep.Port, Fingerprint: p.pinned.Fingerprint, Profile: p.pinned.Profile,
+		ExperimentalLogin: t.ep.ExperimentalLogin}, nil
+}
+
+// ExperimentalLogin returns the endpoint's switch as it is now, for the
+// session pool, which ends its sessions once it is off (T173). It checks no
+// permission: the switch is no secret and gives nothing by itself.
+func (s *PinService) ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (bool, error) {
+	t, err := s.target(ctx, workspaceID, hostID, endpointID)
+	if err != nil {
+		return false, err
+	}
+	return t.ep.ExperimentalLogin, nil
 }
 
 // PinState returns the fingerprint of a BMC endpoint's confirmed pin, for

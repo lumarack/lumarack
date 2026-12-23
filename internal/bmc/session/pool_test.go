@@ -73,19 +73,24 @@ func newPool(t *testing.T) *poolEnv {
 // newPoolFamily registers family for "idrac"; drv is its last member.
 func newPoolFamily(t *testing.T, family ...*drivertest.Driver) *poolEnv {
 	t.Helper()
-	env := drivertest.NewEnv(t)
-	drv := family[len(family)-1]
 	fam := make([]drivers.Driver, 0, len(family))
 	for _, d := range family {
 		fam = append(fam, d)
 	}
+	e := newPoolEnv(t, drivertest.NewEnv(t), drivers.Registry{"idrac": fam})
+	e.drv = family[len(family)-1]
+	return e
+}
+
+func newPoolEnv(t *testing.T, env *drivertest.Env, reg drivers.Registry) *poolEnv {
+	t.Helper()
 	c := &clock{t: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)}
 	logs := &lockedBuffer{}
 	p := New(Config{Pins: env.Pins, Settings: env.Inventory, Credentials: env.Creds, Audit: env.Audit,
-		Drivers: drivers.Registry{"idrac": fam}, Direct: proxy.Direct(env.Pins),
+		Drivers: reg, Direct: proxy.Direct(env.Pins),
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Now: c.now})
 	t.Cleanup(func() { p.Close(context.Background()) })
-	return &poolEnv{Env: env, pool: p, drv: drv, clock: c, logs: logs}
+	return &poolEnv{Env: env, pool: p, clock: c, logs: logs}
 }
 
 // session describes a proxy session of user on the env's endpoint.
@@ -384,7 +389,7 @@ func TestLoginBackoff(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := e.pool.Open(context.Background(), s); !errors.Is(err, proxy.ErrBMCLogin) {
+			if _, err := e.pool.open(context.Background(), s); !errors.Is(err, proxy.ErrBMCLogin) {
 				t.Errorf("open: %v", err)
 			}
 		}()
@@ -398,7 +403,7 @@ func TestLoginBackoff(t *testing.T) {
 		t.Fatalf("failure events %v", fails)
 	}
 	e.clock.add(backoffMin)
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatal(err)
 	}
 	if logins, _, _, _ := e.counts(); logins != 2 {
@@ -412,7 +417,7 @@ func TestLoginBackoff(t *testing.T) {
 	// The wait doubled.
 	e.clock.add(backoffMin)
 	e.BMC.Set(false, false, false)
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatal(err)
 	}
 	e.clock.add(backoffMin)
@@ -421,10 +426,10 @@ func TestLoginBackoff(t *testing.T) {
 	// A BMC without a free session is its own page.
 	e2 := newPool(t)
 	e2.BMC.Set(false, true, false)
-	if _, err := e2.pool.Open(context.Background(), e2.session(t, e2.Oper)); !errors.Is(err, proxy.ErrBMCFull) {
+	if _, err := e2.pool.open(context.Background(), e2.session(t, e2.Oper)); !errors.Is(err, proxy.ErrBMCFull) {
 		t.Fatalf("full: %v", err)
 	}
-	if _, err := e2.pool.Open(context.Background(), e2.session(t, e2.Oper)); !errors.Is(err, proxy.ErrBMCFull) {
+	if _, err := e2.pool.open(context.Background(), e2.session(t, e2.Oper)); !errors.Is(err, proxy.ErrBMCFull) {
 		t.Fatalf("full, waiting: %v", err)
 	}
 }
@@ -575,7 +580,7 @@ func TestShutdown(t *testing.T) {
 	if _, err := get(t, up, "/panel"); !errors.Is(err, proxy.ErrUpstreamEnded) {
 		t.Fatalf("after shutdown: %v", err)
 	}
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
 		t.Fatalf("open after shutdown: %v", err)
 	}
 }
@@ -588,7 +593,7 @@ func TestBounds(t *testing.T) {
 	up := e.open(t, e.Oper)
 	defer up.Close("")
 	e.clock.add(maxAge) // the session drains; a new one would be a second
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Admin)); !errors.Is(err, proxy.ErrBMCSessions) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Admin)); !errors.Is(err, proxy.ErrBMCSessions) {
 		t.Fatalf("over the limit: %v", err)
 	}
 	if fails := e.logins(t, "failure"); len(fails) != 1 || fails[0]["reason"] != "limit" {
@@ -771,7 +776,7 @@ func TestEndpointGone(t *testing.T) {
 	e2 := newPool(t)
 	s := e2.session(t, e2.Oper)
 	e2.Vault.Seal()
-	if _, err := e2.pool.Open(context.Background(), s); !errors.Is(err, vault.ErrSealed) {
+	if _, err := e2.pool.open(context.Background(), s); !errors.Is(err, vault.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 	if len(e2.BMC.Requests()) != 0 {

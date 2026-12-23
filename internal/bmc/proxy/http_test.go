@@ -334,7 +334,7 @@ func TestProxyRequestHeaders(t *testing.T) {
 	r.Header.Set("X-CSRF-Token", "app-csrf")
 	r.Header.Set("Connection", "X-Hop")
 	r.Header.Set("X-Hop", "1")
-	r.Header.Set("Accept-Encoding", "gzip")
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br")
 	r.Header.Set("Referer", origin+"/start?a=b")
 	r.Header.Set("X-Auth-Token", "vendor")
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -353,7 +353,7 @@ func TestProxyRequestHeaders(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{"Origin": "https://" + bmcAddr, "Referer": "https://" + bmcAddr + "/start?a=b",
-		"X-Auth-Token": "vendor", "Accept-Encoding": "identity"} {
+		"X-Auth-Token": "vendor", "Accept-Encoding": "gzip"} {
 		if v := got.Header.Get(k); v != want {
 			t.Errorf("%s = %q, want %q", k, v, want)
 		}

@@ -122,6 +122,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		for _, k := range noRewriteConditionals {
 			h.Del(k)
 		}
+		h.Set("Accept-Encoding", "identity")
 	}
 
 	x := newExchange(r.Context(), w, s.bounds)

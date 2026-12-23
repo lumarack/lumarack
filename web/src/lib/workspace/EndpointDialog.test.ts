@@ -114,3 +114,31 @@ describe('a new address', () => {
     expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
   });
 });
+
+describe('the switch for untried BMC drivers', () => {
+  const bmc: Endpoint = { id: 'e2', kind: 'bmc', address: '10.0.0.2', port: 443, driver: 'idrac', experimentalLogin: true };
+  const auto = () => screen.queryByRole('checkbox', { name: /Log in to the panel by itself/ });
+
+  it('is off after a new address or driver, and can be turned on again', async () => {
+    const onSave = open({ endpoint: bmc });
+    expect(auto()).toBeChecked();
+    await fireEvent.input(screen.getByLabelText(/Address/), { target: { value: '10.0.0.3' } });
+    expect(auto()).not.toBeChecked();
+    await fireEvent.click(auto()!);
+    await save();
+    expect(onSave.mock.calls[0][1]).toMatchObject({ address: '10.0.0.3', experimentalLogin: true });
+    await fireEvent.change(screen.getByLabelText('Driver'), { target: { value: 'ilo' } });
+    expect(auto()).not.toBeChecked();
+    await fireEvent.change(screen.getByLabelText('Driver'), { target: { value: 'redfish' } });
+    expect(auto()).toBeNull();
+    await save();
+    expect(onSave.mock.calls[1][1]).not.toHaveProperty('experimentalLogin');
+  });
+
+  it('is shown to others and sent by admins only', async () => {
+    const onSave = open({ endpoint: bmc, isAdmin: false });
+    expect(auto()).toBeDisabled();
+    await save();
+    expect(onSave.mock.calls[0][1]).not.toHaveProperty('experimentalLogin');
+  });
+});
