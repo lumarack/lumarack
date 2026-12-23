@@ -259,6 +259,7 @@ func (s *Service) createEndpoint(ctx context.Context, tx *sql.Tx, actorID, works
 				return err
 			}
 			e.CredentialPath = path
+			details["credential_path"] = path
 		}
 		return insertRemote(ctx, tx, workspaceID, *e)
 	}
@@ -310,6 +311,11 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 						return err
 					}
 				}
+				// Consent was for one destination and path: elsewhere it
+				// counts only if this request gives it again.
+				if (moved || path != e.CredentialPath) && (u.CredentialUnverified == nil || !*u.CredentialUnverified) {
+					e.CredentialUnverified = false
+				}
 				// The same choice on the same path changes nothing.
 				if moved || e.Credential != wasCredential || e.CredentialUnverified != wasUnverified ||
 					path != e.CredentialPath {
@@ -318,6 +324,9 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 					}
 					e.CredentialPath = path
 				}
+			}
+			if e.Credential != "" {
+				ev.Details["credential_path"] = e.CredentialPath
 			}
 			endpointDetails(ev.Details, hostID, e)
 			remoteDetails(ev.Details, e)

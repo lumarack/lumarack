@@ -425,7 +425,9 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 // Authenticate answers the server's security handshake with the endpoint's
 // stored password; version is the server's version line, already read. The
 // password stays in this package. timeout bounds the handshake.
-func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time.Duration) error {
+func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time.Duration) (err error) {
+	// However it fails, the session ends as a failure.
+	defer func() { x.failed = x.failed || err != nil }()
 	t := x.Target
 	if err := storedAllowed(t); err != nil {
 		return err
@@ -439,7 +441,6 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	stop := time.AfterFunc(timeout, func() { _ = x.Conn.Close() })
 	defer stop.Stop()
 	if err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
-		x.failed = true
 		return err
 	}
 	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, x.s.cfg.Now()); err != nil {

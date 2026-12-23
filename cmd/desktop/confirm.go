@@ -51,5 +51,5 @@ func (s *confirmState) status(now time.Time) string {
 	if !s.armed(now) {
 		return "\u201c" + confirmAccept + "\u201d becomes available in a moment."
 	}
-	return "\u201c" + confirmAccept + "\u201d is available. Enter or Escape cancels."
+	return "\u201c" + confirmAccept + "\u201d is available. Escape cancels."
 }

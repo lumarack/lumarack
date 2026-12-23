@@ -100,8 +100,17 @@ func TestTerminalPromptProbeDrops(t *testing.T) {
 	}
 	_ = term.Close(EndClientClosed)
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.shells != 1 {
-		t.Errorf("%d plain shells", d.shells)
+	shells := d.shells
+	d.mu.Unlock()
+	if shells != 1 {
+		t.Errorf("%d plain shells", shells)
+	}
+	var details string
+	if err := e.db.QueryRowContext(t.Context(), `SELECT details FROM audit_events WHERE action = ? AND result = 'success'
+		ORDER BY rowid LIMIT 1`, ActionSession).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(details, `"prompt":"not set up"`) || !strings.Contains(details, term.Connection) {
+		t.Errorf("details %s", details)
 	}
 }

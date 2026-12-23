@@ -149,6 +149,9 @@ type endpointJSON struct {
 	// Credential names a VNC endpoint's stored password (R0.12).
 	Credential           string `json:"credential,omitempty"`
 	CredentialUnverified bool   `json:"credentialUnverified,omitempty"`
+	// CredentialPath is the path that consent was given for, so that a form
+	// can say when it no longer applies.
+	CredentialPath string `json:"credentialPath,omitempty"`
 }
 
 // toHostJSON returns a host with its notes; the host list leaves them out
@@ -186,7 +189,7 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 func toEndpointJSON(e inventory.Endpoint) endpointJSON {
 	out := endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
 		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain, Credential: e.Credential,
-		CredentialUnverified: e.CredentialUnverified}
+		CredentialUnverified: e.CredentialUnverified, CredentialPath: e.CredentialPath}
 	if e.Kind == inventory.KindRDP {
 		out.Share = &e.Share
 	}

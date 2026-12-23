@@ -176,7 +176,7 @@ __lr_gitinfo() {
     if [ -f "$d/.git" ]; then
       IFS= read -r -n 4096 g < "$d/.git"
       g=${g#gitdir: }
-      case $g in [/\\][/\\]*) return 0 ;; /* | ?:*) ;; *) g=$d/$g ;; esac
+      case $g in *\?* | \\* | /[/\\]*) return 0 ;; /* | ?:*) ;; *) g=$d/$g ;; esac
       break
     fi
     d=${d%/*}; i=$((i+1))
@@ -240,7 +240,7 @@ func ZshPrompt(l Look) string {
 	// command substitution, whose output is not expanded again.
 	git := `$(d=$PWD; while [ -n "$d" ] && [ ! -e "$d/.git" ]; do d=${d%/*}; done; g=$d/.git; ` +
 		`if [ -f "$g" ]; then read -r -u0 -k 4096 g < "$g"; g=${g%%$'\n'*}; g=${g#gitdir: }; ` +
-		`case $g in [/\\][/\\]*) d= ;; /*) ;; *) g=$d/$g ;; esac; fi; ` +
+		`case $g in *\?* | \\* | /[/\\]*) d= ;; /*) ;; *) g=$d/$g ;; esac; fi; ` +
 		`if [ -n "$d" ] && [ -f "$g/HEAD" ]; then read -r -u0 -k 256 h < "$g/HEAD"; h=${h%%$'\n'*}; h=${h#ref: refs/heads/}; ` +
 		`h=${h//[^[:print:]]/?}; print -rn -- " ${h//\%/%%} "; fi)`
 	mark := ""
@@ -297,7 +297,8 @@ function global:prompt {
       $g = [IO.Path]::Combine($d, '.git')
       if ([IO.File]::Exists($g)) {
         $l = [string](head $g) -replace '^gitdir: ', ''
-        if ($l -match '^[\\/]{2}') { break }
+        # Nothing that Windows could read as a network or device path.
+        if ($l.Contains('?') -or $l -match '^(\\|/[\\/])') { break }
         $g = [IO.Path]::Combine($d, $l)
       }
       $h = [string](head ([IO.Path]::Combine($g, 'HEAD')))

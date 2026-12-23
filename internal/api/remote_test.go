@@ -429,9 +429,9 @@ func TestVNCStoredPasswordConsentIsBound(t *testing.T) {
 	}
 	yes := true
 	for name, id := range map[string]string{
-		"an ssh profile": profile(r.a.ID, "shell", credential.KindSSH, "admin"),
-		"a bmc profile":  profile(r.a.ID, "bmc", credential.KindBMC, "admin"),
-		"no such":        "nothing",
+		"an ssh profile":      profile(r.a.ID, "shell", credential.KindSSH, "admin"),
+		"a bmc profile":       profile(r.a.ID, "bmc", credential.KindBMC, "admin"),
+		"another workspace's": profile(r.b.ID, "theirs", credential.KindVNC, ""),
 	} {
 		if _, err := update("u-root", inventory.EndpointUpdate{Credential: &id}); err == nil {
 			t.Errorf("%s was assigned", name)
@@ -469,6 +469,22 @@ func TestVNCStoredPasswordConsentIsBound(t *testing.T) {
 		t.Fatalf("the target received %q", got)
 	}
 
+	// Assigning another password, or moving the endpoint, does not carry the
+	// old consent along.
+	again := profile(r.a.ID, "screen2", credential.KindVNC, "")
+	for name, u := range map[string]inventory.EndpointUpdate{
+		"another profile": {Credential: &again},
+		"another address": {Address: &other, Credential: &again},
+	} {
+		e, err := update("u-root", u)
+		if err != nil || e.CredentialUnverified || e.CredentialPath != "jump:"+jump.ID {
+			t.Errorf("%s: %+v %v", name, e.Remote, err)
+		}
+	}
+	if e, err := update("u-root", inventory.EndpointUpdate{CredentialUnverified: &yes}); err != nil || !e.CredentialUnverified {
+		t.Fatalf("consenting anew: %+v %v", e.Remote, err)
+	}
+
 	cp, err := r.inv.DuplicateHost(t.Context(), "u-root", r.a.ID, r.host.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +504,7 @@ func TestVNCStoredPasswordConsentIsBound(t *testing.T) {
 	r.seal.mu.Unlock()
 	c, _ = r.screen(t, r.ops, r.vnc.ID, "?password=stored")
 	if c != nil {
-		if _, m := wsRead(t, c); !strings.Contains(m, `"code"`) {
+		if _, m := wsRead(t, c); !strings.Contains(m, "sealed") {
 			t.Fatalf("with a sealed vault: %q", m)
 		}
 	}

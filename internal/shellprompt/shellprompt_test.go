@@ -104,3 +104,54 @@ func TestBashPromptWithHostileNames(t *testing.T) {
 		}
 	}
 }
+
+// A .git file may not point the prompt at a network or device path, nor make
+// it read without bound (T135). "//" is a plain directory here, so a branch
+// would show if it were followed.
+func TestBashPromptGitFile(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX bash")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "repo?x")
+	plain := filepath.Join(root, "repo")
+	for _, d := range []string{target, plain} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "HEAD"), []byte("ref: refs/heads/followed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		file     string
+		followed bool
+	}{
+		"a worktree":      {"gitdir: " + plain + "\n", true},
+		"two slashes":     {"gitdir: /" + plain + "\n", false},
+		"slash backslash": {"gitdir: /\\" + plain + "\n", false},
+		"a backslash":     {"gitdir: \\??\\UNC\\host\\share\n", false},
+		"a question mark": {"gitdir: " + target + "\n", false},
+		"a huge line":     {"gitdir: " + strings.Repeat("x", 1<<20) + "\n", false},
+	} {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script := BashRC(Look{Plain, ""}) + "\ncd \"$1\"\n__lr_prompt >/dev/null\nprintf '%s' \"${PS1@P}\"\n"
+		cmd := exec.CommandContext(t.Context(), bash, "--norc", "--noprofile", "-c", script, "bash", dir) // #nosec G204 -- the test's own script
+		cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "USER=u"}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := strings.Contains(string(out), "followed"); got != tc.followed {
+			t.Errorf("%s: followed %v: %q", name, got, out)
+		}
+	}
+}
