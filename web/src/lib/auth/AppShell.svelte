@@ -127,9 +127,10 @@
     badgeIds = [];
     clearInterval(badgeTimer);
     canManageMembers = false;
-    error = message;
     notice = '';
-    view = 'login';
+    // A team window has no login of its own: the main window signs in.
+    error = teamId ? message || 'You are signed out of this server. Sign in again from the main window.' : message;
+    view = teamId ? 'failed' : 'login';
   }
 
   /** What a sign-out nobody here asked for has to say: codes shown once may be lost. */
@@ -406,6 +407,7 @@
     const res = await api.session();
     if (gen !== generation || !session) return;
     if (res.ok && res.data.user.id !== session.user.id) signedIn(res.data);
+    else if (!res.ok && teamId && res.code === 'team_signed_out') signedOut();
   }
   document.addEventListener('visibilitychange', recheckUser);
   window.addEventListener('focus', recheckUser);

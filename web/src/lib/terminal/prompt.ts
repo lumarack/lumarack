@@ -3,6 +3,8 @@
 // only ever says one of the three styles and "by default"; the server builds
 // the prompt, and writes nothing on a host.
 
+import { teamId } from '../team/team';
+
 export const promptStyles = ['off', 'powerline', 'blocks', 'plain'] as const;
 export type PromptStyle = (typeof promptStyles)[number];
 
@@ -23,7 +25,8 @@ export interface PromptPrefs {
 
 export const defaultPromptPrefs: PromptPrefs = { style: 'powerline', local: true, ssh: false };
 
-export const promptKey = 'lumarack-shell-prompt';
+/** A team window keeps a choice of its own: what is chosen for this computer's hosts is not chosen for a server's. */
+export const promptKey = teamId ? `lumarack-shell-prompt.${teamId}` : 'lumarack-shell-prompt';
 
 function safeStorage(): Storage | null {
   try {

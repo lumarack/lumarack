@@ -336,18 +336,19 @@ export class Api {
 
   /**
    * An answer's status and JSON body as a result; 401 ends the session here,
-   * unless the request was made with a session replaced since.
+   * unless the request was made with a session replaced since. In a team
+   * window the server's 401 arrives as team_signed_out, and ends it too.
    */
   #result<T>(status: number, data: unknown, retryAfterHeader: string | null, needsSession: boolean, at: number): ApiResult<T> {
     if (status >= 200 && status < 300) return { ok: true, status, data: data as T };
     const message = messageOf(data, status);
     const code = codeOf(data);
     if (status === 403 && code === 'totp_required') for (const tell of this.#totpRequired) tell();
+    if ((status === 401 || (teamId !== '' && code === 'team_signed_out')) && !this.#stale(at)) {
+      this.#csrfToken = null;
+      if (needsSession) this.#onUnauthorized();
+    }
     if (status === 401) {
-      if (!this.#stale(at)) {
-        this.#csrfToken = null;
-        if (needsSession) this.#onUnauthorized();
-      }
       return { ok: false, kind: 'unauthorized', status: 401, message, code };
     }
     if (status === 429) {

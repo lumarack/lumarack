@@ -7,6 +7,7 @@
   when and what. The server decides every permission.
 -->
 <script lang="ts">
+  import { teamId } from '../team/team';
   import PageHeader from '../components/PageHeader.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
@@ -71,7 +72,8 @@ steps:
   const bytes = $derived(new TextEncoder().encode(body).length);
   const diff = $derived(diffFrom && opened ? diffLines(diffFrom.body, opened.body) : []);
 
-  const seenKey = (ws: string, id: string) => `lumarack.runbook.ran.${ws}.${id}`;
+  // A server chooses its IDs, so a team window's keys carry which server.
+  const seenKey = (ws: string, id: string) => `lumarack.runbook.ran.${teamId ? `${teamId}.` : ''}${ws}.${id}`;
   function lastRan(ws: string, id: string): number | null {
     try {
       const n = Number(localStorage.getItem(seenKey(ws, id)));
