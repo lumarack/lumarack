@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,10 +210,10 @@ func TestAskSendsWhatWasShown(t *testing.T) {
 		strings.ContainsRune(p.Message, 0x1b) || p.Redacted < 2 || !strings.Contains(p.Message, `"web-01"`) {
 		t.Errorf("preview:\n%s", p.Message)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, "other"); !errors.Is(err, ErrChanged) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, "other"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a different hash: %v", err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,11 +463,11 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, ErrBusy) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second at once: %v", err)
 	}
 	if err := s.Cancel("u", "w", j.ID); err != nil {
@@ -480,7 +481,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		mu.Lock()
 		status = code
 		mu.Unlock()
-		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +491,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		}
 	}
 	for range maxPerHour {
-		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 		if errors.Is(err, ErrLimit) {
 			return
 		}
@@ -549,12 +550,21 @@ func TestSealedAndEndedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.vault.sealed = true
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrSealed) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, vault.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 	s.vault.sealed = false
 	s.recheck = 10 * time.Millisecond
-	sealing, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	var ended atomic.Bool
+	expiring, err := s.Start(t.Context(), "u", "w", Session{Ref: "old", Valid: func(context.Context) bool { return !ended.Load() }}, in, p.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended.Store(true)
+	if got := wait(t, s.Service, expiring.ID); got.State != StateCancelled {
+		t.Errorf("session expired while running: %+v", got)
+	}
+	sealing, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +577,7 @@ func TestSealedAndEndedSessions(t *testing.T) {
 	s.vault.mu.Lock()
 	s.vault.sealed = false
 	s.vault.mu.Unlock()
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +693,10 @@ func TestKeyIsBoundToItsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrCorrupt) || asked {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, vault.ErrCorrupt) || asked {
 		t.Fatalf("%v, asked %v", err, asked)
 	}
 }
+
+// testSession never ends by itself.
+var testSession = Session{Ref: "sess", Valid: func(context.Context) bool { return true }}
