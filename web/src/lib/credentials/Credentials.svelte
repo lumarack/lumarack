@@ -150,7 +150,7 @@
     if (usage[p.id] === undefined) void toggleUsage(p);
   }
 
-  const kindText = (k: Profile['kind']) => (k === 'ssh' ? 'SSH' : 'BMC');
+  const kindText = (k: Profile['kind']) => ({ ssh: 'SSH', bmc: 'BMC', vnc: 'VNC' })[k];
   const typeText = (t: Profile['secretType']) => (t === 'password' ? 'Password' : 'Private key');
   const link = (kind: 'host' | 'folder', id: string) =>
     `/?${new URLSearchParams({ w: current?.id ?? '', [kind]: id })}`;
@@ -180,7 +180,7 @@
   {/if}
 {/snippet}
 
-<main class="credentials">
+<main class="credentials lr-page">
   <PageHeader
     title={pages.credentials.label}
     icon={pages.credentials.icon}

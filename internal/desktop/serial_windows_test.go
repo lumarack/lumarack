@@ -184,6 +184,36 @@ func TestOVFileCloseUnblocksRead(t *testing.T) {
 	}
 }
 
+// Close's cancel can finish a read before the reader sees the close event:
+// the read still ends as closed, not as aborted. The order is forced here.
+func TestOVFileCancelledByCloseReadsAsClosed(t *testing.T) {
+	t.Parallel()
+	f, _ := pipePair(t)
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(ev) }()
+	ov := windows.Overlapped{HEvent: ev}
+	var n uint32
+	rerr := windows.ReadFile(f.h, make([]byte, 8), &n, &ov)
+	if !errors.Is(rerr, windows.ERROR_IO_PENDING) {
+		t.Fatalf("read did not wait: %v", rerr)
+	}
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	if err := windows.CancelIoEx(f.h, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := windows.WaitForSingleObject(ev, 5000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.wait(rerr, &ov); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("read err = %v", err)
+	}
+}
+
 func TestOVFileEOF(t *testing.T) {
 	t.Parallel()
 	f, cli := pipePair(t)

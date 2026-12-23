@@ -155,3 +155,78 @@ func (g Guard) Dial(ctx context.Context, address string, port int) (net.Conn, st
 	}
 	return nil, last, ErrUnreachable
 }
+
+// DialLocal is Dial for a service an administrator deliberately placed on
+// this computer or its private network, such as a local language model
+// (R0.12, T151): every resolved address must be loopback or private, and a
+// metadata address is refused even there. It never reaches the internet.
+func (g Guard) DialLocal(ctx context.Context, address string, port int) (net.Conn, error) {
+	if port < 1 || port > 65535 {
+		return nil, ErrDenied
+	}
+	addrs, err := g.localAddrs(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		dctx, cancel := context.WithTimeout(ctx, g.Timeout)
+		c, err := g.Dialer.DialContext(dctx, "tcp", netip.AddrPortFrom(a, uint16(port)).String()) // #nosec G115 -- checked above
+		cancel()
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, ErrUnreachable
+}
+
+// Check resolves address and applies the rules of Dial, or of DialLocal when
+// local, without connecting.
+func (g Guard) Check(ctx context.Context, address string, local bool) error {
+	if local {
+		_, err := g.localAddrs(ctx, address)
+		return err
+	}
+	addrs, err := g.resolve(ctx, address)
+	if err != nil {
+		return err
+	}
+	self, err := g.Self(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		if self(a) {
+			return ErrDenied
+		}
+	}
+	return nil
+}
+
+// localAddrs resolves address for DialLocal.
+func (g Guard) localAddrs(ctx context.Context, address string) ([]netip.Addr, error) {
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(address); err == nil {
+		addrs = []netip.Addr{ip}
+	} else {
+		rctx, cancel := context.WithTimeout(ctx, g.Timeout)
+		defer cancel()
+		got, err := g.Resolver.LookupNetIP(rctx, "ip", address)
+		if err != nil || len(got) == 0 {
+			return nil, ErrUnreachable
+		}
+		addrs = got
+	}
+	out := make([]netip.Addr, 0, min(len(addrs), maxResolvedAddrs))
+	for _, a := range addrs {
+		if a.Zone() != "" || !a.Unmap().IsLoopback() && (!a.Unmap().IsPrivate() || inventory.DeniedAddr(a)) {
+			return nil, ErrDenied
+		}
+		if len(out) < maxResolvedAddrs {
+			out = append(out, a.Unmap())
+		}
+	}
+	return out, nil
+}

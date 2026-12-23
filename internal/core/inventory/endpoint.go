@@ -50,6 +50,10 @@ type EndpointUpdate struct {
 	Username *string
 	Domain   *string
 	Share    *Share
+	// Credential and CredentialUnverified change a VNC endpoint's stored
+	// password assignment; they need manage_credentials.
+	Credential           *string
+	CredentialUnverified *bool
 }
 
 // Endpoint kinds and their default ports.
@@ -174,7 +178,7 @@ func (s *Service) CreateEndpoint(ctx context.Context, actorID, workspaceID, host
 		if err := org.AuthorizeHostEdit(ctx, s.authz, actorID, workspaceID, hostID, ErrNotFound); err != nil {
 			return err
 		}
-		return createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details)
+		return s.createEndpoint(ctx, tx, actorID, workspaceID, &e, in.Address, ev.Details)
 	})
 	if err != nil {
 		return Endpoint{}, err
@@ -191,7 +195,7 @@ func (s *Service) CreateEndpointTx(ctx context.Context, tx *sql.Tx, actorID, wor
 	ev := newEvent(ActionEndpointCreate, actorID, workspaceID, "endpoint:"+e.ID)
 	ev.Details["host"] = auditID(hostID)
 	maps.Copy(ev.Details, details)
-	if err := createEndpoint(ctx, tx, workspaceID, &e, in.Address, ev.Details); err != nil {
+	if err := s.createEndpoint(ctx, tx, actorID, workspaceID, &e, in.Address, ev.Details); err != nil {
 		return Endpoint{}, err
 	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
@@ -202,7 +206,7 @@ func (s *Service) CreateEndpointTx(ctx context.Context, tx *sql.Tx, actorID, wor
 
 // createEndpoint checks and inserts e with address, recording it in
 // details.
-func createEndpoint(ctx context.Context, tx *sql.Tx, workspaceID string, e *Endpoint, address string, details map[string]any) error {
+func (s *Service) createEndpoint(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, e *Endpoint, address string, details map[string]any) error {
 	def, ok := defaultPorts[e.Kind]
 	if !ok {
 		return ErrInvalidKind
@@ -245,6 +249,18 @@ func createEndpoint(ctx context.Context, tx *sql.Tx, workspaceID string, e *Endp
 		return ErrTooManyEndpoints
 	}
 	if IsRemoteKind(e.Kind) {
+		e.CredentialPath = ""
+		if e.Credential != "" {
+			if err := s.assignCredential(ctx, tx, actorID, workspaceID, *e, details); err != nil {
+				return err
+			}
+			path, err := pathNow(ctx, tx, workspaceID, *e)
+			if err != nil {
+				return err
+			}
+			e.CredentialPath = path
+			details["credential_path"] = path
+		}
 		return insertRemote(ctx, tx, workspaceID, *e)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO endpoints (id, host_id, kind, address, port, driver)
@@ -274,8 +290,43 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			was := map[string]any{}
 			remoteDetails(was, e)
 			ev.Details["was"] = was
+			wasCredential, wasUnverified, wasVia := e.Credential, e.CredentialUnverified, e.Via
 			if err := changeRemote(&e, u); err != nil {
 				return err
+			}
+			// A new destination is not the one the assignment was made for
+			// (T44, T45): it goes, unless this request makes it anew.
+			moved := e.Address != oldAddress || e.Port != oldPort || e.Via != wasVia
+			switch {
+			case moved && u.Credential == nil:
+				e.Credential, e.CredentialUnverified, e.CredentialPath = "", false, ""
+				if wasCredential != "" {
+					ev.Details["credential_cleared"] = true
+				}
+			case u.Credential != nil || u.CredentialUnverified != nil:
+				path := ""
+				if e.Credential != "" {
+					var err error
+					if path, err = pathNow(ctx, tx, workspaceID, e); err != nil {
+						return err
+					}
+				}
+				// Consent was for one destination and path: elsewhere it
+				// counts only if this request gives it again.
+				if (moved || path != e.CredentialPath) && (u.CredentialUnverified == nil || !*u.CredentialUnverified) {
+					e.CredentialUnverified = false
+				}
+				// The same choice on the same path changes nothing.
+				if moved || e.Credential != wasCredential || e.CredentialUnverified != wasUnverified ||
+					path != e.CredentialPath {
+					if err := s.assignCredential(ctx, tx, actorID, workspaceID, e, ev.Details); err != nil {
+						return err
+					}
+					e.CredentialPath = path
+				}
+			}
+			if e.Credential != "" {
+				ev.Details["credential_path"] = e.CredentialPath
 			}
 			endpointDetails(ev.Details, hostID, e)
 			remoteDetails(ev.Details, e)
@@ -284,7 +335,8 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			}
 			return updateRemote(ctx, tx, workspaceID, e)
 		}
-		if u.Via != nil || u.Username != nil || u.Domain != nil || u.Share != nil {
+		if u.Via != nil || u.Username != nil || u.Domain != nil || u.Share != nil || u.Credential != nil ||
+			u.CredentialUnverified != nil {
 			return ErrInvalidVia
 		}
 		moved := false
@@ -387,6 +439,15 @@ func changeRemote(e *Endpoint, u EndpointUpdate) error {
 	}
 	if u.Share != nil {
 		e.Share = *u.Share
+	}
+	if u.Credential != nil {
+		e.Credential = *u.Credential
+		if e.Credential == "" {
+			e.CredentialUnverified = false
+		}
+	}
+	if u.CredentialUnverified != nil {
+		e.CredentialUnverified = *u.CredentialUnverified
 	}
 	return checkRemote(e, address)
 }

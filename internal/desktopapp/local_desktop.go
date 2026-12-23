@@ -9,6 +9,7 @@ import (
 	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/localterm"
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // addLocalTerminal gives the API the shells of this computer (R0.11) and
@@ -38,9 +39,10 @@ func (a localAdapter) Shells() ([]api.LocalShell, error) {
 	return out, nil
 }
 
-func (a localAdapter) Open(ctx context.Context, actorID, workspaceID, shellID string, cols, rows int) (api.LocalSession, error) {
+func (a localAdapter) Open(ctx context.Context, actorID, workspaceID, shellID string, cols, rows int, prompt string) (api.LocalSession, error) {
+	style, _ := shellprompt.ParseStyle(prompt)
 	s, err := a.Service.Open(ctx, localterm.Request{ActorID: actorID, WorkspaceID: workspaceID, ShellID: shellID,
-		Cols: cols, Rows: rows})
+		Cols: cols, Rows: rows, Prompt: style})
 	if err != nil {
 		return nil, err // never a nil *Session in a non-nil interface
 	}

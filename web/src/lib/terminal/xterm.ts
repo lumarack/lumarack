@@ -13,6 +13,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { RecordSource } from '../macros/recorder.svelte';
 import { readAt } from './buffer';
 import { linksAt } from './links';
+import { directoryOf } from './osc7';
 import { searchRows, type Match } from './search';
 import { attachHighlighter, type HighlightPalette, type HighlightRule } from './highlight';
 
@@ -33,6 +34,8 @@ export interface Xterm extends RecordSource {
   showMatch(match: Match): void;
   /** The user Ctrl or Cmd clicked a link. Nothing else calls this. */
   onLink(f: (url: string) => void): void;
+  /** The shell reported its directory (OSC 7): a checked path, still the host's words. */
+  onDirectory(f: (path: string) => void): void;
   /** The terminal processed a line feed. */
   onLineFeed(f: () => void): void;
   write(data: Uint8Array): void;
@@ -189,6 +192,12 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     },
     onLink: (f) => (linked = f),
     onData: (f) => void term.onData(f),
+    onDirectory: (f) =>
+      void term.parser.registerOscHandler(7, (data) => {
+        const path = directoryOf(data);
+        if (path !== null) f(path);
+        return true;
+      }),
     onLineFeed: (f) => void term.onLineFeed(f),
     altScreen: () => term.buffer.active.type === 'alternate',
     mark: () => {

@@ -257,7 +257,7 @@
   {#if iso}<time datetime={iso} title={new Date(iso).toLocaleString()}>{relativeTime(new Date(iso))}</time>{/if}
 {/snippet}
 
-<main class="discovery">
+<main class="discovery lr-page">
   <PageHeader
     title={pages.discovery.label}
     icon={pages.discovery.icon}
@@ -306,7 +306,7 @@
         </ul>
       {/if}
       {#if admin && ranges}
-        <form class="inline" onsubmit={allow}>
+        <form class="lr-formrow" onsubmit={allow}>
           <Input label="Range to allow" mono bind:value={newRange} placeholder="10.0.0.0/16" error={rangeError} autocomplete="off" />
           <Button type="submit" disabled={rangeBusy || !newRange.trim()}>Allow range</Button>
         </form>
@@ -317,7 +317,7 @@
 
     <section aria-labelledby="disc-scan">
       <h2 id="disc-scan" class="heading-2">Scan</h2>
-      <form class="inline" onsubmit={scan}>
+      <form class="lr-formrow" onsubmit={scan}>
         <Input
           label="Range to scan"
           mono
@@ -446,13 +446,6 @@
 
   .muted {
     color: var(--ink-200);
-  }
-
-  .inline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--space-3);
   }
 
   .ranges {

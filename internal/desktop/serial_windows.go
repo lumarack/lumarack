@@ -349,6 +349,13 @@ func (f *ovFile) release() {
 	f.mu.Unlock()
 }
 
+// isClosed reports whether Close has begun.
+func (f *ovFile) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
 // wait finishes one overlapped call that returned err (nil, or
 // ERROR_IO_PENDING): it waits for completion or for Close, cancelling on
 // Close, and returns the byte count.
@@ -373,6 +380,11 @@ func (f *ovFile) wait(err error, ov *windows.Overlapped) (uint32, error) {
 	}
 	var n uint32
 	if err := windows.GetOverlappedResult(f.h, ov, &n, true); err != nil {
+		// Close's own cancel may have finished the operation before the
+		// close event was looked at.
+		if errors.Is(err, windows.ERROR_OPERATION_ABORTED) && f.isClosed() {
+			return n, io.ErrClosedPipe
+		}
 		return n, err
 	}
 	return n, nil
@@ -403,10 +415,7 @@ func (f *ovFile) Read(p []byte) (int, error) {
 			return int(n), nil
 		case rerr == nil:
 			// The driver's wait slice ended; wait again unless closing.
-			f.mu.Lock()
-			closed := f.closed
-			f.mu.Unlock()
-			if closed {
+			if f.isClosed() {
 				return 0, io.ErrClosedPipe
 			}
 		case errors.Is(rerr, windows.ERROR_BROKEN_PIPE), errors.Is(rerr, windows.ERROR_HANDLE_EOF):

@@ -16,6 +16,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/sshx"
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // msgRecordingUnavailable is the refusal when a terminal must be recorded
@@ -26,7 +27,7 @@ const msgRecordingUnavailable = "This terminal must be recorded, but recording i
 // terminals. The service checks connect again and audits every terminal.
 type Terminals interface {
 	OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
-		size sshx.TerminalSize) (*sshx.Terminal, error)
+		size sshx.TerminalSize, prompt ...sshx.Prompt) (*sshx.Terminal, error)
 }
 
 // Terminal bounds.
@@ -179,7 +180,7 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		}
 	}
 
-	term, err := h.terms.OpenTerminal(ctx, sess.User.ID, ws, hostID, endpointID, size)
+	term, err := h.terms.OpenTerminal(ctx, sess.User.ID, ws, hostID, endpointID, size, queryPrompt(r))
 	if err != nil {
 		if errors.Is(err, sshx.ErrNotAudited) {
 			h.logger.Error("opening terminal", "err", err)
@@ -443,6 +444,17 @@ func querySize(r *http.Request) (sshx.TerminalSize, bool) {
 	rows, err2 := strconv.Atoi(q.Get("rows"))
 	size := sshx.TerminalSize{Cols: cols, Rows: rows}
 	return size, err1 == nil && err2 == nil && size.Valid()
+}
+
+// queryPrompt reads the prompt the user wants: a style of a closed list and
+// whether it is their default. Anything else is no prompt.
+func queryPrompt(r *http.Request) sshx.Prompt {
+	q := r.URL.Query()
+	style, ok := shellprompt.ParseStyle(q.Get("prompt"))
+	if !ok {
+		return sshx.Prompt{}
+	}
+	return sshx.Prompt{Style: style, ByDefault: q.Get("promptDefault") == "1"}
 }
 
 // terminalRefusal maps an OpenTerminal error to a code and a constant

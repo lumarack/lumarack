@@ -397,7 +397,7 @@
   onMount(() => {
     // A pane that waits for Connect opens no SFTP connection (T9.2d).
     if (pane.disconnected) return;
-    void own.load('');
+    void own.load(untrack(() => pane.startPath ?? ''));
     void jobs.refresh();
   });
 

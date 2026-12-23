@@ -18,7 +18,7 @@
   const desktop = shell?.desktop?.() ?? false;
 </script>
 
-<main class="admin">
+<main class="admin lr-page">
   <PageHeader
     title={pages.admin.label}
     icon={pages.admin.icon}
@@ -45,6 +45,6 @@
     flex-direction: column;
     gap: var(--space-4);
     padding: var(--space-6);
-    max-width: 64rem;
+    --page-max: 64rem;
   }
 </style>

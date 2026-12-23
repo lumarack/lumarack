@@ -7,6 +7,7 @@
   no actions.
 -->
 <script lang="ts">
+  import { apiHref } from '../team/team';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import FileIcon from '@lucide/svelte/icons/file';
@@ -427,7 +428,7 @@
                 {#if opens(r)}
                   <button type="button" class="entry mono-small" tabindex="-1" onclick={() => go(full)}>{r.name}{link}</button>
                 {:else if isFile(r) && host && canDownload}
-                  <a class="entry mono-small" tabindex="-1" draggable="false" href={downloadHref(host, full)} download="" aria-label="Download {r.name}">{r.name}{link}</a>
+                  <a class="entry mono-small" tabindex="-1" draggable="false" href={apiHref(downloadHref(host, full))} download="" aria-label="Download {r.name}">{r.name}{link}</a>
                 {:else}
                   <span class="mono-small">{r.name}{link}</span>
                   {#if r.unsafe}<span class="small">(name not safe to use: no actions)</span>{/if}

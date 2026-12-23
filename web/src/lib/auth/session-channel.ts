@@ -1,9 +1,12 @@
 // What one window of the app tells the others: a sign-out or a desktop Lock
 // clears every window, not only the one where it was pressed (T110). The
 // message names no user and carries nothing else.
+import { teamId } from '../team/team';
+
 export type SessionMessage = 'signed-out' | 'lock';
 
-const name = 'lumarack-session';
+// A team window's sign-out concerns its own server only.
+const name = teamId ? `lumarack-session:${teamId}` : 'lumarack-session';
 
 export interface SessionChannel {
   say(m: SessionMessage): void;

@@ -58,7 +58,7 @@
       {/each}
     </ul>
   {/if}
-  <form class="add" onsubmit={add}>
+  <form class="lr-formrow" onsubmit={add}>
     <div class="lr-field">
       <label class="lr-field__label" for="grant-folder-{username}">Folder for {username}</label>
       <select id="grant-folder-{username}" class="lr-input" bind:value={folder} {disabled}>
@@ -101,16 +101,11 @@
     list-style: none;
   }
 
-  li,
-  .add {
+  li {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-3);
-  }
-
-  li {
     align-items: center;
+    gap: var(--space-3);
   }
 
   .path {

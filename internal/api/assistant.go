@@ -1,0 +1,198 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/lumarack/lumarack/internal/core/assistant"
+	"github.com/lumarack/lumarack/internal/core/netguard"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
+)
+
+// Assistant proposes commands and explains text (R0.12). It returns text and
+// has no way to reach a host (T147).
+type Assistant interface {
+	Config(ctx context.Context) (assistant.Config, error)
+	Configure(ctx context.Context, actorID string, ch assistant.Change) (assistant.Config, error)
+	Status(ctx context.Context, userID, workspaceID string) (assistant.Config, error)
+	EndSession(ref string)
+	Preview(ctx context.Context, userID, workspaceID string, in assistant.Input) (assistant.Preview, error)
+	Start(ctx context.Context, userID, workspaceID, session string, in assistant.Input, hash string) (assistant.Job, error)
+	Job(userID, workspaceID, id string) (assistant.Job, error)
+	Cancel(userID, workspaceID, id string) error
+}
+
+// maxAssistantBody bounds a request to the assistant: its text and question,
+// escaped in JSON, and the chosen hosts.
+const maxAssistantBody = 256 << 10
+
+type assistantHandlers struct {
+	s      Assistant
+	logger *slog.Logger
+}
+
+func (h *assistantHandlers) register(rt *router) {
+	settings := instance(rbac.PermManageSettings)
+	rt.handle("GET /api/admin/assistant", settings, h.ready(h.config))
+	rt.handle("PUT /api/admin/assistant", settings, h.ready(h.configure))
+	// A caller needs connect on each host named, or on some host when none
+	// is; a request is its owner's only.
+	own := workspace(rbac.PermConnect).scopedOwn()
+	rt.handle("GET /api/workspaces/{workspace}/assistant", own, h.ready(h.status))
+	rt.handle("POST /api/workspaces/{workspace}/assistant/preview", own, h.ready(h.preview))
+	rt.handle("POST /api/workspaces/{workspace}/assistant/requests", own, h.ready(h.start))
+	rt.handle("GET /api/workspaces/{workspace}/assistant/requests/{request}", own, h.ready(h.job))
+	rt.handle("DELETE /api/workspaces/{workspace}/assistant/requests/{request}", own, h.ready(h.cancel))
+}
+
+// ready answers for a server built without the assistant.
+func (h *assistantHandlers) ready(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.s == nil {
+			writeError(w, http.StatusServiceUnavailable, "The assistant is not available.")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (h *assistantHandlers) fail(w http.ResponseWriter, doing string, err error) {
+	switch {
+	case errors.Is(err, assistant.ErrOff):
+		writeError(w, http.StatusConflict, "The assistant is not set up, or it is turned off.")
+	case errors.Is(err, assistant.ErrChanged):
+		writeError(w, http.StatusConflict, "What would be sent has changed. Look at it again before you send it.")
+	case errors.Is(err, assistant.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "Check this: "+err.Error()+".")
+	case errors.Is(err, assistant.ErrNotFound):
+		writeError(w, http.StatusNotFound, "No such host or request.")
+	case errors.Is(err, assistant.ErrBusy):
+		w.Header().Set("Retry-After", "10")
+		writeError(w, http.StatusTooManyRequests, "A request is still running. Wait for it or cancel it.")
+	case errors.Is(err, assistant.ErrLimit):
+		writeError(w, http.StatusTooManyRequests, "The assistant’s hourly or daily limit is reached. Try again later.")
+	case errors.Is(err, netguard.ErrDenied):
+		writeError(w, http.StatusBadRequest,
+			"That address is not allowed. A local model is on this computer or its private network; other providers are not.")
+	case errors.Is(err, netguard.ErrUnreachable):
+		writeError(w, http.StatusBadRequest, "That name cannot be resolved.")
+	case errors.Is(err, vault.ErrSealed):
+		writeError(w, http.StatusServiceUnavailable, "The vault is sealed. Unseal it first.")
+	default:
+		h.logger.Error(doing, "error", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong.")
+	}
+}
+
+func (h *assistantHandlers) config(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.s.Config(r.Context())
+	if err != nil {
+		h.fail(w, "reading the assistant's configuration", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+type assistantConfigBody struct {
+	Enabled    bool   `json:"enabled"`
+	Provider   string `json:"provider"`
+	BaseURL    string `json:"baseUrl"`
+	Model      string `json:"model"`
+	DailyLimit int    `json:"dailyLimit"`
+	APIKey     string `json:"apiKey"`
+	RemoveKey  bool   `json:"removeKey"`
+}
+
+func (h *assistantHandlers) configure(w http.ResponseWriter, r *http.Request) {
+	var body assistantConfigBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	sess, _ := sessionFrom(r.Context())
+	key := []byte(body.APIKey)
+	defer clear(key)
+	cfg, err := h.s.Configure(r.Context(), sess.User.ID, assistant.Change{Enabled: body.Enabled,
+		Provider: body.Provider, BaseURL: body.BaseURL, Model: body.Model, DailyLimit: body.DailyLimit,
+		Key: key, RemoveKey: body.RemoveKey})
+	if err != nil {
+		h.fail(w, "saving the assistant's configuration", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+// status is what a user may know: whether it is on, and where text goes.
+func (h *assistantHandlers) status(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	cfg, err := h.s.Status(r.Context(), sess.User.ID, r.PathValue(workspacePathValue))
+	if err != nil {
+		h.fail(w, "reading the assistant's status", err)
+		return
+	}
+	out := map[string]any{"enabled": cfg.Enabled}
+	if cfg.Enabled {
+		out["provider"], out["address"], out["model"] = cfg.Provider, cfg.BaseURL, cfg.Model
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *assistantHandlers) preview(w http.ResponseWriter, r *http.Request) {
+	var in assistant.Input
+	if !decodeJSONMax(w, r, &in, maxAssistantBody) {
+		return
+	}
+	sess, _ := sessionFrom(r.Context())
+	p, err := h.s.Preview(r.Context(), sess.User.ID, r.PathValue(workspacePathValue), in)
+	if err != nil {
+		h.fail(w, "previewing an assistant request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+type assistantStartBody struct {
+	assistant.Input
+	Hash string `json:"hash"`
+}
+
+func (h *assistantHandlers) start(w http.ResponseWriter, r *http.Request) {
+	var body assistantStartBody
+	if !decodeJSONMax(w, r, &body, maxAssistantBody) {
+		return
+	}
+	sess, _ := sessionFrom(r.Context())
+	c, err := r.Cookie(SessionCookie)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "Log in to continue.")
+		return
+	}
+	job, err := h.s.Start(r.Context(), sess.User.ID, r.PathValue(workspacePathValue), sessionRef(c.Value),
+		body.Input, body.Hash)
+	if err != nil {
+		h.fail(w, "asking the assistant", err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (h *assistantHandlers) job(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	job, err := h.s.Job(sess.User.ID, r.PathValue(workspacePathValue), r.PathValue("request"))
+	if err != nil {
+		h.fail(w, "reading an assistant request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (h *assistantHandlers) cancel(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if err := h.s.Cancel(sess.User.ID, r.PathValue(workspacePathValue), r.PathValue("request")); err != nil {
+		h.fail(w, "cancelling an assistant request", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

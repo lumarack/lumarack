@@ -33,6 +33,7 @@ vi.mock('./xterm', () => ({
       showMatch() {},
       onLink() {},
       onLineFeed() {},
+      onDirectory() {},
       altScreen: () => false,
       mark: () => null,
       onKey(f: (e: KeyboardEvent) => boolean) {
@@ -246,6 +247,7 @@ const settings: Reply = {
       terminal_font_size: unset,
       default_tags: unset,
       host_stats: unset,
+      shell_prompt: unset,
     },
   },
 };

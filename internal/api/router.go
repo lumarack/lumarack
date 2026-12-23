@@ -539,36 +539,8 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		ctx, cancel := context.WithTimeout(r.Context(), upgradeTimeout)
 		defer cancel()
 		r = r.WithContext(ctx)
-		// Upgrade and Origin come first, so that a foreign page or a BMC
-		// subdomain never touches the session (last_seen) or its audit.
-		if !isWebSocketUpgrade(r) {
-			writeError(w, http.StatusBadRequest, "This endpoint expects a WebSocket connection.")
-			return
-		}
-		if o := r.Header.Values("Origin"); len(o) != 1 || !rt.origins.allowedOrigin(o[0]) {
-			writeError(w, http.StatusForbidden, "The request did not come from this site.")
-			return
-		}
-		sess, token, ok := rt.authenticate(w, r)
+		sess, token, ok := rt.upgradable(w, r, a)
 		if !ok {
-			return
-		}
-		if sess.User.PasswordChangeRequired {
-			rt.deny(r, sess, a, "", "password_change_required")
-			writeError(w, http.StatusForbidden, passwordChangeRequiredMsg)
-			return
-		}
-		if reason := csrfProtocolCheck(r, token); reason != "" {
-			rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-			writeError(w, http.StatusForbidden, csrfRejectedMsg)
-			return
-		}
-		// A socket ticket belongs to the session it was issued to.
-		if ref, ok := ticketRefFrom(r); ok && ref != sessionRef(token) {
-			writeError(w, http.StatusForbidden, "The connection was not authorized. Try again.")
-			return
-		}
-		if !rt.authorize(w, r, sess, a) {
 			return
 		}
 		vctx, ok := rt.withVisible(w, r.WithContext(ctx), sess, a)
@@ -578,6 +550,90 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		ctx = context.WithValue(vctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		h(w, r.WithContext(ctx), rt.live(token))
+	})
+}
+
+// upgradable runs every check of a WebSocket upgrade, or answers why not.
+func (rt *router) upgradable(w http.ResponseWriter, r *http.Request, a access) (auth.Session, string, bool) {
+	// Upgrade and Origin come first, so that a foreign page or a BMC
+	// subdomain never touches the session (last_seen) or its audit.
+	if !isWebSocketUpgrade(r) {
+		writeError(w, http.StatusBadRequest, "This endpoint expects a WebSocket connection.")
+		return auth.Session{}, "", false
+	}
+	if o := r.Header.Values("Origin"); len(o) != 1 || !rt.origins.allowedOrigin(o[0]) {
+		writeError(w, http.StatusForbidden, "The request did not come from this site.")
+		return auth.Session{}, "", false
+	}
+	sess, token, ok := rt.authenticate(w, r)
+	if !ok {
+		return auth.Session{}, "", false
+	}
+	if sess.User.PasswordChangeRequired {
+		rt.deny(r, sess, a, "", "password_change_required")
+		writeError(w, http.StatusForbidden, passwordChangeRequiredMsg)
+		return auth.Session{}, "", false
+	}
+	if reason := csrfProtocolCheck(r, token); reason != "" {
+		rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
+		writeError(w, http.StatusForbidden, csrfRejectedMsg)
+		return auth.Session{}, "", false
+	}
+	// A socket ticket belongs to the session it was issued to.
+	if ref, ok := ticketRefFrom(r); ok && ref != sessionRef(token) {
+		writeError(w, http.StatusForbidden, "The connection was not authorized. Try again.")
+		return auth.Session{}, "", false
+	}
+	if !rt.authorize(w, r, sess, a) {
+		return auth.Session{}, "", false
+	}
+	return sess, token, true
+}
+
+// relaySocket registers h for a WebSocket the desktop passes on to a team
+// server: an instance route with the checks of every upgrade.
+func (rt *router) relaySocket(pattern string, a access, h http.HandlerFunc) {
+	method, path, _ := strings.Cut(pattern, " ")
+	if method != http.MethodGet || a.kind != accessInstance || !strings.HasPrefix(path, "/api/") || !rt.desktop {
+		panic(fmt.Sprintf("api: relayed WebSocket route %q must be a desktop instance GET", pattern))
+	}
+	rt.declare(pattern, a)
+	rt.wsRoutes = append(rt.wsRoutes, pattern)
+	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), upgradeTimeout)
+		_, token, ok := rt.upgradable(w, r.WithContext(ctx), a)
+		cancel()
+		if !ok {
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), liveKey{}, rt.live(token))))
+	})
+}
+
+// relay registers h for requests the desktop passes on to a team server:
+// instance routes served outside the request timeout, which the team
+// server's own limits replace. A read gets no Origin or CSRF check, so it
+// must be same-origin by Sec-Fetch-Site; a write takes what every route
+// takes (T13, T19).
+func (rt *router) relay(pattern string, a access, h http.HandlerFunc) {
+	method, path, _ := strings.Cut(pattern, " ")
+	if a.kind != accessInstance || !strings.HasPrefix(path, "/api/") || !rt.desktop {
+		panic(fmt.Sprintf("api: relay route %q must be a desktop instance route", pattern))
+	}
+	rt.declare(pattern, a)
+	rt.streamRoutes = append(rt.streamRoutes, pattern)
+	next := rt.guarded(pattern, a, h)
+	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(streamIdle))
+		_ = rc.SetWriteDeadline(time.Now().Add(streamIdle))
+		if method == http.MethodGet {
+			if !sameOriginFetch(r, rt.desktop) {
+				writeError(w, http.StatusForbidden, "The request did not come from this site.")
+				return
+			}
+		}
+		next(w, r)
 	})
 }
 
@@ -624,6 +680,9 @@ var publicWrites = map[string]bool{
 	// Desktop mode only: no user exists yet, and the handler has no socket
 	// (T8.D1 Decision 2).
 	"POST /api/desktop/setup": true,
+	// A desktop app has no session yet: the one-time code and its PKCE
+	// verifier are the proof, and only JSON from no other origin passes.
+	"POST /api/desktop-grant/redeem": true,
 }
 
 // passwordChangeRoutes are the only authenticated routes a session may call

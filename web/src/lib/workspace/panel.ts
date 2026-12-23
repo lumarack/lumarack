@@ -1,4 +1,6 @@
 import { errorText, type Api } from '../api';
+import { openServerWeb } from '../team/api';
+import { teamId } from '../team/team';
 import { bmcPanelDesktop, bmcTicket } from './api';
 
 export type PanelResult = { ok: true } | { ok: false; error: string; status?: number } | { ok: 'blocked'; url: string };
@@ -9,6 +11,7 @@ export type PanelResult = { ok: true } | { ok: false; error: string; status?: nu
  * shows later can never reach the app's window. null when blocked.
  */
 export function blankTab(): Window | null {
+  if (teamId) return null;
   const w = window.open('about:blank', '_blank');
   if (w) w.opener = null;
   return w;
@@ -24,6 +27,11 @@ export function blankTab(): Window | null {
  * itself: no tab opens here, and the page never holds the ticket.
  */
 export async function openPanel(api: Api, ws: string, host: string, ep: string, desktop = false, tab?: Window | null): Promise<PanelResult> {
+  // A team server's panels are opened by its own web app (R0.12).
+  if (teamId) {
+    const res = await openServerWeb(api);
+    return res.ok ? { ok: true } : { ok: false, error: errorText(res), status: res.status };
+  }
   if (desktop) {
     const res = await bmcPanelDesktop(api, ws, host, ep);
     return res.ok ? { ok: true } : { ok: false, error: errorText(res), status: res.status };

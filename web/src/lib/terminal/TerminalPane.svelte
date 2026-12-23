@@ -18,6 +18,7 @@
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Search from '@lucide/svelte/icons/search';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import Highlighter from '@lucide/svelte/icons/highlighter';
@@ -39,6 +40,7 @@
   import type { Environment } from '../types';
   import { beep } from './bell';
   import LinkDialog from './LinkDialog.svelte';
+  import { localPromptQuery, sshPromptQuery } from './prompt';
   import { checkLink, type Link } from './links';
   import { delays, Reconnector } from './reconnect.svelte';
   import SearchBar from './SearchBar.svelte';
@@ -81,6 +83,8 @@
     onShowHostKey: () => void;
     /** Told this pane's terminal session, for the statistics bar (T9.1); null when it goes. */
     onSession?: (session: TerminalSession | null) => void;
+    /** The directory the shell reports (OSC 7); null when another shell starts or the pane goes. */
+    onDirectory?: (path: string | null) => void;
     /** How a macro's text reaches this terminal (T9.5); null when it goes. */
     onInserter?: (inserter: Inserter | null) => void;
     /** The pane's reattach ticket, if it takes over a detached terminal (T9.2b); asked once. */
@@ -100,6 +104,8 @@
     recorder?: MacroRecorder;
     /** Fills the app window with this pane (Alt+Shift+F); absent while it already does. */
     onMaximize?: () => void;
+    /** Opens the assistant with the text the user selected here (R0.12); absent while it is off. */
+    onExplain?: (text: string) => void;
   }
 
   let {
@@ -114,6 +120,7 @@
     onReconnect,
     onShowHostKey,
     onSession,
+    onDirectory,
     onInserter,
     takeTicket,
     onMove,
@@ -124,6 +131,7 @@
     onTyped,
     recorder,
     onMaximize,
+    onExplain,
   }: Props = $props();
 
   /**
@@ -147,6 +155,7 @@
   const settings = getUserSettings() ?? new UserSettings(null);
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
   const desktop = getShell()?.desktop?.() ?? false;
+  const webview = getShell()?.webview?.() ?? desktop;
   let screen = $state<HTMLDivElement>();
   let session = $state<TerminalSession | null>(null);
   let ready = $state(false);
@@ -317,7 +326,21 @@
     }
   }
 
+  const noSelection = 'Select text in this terminal first.';
+
+  /** Only what the user selected goes to the assistant, never the output by itself (T149). */
+  function explain() {
+    const text = term?.selection() ?? '';
+    if (!text.trim()) {
+      notice = noSelection;
+      return;
+    }
+    if (notice === noSelection) notice = '';
+    onExplain?.(text);
+  }
+
   const onMouseup = () => {
+    if (notice === noSelection) notice = '';
     if (settings.copyOnSelect) queueMicrotask(() => void copy(term?.selection() ?? ''));
   };
 
@@ -472,7 +495,7 @@
         // terminal is never detached, so it never has one.
         const reattach = plain ? undefined : takeTicket?.();
         let ticket: SocketTicket | undefined;
-        if (desktop) {
+        if (webview) {
           // Bound to the exact path the upgrade will use (the query is not part of it).
           const res = await api.socketTicket(reattach ? `${path}/attach` : path);
           if (gone) return;
@@ -483,12 +506,21 @@
           }
           ticket = res.data;
         }
+        // Another shell: what the last one reported no longer holds.
+        onDirectory?.(null);
         const cols = clamp(t.cols, 500);
         const rows = clamp(t.rows, 200);
         const s = reattach
           ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
           : new TerminalSession(
-              api.terminalSocket(path, cols, rows, ticket, serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : undefined),
+              api.terminalSocket(
+                path,
+                cols,
+                rows,
+                ticket,
+                // The prompt (R0.12): read now, so that a reconnect takes a new choice.
+                serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : local ? localPromptQuery() : telnet ? undefined : sshPromptQuery(),
+              ),
               (d) => t.write(d),
               undefined,
               null,
@@ -520,6 +552,7 @@
       if (!serial) recorder?.register(tab.id, t);
       t.onLineFeed(() => recorder?.lineFeed(tab.id));
       t.onBell(ring);
+      if (!telnet && !serial) t.onDirectory((dir) => onDirectory?.(dir));
       t.onLink((url) => (link = checkLink(url)));
       t.onData((d) => {
         // Before it is sent, so the mark is where its echo will begin.
@@ -567,6 +600,7 @@
       el.removeEventListener('wheel', onPointer, { capture: true });
       session?.close();
       onSession?.(null);
+      onDirectory?.(null);
       onInserter?.(null);
       recorder?.unregister(tab.id);
       term?.dispose();
@@ -649,6 +683,18 @@
     >
       <Search size={16} aria-hidden="true" />
     </button>
+    {#if onExplain}
+      <button
+        type="button"
+        class="act"
+        aria-label="Explain selection: terminal on {tab.hostName}"
+        title="Explain the selected text with the assistant"
+        disabled={!ready}
+        onclick={explain}
+      >
+        <Sparkles size={16} aria-hidden="true" />
+      </button>
+    {/if}
     <button
       type="button"
       class="act extra"

@@ -7,6 +7,7 @@
   when and what. The server decides every permission.
 -->
 <script lang="ts">
+  import { teamId } from '../team/team';
   import PageHeader from '../components/PageHeader.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
@@ -35,6 +36,7 @@
   } from './api';
   import { diffLines } from './diff';
   import RunbookRun from './RunbookRun.svelte';
+  import { takeRunbookDraft } from '../macros/handoff';
   import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
@@ -70,7 +72,8 @@ steps:
   const bytes = $derived(new TextEncoder().encode(body).length);
   const diff = $derived(diffFrom && opened ? diffLines(diffFrom.body, opened.body) : []);
 
-  const seenKey = (ws: string, id: string) => `lumarack.runbook.ran.${ws}.${id}`;
+  // A server chooses its IDs, so a team window's keys carry which server.
+  const seenKey = (ws: string, id: string) => `lumarack.runbook.ran.${teamId ? `${teamId}.` : ''}${ws}.${id}`;
   function lastRan(ws: string, id: string): number | null {
     try {
       const n = Number(localStorage.getItem(seenKey(ws, id)));
@@ -93,7 +96,15 @@ steps:
     phase = 'ready';
     const q = new URL(location.href).searchParams;
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces[0];
-    if (ws) await open(ws, q.get('runbook'));
+    if (!ws) return;
+    await open(ws, q.get('runbook'));
+    // The assistant's draft (R0.12): filled into the editor, saved only by the user.
+    const draft = takeRunbookDraft(ws.id);
+    if (draft !== null && current?.id === ws.id && ws.role === 'admin' && !ws.limited) {
+      begin();
+      body = draft;
+      saveMessage = 'This draft came from the assistant. Read every step before you create the runbook.';
+    }
   }
 
   async function open(ws: Workspace, id: string | null = null) {
@@ -258,7 +269,7 @@ steps:
   void start();
 </script>
 
-<main class="runbooks">
+<main class="runbooks lr-page">
   <PageHeader
     title={pages.runbooks.label}
     icon={pages.runbooks.icon}

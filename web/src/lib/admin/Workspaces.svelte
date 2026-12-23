@@ -83,7 +83,7 @@
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   {#if notice}<p class="body" role="status">{notice}</p>{/if}
 
-  <form class="create" onsubmit={create} aria-label="Create workspace">
+  <form class="lr-formrow" onsubmit={create} aria-label="Create workspace">
     <Input label="New workspace name" name="workspace-name" autocomplete="off" maxlength={128} required bind:value={name} />
     <Button type="submit" variant="primary" disabled={busy}>Create workspace</Button>
   </form>
@@ -139,18 +139,10 @@
     list-style: none;
   }
 
-  .create,
   .row {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
-  }
-
-  .create {
-    align-items: flex-end;
-  }
-
-  .row {
     align-items: center;
+    gap: var(--space-3);
   }
 </style>

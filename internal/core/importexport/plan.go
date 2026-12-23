@@ -329,6 +329,10 @@ func orgSettings(s Settings) org.Settings {
 		v := *s.HostStats
 		st.HostStats = &v
 	}
+	if s.ShellPrompt != nil {
+		v := *s.ShellPrompt
+		st.ShellPrompt = &v
+	}
 	if s.DefaultTags != nil {
 		v := slices.Clone(*s.DefaultTags)
 		if v == nil {

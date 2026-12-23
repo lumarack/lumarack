@@ -22,6 +22,10 @@ const MaxWindows = 8
 // terminals moved out of another window (T9.2b, T9.2c).
 const ViewPopout = "popout"
 
+// ViewTeam is a team server's window: /?team=<server id>, the app's own
+// pages working on that server (R0.12, T141).
+const ViewTeam = "team"
+
 // MainWindowID names the main window as a handoff target. It never
 // matches WindowIDPattern, so no secondary window can take its name.
 const MainWindowID = "main"
@@ -46,7 +50,7 @@ var (
 )
 
 // viewPaths maps each view to its page.
-var viewPaths = map[string]string{ViewPopout: "/popout"}
+var viewPaths = map[string]string{ViewPopout: "/popout", ViewTeam: "/"}
 
 // WindowURL is the in-process URL of view for the window id: a path and a
 // query the shell resolves against the app's own origin, never anything
@@ -59,7 +63,11 @@ func WindowURL(view, id string) (string, error) {
 	if !WindowIDPattern.MatchString(id) {
 		return "", ErrBadWindowID
 	}
-	return path + "?" + url.Values{"w": {id}}.Encode(), nil
+	key := "w"
+	if view == ViewTeam {
+		key = "team"
+	}
+	return path + "?" + url.Values{key: {id}}.Encode(), nil
 }
 
 // Window is a secondary window the shell opened.
@@ -87,6 +95,9 @@ type Windows struct {
 
 	mu   sync.Mutex
 	wins map[string]*slot
+	// team holds every ID that ever named a team window: a window still
+	// closing stays one.
+	team map[string]bool
 	done bool
 }
 
@@ -100,7 +111,7 @@ type slot struct {
 
 // NewWindows returns a tracker that opens windows with open.
 func NewWindows(open OpenWindowFunc) *Windows {
-	return &Windows{open: open, wins: map[string]*slot{}}
+	return &Windows{open: open, wins: map[string]*slot{}, team: map[string]bool{}}
 }
 
 // Open opens a window of view under id, at place when it is set (a
@@ -115,12 +126,15 @@ func (w *Windows) Open(view, id string, place *Placement) error {
 	case w.done:
 		w.mu.Unlock()
 		return ErrWindowsClosed
-	case taken:
+	case taken, view != ViewTeam && w.team[id]:
 		w.mu.Unlock()
 		return ErrWindowExists
 	case len(w.wins) >= MaxWindows-1:
 		w.mu.Unlock()
 		return ErrTooManyWindows
+	}
+	if view == ViewTeam {
+		w.team[id] = true
 	}
 	sl := &slot{} // held while the shell opens it
 	w.wins[id] = sl
@@ -153,12 +167,37 @@ func (w *Windows) Open(view, id string, place *Placement) error {
 	return ErrWindowsClosed
 }
 
-// Has reports whether a secondary window id is open.
+// IsTeam reports whether the window named id is a team server's.
+func (w *Windows) IsTeam(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.team[id]
+}
+
+// HasTeam reports whether a team server's window has been opened since the
+// app started. From then on a request must name the window it comes from.
+func (w *Windows) HasTeam() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.team) > 0
+}
+
+// Owns reports whether id names a secondary window of this app's own, one
+// still opening included.
+func (w *Windows) Owns(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.wins[id]
+	return ok && !w.team[id]
+}
+
+// Has reports whether a secondary window of this app's own, which may take
+// terminals, is open under id.
 func (w *Windows) Has(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	sl, ok := w.wins[id]
-	return ok && sl.win != nil
+	return ok && sl.win != nil && !w.team[id]
 }
 
 // Placements reports where each open secondary window is, by ID. The
@@ -167,7 +206,7 @@ func (w *Windows) Placements() map[string]Placement {
 	w.mu.Lock()
 	wins := make(map[string]Window, len(w.wins))
 	for id, sl := range w.wins {
-		if sl.win != nil {
+		if sl.win != nil && !w.team[id] {
 			wins[id] = sl.win
 		}
 	}

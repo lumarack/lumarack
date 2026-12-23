@@ -4,10 +4,15 @@
   decides is set elsewhere, linked below, and wins over anything here.
 -->
 <script lang="ts">
+  import TeamServers from '../team/TeamServers.svelte';
+  import { teamId } from '../team/team';
   import PageHeader from '../components/PageHeader.svelte';
   import LocalSetting from '../local/LocalSetting.svelte';
   import { pages } from '../pages';
   import { getShell } from '../shell';
+  import ShellPromptSetting from './ShellPromptSetting.svelte';
+  import AssistantSettings from '../assistant/AssistantSettings.svelte';
+  import { forgetPromptPrefs } from '../terminal/prompt';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -30,6 +35,10 @@
   const uid = $props.id();
   // Account and Members are web only.
   const desktop = getShell()?.desktop?.() ?? false;
+  // The assistant's configuration is the instance's: not from a team window.
+  const configures = !teamId && (desktop || (getShell()?.instanceAdmin() ?? false));
+  /** Raised by a reset, so the prompt's choices are read again. */
+  let resets = $state(0);
 
   const themeNames: [ThemeChoice, string][] = [
     ['system', 'Follow the system'],
@@ -57,6 +66,8 @@
     ['Alt+Shift+= or -', 'Split the focused pane right or down'],
     ['Alt+Shift+[ or ]', 'Move to the previous or next pane'],
     ['Alt+Shift+F', 'Make the focused pane fill the window, and back'],
+    ['Alt+Shift+D', 'Duplicate the tab: new sessions to the same targets'],
+    ['Shift+F10 on a tab', 'The tab menu: duplicate, rename, split, close'],
     ['Ctrl+Shift+M', 'Move the selected hosts or folder in the tree'],
     ['F2 and Delete', 'Rename or delete the selected item in the tree'],
     ['Ctrl+Alt+letter or digit', 'Run the macro that has this shortcut'],
@@ -124,6 +135,8 @@
     saved = '';
     applyTheme('system');
     applyTerminalTheme('app');
+    forgetPromptPrefs();
+    resets++;
     error = await settings.reset();
     if (!error) saved = 'Every setting is back to its default.';
   }
@@ -201,7 +214,7 @@
   </label>
 {/snippet}
 
-<main class="settings">
+<main class="settings lr-page">
   <PageHeader
     title={pages.settings.label}
     icon={pages.settings.icon}
@@ -280,7 +293,19 @@
     )}
   </section>
 
-  {#if desktop}<LocalSetting />{/if}
+  {#key resets}
+    <!-- A team window has no local terminals. -->
+    <ShellPromptSetting local={desktop && !teamId} />
+  {/key}
+
+  {#if desktop}
+    <LocalSetting />
+    <TeamServers />
+  {/if}
+
+  {#if configures}
+    <AssistantSettings />
+  {/if}
 
   <section aria-labelledby="{uid}-hosts">
     <h2 id="{uid}-hosts" class="heading-2">Hosts</h2>
@@ -371,7 +396,7 @@
   <section aria-labelledby="{uid}-elsewhere">
     <h2 id="{uid}-elsewhere" class="heading-2">Set elsewhere</h2>
     <ul>
-      {#if !desktop}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
+      {#if !desktop && !teamId}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
       <li><a href="/">Terminal type, font size and jump host of a host or folder</a>: its settings on the Hosts page</li>
       <li>Highlighting of terminal output: your user menu, Highlighting</li>
       <li>Macros: the Macros button above the terminals</li>

@@ -115,6 +115,31 @@ func queryConfirm(r *http.Request) (confirmed, ok bool) {
 	return confirmed, true
 }
 
+// queryVNC reads the relay's parameters: confirm=prod and password=stored.
+func queryVNC(r *http.Request) (stored, confirmed, ok bool) {
+	for k, v := range r.URL.Query() {
+		switch {
+		case k == "confirm" && len(v) == 1 && v[0] == envProd:
+			confirmed = true
+		case k == "password" && len(v) == 1 && v[0] == "stored":
+			stored = true
+		default:
+			return false, false, false
+		}
+	}
+	return stored, confirmed, true
+}
+
+// vncRefusals are the constant messages of the stored-password path.
+var vncRefusals = map[string]string{ // #nosec G101 -- messages, not secrets
+	"no_stored_password":  "This endpoint has no stored password.",
+	"unverified_path":     "The stored password is not used here: this path cannot prove who the server is. A workspace admin can allow it for this endpoint, or type the password.",
+	"password_rejected":   "The VNC server did not accept the stored password. It reads the first 8 characters only.",
+	"auth_unsupported":    "The VNC server asks for a kind of authentication Lumarack does not have.",
+	"credential_unusable": "The stored password could not be read. Check the endpoint's credential profile.",
+	"not_vnc":             "The target did not answer as a VNC server.",
+}
+
 // remoteRefusal maps an error to a status, its constant code and a constant
 // message.
 func remoteRefusal(err error) (status int, code, msg string) {
@@ -133,6 +158,9 @@ func remoteRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, code, "This target is reached through the host's SSH, and the host has no SSH endpoint."
 	case "forbidden":
 		return http.StatusForbidden, code, "You do not have permission to do this."
+	}
+	if m, known := vncRefusals[code]; known {
+		return http.StatusConflict, code, m
 	}
 	if c, m := terminalRefusal(err); c != "internal" {
 		return http.StatusBadGateway, c, m
@@ -303,7 +331,7 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 	if !h.ready(w) {
 		return
 	}
-	confirmed, ok := queryConfirm(r)
+	stored, confirmed, ok := queryVNC(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Unknown parameter.")
 		return
@@ -312,6 +340,7 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 	if !ok {
 		return
 	}
+	req.Stored = stored
 	th := h.th
 	sess, _ := sessionFrom(r.Context())
 	conn, err := websocket.Accept(w, r, wsAcceptOptions(r, []string{terminalProtocol}))
@@ -362,6 +391,25 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 	_ = conn.Close(websocket.StatusNormalClosure, string(reason))
 }
 
+// viewerVersion is what the viewer is told when Lumarack did the server's
+// handshake itself.
+const viewerVersion = "RFB 003.008\n"
+
+// greetViewer finishes the viewer's handshake: one security type, none, its
+// choice, and success. What it sends next (ClientInit) is relayed.
+func greetViewer(ctx context.Context, conn *websocket.Conn, send func(websocket.MessageType, []byte) error) bool {
+	if send(websocket.MessageBinary, []byte{1, 1}) != nil {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(ctx, vncHandshakeTimeout)
+	defer cancel()
+	kind, choice, err := conn.Read(rctx)
+	if err != nil || kind != websocket.MessageBinary || len(choice) != 1 || choice[0] != 1 {
+		return false
+	}
+	return send(websocket.MessageBinary, []byte{0, 0, 0, 0}) == nil
+}
+
 // readVersion reads the target's version line, closing the connection if it
 // does not come in time (an SSH channel takes no deadline).
 func readVersion(c net.Conn) ([]byte, bool) {
@@ -388,6 +436,21 @@ func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live l
 		th.refuse(ctx, conn, "not_vnc", "The target did not answer as a VNC server.")
 		return "not_vnc"
 	}
+	// With the stored password the server's handshake ends here, and the
+	// viewer gets one of its own that asks for nothing (T139).
+	if s.Target.Stored {
+		if err := s.Authenticate(ctx, version, vncHandshakeTimeout); err != nil {
+			code := remotex.Code(err)
+			msg, known := vncRefusals[code]
+			if !known {
+				h.logger.Error("authenticating to VNC", "err", err)
+				code, msg = "internal", "Something went wrong on the server. Check the server log."
+			}
+			th.refuse(ctx, conn, code, msg)
+			return sshx.EndReason(code)
+		}
+		version = []byte(viewerVersion)
+	}
 	connected, _ := json.Marshal(vncConnected{Type: "connected", Path: s.Target.Path, Encrypted: s.Encrypted()})
 	if send(websocket.MessageText, connected) != nil || send(websocket.MessageBinary, version) != nil {
 		return sshx.EndClientClosed
@@ -398,8 +461,12 @@ func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live l
 	if err != nil || kind != websocket.MessageBinary || len(reply) < rfbVersionLen || !rfbVersion.Match(reply[:rfbVersionLen]) {
 		return sshx.EndClientClosed
 	}
-	if _, err := s.Conn.Write(reply); err != nil {
-		return sshx.EndRemoteExit
+	if !s.Target.Stored {
+		if _, err := s.Conn.Write(reply); err != nil {
+			return sshx.EndRemoteExit
+		}
+	} else if !greetViewer(connCtx, conn, send) {
+		return sshx.EndClientClosed
 	}
 
 	end := make(chan sshx.EndReason, 3)
@@ -516,6 +583,9 @@ func (h *remoteHandlers) recheck(ctx context.Context, s *remotex.Session, live l
 	case errors.Is(err, sshx.ErrPinRevoked):
 		return sshx.EndPinRevoked
 	case errors.Is(err, remotex.ErrChanged):
+		return sshx.EndAccessRevoked
+	case code == "no_stored_password", code == "unverified_path":
+		// The assignment or its consent was withdrawn.
 		return sshx.EndAccessRevoked
 	case code == "forbidden", code == "not_found":
 		return sshx.EndAccessRevoked

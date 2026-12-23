@@ -2,6 +2,7 @@
 // HttpOnly cookie; its CSRF token (T19) lives only in this object's memory.
 // Nothing here stores a token, password or passphrase in localStorage,
 // sessionStorage or the URL.
+import { apiHref, socketHref, teamId } from './team/team';
 import { getContext, setContext } from 'svelte';
 
 export interface User {
@@ -79,8 +80,8 @@ export interface DesktopSetup {
   warning?: string;
 }
 
-/** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b). */
-export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm'] as const;
+/** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b) and the prompt's (R0.12). */
+export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm', 'prompt', 'promptDefault'] as const;
 
 /** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =
@@ -292,6 +293,8 @@ export class Api {
     needsSession: boolean,
     /** False for a call the user answers at their own pace (a native dialog). */
     timed = true,
+    /** Given the answer's body, for a refusal that explains itself. */
+    seen?: (data: unknown) => void,
   ): Promise<ApiResult<T>> {
     // The API never redirects; refusing redirects keeps a password from
     // being re-sent to another host by a misconfigured proxy.
@@ -311,11 +314,12 @@ export class Api {
     const since = this.#replaced;
     let res: Response;
     try {
-      res = await this.#fetch(path, init);
+      res = await this.#fetch(apiHref(path), init);
     } catch {
       return { ok: false, kind: 'error', status: 0, message: unreachable };
     }
     const data = await readJSON(res);
+    seen?.(data);
     return this.#result<T>(res.status, data, res.headers.get('Retry-After'), needsSession, since);
   }
 
@@ -332,18 +336,19 @@ export class Api {
 
   /**
    * An answer's status and JSON body as a result; 401 ends the session here,
-   * unless the request was made with a session replaced since.
+   * unless the request was made with a session replaced since. In a team
+   * window the server's 401 arrives as team_signed_out, and ends it too.
    */
   #result<T>(status: number, data: unknown, retryAfterHeader: string | null, needsSession: boolean, at: number): ApiResult<T> {
     if (status >= 200 && status < 300) return { ok: true, status, data: data as T };
     const message = messageOf(data, status);
     const code = codeOf(data);
     if (status === 403 && code === 'totp_required') for (const tell of this.#totpRequired) tell();
+    if ((status === 401 || (teamId !== '' && code === 'team_signed_out')) && !this.#stale(at)) {
+      this.#csrfToken = null;
+      if (needsSession) this.#onUnauthorized();
+    }
     if (status === 401) {
-      if (!this.#stale(at)) {
-        this.#csrfToken = null;
-        if (needsSession) this.#onUnauthorized();
-      }
       return { ok: false, kind: 'unauthorized', status: 401, message, code };
     }
     if (status === 429) {
@@ -383,6 +388,14 @@ export class Api {
     return { ok: true, status: res.status, data: res.data as T };
   }
 
+  /** A POST whose refusal carries more than its message, kept in body. */
+  async sendExplained(path: string, body: unknown): Promise<ApiResult<unknown> & { body?: unknown }> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendExplained: not an API path');
+    let seen: unknown;
+    const res = await this.#request<unknown>('POST', path, body, true, true, (data) => (seen = data));
+    return { ...res, body: seen };
+  }
+
   /**
    * POSTs a file as the raw application/octet-stream body of a call on this
    * server's API, with the CSRF token (T19). A refusal keeps its JSON body
@@ -401,7 +414,7 @@ export class Api {
     let res: Response;
     try {
       const body = desktopPage() ? await file.arrayBuffer() : file;
-      res = await this.#fetch(path, {
+      res = await this.#fetch(apiHref(path), {
         method,
         credentials: 'same-origin',
         cache: 'no-store',
@@ -430,7 +443,7 @@ export class Api {
     const since = this.#replaced;
     let res: Response;
     try {
-      res = await this.#fetch(path, {
+      res = await this.#fetch(apiHref(path), {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -492,7 +505,7 @@ export class Api {
     const since = this.#replaced;
     let res: Response;
     try {
-      res = await this.#fetch(path, {
+      res = await this.#fetch(apiHref(path), {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -524,10 +537,10 @@ export class Api {
    */
   terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket, extra?: Record<string, string>): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
-    // A serial terminal's line settings (T10.5b); the server refuses any other key.
+    // A serial terminal's line settings (T10.5b) or the prompt; the server refuses any other key.
     for (const key of Object.keys(extra ?? {})) if (!(socketQueryKeys as readonly string[]).includes(key)) throw new Error('terminalSocket: key not allowed');
     if (this.#csrfToken === null) return null;
-    const url = new URL(path, ticket?.base ?? location.href);
+    const url = new URL(socketHref(path), ticket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ cols: String(cols), rows: String(rows), ...extra }).toString();
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
@@ -540,15 +553,16 @@ export class Api {
 
   /**
    * Opens a VNC screen's WebSocket (R0.11), with the terminal socket's
-   * subprotocols and desktop ticket. Its only query is the prod
-   * confirmation. Null without a session token.
+   * subprotocols and desktop ticket. Its only queries are the prod
+   * confirmation and, with stored, that the server is to answer with the
+   * endpoint's stored password (R0.12). Null without a session token.
    */
-  vncSocket(path: string, confirmProd: boolean, ticket?: SocketTicket): WebSocket | null {
+  vncSocket(path: string, confirmProd: boolean, ticket?: SocketTicket, stored = false): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('vncSocket: not an API path');
     if (this.#csrfToken === null) return null;
-    const url = new URL(path, ticket?.base ?? location.href);
+    const url = new URL(socketHref(path), ticket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.search = confirmProd ? 'confirm=prod' : '';
+    url.search = [confirmProd ? 'confirm=prod' : '', stored ? 'password=stored' : ''].filter(Boolean).join('&');
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
     if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);
     const socket = new WebSocket(url, protocols);
@@ -565,7 +579,7 @@ export class Api {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalAttachSocket: not an API path');
     if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new Error('terminalAttachSocket: not a ticket');
     if (this.#csrfToken === null) return null;
-    const url = new URL(`${path}/attach`, desktopTicket?.base ?? location.href);
+    const url = new URL(socketHref(`${path}/attach`), desktopTicket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = '';
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`, `lumarack.reattach.${ticket}`];
@@ -590,7 +604,7 @@ export class Api {
     }
     const xhr = new XMLHttpRequest();
     const since = this.#replaced;
-    const sent = new URL(path, location.href);
+    const sent = new URL(apiHref(path), location.href);
     let failed!: (message: string, code?: string) => void;
     const done = new Promise<ApiResult<T>>((resolve) => {
       const fail = (message: string, code?: string) => resolve({ ok: false, kind: 'error', status: 0, message, code });
@@ -617,7 +631,7 @@ export class Api {
         resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true, since));
       };
     });
-    xhr.open('PUT', path);
+    xhr.open('PUT', apiHref(path));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-CSRF-Token', this.#csrfToken);
     let aborted = false;
@@ -758,6 +772,9 @@ export class Api {
    * means this is the web app; any other failure is an error.
    */
   async desktopStatus(): Promise<ApiResult<DesktopStatus>> {
+    // A team window behaves as the web app does (R0.12): nothing of this
+    // computer's own app is offered in it.
+    if (teamId) return { ok: false, kind: 'error', status: 404, message: '' };
     const res = await this.#request<unknown>('GET', '/api/desktop', undefined, false);
     if (!res.ok) return res;
     if (!isDesktopStatus(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
@@ -778,7 +795,7 @@ export class Api {
    */
   async socketTicket(path: string): Promise<ApiResult<SocketTicket>> {
     // Bound to this session, this exact path (no query) and this page's origin.
-    const res = await this.#request<unknown>('POST', '/api/desktop/socket-ticket', { path }, true);
+    const res = await this.#request<unknown>('POST', '/api/desktop/socket-ticket', { path: socketHref(path) }, true);
     if (!res.ok) return res;
     if (!isSocketTicket(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
     return { ok: true, status: res.status, data: { ticket: res.data.ticket, base: res.data.base } };

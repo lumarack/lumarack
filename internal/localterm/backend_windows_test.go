@@ -5,12 +5,16 @@ package localterm
 import (
 	"bytes"
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // output collects a process's output in the background.
@@ -94,7 +98,7 @@ func TestShellsAreAbsolute(t *testing.T) {
 
 func TestConPTY(t *testing.T) {
 	t.Setenv("LUMARACK_TEST_SECRET", "not-for-the-shell")
-	p, err := NewBackend(nil).Start(shellByID(t, "cmd"), 80, 25)
+	p, err := NewBackend(nil).Start(shellByID(t, "cmd"), 80, 25, Setup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +121,7 @@ func TestConPTY(t *testing.T) {
 
 func TestConPTYCloseEndsTheTree(t *testing.T) {
 	t.Parallel()
-	p, err := NewBackend(nil).Start(shellByID(t, "cmd"), 80, 25)
+	p, err := NewBackend(nil).Start(shellByID(t, "cmd"), 80, 25, Setup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,4 +165,76 @@ func jobProcesses(t *testing.T, job windows.Handle) []uintptr {
 		t.Fatal(err)
 	}
 	return list.IDs[:list.InList]
+}
+
+// Each shell this computer has starts with the prompt and shows it (R0.12).
+func TestShellsStartWithThePrompt(t *testing.T) {
+	t.Parallel()
+	svc := &Service{cfg: Config{Dir: t.TempDir()}}
+	setup, err := svc.setup(shellprompt.Powerline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shells, err := NewBackend(nil).Shells()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range shells {
+		t.Run(s.ID, func(t *testing.T) {
+			if strings.HasPrefix(s.ID, "wsl-") && os.Getenv("LUMARACK_WSL_TEST") == "" {
+				t.Skip("starts a WSL distribution; set LUMARACK_WSL_TEST=1")
+			}
+			p, err := NewBackend(nil).Start(s, 120, 30, setup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var out []byte
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				b := make([]byte, 4096)
+				for {
+					n, err := p.Read(b)
+					mu.Lock()
+					out = append(out, b[:n]...)
+					mu.Unlock()
+					// The console asks where its cursor is before it goes on.
+					if strings.Contains(string(b[:n]), "\x1b[6n") {
+						_, _ = p.Write([]byte("\x1b[1;1R"))
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			// cmd has no environment to show; the others name the user.
+			user := strings.ToLower(os.Getenv("USERNAME"))
+			if s.ID == "cmd" || strings.HasPrefix(s.ID, "wsl-") {
+				user = ""
+			}
+			shown := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(out) > 0 && strings.Contains(strings.ToLower(string(out)), user)
+			}
+			// A first start can take long on a busy machine, so the wait
+			// ends with the prompt, not after a guessed time.
+			for deadline := time.Now().Add(time.Minute); !shown() && time.Now().Before(deadline); {
+				time.Sleep(100 * time.Millisecond)
+			}
+			ok := shown()
+			if os.Getenv("LUMARACK_PROMPT_SHOW") != "" {
+				time.Sleep(time.Second)
+				mu.Lock()
+				t.Logf("%q", out)
+				mu.Unlock()
+			}
+			_ = p.Close()
+			<-done
+			if !ok {
+				t.Errorf("no prompt: %q", out)
+			}
+		})
+	}
 }

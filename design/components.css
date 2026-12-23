@@ -193,3 +193,16 @@
 .lr-palette__option { flex-wrap: wrap; padding-block: var(--space-1); }
 .lr-palette__label { white-space: normal; overflow-wrap: anywhere; }
 .lr-palette__detail { white-space: normal; overflow-wrap: anywhere; }
+
+/* Page: a screen with a header and sections. It scrolls at the window's edge; its content keeps a readable width on the left, and running text wraps. --page-max narrows a page of forms. */
+.lr-page { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.lr-page > * { box-sizing: border-box; min-width: 0; max-width: var(--page-max, 80rem); }
+.lr-page p { max-width: 48rem; overflow-wrap: anywhere; }
+.lr-page .lr-empty { align-items: flex-start; padding: var(--space-3) 0; text-align: left; }
+
+/* Form row: labelled fields with their button beside them. A button lines up with the inputs, below the labels, and an error or help text under a field neither moves it nor widens the field. */
+.lr-formrow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+.lr-formrow > :not(.lr-field) { margin-top: calc(16px + var(--space-1)); }
+.lr-formrow > label:not(.lr-field) { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; }
+.lr-formrow > p { flex-basis: 100%; margin: 0; }
+.lr-formrow .lr-field > p { width: 0; min-width: 100%; margin: 0; overflow-wrap: anywhere; }

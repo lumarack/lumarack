@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -45,6 +46,8 @@ type TelnetConfig struct {
 	// Self lists Lumarack's own configured addresses beyond its
 	// interfaces (T9.7 deferred L4); nil adds none.
 	Self *SelfAddrs
+	// Creds answers a VNC server with a stored password (R0.12).
+	Creds *credential.Service
 }
 
 // Telnet builds the Telnet service (T9.7): the server's interface

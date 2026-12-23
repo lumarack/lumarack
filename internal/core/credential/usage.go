@@ -83,7 +83,8 @@ func (s *Service) Usage(ctx context.Context, workspaceID, profileID string) (Usa
 		return Usage{}, err
 	}
 	if u.Hosts, err = s.usageItems(ctx, `SELECT id, name FROM hosts WHERE workspace_id = ?1 AND
-		(json_extract(setting_overrides, '$.ssh_credential_profile') = ?2 OR json_extract(setting_overrides, '$.bmc_credential_profile') = ?2)
+		(json_extract(setting_overrides, '$.ssh_credential_profile') = ?2 OR json_extract(setting_overrides, '$.bmc_credential_profile') = ?2 OR
+		id IN (SELECT host_id FROM remote_endpoints WHERE workspace_id = ?1 AND credential_profile = ?2))
 		ORDER BY name COLLATE NOCASE, id LIMIT ?3`, workspaceID, profileID); err != nil {
 		return Usage{}, err
 	}

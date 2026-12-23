@@ -54,7 +54,9 @@ func refusedOnDesktop(pattern string) bool {
 		strings.Contains(path, "/members/") ||
 		// The desktop's user has no password, so no second factor (T1.8).
 		strings.HasPrefix(path, "/api/totp") || strings.HasPrefix(path, "/api/login/") ||
-		strings.HasSuffix(path, "/require-totp")
+		strings.HasSuffix(path, "/require-totp") ||
+		// Another app signs in to a server, not to this one.
+		strings.HasPrefix(path, "/api/desktop-grant") || path == "/api/client-info"
 }
 
 // desktopSession adds the desktop's local session to every API request

@@ -4,7 +4,8 @@
 import type { Api, ApiResult } from '../api';
 import { enc } from '../workspace/api';
 
-export type Kind = 'ssh' | 'bmc';
+/** vnc holds a password for VNC endpoints only (R0.12); they are assigned in the endpoint, not in settings. */
+export type Kind = 'ssh' | 'bmc' | 'vnc';
 export type SecretType = 'password' | 'private_key';
 
 export interface Profile {
@@ -38,7 +39,7 @@ const isTime = (v: unknown): v is string | null | undefined => v === null || v =
 
 function profileOf(v: unknown): Profile | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || !isStr(v.username)) return null;
-  if ((v.kind !== 'ssh' && v.kind !== 'bmc') || (v.secretType !== 'password' && v.secretType !== 'private_key')) return null;
+  if ((v.kind !== 'ssh' && v.kind !== 'bmc' && v.kind !== 'vnc') || (v.secretType !== 'password' && v.secretType !== 'private_key')) return null;
   if (!isTime(v.createdAt) || !isTime(v.rotatedAt)) return null;
   // Only the listed fields are kept, whatever else a body carries.
   return {

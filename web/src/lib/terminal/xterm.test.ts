@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 // xterm needs WebGL, which jsdom lacks: the classes are replaced, and the
 // options the module passes are recorded.
-const created = vi.hoisted(() => ({ options: [] as Record<string, unknown>[] }));
+const created = vi.hoisted(() => ({ options: [] as Record<string, unknown>[], osc: new Map<number, (data: string) => boolean>() }));
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
@@ -29,6 +29,7 @@ vi.mock('@xterm/xterm', () => ({
     paste() {}
     focus() {}
     dispose() {}
+    parser = { registerOscHandler: (id: number, f: (data: string) => boolean) => created.osc.set(id, f) };
     registerLinkProvider() {
       return { dispose() {} };
     }
@@ -47,6 +48,15 @@ describe('createXterm', () => {
     expect(created.options[0].logLevel).toBe('off');
     // Proposed API is on for highlighting's decorations only (T9.6).
     expect(created.options[0].allowProposedApi).toBe(true);
+  });
+
+  it('tells only a checked directory from OSC 7, and takes the sequence', async () => {
+    const term = await createXterm(document.createElement('div'));
+    const seen = vi.fn();
+    term.onDirectory(seen);
+    expect(created.osc.get(7)!('file://web-01/srv/a%20b')).toBe(true);
+    expect(created.osc.get(7)!('javascript:alert(1)')).toBe(true);
+    expect(seen.mock.calls).toEqual([['/srv/a b']]);
   });
 
   it('follows a link only on a Ctrl or Cmd click (T100)', async () => {

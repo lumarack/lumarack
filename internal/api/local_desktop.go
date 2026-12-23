@@ -95,9 +95,13 @@ func (h *localHandlers) refusal(err error) (status int, code, msg string) {
 	case "unknown_shell":
 		return http.StatusNotFound, code, "That shell is not on this computer any more."
 	case "declined":
-		return http.StatusConflict, code, "Local terminals stay off: the confirmation was not accepted."
+		return http.StatusConflict, code, "Local terminals stay off: the confirmation was cancelled."
 	case "busy":
-		return http.StatusTooManyRequests, code, "Answer the open confirmation, or wait a few seconds."
+		return http.StatusTooManyRequests, code, "Answer the open confirmation, or wait a minute and try again."
+	case "timed_out":
+		return http.StatusConflict, code, "Local terminals stay off: the confirmation closed because nobody answered in time."
+	case "blocked":
+		return http.StatusTooManyRequests, code, "The confirmation was declined or missed too often. Restart Lumarack to be asked again."
 	case "closed":
 		return http.StatusConflict, code, "The app was locked or is closing."
 	case "limit":
@@ -154,7 +158,7 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 		return
 	}
 	for k := range r.URL.Query() {
-		if k != "cols" && k != "rows" {
+		if k != "cols" && k != "rows" && k != "prompt" {
 			writeError(w, http.StatusBadRequest, "A local terminal takes a size only.")
 			return
 		}
@@ -209,7 +213,7 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 			return
 		}
 	}
-	local, err := h.t.Open(ctx, sess.User.ID, ws, shellID, size.Cols, size.Rows)
+	local, err := h.t.Open(ctx, sess.User.ID, ws, shellID, size.Cols, size.Rows, r.URL.Query().Get("prompt"))
 	if err != nil {
 		_, code, msg := h.refusal(err)
 		if code == "internal" {

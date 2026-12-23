@@ -35,6 +35,7 @@ const resolved = {
   ssh_port: unset,
   terminal_font_size: unset,
   host_stats: unset,
+  shell_prompt: unset,
   default_tags: { value: ['site:fra'], source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
 };
 const hostSettings = (over: Record<string, unknown> = {}, own: Record<string, unknown> = { ssh_user: 'root' }): Reply => ({

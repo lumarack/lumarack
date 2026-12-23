@@ -55,7 +55,7 @@
     <div><Button disabled={busy} onclick={() => change(false)}>Turn off</Button></div>
   {:else if status}
     <p class="body">Off. The vault asks for its passphrase at every start.</p>
-    <form class="on" onsubmit={(e) => change(true, e)} aria-label="Turn on unlock with the system keychain">
+    <form class="lr-formrow" onsubmit={(e) => change(true, e)} aria-label="Turn on unlock with the system keychain">
       <Input
         label="Vault passphrase"
         name="vault-passphrase"
@@ -82,11 +82,5 @@
   h2,
   p {
     margin: 0;
-  }
-
-  .on {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--space-3);
   }
 </style>

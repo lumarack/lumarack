@@ -161,11 +161,12 @@ func TestSessionCallers(t *testing.T) {
 
 // execCommands are the only arguments sshx's own code may pass to exec as
 // the command, each in one function of one file only: the statistics
-// constant (G11), and the user's command in RunCommand, which checks
+// constant (G11), the shell probe before the Lumarack prompt (R0.12), the
+// user's command in RunCommand, which checks
 // run_fleet and only fleet may call (T9.3), and CopyFile's fixed install
 // command (T10.2).
 var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand",
-	"installCommand": "copyfile.go:CopyFile"}
+	"installCommand": "copyfile.go:CopyFile", "probeCommand": "terminal.go:promptCommand"}
 
 // checkExecCalls fails for a call of exec in sshx whose command is not one
 // of execCommands in its function, or that is outside any function.
@@ -277,9 +278,10 @@ func slicesAny(es []ast.Expr, f func(ast.Node) bool) bool {
 // passes it the profiles a chain resolves; the BMC callers pass the host's own
 // BMC profile for the endpoint's host, which is not transit (T10.1b2b). DialThrough tunnels through a
 // jump host for the Telnet target's host, so only telnetx calls it. The
-// package that defines each may name it.
+// package that defines each may name it. remotex passes only the VNC profile
+// an admin assigned to the endpoint of the host connected to (R0.12).
 var transitCallers = map[string][]string{
-	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session"},
+	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session", "internal/core/remotex"},
 	"DialThrough": {sshxDir, "internal/core/telnetx", "internal/core/remotex"},
 	// DialFrom opens a connection from a host itself (R0.11: VNC and RDP).
 	"DialFrom": {sshxDir, "internal/core/remotex"},

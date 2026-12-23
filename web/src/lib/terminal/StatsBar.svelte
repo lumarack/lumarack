@@ -1,15 +1,20 @@
 <!--
-  The host statistics bar (T9.1): one compact line for the focused pane's
-  host, with its environment word, CPU, memory, disk, load, uptime and
-  network rates from the pane's own terminal, and a hardware chip from the
-  Redfish cache. Every value is a number the client checked again, shown as
+  The host statistics bar (T9.1, R0.12): one compact line for the focused
+  pane's host, with its environment word, a group each for CPU, memory, swap,
+  disk, load, uptime and network rates from the pane's own terminal, and a
+  hardware group from the Redfish cache. Clicking the values opens the detail
+  view. A narrow bar drops the least important groups first, never one that is
+  high or critical. Every value is a number the client checked again, shown as
   text; anything else reads "unavailable". The bar never makes a BMC poll
   or an SSH command happen by itself: the terminal's server decides.
 -->
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ArrowUpToLine from '@lucide/svelte/icons/arrow-up-to-line';
   import Activity from '@lucide/svelte/icons/activity';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import { getApi } from '../api';
   import Badge from '../components/Badge.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -18,8 +23,12 @@
   import { relativeTime } from '../time';
   import { getHost } from '../workspace/api';
   import type { TerminalSession } from './session.svelte';
+  import LevelMark from './LevelMark.svelte';
+  import Meter from './Meter.svelte';
   import Sparkline from './Sparkline.svelte';
-  import { historyText, percent, rateText, sizeText, stateTexts, uptimeText, type Hardware, type Place } from './stats';
+  import { statIcons } from './stat-icons';
+  import StatsDetail from './StatsDetail.svelte';
+  import { historyText, levelOf, loadHidden, percent, rateText, saveHidden, sizeText, stateTexts, statNames, uptimeText, type Hardware, type Level, type Place, type StatKey } from './stats';
   import type { Pane } from './tabs.svelte';
 
   interface Props {
@@ -94,16 +103,47 @@
   const mem = $derived(history.map((s) => (s.mem ? percent(s.mem) : null)));
   const rx = $derived(history.map((s) => s.rx));
   const tx = $derived(history.map((s) => s.tx));
+  /** Both directions on one scale, so their heights compare. */
+  const net = $derived(Math.max(1, ...rx.map((v) => v ?? 0), ...tx.map((v) => v ?? 0)));
   const whole = (v: number) => `${v.toFixed(0)}%`;
   const una = 'unavailable';
+
+  let hidden = $state<StatKey[]>(loadHidden());
+  function setHidden(next: StatKey[]) {
+    hidden = next;
+    saveHidden(next);
+  }
+  const shows = (key: StatKey) => !hidden.includes(key);
+  let detail = $state(false);
+  const live = $derived(!!pane && on && !session?.statsState && !!st);
+  // The view ends with what it shows.
+  $effect(() => {
+    if (!live) detail = false;
+  });
+
+  const hardwareText = $derived(
+    hardware
+      ? [powerWords[hardware.power], healthWords[hardware.health], hardware.hottest === null ? '' : `${Math.round(hardware.hottest)} °C`]
+          .filter(Boolean)
+          .join(', ')
+      : '',
+  );
 </script>
+
+{#snippet group(key: StatKey, content: Snippet, level: Level)}
+  {@const Icon = statIcons[key]}
+  <span class="stat stat--{key}" class:alert={level !== 'ok'} role="group" aria-label={statNames[key]}>
+    <Icon size={16} aria-hidden="true" />
+    {@render content()}
+  </span>
+{/snippet}
 
 <section class="bar bar--{place}" aria-label="Host statistics{pane ? ` for ${pane.hostName}` : ''}">
   {#if pane}
     <span class="host label">{pane.hostName}</span>
     <EnvironmentTag environment={pane.environment} />
   {/if}
-  <span class="values mono-small">
+  <div class="values">
     {#if !pane}
       <span class="muted msg">No terminal in focus.</span>
     {:else if !on}
@@ -113,50 +153,108 @@
     {:else if waiting}
       <span class="muted msg" role="status">Waiting for statistics…</span>
     {:else if st}
-      <span class="item">
-        CPU
-        {#if st.cpu !== null}
-          <meter min="0" max="100" low={70} high={90} optimum={0} value={st.cpu} aria-label="CPU {st.cpu}%"></meter>
-          {st.cpu.toFixed(0)}%
-          <Sparkline tone="cpu" max={100} values={cpu} label={historyText('CPU', cpu, whole)} />
-        {:else}…{/if}
-      </span>
-      <span class="item" title={st.mem ? `${sizeText(st.mem.used)} of ${sizeText(st.mem.total)}` : undefined}>
-        Mem {st.mem ? `${sizeText(st.mem.used)} / ${sizeText(st.mem.total)}` : una}
-        {#if st.mem}<Sparkline tone="memory" max={100} values={mem} label={historyText('Memory in use', mem, whole)} />{/if}
-      </span>
-      {#if st.swap && st.swap.total > 0}
-        <span class="item">Swap {percent(st.swap)}%</span>
+      {#if shows('cpu')}
+        {@const level = st.cpu === null ? 'ok' : levelOf('cpu', st.cpu)}
+        {#snippet cpuGroup()}
+          <span class="name">CPU</span>
+          {#if st!.cpu !== null}
+            <span class="num">{st!.cpu.toFixed(0)}%</span>
+            <Meter value={st!.cpu} {level} label="CPU {st!.cpu}%" />
+            <LevelMark {level} />
+            <Sparkline max={100} values={cpu} label={historyText('CPU', cpu, whole)} />
+          {:else}<span class="num">…</span>{/if}
+        {/snippet}
+        {@render group('cpu', cpuGroup, level)}
       {/if}
-      <span class="item" title={st.disk ? `/ ${sizeText(st.disk.used)} of ${sizeText(st.disk.total)}` : undefined}>
-        Disk / {st.disk ? `${percent(st.disk)}%` : una}
-        {#if st.disk}
-          <meter min="0" max="100" low={70} high={90} optimum={0} value={percent(st.disk)} aria-label="Disk / {percent(st.disk)}%"></meter>
-        {/if}
-      </span>
-      <span class="item">Load {st.load ? st.load.map((l) => l.toFixed(2)).join(' ') : una}</span>
-      <span class="item">Up {st.uptime !== null ? uptimeText(st.uptime) : una}</span>
-      <span class="item">
-        Net ↓ {st.rx !== null ? rateText(st.rx) : '…'} ↑ {st.tx !== null ? rateText(st.tx) : '…'}
-        <Sparkline
-          tone="network"
-          values={rx}
-          second={tx}
-          label="{historyText('Received', rx, rateText)}. {historyText('Sent', tx, rateText)}"
-        />
-        <span class="legend">solid ↓, dashed ↑</span>
-      </span>
+      {#if shows('memory')}
+        {@const level = st.mem ? levelOf('memory', percent(st.mem)) : 'ok'}
+        {#snippet memGroup()}
+          <span class="name">Mem</span>
+          <span class="num sizes">{st!.mem ? `${sizeText(st!.mem.used)} / ${sizeText(st!.mem.total)}` : una}</span>
+          {#if st!.mem}<span class="num share" aria-hidden="true">{percent(st!.mem)}%</span>{/if}
+          {#if st!.mem}
+            <Meter value={percent(st!.mem)} {level} label="Memory {percent(st!.mem)}%" />
+            <LevelMark {level} />
+            <Sparkline max={100} values={mem} label={historyText('Memory in use', mem, whole)} />
+          {/if}
+        {/snippet}
+        {@render group('memory', memGroup, level)}
+      {/if}
+      {#if shows('swap') && st.swap && st.swap.total > 0}
+        {@const level = levelOf('swap', percent(st.swap))}
+        {#snippet swapGroup()}
+          <span class="name">Swap</span>
+          <span class="num">{percent(st!.swap!)}%</span>
+          <Meter value={percent(st!.swap!)} {level} label="Swap {percent(st!.swap!)}%" />
+          <LevelMark {level} />
+        {/snippet}
+        {@render group('swap', swapGroup, level)}
+      {/if}
+      {#if shows('disk')}
+        {@const level = st.disk ? levelOf('disk', percent(st.disk)) : 'ok'}
+        {#snippet diskGroup()}
+          <span class="name">Disk /</span>
+          <span class="num">{st!.disk ? `${percent(st!.disk)}%` : una}</span>
+          {#if st!.disk}
+            <Meter value={percent(st!.disk)} {level} label="Disk / {percent(st!.disk)}%" />
+            <LevelMark {level} />
+          {/if}
+        {/snippet}
+        {@render group('disk', diskGroup, level)}
+      {/if}
+      {#if shows('load')}
+        {#snippet loadGroup()}
+          <span class="name">Load</span>
+          <span class="num">{st!.load ? st!.load.map((l) => l.toFixed(2)).join(' ') : una}</span>
+        {/snippet}
+        {@render group('load', loadGroup, 'ok')}
+      {/if}
+      {#if shows('uptime')}
+        {#snippet upGroup()}
+          <span class="name">Up</span>
+          <span class="num">{st!.uptime !== null ? uptimeText(st!.uptime) : una}</span>
+        {/snippet}
+        {@render group('uptime', upGroup, 'ok')}
+      {/if}
+      {#if shows('network')}
+        {#snippet netGroup()}
+          <span class="dir" title="Received">
+            <ArrowDown size={14} aria-hidden="true" /><span class="lr-visually-hidden">Received</span>
+            <span class="num rate">{st!.rx !== null ? rateText(st!.rx) : '…'}</span>
+            <Sparkline max={net} values={rx} label={historyText('Received', rx, rateText)} />
+          </span>
+          <span class="dir" title="Sent">
+            <ArrowUp size={14} aria-hidden="true" /><span class="lr-visually-hidden">Sent</span>
+            <span class="num rate">{st!.tx !== null ? rateText(st!.tx) : '…'}</span>
+            <Sparkline max={net} values={tx} label={historyText('Sent', tx, rateText)} />
+          </span>
+        {/snippet}
+        {@render group('network', netGroup, 'ok')}
+      {/if}
     {/if}
-  </span>
-  {#if pane && hardware}
-    <span class="chip small" title={hardware.collectedAt ? `From the Redfish cache, ${relativeTime(hardware.collectedAt, now)}` : 'From the Redfish cache'}>
-      <span class="lr-visually-hidden">Hardware:</span>
-      <Badge status={powerStatus[hardware.power]} label={powerWords[hardware.power]} />
-      <Badge status={healthStatus[hardware.health]} label={healthWords[hardware.health]} />
-      {#if hardware.hottest !== null}<span class="mono-small">{Math.round(hardware.hottest)} °C</span>{/if}
-      {#if hardware.collectedAt}<span class="muted">{relativeTime(hardware.collectedAt, now)}</span>{/if}
-    </span>
-  {/if}
+    {#if pane && hardware && shows('hardware')}
+      {#snippet hardwareGroup()}
+        <span class="chip small" title={hardware!.collectedAt ? `From the Redfish cache, ${relativeTime(hardware!.collectedAt, now)}` : 'From the Redfish cache'}>
+          <Badge status={powerStatus[hardware!.power]} label={powerWords[hardware!.power]} />
+          <Badge status={healthStatus[hardware!.health]} label={healthWords[hardware!.health]} />
+          {#if hardware!.hottest !== null}<span class="num">{Math.round(hardware!.hottest)} °C</span>{/if}
+          {#if hardware!.collectedAt}<span class="muted">{relativeTime(hardware!.collectedAt, now)}</span>{/if}
+        </span>
+      {/snippet}
+      {@render group('hardware', hardwareGroup, hardware.health === 'ok' || hardware.health === 'unknown' ? 'ok' : 'warn')}
+    {/if}
+    {#if live}
+      <!-- Lies over the values, so a click anywhere on them opens the details and they stay readable as text. -->
+      <button
+        type="button"
+        class="open"
+        aria-haspopup="dialog"
+        aria-label="Show statistics details for {pane!.hostName}"
+        title="Show details"
+        onclick={() => (detail = true)}
+      ></button>
+    {/if}
+  </div>
   <span class="actions">
     <button
       type="button"
@@ -180,26 +278,27 @@
   </span>
 </section>
 
+{#if detail && live}
+  <StatsDetail
+    hostName={pane!.hostName}
+    stats={st!}
+    {history}
+    hardware={hardwareText}
+    {hidden}
+    onHidden={setHidden}
+    onClose={() => (detail = false)}
+  />
+{/if}
+
 <style>
-  .legend {
-    color: var(--ink-200);
-    font-family: var(--font-sans);
-  }
-
-  /* A narrow bar keeps the numbers and leaves the graphs out. */
-  @container (max-width: 48rem) {
-    .values :global(.spark),
-    .legend {
-      display: none;
-    }
-  }
-
   .bar {
     container-type: inline-size;
     display: flex;
+    /* A crowded column squeezes the terminal, never the bar over its neighbours. */
+    flex: none;
     align-items: center;
     gap: var(--space-2);
-    padding: 0 var(--space-2);
+    padding: var(--space-1) var(--space-2);
     background: var(--bg-100);
     color: var(--ink-100);
   }
@@ -220,48 +319,93 @@
     text-overflow: ellipsis;
   }
 
-  /* Items wrap to a second line in a narrow pane rather than being cut. */
+  /* Groups wrap to a second line rather than being cut. */
   .values {
+    position: relative;
     display: flex;
     flex: 1 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    column-gap: var(--space-3);
+    gap: var(--space-1) var(--space-2);
     min-width: 0;
   }
 
-  .item {
+  .stat {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--border-100);
+    border-radius: var(--radius-md);
+    background: var(--bg-000);
     white-space: nowrap;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .stat > :global(svg) {
+    flex: none;
+  }
+
+  .stat > :global(svg:not(.meter):not(.spark)),
+  .name,
+  .dir > :global(svg:not(.spark)) {
+    color: var(--ink-200);
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+
+  /* The memory's share stands in for its sizes in the narrowest bar. */
+  .share {
+    display: none;
+  }
+
+  /* A rate changes its length often: it keeps its room. */
+  .rate {
+    min-width: 9ch;
+  }
+
+  .dir,
+  .chip {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
   }
 
-  meter {
-    width: 3rem;
-    height: var(--space-2);
+  .open {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    padding: 0;
+    background: none;
+    cursor: pointer;
+    border-radius: var(--radius-md);
   }
 
-  .chip {
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding-left: var(--space-2);
-    border-left: 1px solid var(--border-100);
+  .open:hover {
+    outline: 1px solid var(--border-200);
+  }
+
+  .open:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 
   .muted {
     color: var(--ink-200);
   }
 
-  /* Sentences read in the UI font; only numbers are monospaced. */
   .msg {
-    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 16px;
   }
 
   .actions {
     display: inline-flex;
+    flex: none;
     margin-left: auto;
   }
 
@@ -287,5 +431,78 @@
   .act:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
+  }
+
+  /*
+   * A narrower bar drops the least important first: graphs, then uptime,
+   * swap, load, hardware and the network. A high or critical group stays.
+   */
+  @container (max-width: 80rem) {
+    .values :global(.spark) {
+      display: none;
+    }
+  }
+
+  @container (max-width: 56rem) {
+    .stat--uptime:not(.alert),
+    .stat--swap:not(.alert) {
+      display: none;
+    }
+  }
+
+  @container (max-width: 46rem) {
+    .stat--load:not(.alert),
+    .stat--hardware:not(.alert) {
+      display: none;
+    }
+  }
+
+  @container (max-width: 36rem) {
+    .stat--network:not(.alert),
+    .values :global(.meter) {
+      display: none;
+    }
+  }
+
+  /*
+   * The narrowest keeps icon and number; the names, and the host's (which the
+   * pane above shows), stay for screen readers. The environment stays.
+   */
+  @container (max-width: 28rem) {
+    .host,
+    .name {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    /* One row, so the terminal keeps its height. What is high comes first. */
+    .values {
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+
+    .stat {
+      gap: var(--space-1);
+      padding: var(--space-1);
+    }
+
+    .stat.alert {
+      order: -1;
+    }
+
+    .sizes {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .share {
+      display: inline;
+    }
   }
 </style>

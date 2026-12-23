@@ -211,7 +211,7 @@
   void start();
 </script>
 
-<main class="members">
+<main class="members lr-page">
   <PageHeader
     title={pages.members.label}
     icon={pages.members.icon}
@@ -315,7 +315,7 @@
         operator's role clears it.
       </p>
       {#if ssoNotice}<p class="small sso" role="status">{ssoNotice}</p>{/if}
-      <form class="inline" onsubmit={add}>
+      <form class="add" onsubmit={add}>
         <Input label="Username to add" bind:value={newName} autocomplete="off" spellcheck={false} />
         <ScopeFields id="members-new" bind:scope={newScope} bind:role={newRole} />
         <Button type="submit" disabled={busy !== null || !newName.trim()}>Add member</Button>
@@ -385,11 +385,13 @@
     color: var(--ink-200);
   }
 
-  .inline {
+  /* The scope choice is tall, so this form reads from top to bottom. */
+  .add {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
+    flex-direction: column;
+    align-items: flex-start;
     gap: var(--space-3);
+    max-width: 32rem;
   }
 
   .check {

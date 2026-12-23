@@ -2,17 +2,20 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/lumarack/lumarack/internal/core/assistant"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/serialx"
+	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 )
 
@@ -129,17 +132,22 @@ var scopedRoutes = map[string]string{
 	// T10.2a: runbooks. A scoped member reads the list, one runbook without
 	// its targets block and raw text, and its file names; the raw text, the
 	// revisions and every write stay workspace-wide.
-	"GET /api/workspaces/{workspace}/runbooks":                    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runbooks/{runbook}":          "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/runbooks/{runbook}/files":    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/layouts":                     "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/layouts":                    "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/layouts/{layout}":            "workspace(view).scoped(own)",
-	"PATCH /api/workspaces/{workspace}/layouts/{layout}":          "workspace(view).scoped(own)",
-	"DELETE /api/workspaces/{workspace}/layouts/{layout}":         "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/recordings":                  "workspace(view).scoped(own)",
-	"GET /api/workspaces/{workspace}/recordings/{recording}/cast": "workspace(view).scoped(own)",
-	"POST /api/workspaces/{workspace}/multiexec/lines":            "workspace(run_fleet).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks":                        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks/{runbook}":              "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/runbooks/{runbook}/files":        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts":                         "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/layouts":                        "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/layouts/{layout}":                "workspace(view).scoped(own)",
+	"PATCH /api/workspaces/{workspace}/layouts/{layout}":              "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/layouts/{layout}":             "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings":                      "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/recordings/{recording}/cast":     "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/multiexec/lines":                "workspace(run_fleet).scoped(own)",
+	"GET /api/workspaces/{workspace}/assistant":                       "workspace(connect).scoped(own)",
+	"POST /api/workspaces/{workspace}/assistant/preview":              "workspace(connect).scoped(own)",
+	"POST /api/workspaces/{workspace}/assistant/requests":             "workspace(connect).scoped(own)",
+	"GET /api/workspaces/{workspace}/assistant/requests/{request}":    "workspace(connect).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/assistant/requests/{request}": "workspace(connect).scoped(own)",
 }
 
 // scopedFakeRBAC answers ErrScoped for the scoped user's workspace checks,
@@ -372,6 +380,8 @@ func TestScopedMemberRoutes(t *testing.T) {
 		oh := newOrgHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service) {
 			cfg.Users, cfg.Members = auth.New(db.DB, nil, log), authz
 			cfg.Inventory = inventory.New(db.DB, log, authz)
+			cfg.Assistant = assistant.New(assistant.Deps{DB: db.DB, Inv: inventory.New(db.DB, log, authz), Authz: authz,
+				Vault: openVault{}, Audit: log})
 		})
 		ctx := t.Context()
 		a := oh.a.ID
@@ -383,6 +393,9 @@ func TestScopedMemberRoutes(t *testing.T) {
 			`INSERT INTO tags (id, workspace_id, key, value) VALUES ('t-b', '` + a + `', 'bkey', 'bvalue')`,
 			`INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('` + a + `', 'h-b', 't-b')`,
 			`INSERT INTO smart_folders (id, workspace_id, name, filter) VALUES ('s-b', '` + a + `', 'SB', '` + filterUnderFB + `')`,
+			// Turned on, so that its routes get as far as the hosts.
+			`INSERT INTO assistant_config (id, enabled, provider, base_url, model, daily_limit, updated_at)
+				VALUES (1, 1, 'local', 'http://127.0.0.1:1', 'm', 10, '2026-01-01T00:00:00Z')`,
 		} {
 			if _, err := oh.db.ExecContext(ctx, q); err != nil {
 				t.Fatalf("%s: %v", q, err)
@@ -412,6 +425,11 @@ func TestScopedMemberRoutes(t *testing.T) {
 			case rt.pattern == "POST /api/workspaces/{workspace}/runs/preview":
 				// Hidden and missing host IDs both answer not_permitted.
 				body = `{"command":"uptime","targets":{"hostIds":["h-b"]}}`
+			case strings.HasPrefix(rt.pattern, "POST /api/workspaces/{workspace}/assistant/"):
+				body = `{"kind":"command","question":"q","hostIds":["h-b"],"text":"","hash":"x"}`
+				if strings.HasSuffix(rt.pattern, "/preview") {
+					body = `{"kind":"command","question":"q","hostIds":["h-b"]}`
+				}
 			case rt.pattern == "POST /api/workspaces/{workspace}/hosts":
 				body = `{"name":"new","folderId":"f-b"}`
 			case rt.pattern == "POST /api/workspaces/{workspace}/folders":
@@ -750,4 +768,18 @@ func (oh orgHarness) all(t *testing.T, ws string) rbac.VisibleSet {
 		t.Fatalf("visible set of %s: %v", ws, err)
 	}
 	return vis
+}
+
+// openVault is an unsealed vault that holds nothing.
+type openVault struct{}
+
+func (openVault) PutBoundSecretTx(context.Context, *sql.Tx, []byte, []byte) (string, error) {
+	return "s", nil
+}
+func (openVault) BoundSecret(context.Context, vault.Querier, string, []byte) ([]byte, error) {
+	return []byte("k"), nil
+}
+func (openVault) DeleteSecretTx(context.Context, *sql.Tx, string) error { return nil }
+func (openVault) Status(context.Context) (vault.Status, error) {
+	return vault.Status{State: vault.StateUnsealed}, nil
 }

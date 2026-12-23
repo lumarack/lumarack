@@ -170,6 +170,23 @@ describe('credential profiles', () => {
     expect(document.body.innerHTML).not.toMatch(/first|second/);
   });
 
+  it('creates a VNC profile, a password without a user name', async () => {
+    const vnc = { ...profile, id: 'p3', name: 'KVM', kind: 'vnc', username: '' };
+    const server = routes('admin', { [`POST ${base}`]: { status: 201, body: vnc } });
+    start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'New profile' }));
+    const dialog = screen.getByRole('dialog', { name: 'New credential profile' });
+    await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'KVM' } });
+    await fireEvent.change(within(dialog).getByLabelText('Kind'), { target: { value: 'vnc' } });
+    expect(within(dialog).queryByLabelText('Secret type')).toBeNull();
+    expect(within(dialog).getByLabelText('Username')).not.toBeRequired();
+    expect(within(dialog).getByText(/first 8 characters/)).toBeInTheDocument();
+    const field = within(dialog).getByLabelText<HTMLInputElement>('Password');
+    await fireEvent.input(field, { target: { value: 'pw' } });
+    await fireEvent.submit(field.form!);
+    await waitFor(() => expect(server.bodyOf('POST', base)).toEqual({ name: 'KVM', kind: 'vnc', secretType: 'password', username: '', secret: 'pw' }));
+  });
+
   it('sends only what changed, and a new secret only when one is typed', async () => {
     const server = routes('admin', { [`PATCH ${base}/p1`]: { status: 200, body: { ...profile, username: 'admin' } } });
     start();

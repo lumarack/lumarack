@@ -46,9 +46,11 @@
     recorded?: Recording | null;
     /** The recording was saved or set aside. */
     onRecordedDone?: () => void;
+    /** A command from the assistant (R0.12) to review and save; the panel then opens in the editor. */
+    prefill?: string;
   }
 
-  let { store, canPersonal, canShared, onSend, onClose, recorded = null, onRecordedDone }: Props = $props();
+  let { store, canPersonal, canShared, onSend, onClose, recorded = null, onRecordedDone, prefill = '' }: Props = $props();
 
   const uid = $props.id();
   let query = $state('');
@@ -69,7 +71,13 @@
   let draft = $state<Draft | null>(null);
   /** The recording under review, while its draft is open. */
   let recording = $state.raw(untrack(() => recorded));
+  /** The assistant's text, while its draft is open. */
+  let assisted = $state(false);
   untrack(() => {
+    if (prefill && !recorded) {
+      assisted = true;
+      draft = { macro: null, scope: 'personal', name: '', body: prefill, params: paramsFor(prefill, []), choices: {}, shortcut: '' };
+    }
     if (!recorded) return;
     const body = recorded.lines.map((l) => l.text).join('\n');
     draft = { macro: null, scope: 'personal', name: '', body, params: paramsFor(body, []), choices: {}, shortcut: '' };
@@ -78,6 +86,7 @@
 
   function leaveDraft() {
     draft = null;
+    assisted = false;
     if (recording) {
       recording = null;
       onRecordedDone?.();
@@ -208,7 +217,7 @@
   <Dialog
     title={draft ? (draft.macro ? `Edit macro ${draft.macro.name}` : recording ? 'Save the recorded macro' : `New ${draft.scope} macro`) : 'Macros'}
     wide
-    dirty={recording ? true : undefined}
+    dirty={recording || assisted ? true : undefined}
     {onClose}
   >
     {#if draft}
@@ -219,6 +228,18 @@
             ? 'A shared macro: every member of the workspace can send it, and each change is audited. Members see what changed before they send it again.'
             : 'A personal macro: only you see it.'}
         </p>
+        {#if assisted}
+          <p class="small strong">This command came from the assistant. Read it before you save it.</p>
+          {#if canShared}
+            <div class="lr-field">
+              <label class="lr-field__label" for="{uid}-assisted-scope">Save as</label>
+              <select id="{uid}-assisted-scope" class="lr-input" bind:value={d.scope}>
+                <option value="personal">Personal: only you see it</option>
+                <option value="shared">Shared: every member of the workspace</option>
+              </select>
+            </div>
+          {/if}
+        {/if}
         {#if recording}
           <div class="recorded" role="group" aria-label="Recording review">
             <p class="small">
@@ -312,7 +333,7 @@
         </div>
       </form>
     {:else}
-      <div class="top">
+      <div class="lr-formrow">
         <Input label="Search macros" type="search" bind:value={query} maxlength={64} />
         {#if canPersonal}<Button onclick={() => startNew('personal')}>New personal macro</Button>{/if}
         {#if canShared}<Button onclick={() => startNew('shared')}>New shared macro</Button>{/if}
@@ -374,13 +395,6 @@
 {/if}
 
 <style>
-  .top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-2);
-  }
-
   .list {
     display: flex;
     flex-direction: column;

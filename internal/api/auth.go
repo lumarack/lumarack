@@ -43,6 +43,10 @@ type Auth interface {
 	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
 	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
 	SetSessionPolicy(ctx context.Context, actorID string, p auth.SessionPolicy) error
+	// IssueDesktopGrant and RedeemDesktopGrant sign a desktop app in
+	// through the user's browser (T145).
+	IssueDesktopGrant(ctx context.Context, sessionRef, userID, challenge, ip string) (string, error)
+	RedeemDesktopGrant(ctx context.Context, code, verifier, ip string) (string, auth.Session, error)
 }
 
 const (
@@ -162,6 +166,9 @@ func (h *authHandlers) register(rt *router) {
 	rt.handle("POST /api/logout", public(), h.logout)
 	rt.handle("GET /api/session", authenticated(), h.session)
 	rt.handle("POST /api/password", authenticated(), h.changePassword)
+	rt.handle("GET /api/client-info", public(), appInfo)
+	rt.handle("POST /api/desktop-grant", authenticated(), h.approveDesktop)
+	rt.handle("POST /api/desktop-grant/redeem", public(), h.redeemDesktop)
 }
 
 type userJSON struct {

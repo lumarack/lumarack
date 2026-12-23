@@ -163,13 +163,13 @@
       <QrCode text={enrolment.uri} label="QR code for your authenticator app" />
       <p class="body">Key: <span class="mono-small key">{grouped}</span></p>
       <p class="small">Time based, SHA1, 6 digits, 30 seconds. Turning this on signs out your other sessions.</p>
-      <form class="line" onsubmit={confirm} aria-label="Confirm two-factor login">
+      <form class="lr-formrow" onsubmit={confirm} aria-label="Confirm two-factor login">
         <Input label="Code from the app" name="one-time-code" autocomplete="one-time-code" inputmode="numeric" maxlength={6} required bind:value={code} />
         <Button type="submit" variant="primary" disabled={busy}>Turn on two-factor login</Button>
         <Button disabled={busy} onclick={() => go('idle')}>Cancel</Button>
       </form>
     {:else if step === 'password'}
-      <form class="line" onsubmit={start} aria-label="Set up two-factor login">
+      <form class="lr-formrow" onsubmit={start} aria-label="Set up two-factor login">
         <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
         <Button type="submit" variant="primary" disabled={busy}>Continue</Button>
         <Button disabled={busy} onclick={() => go('idle')}>Cancel</Button>
@@ -180,7 +180,7 @@
           ? 'Your account is then protected by the password alone, and workspaces that require two-factor login refuse it.'
           : 'The codes you have now stop working.'}
       </p>
-      <form class="line" onsubmit={change} aria-label={step === 'disable' ? 'Turn off two-factor login' : 'Make new recovery codes'}>
+      <form class="lr-formrow" onsubmit={change} aria-label={step === 'disable' ? 'Turn off two-factor login' : 'Make new recovery codes'}>
         <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
         <Input label="Code or recovery code" name="one-time-code" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength={32} required bind:value={code} />
         <Button type="submit" variant={step === 'disable' ? 'danger' : 'primary'} disabled={busy}>
@@ -225,13 +225,6 @@
   .key {
     overflow-wrap: anywhere;
     user-select: all;
-  }
-
-  .line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-3);
   }
 
   .row {

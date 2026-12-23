@@ -329,7 +329,8 @@ func references(ctx context.Context, q queryRower, workspaceID, profileID string
 		(SELECT count(*) FROM folders WHERE workspace_id = ?1 AND
 			(json_extract(settings, '$.ssh_credential_profile') = ?2 OR json_extract(settings, '$.bmc_credential_profile') = ?2)),
 		(SELECT count(*) FROM hosts WHERE workspace_id = ?1 AND
-			(json_extract(setting_overrides, '$.ssh_credential_profile') = ?2 OR json_extract(setting_overrides, '$.bmc_credential_profile') = ?2))`,
+			(json_extract(setting_overrides, '$.ssh_credential_profile') = ?2 OR json_extract(setting_overrides, '$.bmc_credential_profile') = ?2 OR
+			id IN (SELECT host_id FROM remote_endpoints WHERE workspace_id = ?1 AND credential_profile = ?2)))`,
 		workspaceID, profileID).Scan(&folders, &hosts)
 	if err != nil {
 		return 0, 0, fmt.Errorf("checking profile references: %w", err)

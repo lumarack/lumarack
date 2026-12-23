@@ -42,6 +42,7 @@ import (
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/teamclient"
 	"github.com/lumarack/lumarack/internal/update"
 )
 
@@ -286,7 +287,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	userPrefs := prefs.New(db.DB)
 	// The desktop listens on loopback only, which Telnet refuses anyway;
 	// its interface addresses are refused as the server's are.
-	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt}
 	telnet := compose.Telnet(telnetCfg)
 	remote := compose.Remote(telnetCfg, auditLog)
@@ -323,6 +324,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Terminals:       ssh,
 		Telnet:          telnet,
 		Remote:          remote,
+		Assistant:       compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
 		RDPClient:       rdp,
 		Recordings:      recordings,
 		Runs:            runs,
@@ -349,6 +351,15 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},
+	}
+	team, err := teamclient.New(teamclient.Config{Dir: opts.DataDir, Audit: auditLog, OpenURL: opts.OpenLink,
+		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenLoopback(ctx, 0, logger) }})
+	if err != nil {
+		// A list that cannot be read does not keep the app from opening.
+		logger.Warn("loading the team servers", "err", err)
+	} else {
+		cfg.Team = team
+		a.closers = append(a.closers, team.CloseAll)
 	}
 	closeLocal, err := addLocalTerminal(&cfg, opts, auditLog)
 	if err != nil {
@@ -460,4 +471,16 @@ func BrowserArgs(port int) []string {
 		"--proxy-bypass-list=<-loopback>;" + api.DesktopHost,
 		`--host-resolver-rules="MAP ` + api.DesktopHost + " 127.0.0.1:" + strconv.Itoa(port) + `, MAP * ~NOTFOUND"`,
 	}
+}
+
+// listenerPorts is the port of the loopback listener, which a local model may
+// not be given.
+func listenerPorts(l net.Listener) []int {
+	if l == nil {
+		return nil
+	}
+	if a, ok := l.Addr().(*net.TCPAddr); ok {
+		return []int{a.Port}
+	}
+	return nil
 }

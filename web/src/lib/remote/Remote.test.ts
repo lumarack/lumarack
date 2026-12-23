@@ -132,7 +132,7 @@ describe('Remote Desktop', () => {
         body: {
           settings: {},
           resolved: Object.fromEntries(
-            ['environment', 'ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'default_tags', 'host_stats'].map((k) => [
+            ['environment', 'ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'default_tags', 'host_stats', 'shell_prompt'].map((k) => [
               k,
               k === 'environment' ? { value: 'prod', source: 'host' } : { value: null, source: 'default', name: null },
             ]),

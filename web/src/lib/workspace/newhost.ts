@@ -231,6 +231,7 @@ export function inheritedText(
   if (key === 'ssh_port') return '22, the default';
   if (key === 'terminal_font_size') return `${defaultFontSize}, the default`;
   if (key === 'host_stats') return 'off, the default';
+  if (key === 'shell_prompt') return 'not set: your own default applies';
   return 'Not set by any folder';
 }
 

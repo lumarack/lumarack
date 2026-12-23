@@ -21,6 +21,7 @@ vi.mock('../terminal/xterm', () => ({
     showMatch() {},
     onLink() {},
     onLineFeed() {},
+    onDirectory() {},
     altScreen: () => false,
     mark: () => null,
     onKey() {},

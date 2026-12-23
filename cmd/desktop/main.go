@@ -155,8 +155,7 @@ const (
 	localTerminalTitle    = "Turn on the local terminal?"
 	localTerminalQuestion = "Lumarack will be able to open shells on this computer, with your rights: " +
 		"PowerShell, Command Prompt and the others it finds. Whoever can use this Lumarack window can then " +
-		"run commands here.\n\nAccept only if you just asked for this in Settings."
-	localTerminalCheckbox = "Let Lumarack open shells on this computer"
+		"run commands here.\n\nAccept only if you just asked for this."
 )
 
 // chooseFolder is the native folder dialog of the file view (R0.11, T126):
@@ -258,7 +257,7 @@ func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*appl
 		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { closed() })
 		return placedWindow{win: win, app: app}, nil
 	})
-	main = newWindow(app, windowOptions("", "/", nil))
+	main = newWindow(app, windowOptions(desktop.MainWindowID, "/", nil))
 	// Closing the main window closes the others, and the app ends with
 	// the last.
 	main.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { windows.Shutdown() })

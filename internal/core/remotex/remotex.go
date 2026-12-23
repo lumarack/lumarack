@@ -1,14 +1,18 @@
 // Package remotex opens the connections behind a host's VNC and RDP
 // endpoints (R0.11, T119–T125): rbac and the prod confirmation first, then
 // a TCP connection that is direct, through the host's jump host or through
-// the host's own SSH connection. It never sends a credential to the target.
+// the host's own SSH connection. The only credential it ever uses on a target
+// is a VNC endpoint's stored password, to answer the server's challenge
+// (R0.12, T138, T139); nothing of it reaches the viewer.
 package remotex
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -16,10 +20,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/netguard"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/remotex/internal/vncauth"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/id"
@@ -54,6 +60,10 @@ var (
 	ErrUnreachable   = errors.New("the target cannot be reached")
 	ErrNoSSH         = errors.New("the host has no SSH endpoint to tunnel through")
 	ErrChanged       = errors.New("the endpoint changed")
+	ErrNoStored      = errors.New("the endpoint has no stored password")
+	// ErrUnverified: the path does not prove who the server is, and no admin
+	// allowed the stored password on it.
+	ErrUnverified = errors.New("the stored password may not be used on this path")
 )
 
 // Code is the constant word for err, or "internal". An error of the SSH
@@ -72,6 +82,19 @@ func Code(err error) string {
 		return "unreachable"
 	case errors.Is(err, ErrNoSSH):
 		return "no_ssh"
+	case errors.Is(err, ErrNoStored):
+		return "no_stored_password"
+	case errors.Is(err, ErrUnverified):
+		return "unverified_path"
+	case errors.Is(err, vncauth.ErrRejected):
+		return "password_rejected"
+	case errors.Is(err, vncauth.ErrUnsupported):
+		return "auth_unsupported"
+	case errors.Is(err, vncauth.ErrProtocol):
+		return "not_vnc"
+	case errors.Is(err, credential.ErrUnreadable), errors.Is(err, credential.ErrWrongKind),
+		errors.Is(err, credential.ErrNotFound):
+		return "credential_unusable"
 	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
 		return "forbidden"
 	}
@@ -130,6 +153,13 @@ func (d SSHDialer) DialFrom(ctx context.Context, actorID, workspaceID, hostID st
 	return c, nil
 }
 
+// Credentials gives a stored password to a connection the user makes, after
+// its own check of connect on the host.
+type Credentials interface {
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
+	MarkUsed(ctx context.Context, workspaceID, profileID string, at time.Time) error
+}
+
 // Auditor appends audit events.
 type Auditor interface {
 	Append(ctx context.Context, e audit.Event) error
@@ -143,6 +173,7 @@ type Config struct {
 	Audit     Auditor
 	SSH       SSH
 	Guard     netguard.Guard
+	Creds     Credentials
 	Now       func() time.Time
 }
 
@@ -165,6 +196,8 @@ type Request struct {
 	Kind string
 	// ProdConfirmed says that the user confirmed a prod host.
 	ProdConfirmed bool
+	// Stored asks to answer a VNC server with the endpoint's stored password.
+	Stored bool
 }
 
 // Target is an endpoint the user may connect to now.
@@ -181,6 +214,37 @@ type Target struct {
 // unsealed, that a prod host was confirmed and that the endpoint is the
 // host's, and says how it is reached. It connects to nothing.
 func (s *Service) Target(ctx context.Context, req Request) (Target, error) {
+	t, err := s.target(ctx, req)
+	if err != nil || !req.Stored {
+		return t, err
+	}
+	return t, storedAllowed(t)
+}
+
+// storedAllowed says whether t's stored password may answer the server: it
+// has one, and either the path ends on the host's own loopback through its
+// pinned SSH connection, which proves who answers, or an admin allowed it on
+// exactly the path it takes now (G7, T138).
+func storedAllowed(t Target) error {
+	switch {
+	case t.Kind != inventory.KindVNC || t.Endpoint.Credential == "":
+		return ErrNoStored
+	case t.Path == PathSSH && loopback(t.Endpoint.Address),
+		t.Endpoint.CredentialUnverified && t.Endpoint.CredentialPath == inventory.CredentialPath(t.Endpoint.Via, t.Via):
+		return nil
+	}
+	return ErrUnverified
+}
+
+func loopback(address string) bool {
+	if address == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(address)
+	return err == nil && ip.IsLoopback()
+}
+
+func (s *Service) target(ctx context.Context, req Request) (Target, error) {
 	t := Target{Request: req}
 	err := rbac.CheckHost(ctx, s.cfg.Authz, req.ActorID, rbac.PermConnect, req.WorkspaceID, req.HostID)
 	if errors.Is(err, rbac.ErrNotVisible) {
@@ -334,7 +398,9 @@ type Session struct {
 	s       *Service
 	tunnel  Tunnel
 	started time.Time
-	once    sync.Once
+	// failed says that the stored password was refused.
+	failed bool
+	once   sync.Once
 }
 
 // Open connects to a VNC endpoint and audits the start. The caller checks
@@ -356,6 +422,33 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 	return nil, err
 }
 
+// Authenticate answers the server's security handshake with the endpoint's
+// stored password; version is the server's version line, already read. The
+// password stays in this package. timeout bounds the handshake.
+func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time.Duration) (err error) {
+	// However it fails, the session ends as a failure.
+	defer func() { x.failed = x.failed || err != nil }()
+	t := x.Target
+	if err := storedAllowed(t); err != nil {
+		return err
+	}
+	cred, err := x.s.cfg.Creds.UseForHost(ctx, t.ActorID, t.WorkspaceID, t.HostID, t.Endpoint.Credential, credential.KindVNC)
+	if err != nil {
+		return err
+	}
+	defer clear(cred.Secret)
+	// An SSH channel takes no deadline: closing is what ends a stall.
+	stop := time.AfterFunc(timeout, func() { _ = x.Conn.Close() })
+	defer stop.Stop()
+	if err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
+		return err
+	}
+	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, x.s.cfg.Now()); err != nil {
+		slog.WarnContext(ctx, "recording the use of a VNC profile", "err", err)
+	}
+	return nil
+}
+
 // Recheck is Service.Recheck for x.
 func (x *Session) Recheck(ctx context.Context) error { return x.s.Recheck(ctx, x.Target, x.tunnel) }
 
@@ -369,6 +462,9 @@ func (x *Session) Close(reason string, fromTarget, toTarget int64) error {
 	x.once.Do(func() {
 		_ = x.Conn.Close()
 		ev := x.event("end")
+		if x.failed {
+			ev.Result = "failure"
+		}
 		ev.Details["reason"] = reason
 		ev.Details["bytes_in"], ev.Details["bytes_out"] = fromTarget, toTarget
 		ev.Details["duration_ms"] = x.s.cfg.Now().Sub(x.started).Milliseconds()
@@ -380,6 +476,9 @@ func (x *Session) Close(reason string, fromTarget, toTarget int64) error {
 func (x *Session) event(phase string) audit.Event {
 	ev := Event(ActionVNC, x.Target)
 	ev.Details["phase"], ev.Details["session"] = phase, x.ID
+	if x.Target.Stored {
+		ev.Details["stored_password"], ev.Details["credential"] = true, auditID(x.Target.Endpoint.Credential)
+	}
 	return ev
 }
 

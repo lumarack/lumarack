@@ -4,6 +4,7 @@ import { Api, apiContext } from '../api';
 import { shellContext } from '../shell';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
 import Workspace from '../workspace/Workspace.svelte';
+import { itemNames } from '../menu.test-util';
 import { FakeSocket, stubSockets } from './fake-socket.test-util';
 
 const nav = vi.hoisted(() => ({ replaceState: vi.fn(), pushState: vi.fn() }));
@@ -19,6 +20,7 @@ interface FakeXterm {
   dispose: () => void;
   setHighlighting: ReturnType<typeof vi.fn>;
   lineFeed?: () => void;
+  directory?: (path: string) => void;
   /** What the screen shows after the prompt. */
   screen: string;
 }
@@ -41,6 +43,10 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      directory: undefined as ((path: string) => void) | undefined,
+      onDirectory(f: (path: string) => void) {
+        t.directory = f;
+      },
       setOptions() {},
       onBell() {},
       selection: () => '',
@@ -98,6 +104,7 @@ const settings = (env: string, font: number | null = null): Reply => ({
       terminal_font_size: font === null ? unset : { value: font, source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
       default_tags: unset,
       host_stats: unset,
+      shell_prompt: unset,
     },
   },
 });
@@ -664,7 +671,33 @@ describe('host statistics bar (T9.1)', () => {
   const statsBar = () => screen.getByRole('region', { name: /^Host statistics/ });
   const statsSent = (s: FakeSocket) => s.controls().filter((m) => m.type === 'stats');
 
-  beforeEach(() => localStorage.removeItem('lumarack-stats-bar'));
+  beforeEach(() => {
+    localStorage.removeItem('lumarack-stats-bar');
+    localStorage.removeItem('lumarack-stats-hidden');
+  });
+
+  it('says high and critical in words, and opens a detail view that chooses what the bar shows', async () => {
+    await start();
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await waitFor(() => expect(statsSent(sock)).toHaveLength(1));
+    sock.receive('{"type":"stats","cpu":85,"mem_total":100,"mem_used":95,"disk_total":100,"disk_used":10,"rx":500,"tx":2048}');
+    const group = (name: string) => within(statsBar()).queryByRole('group', { name });
+    await waitFor(() => expect(group('CPU')).toHaveTextContent('High'));
+    expect(group('Memory')).toHaveTextContent('Critical');
+    expect(group('Disk')).not.toHaveTextContent(/High|Critical/);
+    expect(group('Network')).toHaveTextContent(/Received\s*500 B\/s.*Sent\s*2 KiB\/s/);
+
+    await fireEvent.click(within(statsBar()).getByRole('button', { name: 'Show statistics details for db-01' }));
+    const dialog = screen.getByRole('dialog', { name: 'Statistics of db-01' });
+    expect(within(dialog).getByRole('img', { name: /^CPU over the last 1 sample/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('img', { name: /^Sent over the last/ })).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'CPU' }));
+    expect(group('CPU')).toBeNull();
+    expect(localStorage.getItem('lumarack-stats-hidden')).toBe('["cpu"]');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Close dialog' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 
   it('follows the focused pane, turns off on a hidden page, and keeps its place per device', async () => {
     await start();
@@ -674,13 +707,15 @@ describe('host statistics bar (T9.1)', () => {
     expect(within(statsBar()).getByText('db-01')).toBeInTheDocument();
     expect(within(statsBar()).getByText('prod')).toHaveClass('lr-env--prod');
     first.receive('{"type":"stats","cpu":42,"mem_total":8000,"mem_used":6000,"disk_total":1000,"disk_used":400,"load":[0.25,0.5,1],"uptime":3600}');
-    expect(await within(statsBar()).findByText(/Mem 5.9 MiB \/ 7.8 MiB/)).toBeInTheDocument();
-    expect(within(statsBar()).getByText(/Disk \/ 40%/)).toBeInTheDocument();
-    expect(within(statsBar()).getByText('Up 1 h 0 min')).toBeInTheDocument();
+    const group = (name: string) => within(statsBar()).getByRole('group', { name });
+    await waitFor(() => expect(group('Memory')).toHaveTextContent('5.9 MiB / 7.8 MiB'));
+    expect(group('Disk')).toHaveTextContent('Disk / 40%');
+    expect(group('Uptime')).toHaveTextContent('Up 1 h 0 min');
+    expect(within(statsBar()).queryByText(/solid|dashed/)).toBeNull();
     // Hostile values from a buggy server read as unavailable.
     first.receive('{"type":"stats","cpu":-1,"mem_total":-5,"mem_used":1,"load":"x","uptime":1e400}');
-    expect(await within(statsBar()).findByText('Mem unavailable')).toBeInTheDocument();
-    expect(within(statsBar()).getByText('Load unavailable')).toBeInTheDocument();
+    await waitFor(() => expect(group('Memory')).toHaveTextContent('Mem unavailable'));
+    expect(group('Load')).toHaveTextContent('Load unavailable');
 
     // A split moves the focus: the new pane is on, the old one off.
     await shortcut('Equal');
@@ -1426,3 +1461,127 @@ describe('terminal comforts (R0.10)', () => {
     expect(within(pane('db-01')).queryByText(/Reconnecting/)).toBeNull();
   });
 });
+
+describe('new tab, duplicate and the tab menu (R0.12)', () => {
+  const tabList = () => within(bar()).getAllByRole('listitem');
+  const pick = (i: number) => tabList()[i].querySelector<HTMLButtonElement>('.pick')!;
+  const tabMenu = async (i: number) => {
+    await fireEvent.keyDown(pick(i), { key: 'F10', shiftKey: true });
+    return screen.getByRole('menu', { name: /^Actions for tab/ });
+  };
+
+  it('opens a new session to a host from the plus button, with its environment in the menu', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+    const menu = screen.getByRole('menu', { name: 'New tab' });
+    const host = within(menu).getByRole('menuitem', { name: /^db-01/ });
+    expect(within(host).getByText('prod')).toHaveClass('lr-env--prod');
+    expect(within(menu).getByRole('menuitem', { name: 'Other host…' })).toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: /local/i })).toBeNull();
+    await fireEvent.click(host);
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].url).toContain('/hosts/h1/endpoints/e1/terminal');
+    expect(tabList()).toHaveLength(2);
+  });
+
+  it('shows the reported directory on the tab and opens Files there', async () => {
+    localStorage.setItem('lumarack-shell-prompt', '{"style":"blocks","ssh":true}');
+    await start();
+    const first = await openFromDetail('10.0.0.5');
+    expect(first.url).toContain('prompt=blocks&promptDefault=1');
+    first.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    await waitFor(() => expect(xt.all[0].directory).toBeDefined());
+    let menu = await tabMenu(0);
+    expect(within(menu).queryByRole('menuitem', { name: 'Open Files here' })).toBeNull();
+    await fireEvent.keyDown(menu, { key: 'Escape' });
+    xt.all[0].directory!('/var/www/<b>');
+    await waitFor(() => expect(pick(0).title).toContain('Directory: /var/www/<b>'));
+    menu = await tabMenu(0);
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Open Files here' }));
+    await waitFor(() => expect(tabList()).toHaveLength(2));
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith('/sftp/list') && String(c.init.body).includes('/var/www/<b>'))).toBe(true));
+    localStorage.removeItem('lumarack-shell-prompt');
+  });
+
+  it('duplicates a split tab by shortcut: new sessions, same layout, no ticket', async () => {
+    await start();
+    const first = await openFromDetail('10.0.0.5');
+    first.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    await shortcut('Equal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await shortcut('KeyD');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(4));
+    expect(tabList()).toHaveLength(2);
+    for (const sock of FakeSocket.all.slice(2)) {
+      expect(sock.url).toContain('/hosts/h1/endpoints/e1/terminal?cols=');
+      expect(sock.url).not.toContain('ticket');
+    }
+    expect(screen.getAllByRole('region', { name: /^Terminal on db-01/ })).toHaveLength(4);
+    expect(first.closedWith).toBeUndefined();
+  });
+
+  it('renames a tab beside the host name, and closes the others', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await selectLab();
+    await openFromDetail('10.0.3.5');
+    let menu = await tabMenu(0);
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Rename tab…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename tab db-01' });
+    await fireEvent.input(within(dialog).getByLabelText('Tab name'), { target: { value: 'primary' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    expect(within(tabList()[0]).getByText('primary')).toBeInTheDocument();
+    expect(within(tabList()[0]).getByText('db-01')).toBeInTheDocument();
+    expect(within(tabList()[0]).getByText('prod')).toHaveClass('lr-env--prod');
+    menu = await tabMenu(0);
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Close other tabs' }));
+    expect(tabList()).toHaveLength(1);
+    expect(within(tabList()[0]).getByText('primary')).toBeInTheDocument();
+  });
+
+  it('opens the tab menu by right-click, without a pop-out entry the tab cannot use', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await fireEvent.contextMenu(pick(0), { clientX: 10, clientY: 10 });
+    const names = itemNames(screen.getByRole('menu', { name: 'Actions for tab db-01' }));
+    expect(names).toEqual(expect.arrayContaining(['Duplicate tab', 'Rename tab…', 'Split right', 'Split down', 'Close']));
+    expect(names).not.toContain('Close other tabs');
+  });
+
+  it('asks for the host name again before duplicating a Telnet tab on prod', async () => {
+    await start('operator', {
+      more: {
+        [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'on' } },
+        [`GET ${ws}/hosts/h1/telnet`]: { status: 200, body: [{ id: 't1', hostId: 'h1', address: '10.0.0.9', port: 23 }] },
+      },
+    });
+    await fireEvent.click(await within(aside()).findByRole('button', { name: 'Open Telnet (unencrypted) on 10.0.0.9:23' }));
+    const confirm = async () => {
+      const dialog = await screen.findByRole('dialog', { name: 'Open Telnet on prod host db-01?' });
+      const open = within(dialog).getByRole('button', { name: 'Open Telnet' });
+      expect(open).toBeDisabled();
+      return { dialog, open };
+    };
+    const typeName = async ({ dialog, open }: Awaited<ReturnType<typeof confirm>>) => {
+      await fireEvent.input(within(dialog).getByRole('textbox'), { target: { value: 'db-01' } });
+      await fireEvent.click(open);
+    };
+    await typeName(await confirm());
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    await shortcut('KeyD');
+    const again = await confirm();
+    expect(FakeSocket.all).toHaveLength(1);
+    await fireEvent.click(within(again.dialog).getByRole('button', { name: 'Cancel' }));
+    await settleTabs();
+    expect(tabList()).toHaveLength(1);
+    await shortcut('KeyD');
+    await typeName(await confirm());
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(FakeSocket.all[1].url).toContain('/hosts/h1/telnet/t1/terminal');
+  });
+});
+
+const settleTabs = () => new Promise((r) => setTimeout(r, 30));

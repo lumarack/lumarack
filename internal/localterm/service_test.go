@@ -64,7 +64,7 @@ func (b *fakeBackend) Shells() ([]Shell, error) {
 	return []Shell{{ID: "cmd", Label: "Command Prompt", path: "/x"}}, nil
 }
 func (b *fakeBackend) Elevated() bool { return false }
-func (b *fakeBackend) Start(Shell, int, int) (Process, error) {
+func (b *fakeBackend) Start(Shell, int, int, Setup) (Process, error) {
 	if b.onStart != nil {
 		b.onStart()
 	}
@@ -233,5 +233,22 @@ func TestDeclinesEndTheOffer(t *testing.T) {
 	}
 	if asked != maxDeclines || s.Enabled() {
 		t.Errorf("asked %d times", asked)
+	}
+}
+
+func TestUnansweredConfirmation(t *testing.T) {
+	t.Parallel()
+	s, a, c := newService(t, &fakeBackend{}, func(context.Context) (bool, error) { return false, ErrTimedOut })
+	for i := range maxDeclines {
+		if err := s.SetEnabled(context.Background(), "u", true); !errors.Is(err, ErrTimedOut) || Code(err) != "timed_out" {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		c.t = c.t.Add(2 * longPause)
+	}
+	if err := s.SetEnabled(context.Background(), "u", true); !errors.Is(err, ErrBlocked) || s.Enabled() {
+		t.Fatalf("after %d: %v", maxDeclines, err)
+	}
+	if !a.has(ActionSetting, "denied") {
+		t.Fatal("nothing audited")
 	}
 }

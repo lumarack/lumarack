@@ -25,6 +25,7 @@ const settings = (env: string): Reply => ({
       ssh_port: unset,
       terminal_font_size: unset,
       host_stats: unset,
+      shell_prompt: unset,
       default_tags: unset,
     },
   },

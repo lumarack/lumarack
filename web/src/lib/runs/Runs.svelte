@@ -66,7 +66,9 @@
    * page. It is named in the run's audit event only while the command is
    * the text the macro gave; any edit makes it the user's own command.
    */
-  let fromMacro = $state<Handoff | null>(null);
+  let fromMacro = $state<(Handoff & Required<Pick<Handoff, 'macro' | 'name'>>) | null>(null);
+  /** The command was filled in by the assistant (R0.12); said until another is picked. */
+  let fromAssistant = $state(false);
   const macroRef = $derived(fromMacro && fromMacro.command === command ? fromMacro.macro : undefined);
 
   let preview = $state<Preview | null>(null);
@@ -122,7 +124,8 @@
     initial = smart ? { mode: 'smart', smart } : folder ? { mode: 'folder', folder } : { mode: 'hosts', hostIds };
     const h = takeHandoff(ws.id);
     if (h) {
-      fromMacro = h;
+      if (h.macro) fromMacro = { ...h, macro: h.macro, name: h.name ?? '' };
+      else fromAssistant = true;
       command = h.command;
     }
     await open(ws, params.get('run'));
@@ -139,6 +142,7 @@
       initial = { mode: 'hosts' };
       pickerGen++;
       fromMacro = null;
+      fromAssistant = false;
     }
     writeURL(ws.id, followId);
     const list = await listRuns(api, ws.id);
@@ -280,7 +284,7 @@
   {#if iso}<time datetime={iso} title={new Date(iso).toLocaleString()}>{relativeTime(new Date(iso))}</time>{/if}
 {/snippet}
 
-<main class="runs">
+<main class="runs lr-page">
   <PageHeader
     title={pages.runs.label}
     icon={pages.runs.icon}
@@ -313,6 +317,9 @@
           <TargetPicker workspace={current.id} {initial} bind:value={targets} />
         {/key}
         <CommandEditor bind:value={command} disabled={previewing} />
+        {#if fromAssistant}
+          <p class="small" role="status">This command came from the assistant. Read it before you run it.</p>
+        {/if}
         {#if fromMacro}
           <p class="small" role="status">
             {macroRef

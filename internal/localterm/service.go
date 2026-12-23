@@ -17,6 +17,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/id"
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // SettingFile marks the local terminal as turned on. It is a file in the
@@ -55,7 +56,10 @@ var (
 	ErrClosed       = errors.New("local terminals are closed")
 	ErrLimit        = errors.New("too many local terminals")
 	ErrUnsupported  = errors.New("local terminals are not supported here")
-	ErrTooLarge     = errors.New("input too large")
+	// ErrTimedOut is returned by Config.Confirm when nobody answered.
+	ErrTimedOut = errors.New("the confirmation was not answered in time")
+	ErrBlocked  = errors.New("no further confirmation until the app restarts")
+	ErrTooLarge = errors.New("input too large")
 )
 
 // Code is the constant word for err.
@@ -69,6 +73,10 @@ func Code(err error) string {
 		return "declined"
 	case errors.Is(err, ErrBusy):
 		return "busy"
+	case errors.Is(err, ErrTimedOut):
+		return "timed_out"
+	case errors.Is(err, ErrBlocked):
+		return "blocked"
 	case errors.Is(err, ErrClosed):
 		return "closed"
 	case errors.Is(err, ErrLimit):
@@ -102,7 +110,7 @@ type Process interface {
 // Backend finds and starts shells; the OS's is NewBackend.
 type Backend interface {
 	Shells() ([]Shell, error)
-	Start(s Shell, cols, rows int) (Process, error)
+	Start(s Shell, cols, rows int, setup Setup) (Process, error)
 	Elevated() bool
 }
 
@@ -190,7 +198,8 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 	if s.declines > 1 {
 		pause = longPause
 	}
-	if s.asking || s.declines >= maxDeclines || s.declines > 0 && now.Sub(s.declined) < pause {
+	blocked := !s.asking && s.declines >= maxDeclines
+	if s.asking || blocked || s.declines > 0 && now.Sub(s.declined) < pause {
 		log := now.Sub(s.busyLogged) >= longPause
 		if log {
 			s.busyLogged = now
@@ -200,6 +209,9 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 			if err := s.settingEvent(ctx, actorID, "denied", "busy"); err != nil {
 				return err
 			}
+		}
+		if blocked {
+			return ErrBlocked
 		}
 		return ErrBusy
 	}
@@ -214,6 +226,11 @@ func (s *Service) SetEnabled(ctx context.Context, actorID string, on bool) error
 	}
 	s.mu.Unlock()
 	switch {
+	case errors.Is(err, ErrTimedOut):
+		if err := s.settingEvent(ctx, actorID, "denied", "timeout"); err != nil {
+			return err
+		}
+		return ErrTimedOut
 	case err != nil:
 		_ = s.settingEvent(ctx, actorID, "failure", "dialog")
 		return fmt.Errorf("asking to turn on the local terminal: %w", err)
@@ -261,6 +278,8 @@ func (s *Service) append(ctx context.Context, ev audit.Event) error {
 type Request struct {
 	ActorID, WorkspaceID, ShellID string
 	Cols, Rows                    int
+	// Prompt is the Lumarack prompt the user wants, or off.
+	Prompt shellprompt.Style
 }
 
 // Open starts the shell named by the request's ID. The caller has checked
@@ -314,7 +333,12 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 		s.release(x)
 		return nil, err
 	}
-	proc, err := s.cfg.Backend.Start(*shell, req.Cols, req.Rows)
+	// A prompt that cannot be set up is left out; the shell still starts.
+	setup, err := s.setup(req.Prompt)
+	if err != nil {
+		setup = Setup{}
+	}
+	proc, err := s.cfg.Backend.Start(*shell, req.Cols, req.Rows, setup)
 	if err != nil {
 		s.release(x)
 		_ = s.append(ctx, x.event("end", "failure"))

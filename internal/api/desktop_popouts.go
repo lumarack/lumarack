@@ -30,6 +30,9 @@ type DesktopWindows interface {
 	Placements() map[string]desktop.Placement
 	Close(id string) bool
 	Has(id string) bool
+	IsTeam(id string) bool
+	HasTeam() bool
+	Owns(id string) bool
 	CloseAll()
 }
 
@@ -219,6 +222,11 @@ func (h *desktopWindowHandlers) open(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.windows == nil {
 		writeError(w, http.StatusServiceUnavailable, "New windows are not available.")
+		return
+	}
+	// A team server's window opens through its own route only.
+	if body.View != desktop.ViewPopout {
+		writeError(w, http.StatusBadRequest, "That is not a window this app opens.")
 		return
 	}
 	switch err := h.windows.Open(body.View, body.Window, body.Place); {

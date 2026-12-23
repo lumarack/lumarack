@@ -4,6 +4,7 @@ import { Api, apiContext } from '../api';
 import { admin, fakeServer, operator, type Reply } from '../fake-server.test-util';
 import { host, runInfo } from '../runs/fixtures.test-util';
 import { hostile, preview, runbook, summary } from './fixtures.test-util';
+import { handOffRunbook } from '../macros/handoff';
 import Runbooks from './Runbooks.svelte';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn() }));
@@ -163,5 +164,26 @@ describe('running a runbook', () => {
     await open();
     expect(await screen.findByText(/Running a runbook needs the admin role/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Preview (dry run)' })).not.toBeInTheDocument();
+  });
+});
+
+describe('a draft from the assistant', () => {
+  const draft = 'name: "check"\nsteps:\n  - name: "Uptime"\n    run: |-\n      uptime\n';
+
+  it('fills an admin’s editor and saves nothing by itself', async () => {
+    const server = routes();
+    handOffRunbook('w1', draft);
+    await start();
+    expect((await screen.findByLabelText<HTMLTextAreaElement>('Runbook YAML')).value).toBe(draft);
+    expect(screen.getByText(/came from the assistant/)).toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('is not opened for another workspace', async () => {
+    routes();
+    handOffRunbook('w2', draft);
+    await start();
+    await screen.findByRole('button', { name: /Open install-nginx/ });
+    expect(screen.queryByLabelText('Runbook YAML')).not.toBeInTheDocument();
   });
 });

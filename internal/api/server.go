@@ -196,6 +196,9 @@ type Config struct {
 	// and Linux, where the WebView has no showSaveFilePicker (T10.4); nil
 	// answers 503 on the route.
 	DesktopSaveDialog SaveDialog
+	// Team is the desktop's client of team servers (R0.12); desktop mode
+	// only.
+	Team Team
 	// DesktopWindows opens the desktop's secondary windows (desktop mode,
 	// T9.2c); nil answers 503 on the window route.
 	DesktopWindows DesktopWindows
@@ -215,6 +218,9 @@ type Config struct {
 	LocalFiles LocalFiles
 	// Remote opens VNC and RDP endpoints (R0.11).
 	Remote Remote
+	// Assistant proposes commands and explains text (R0.12); nil answers 503
+	// on its routes.
+	Assistant Assistant
 	// RDPClient starts this computer's Remote Desktop client (desktop mode
 	// only); nil leaves the route out.
 	RDPClient RDPClient
@@ -406,6 +412,7 @@ func (s *Server) routes() http.Handler {
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
+		s.endAssistant(ref)
 		wait := s.jobs.EndSession(ref)
 		if s.cfg.BMC != nil {
 			s.cfg.BMC.EndAppSession(context.Background(), ref)
@@ -475,6 +482,7 @@ func (s *Server) routes() http.Handler {
 	}
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
+	(&assistantHandlers{s: s.cfg.Assistant, logger: s.logger}).register(rt)
 	(&remoteHandlers{s: s.cfg.Remote, rdp: s.cfg.RDPClient, th: th, logger: s.logger}).register(rt, s.cfg.Desktop != nil)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
 	if s.cfg.filesCheckInterval > 0 {
@@ -518,6 +526,10 @@ func (s *Server) routes() http.Handler {
 			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, prefs: s.cfg.SerialPrefs, logger: s.logger}).register(rt)
 		}
 	}
+	if s.cfg.Team != nil && s.cfg.Desktop != nil {
+		(&teamHandlers{team: s.cfg.Team, windows: s.cfg.DesktopWindows, open: s.cfg.DesktopOpenLink,
+			logger: s.logger}).register(rt)
+	}
 	if s.cfg.Updates != nil {
 		(&updateHandlers{u: s.cfg.Updates, logger: s.logger}).register(rt)
 	}
@@ -549,7 +561,11 @@ func (s *Server) routes() http.Handler {
 		mux.Handle(p, rt)
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
-	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(mux))))
+	var local http.Handler = mux
+	if s.cfg.Desktop != nil && s.cfg.DesktopWindows != nil {
+		local = teamWindowGuard(s.cfg.DesktopWindows, mux)
+	}
+	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(local))))
 	if s.cfg.Desktop != nil {
 		app = desktopSession(s.cfg.Desktop, s.logger, app)
 	}
@@ -588,6 +604,12 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
+	s.endAssistant(ref)
+	if s.cfg.Team != nil {
+		// No session on another server outlives the lock. Beside the rest, so
+		// that an unreachable one delays nothing here.
+		go s.cfg.Team.CloseAll()
+	}
 	wait := s.jobs.EndSession(ref)
 	s.forwards.closeSession(ref)
 	if s.cfg.Serial != nil {
@@ -615,6 +637,13 @@ func (s *Server) endLocal(ref string) {
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()
+	}
+}
+
+// endAssistant stops the assistant requests of a session that ended.
+func (s *Server) endAssistant(ref string) {
+	if s.cfg.Assistant != nil {
+		s.cfg.Assistant.EndSession(ref)
 	}
 }
 

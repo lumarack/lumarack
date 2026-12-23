@@ -13,6 +13,7 @@ export const settingLabels: Record<SettingKey, string> = {
   default_tags: 'Default tags',
   terminal_font_size: 'Terminal font size',
   host_stats: 'Host statistics',
+  shell_prompt: 'Shell prompt',
 };
 
 export const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
@@ -90,6 +91,12 @@ export const hostStatsHelp =
   'command instead on every poll, and some hosts log each run. Turn it on only for hosts you know; consider leaving it ' +
   'off on prod folders.';
 
+/** The help next to shell_prompt (R0.12). */
+export const shellPromptHelp =
+  'Where nothing is set, each user’s own default applies, never on prod. When on, SSH terminals whose login shell is bash ' +
+  'or zsh start with the Lumarack prompt in the user’s style (none for a user who chose Off). One fixed command asks the ' +
+  'host for its shell first; nothing is written on the host.';
+
 /** Tags typed one per line, without blank lines. */
 export function linesOf(text: string): string[] {
   return text
@@ -121,8 +128,8 @@ export function ownOf(form: Form, before: OwnSettings, fixed: readonly SettingKe
       out[k] = n;
     } else if (k === 'default_tags') {
       out[k] = linesOf(f.value);
-    } else if (k === 'host_stats') {
-      if (f.value !== 'true' && f.value !== 'false') return 'Choose on or off for host statistics.';
+    } else if (k === 'host_stats' || k === 'shell_prompt') {
+      if (f.value !== 'true' && f.value !== 'false') return `Choose on or off for ${settingLabels[k].toLowerCase()}.`;
       out[k] = f.value === 'true';
     } else {
       out[k] = f.value;

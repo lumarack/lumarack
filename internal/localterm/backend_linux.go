@@ -17,6 +17,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 type linuxBackend struct{ env []string }
@@ -69,7 +71,7 @@ type ptyProcess struct {
 	once   sync.Once
 }
 
-func (b linuxBackend) Start(s Shell, cols, rows int) (Process, error) {
+func (b linuxBackend) Start(s Shell, cols, rows int, setup Setup) (Process, error) {
 	if cols < 1 || cols > 1000 || rows < 1 || rows > 1000 {
 		return nil, errors.New("terminal size out of range")
 	}
@@ -99,6 +101,16 @@ func (b linuxBackend) Start(s Shell, cols, rows int) (Process, error) {
 	cmd := exec.CommandContext(context.Background(), s.path, s.args...) // #nosec G204 -- the user's own login shell from /etc/passwd
 	cmd.Args[0] = "-" + filepath.Base(s.path)
 	cmd.Env = append(append([]string{}, b.env...), "TERM=xterm-256color")
+	switch name := filepath.Base(s.path); {
+	case setup.Look.Style == shellprompt.Off:
+	case name == "bash":
+		// --rcfile is read only by a shell that is not a login shell; the
+		// setup reads the login files itself.
+		cmd.Args = []string{name, "--rcfile", setup.RCFile, "-i"}
+	case name == "zsh":
+		cmd.Args = append(cmd.Args, "-o", "promptsubst")
+		cmd.Env = append(cmd.Env, "PS1="+shellprompt.ZshPrompt(setup.Look))
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		cmd.Dir = home
 	}

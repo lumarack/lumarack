@@ -27,6 +27,7 @@ const labels: Record<SettingKey, string> = {
   default_tags: 'default tags',
   terminal_font_size: 'terminal font size',
   host_stats: 'host statistics',
+  shell_prompt: 'shell prompt',
 };
 
 const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
@@ -46,6 +47,7 @@ export function describe(key: SettingKey, r: ResolvedSetting | null, hostName: (
   // Unset host statistics are off (T9.1 Decision 9).
   if (key === 'host_stats') return v === true ? 'on' : 'off';
   if (v === null) return 'not set';
+  if (key === 'shell_prompt') return v === true ? 'on' : 'off';
   if (profileKeys.includes(key)) return r!.name ?? 'Unknown profile';
   if (key === 'jump_host' && typeof v === 'string') return hostName(v) ?? `host ${v}`;
   if (key === 'default_tags' && Array.isArray(v)) return v.length > 0 ? v.join(', ') : 'none';

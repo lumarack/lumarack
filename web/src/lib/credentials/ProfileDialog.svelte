@@ -39,8 +39,8 @@
   let error = $state('');
   let busy = $state(false);
 
-  // BMC profiles hold a password only.
-  const type = $derived<SecretType>(kind === 'bmc' ? 'password' : secretType);
+  // BMC and VNC profiles hold a password only.
+  const type = $derived<SecretType>(kind === 'ssh' ? secretType : 'password');
   const isKey = $derived(type === 'private_key');
   const generating = $derived(!old && isKey && source === 'generate');
   const secretLabel = $derived(old ? `New ${isKey ? 'private key' : 'password'}` : isKey ? 'Private key' : 'Password');
@@ -96,6 +96,7 @@
         <select id="{uid}-kind" class="lr-input" bind:value={kind} onchange={() => (secret = '')}>
           <option value="ssh">SSH</option>
           <option value="bmc">BMC</option>
+          <option value="vnc">VNC</option>
         </select>
       </div>
       {#if kind === 'ssh'}
@@ -108,7 +109,13 @@
         </div>
       {/if}
     {/if}
-    <Input label="Username" required autocomplete="off" bind:value={username} />
+    <Input
+      label="Username"
+      required={kind !== 'vnc'}
+      autocomplete="off"
+      bind:value={username}
+      help={kind === 'vnc' ? 'May be empty: VNC sends no user name.' : ''}
+    />
     {#if !old && isKey}
       <div class="lr-field">
         <label class="lr-field__label" for="{uid}-source">Key</label>
@@ -157,6 +164,7 @@
         {/if}
         <p id="{uid}-secret-help" class="lr-field__help">
           {#if old}Leave empty to keep the stored {isKey ? 'key' : 'password'}.{:else if isKey}An unencrypted Ed25519 or RSA key in PEM form.{:else}Stored encrypted; only admins can reveal it.{/if}
+          {#if kind === 'vnc'}VNC reads the first 8 characters of a password only. Assign the profile in a host’s VNC endpoint.{/if}
         </p>
       </div>
     {/if}

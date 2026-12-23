@@ -15,9 +15,11 @@
     /** Lines the menu up with the button's right edge. */
     alignRight?: boolean;
     icon?: Snippet;
+    /** Only the icon shows; the label is the button's name and tooltip. */
+    iconOnly?: boolean;
   }
 
-  let { label, items, variant = 'secondary', alignRight = false, icon }: Props = $props();
+  let { label, items, variant = 'secondary', alignRight = false, icon, iconOnly = false }: Props = $props();
 
   let open = $state<{ at: { x: number; y: number; right: boolean }; items: MenuItem[] } | null>(null);
 
@@ -38,6 +40,8 @@
     class="lr-btn lr-btn--{variant}"
     aria-haspopup="menu"
     aria-expanded={!!open}
+    aria-label={iconOnly ? label : undefined}
+    title={iconOnly ? label : undefined}
     onclick={toggle}
     onkeydown={(e) => {
       if (e.key === 'ArrowDown' && !open) {
@@ -47,8 +51,10 @@
     }}
   >
     {#if icon}{@render icon()}{/if}
-    <span class="lr-menubutton__label">{label}</span>
-    <ChevronDown aria-hidden="true" />
+    {#if !iconOnly}
+      <span class="lr-menubutton__label">{label}</span>
+      <ChevronDown aria-hidden="true" />
+    {/if}
   </button>
   {#if open}<Menu {label} items={open.items} at={open.at} onClose={() => (open = null)} />{/if}
 </span>
