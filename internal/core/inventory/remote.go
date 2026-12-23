@@ -5,12 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/lumarack/lumarack/internal/core/org"
 	"net/netip"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lumarack/lumarack/internal/core/org"
 )
 
 // VNC and RDP targets (R0.11) are endpoints of a host, stored in their own
@@ -129,7 +130,7 @@ func checkRemote(e *Endpoint, address string) error {
 	return err
 }
 
-// ErrInvalidCredential: the profile is not a VNC profile of the workspace,
+// ErrInvalidCredential means that the profile is not a VNC profile of the workspace,
 // or the endpoint takes none.
 var ErrInvalidCredential = errors.New("not a VNC credential profile of this workspace")
 

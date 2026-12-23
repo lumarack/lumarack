@@ -278,9 +278,10 @@ func slicesAny(es []ast.Expr, f func(ast.Node) bool) bool {
 // passes it the profiles a chain resolves; the BMC callers pass the host's own
 // BMC profile for the endpoint's host, which is not transit (T10.1b2b). DialThrough tunnels through a
 // jump host for the Telnet target's host, so only telnetx calls it. The
-// package that defines each may name it.
+// package that defines each may name it. remotex passes only the VNC profile
+// an admin assigned to the endpoint of the host connected to (R0.12).
 var transitCallers = map[string][]string{
-	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session"},
+	"UseForHost":  {"internal/core/credential", sshxDir, "internal/bmc/redfish", "internal/bmc/session", "internal/core/remotex"},
 	"DialThrough": {sshxDir, "internal/core/telnetx", "internal/core/remotex"},
 	// DialFrom opens a connection from a host itself (R0.11: VNC and RDP).
 	"DialFrom": {sshxDir, "internal/core/remotex"},

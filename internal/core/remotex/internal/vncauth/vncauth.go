@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"math/bits"
+	"strconv"
 )
 
 // MaxPassword is how much of a password VNC authentication uses.
@@ -67,7 +68,7 @@ func Authenticate(rw io.ReadWriter, line, password []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(rw, "RFB 003.00"+string(rune('0'+minor))+"\n"); err != nil {
+	if _, err := io.WriteString(rw, "RFB 003.00"+strconv.Itoa(minor)+"\n"); err != nil {
 		return ErrProtocol
 	}
 	method, err := choose(rw, minor)
