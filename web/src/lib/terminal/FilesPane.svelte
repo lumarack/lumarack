@@ -1,31 +1,36 @@
 <!--
-  A host's files over SFTP: the host and its environment above the listing
-  (as on terminal panes), a path bar, breadcrumbs, a table of the directory,
-  a download link per regular file, and uploads with progress. Every name,
-  link target and path is Svelte text, never HTML (T21). Downloads are
-  plain same-origin links that the browser streams to disk; an upload asks
-  before it replaces a file and, on prod, before every file.
+  A host's files over SFTP (T3.3b), two-sided since R0.11: the pane's host on
+  one side and, chosen by the user, another host or (desktop only) a folder
+  of this computer on the other. Nothing connects until the user picks it.
+  Copies between the sides are jobs of the app or server; uploads from the
+  browser are queued here. A write to a prod host asks first, and nothing is
+  replaced unless the user chose so. Each side shows its environment.
 -->
 <script lang="ts">
-  import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
-  import FileIcon from '@lucide/svelte/icons/file';
-  import Folder from '@lucide/svelte/icons/folder';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
-  import Link from '@lucide/svelte/icons/link';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import PanelRight from '@lucide/svelte/icons/panel-right';
   import Rows2 from '@lucide/svelte/icons/rows-2';
-  import Upload from '@lucide/svelte/icons/upload';
+  import Server from '@lucide/svelte/icons/server';
   import X from '@lucide/svelte/icons/x';
-  import { onDestroy, onMount, tick } from 'svelte';
-  import { errorText, getApi, type ApiError, type Upload as Transfer } from '../api';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { crumbs, downloadHref, formatSize, formatTime, joinPath, listFiles, maxUpload, parentOf, uploadFile, type Entry, type Listing } from './files';
+  import { saveFilePicker } from '../importexport/api';
+  import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
-  import { credentialCodes, hostKeyCodes } from './session.svelte';
+  import FileEditDialog from './FileEditDialog.svelte';
+  import FileQueue from './FileQueue.svelte';
+  import FileSide from './FileSide.svelte';
+  import HostChooser from './HostChooser.svelte';
+  import { chooseFolder, forgetFolder, maxNames, openFolders, type Conflict, type LocalFolder, type Row } from './files';
+  import { Jobs } from './file-jobs.svelte';
+  import { Side, type HostRef } from './file-side.svelte';
+  import { Uploads, type Picked } from './file-uploads.svelte';
+  import type { HostOption, PaneHosts } from './pane-hosts';
   import type { Edge, Pane } from './tabs.svelte';
 
   interface Props {
@@ -40,44 +45,357 @@
     onShowHostKey: () => void;
     /** Connect on a pane from a saved layout (T9.2d), which lists nothing until then. */
     onReconnect?: () => void;
+    /** The workspace's hosts for the second side; absent in pop-out windows. */
+    hosts?: PaneHosts;
   }
 
-  let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect }: Props = $props();
+  let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect, hosts }: Props = $props();
 
   const api = getApi();
+  const desktop = getShell()?.desktop?.() ?? false;
+  // The same test as the export dialog: WebKitGTK has no Save As picker and
+  // no download handler.
+  const canDownload = !desktop || !!saveFilePicker();
   const env = $derived(pane.environment ?? 'none');
-  const prod = $derived(pane.environment === 'prod');
 
-  let listing = $state<Listing | null>(null);
-  let loading = $state(true);
-  let failure = $state<ApiError | null>(null);
-  /** The path last asked for, which Retry asks for again. */
-  let wanted = '';
-  let pathInput = $state('');
-  let pathField = $state<HTMLInputElement>();
-  let picker = $state<HTMLInputElement>();
-  let gen = 0;
-
-  async function load(path: string) {
-    const mine = ++gen;
-    wanted = path;
-    loading = true;
-    const res = await listFiles(api, pane, path);
-    if (mine !== gen) return;
-    loading = false;
-    if (res.ok) {
-      listing = res.data;
-      failure = null;
-      pathInput = res.data.path;
-    } else {
-      failure = res;
-    }
+  const own = untrack(
+    () =>
+      new Side(api, {
+        kind: 'host',
+        workspace: pane.workspace,
+        hostId: pane.hostId,
+        endpointId: pane.endpointId,
+        hostName: pane.hostName,
+        environment: pane.environment,
+        endpoint: pane.endpoint,
+      }),
+  );
+  let other = $state<Side | null>(null);
+  let width = $state(0);
+  function measure(el: HTMLElement) {
+    if (typeof ResizeObserver !== 'function') return;
+    const watch = new ResizeObserver(() => (width = el.clientWidth));
+    watch.observe?.(el);
+    return () => watch.disconnect?.();
   }
+  /** The user's choice; until then a wide pane shows two sides and a narrow one one. */
+  let wanted = $state<boolean | null>(null);
+  const two = $derived(wanted ?? width >= 720);
+
+  /** Host names by ID, for the queue. */
+  const names = untrack(() => new Map([[pane.hostId, pane.hostName]]));
+  const hostName = (id: string) => names.get(id) ?? 'another host';
+
+  // Questions, one at a time.
+  interface Question {
+    title: string;
+    body: string;
+    list: string[];
+    answers: { value: string; label: string; variant?: 'primary' | 'danger' }[];
+    resolve: (value: string | null) => void;
+  }
+  let question = $state<Question | null>(null);
+  let asking: Promise<unknown> = Promise.resolve();
+  let destroyed = false;
+
+  function ask(q: Omit<Question, 'resolve'>): Promise<string | null> {
+    const next = asking.then(() =>
+      destroyed ? null : new Promise<string | null>((resolve) => (question = { ...q, resolve })),
+    );
+    asking = next;
+    return next;
+  }
+
+  function answer(value: string | null) {
+    const q = question;
+    question = null;
+    q?.resolve(value);
+  }
+
+  async function askConflict(where: string, found: string[]): Promise<Conflict | null> {
+    const one = found.length === 1;
+    const a = await ask({
+      title: one ? `${found[0]} exists already` : `${found.length} names exist already`,
+      body: `In ${where}. Choose what happens to files that are there already. Folders are merged.`,
+      list: one ? [] : found,
+      answers: [
+        { value: 'skip', label: 'Skip' },
+        { value: 'keep_both', label: 'Keep both' },
+        { value: 'overwrite', label: 'Overwrite', variant: 'danger' },
+      ],
+    });
+    return a as Conflict | null;
+  }
+
+  /**
+   * The host's environment as the server resolves it now: the one shown may
+   * be stale (the host may have become prod since). Unknown counts as prod.
+   */
+  async function freshProd(ref: HostRef): Promise<boolean> {
+    let res;
+    try {
+      res = await resolvedSettings(api, ref.workspace, { host: ref.hostId });
+    } catch {
+      return true;
+    }
+    if (!res.ok) return true;
+    ref.environment = (res.data.environment.value as Environment | null) ?? null;
+    if (ref.hostId === pane.hostId) pane.environment = ref.environment;
+    return ref.environment === 'prod';
+  }
+
+  /** Asks before writing to a prod host. */
+  async function mayWrite(ref: HostRef, verb: string, body: string, list: string[]): Promise<boolean> {
+    if (!(await freshProd(ref))) return !destroyed;
+    const a = await ask({
+      title: `${verb} to prod host ${ref.hostName}?`,
+      body: `${body} on ${ref.hostName}, a production host.`,
+      list,
+      answers: [{ value: 'yes', label: verb, variant: 'danger' }],
+    });
+    return a === 'yes';
+  }
+
+  const uploads = new Uploads(api, {
+    choose: (name, host, dir) => askConflict(`${dir} on ${host.hostName}`, [name]),
+    idle: () => reload(),
+  });
+  const jobs = untrack(() => new Jobs(api, pane.workspace, () => reload()));
+
+  function reload() {
+    for (const s of [own, other]) if (s?.listed) void s.reload();
+  }
+
+  /** Uploads what was picked or dropped into the side's directory as it is now. */
+  async function upload(side: Side, all: Picked[]) {
+    if (side.ref.kind !== 'host' || !side.ready) return;
+    const picked = uploads.fitting(all);
+    if (picked.length === 0) return;
+    const ref = side.ref;
+    const dir = side.path;
+    const tops = [...new Set(picked.map((p) => p.path[0]))];
+    const single = picked.length === 1 && picked[0].file && picked[0].path.length === 1;
+    const body = single ? `${tops[0]} will be written to ${side.join(tops[0])}` : `${tops.length} items will be written into ${dir}`;
+    if (!(await mayWrite(ref, 'Upload', body, single ? [] : tops.slice(0, 10)))) return;
+    const there = new Set(side.rows.map((r) => r.name));
+    const found = side.path === dir ? tops.filter((n) => there.has(n)) : [];
+    let policy: Conflict | null = null;
+    if (found.length > 0) {
+      policy = await askConflict(`${dir} on ${ref.hostName}`, found);
+      if (policy === null) return;
+    }
+    if (!destroyed) uploads.add(ref, dir, picked, policy);
+  }
+
+  async function retryUpload(id: number) {
+    const ref = uploads.host(id);
+    const item = uploads.items.find((i) => i.id === id);
+    if (ref && item && (await mayWrite(ref, 'Upload', `${item.label} will be written`, []))) uploads.retry(id);
+  }
+
+  const picked = (files: FileList | File[]): Picked[] =>
+    Array.from(files, (file) => ({ path: file.webkitRelativePath ? file.webkitRelativePath.split('/') : [file.name], file }));
+
+  // Dropped folders are read entry by entry, bounded as a copy is.
+  const maxDropped = 10_000;
+
+  async function walk(entry: FileSystemEntry, path: string[], out: Picked[]): Promise<void> {
+    if (out.length >= maxDropped || path.length > 32) throw new Error('too many');
+    if (entry.isFile) {
+      const file = await new Promise<File>((ok, no) => (entry as FileSystemFileEntry).file(ok, no));
+      out.push({ path, file });
+      return;
+    }
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    let any = false;
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((ok, no) => reader.readEntries(ok, no));
+      if (batch.length === 0) break;
+      any = true;
+      for (const child of batch) await walk(child, [...path, child.name], out);
+    }
+    if (!any) out.push({ path, file: null });
+  }
+
+  async function uploadDropped(side: Side, data: DataTransfer) {
+    // The entries are only there while the drop event runs.
+    const entries = Array.from(data.items ?? [], (i) => i.webkitGetAsEntry?.() ?? null);
+    const files = Array.from(data.files ?? []);
+    if (!entries.some((e) => e?.isDirectory)) return upload(side, picked(files));
+    const out: Picked[] = [];
+    try {
+      for (const e of entries) if (e) await walk(e, [e.name], out);
+    } catch {
+      uploads.notice = 'The dropped folders could not be read, or hold too much for one upload. Nothing was uploaded.';
+      return;
+    }
+    await upload(side, out);
+  }
+
+  /** Copies rows of one side into the other side's directory. */
+  async function copy(from: Side, rows: Row[]) {
+    const to = from === own ? other : own;
+    if (!to || !from.ready || !to.ready || rows.length === 0) return;
+    if (rows.length > maxNames) {
+      from.notice = `One copy takes at most ${maxNames} items. Copy the folder that holds them instead.`;
+      return;
+    }
+    const list = rows.map((r) => r.name);
+    const fromDir = from.path;
+    const toDir = to.path;
+    const where = to.ref.kind === 'host' ? `${toDir} on ${to.ref.hostName}` : `${to.where} on this computer`;
+    if (to.ref.kind === 'host') {
+      const body = `${list.length === 1 ? list[0] : `${list.length} items`} will be copied into ${toDir}`;
+      if (!(await mayWrite(to.ref, 'Copy', body, list.length === 1 ? [] : list.slice(0, 10)))) return;
+    }
+    // Ask by what is there now.
+    await to.reload();
+    if (!to.ready || to.path !== toDir || destroyed) return;
+    // This computer's names may not differ by case alone.
+    const key = (n: string) => (to.ref.kind === 'folder' ? n.toLocaleLowerCase() : n);
+    const there = new Set(to.rows.map((r) => key(r.name)));
+    const found = list.filter((n) => there.has(key(n)));
+    // Without a clash nothing is replaced, whatever appears meanwhile.
+    let conflict: Conflict = 'skip';
+    if (found.length > 0 || to.truncated) {
+      const chosen = await askConflict(where, found.length > 0 ? found : list);
+      if (!chosen || destroyed) return;
+      conflict = chosen;
+    }
+    const receive = from !== own;
+    const peer = other!.ref;
+    const peerDir = receive ? fromDir : toDir;
+    const why = await jobs.start(own.ref as HostRef, {
+      dir: receive ? toDir : fromDir,
+      names: list,
+      peer: peer.kind === 'host' ? { host: peer.hostId, endpoint: peer.endpointId, dir: peerDir } : { folder: peer.id, dir: peerDir },
+      receive,
+      conflict,
+    });
+    from.notice = why;
+  }
+
+  // Drag and drop: rows of the other side, or files of the computer.
+  let dragged: { from: Side; rows: Row[] } | null = null;
+  let over = $state<Side | null>(null);
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+  function takes(side: Side, e: DragEvent) {
+    if (dragged) return dragged.from !== side && side.ready;
+    return hasFiles(e) && side.ref.kind === 'host' && side.ready;
+  }
+
+  function dragOver(side: Side, e: DragEvent) {
+    e.stopPropagation();
+    // Files are never left to the browser, which would open them in place of the app.
+    if (!takes(side, e)) {
+      if (hasFiles(e)) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      }
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    over = side;
+  }
+
+  function dragLeave(e: DragEvent) {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) over = null;
+  }
+
+  function drop(side: Side, e: DragEvent) {
+    e.stopPropagation();
+    over = null;
+    const rows = dragged;
+    dragged = null;
+    if (rows) {
+      e.preventDefault();
+      if (rows.from !== side) void copy(rows.from, rows.rows);
+      return;
+    }
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (side.ref.kind === 'host' && side.ready) void uploadDropped(side, e.dataTransfer!);
+  }
+
+  // The second side.
+  let choosing = $state<{ hosts: HostOption[]; complete: boolean; chosen: string[]; error: string } | null>(null);
+  let folders = $state<LocalFolder[]>([]);
+  let otherError = $state('');
+
+  async function pickHost() {
+    if (!hosts) return;
+    choosing = { hosts: [], complete: true, chosen: [], error: '' };
+    const got = await hosts.load();
+    if (choosing) Object.assign(choosing, got);
+  }
+
+  async function openHost() {
+    const id = choosing?.chosen[0];
+    if (!hosts || !id) return;
+    const got = await hosts.target(id);
+    if (!choosing || destroyed) return;
+    if (typeof got === 'string') return void (choosing.error = got);
+    if (got.workspace !== pane.workspace) return void (choosing.error = "Switch to this pane's workspace to choose a host.");
+    choosing = null;
+    names.set(got.hostId, got.hostName);
+    other = new Side(api, { kind: 'host', ...got });
+    void other.load('');
+  }
+
+  function useFolder(f: LocalFolder) {
+    other = new Side(api, { kind: 'folder', ...f });
+    void other.load('');
+  }
+
+  async function loadFolders() {
+    const res = await openFolders(api);
+    if (res.ok) folders = res.data;
+    else otherError = errorText(res);
+  }
+
+  async function openFolder() {
+    otherError = '';
+    const res = await chooseFolder(api);
+    if (destroyed) return;
+    if (!res.ok) otherError = errorText(res);
+    else if (res.data) useFolder(res.data);
+  }
+
+  async function forget(f: LocalFolder) {
+    const res = await forgetFolder(api, f.id);
+    if (!res.ok) otherError = errorText(res);
+    await loadFolders();
+  }
+
+  $effect(() => {
+    if (desktop && two && !other && !pane.disconnected) untrack(() => void loadFolders());
+  });
+
+  let editing = $state<{ side: Side; host: HostRef; dir: string; name: string } | null>(null);
+  async function edit(side: Side, name: string) {
+    if (side.ref.kind !== 'host') return;
+    const dir = side.path;
+    await freshProd(side.ref);
+    editing = { side, host: side.ref, dir, name };
+  }
+
+  let pathField = $state<HTMLInputElement>();
 
   onMount(() => {
     // A pane that waits for Connect opens no SFTP connection (T9.2d).
-    if (pane.disconnected) loading = false;
-    else void load('');
+    if (pane.disconnected) return;
+    void own.load('');
+    void jobs.refresh();
+  });
+
+  // Closing the pane stops its uploads and drops the rest; copies run on.
+  onDestroy(() => {
+    destroyed = true;
+    uploads.destroy();
+    jobs.destroy();
+    answer(null);
   });
 
   // A tab that comes to the front gives its focused pane (or its only one) the keyboard.
@@ -85,161 +403,28 @@
     if (!visible || !(focused || !onClose)) return;
     void tick().then(() => pathField?.focus());
   });
-
-  /** Where an entry leads: a directory to list, a file to download, or nothing. */
-  function actionOf(e: Entry): 'open' | 'download' | null {
-    if (e.unsafe) return null;
-    const k = e.kind === 'link' ? e.targetKind : e.kind;
-    if (k === 'dir') return 'open';
-    if (k === 'file') return 'download';
-    // A link the host did not resolve: listing it shows what it is.
-    return e.kind === 'link' && k === '' ? 'open' : null;
-  }
-
-  // Uploads: one at a time, each confirmed where needed.
-  let queue: { file: File; dir: string }[] = [];
-  let running = false;
-  let current = $state<{ name: string; sent: number; total: number; transfer: Transfer<unknown> | null } | null>(null);
-  let uploadNotice = $state('');
-  let ask = $state<{ title: string; body: string; action: string; resolve: (yes: boolean) => void } | null>(null);
-  let dropping = $state(false);
-
-  const confirm = (title: string, body: string, action: string) =>
-    new Promise<boolean>((resolve) => (ask = { title, body, action, resolve }));
-
-  function answer(yes: boolean) {
-    const a = ask;
-    ask = null;
-    a?.resolve(yes);
-  }
-
-  // Closing the pane stops its upload and drops the rest, as Cancel does.
-  let destroyed = false;
-  onDestroy(() => {
-    destroyed = true;
-    queue = [];
-    current?.transfer?.abort();
-    answer(false);
-  });
-
-  /** Uploads go to the listed directory, so only while the listing is what the path bar shows. */
-  const canUpload = $derived(!!listing && !loading && !failure);
-
-  function enqueue(files: FileList | File[] | null | undefined) {
-    if (!canUpload || !listing || !files || files.length === 0) return;
-    uploadNotice = '';
-    for (const file of Array.from(files)) queue.push({ file, dir: listing.path });
-    if (!running) void run();
-  }
-
-  /**
-   * The host's environment as the server resolves it now: the pane's may be
-   * stale (the host may have become prod since it opened). Every open pane
-   * on that host takes it; unknown counts as prod, so the upload asks.
-   */
-  async function freshProd(): Promise<boolean> {
-    let res;
-    try {
-      res = await resolvedSettings(api, pane.workspace, { host: pane.hostId });
-    } catch {
-      return true;
-    }
-    if (!res.ok) return true;
-    pane.environment = (res.data.environment.value as Environment | null) ?? null;
-    return pane.environment === 'prod';
-  }
-
-  async function run() {
-    running = true;
-    let dir = '';
-    const onProd = await freshProd();
-    while (queue.length > 0 && !destroyed) {
-      const next = queue.shift()!;
-      dir = next.dir;
-      if ((await uploadOne(next.file, next.dir, onProd)) === 'stop') queue = [];
-    }
-    running = false;
-    current = null;
-    if (!destroyed && listing && listing.path === dir) await load(dir);
-  }
-
-  async function uploadOne(file: File, dir: string, onProd: boolean): Promise<'ok' | 'skip' | 'stop'> {
-    const target = joinPath(dir, file.name);
-    if (file.size > maxUpload) {
-      uploadNotice = `${file.name} is larger than 2 GiB and was not uploaded.`;
-      return 'skip';
-    }
-    if (onProd && !(await confirm(`Upload to prod host ${pane.hostName}?`, `${file.name} will be written to ${target} on ${pane.hostName}, a production host.`, 'Upload'))) {
-      return 'skip';
-    }
-    const exists = listing?.path === dir && listing.entries.some((e) => !e.unsafe && e.name === file.name);
-    let overwrite = exists && (await confirm(`Replace ${file.name}?`, `${target} exists on ${pane.hostName}. Uploading replaces its contents.`, 'Replace'));
-    if (exists && !overwrite) return 'skip';
-    for (;;) {
-      if (destroyed) return 'stop';
-      current = { name: file.name, sent: 0, total: file.size, transfer: null };
-      const transfer = uploadFile(api, pane, dir, file.name, overwrite, file, (sent, total) => {
-        if (current) current = { ...current, sent, total };
-      });
-      current.transfer = transfer;
-      const res = await transfer.done;
-      if (res.ok) return 'ok';
-      if (res.code === 'cancelled') {
-        uploadNotice = res.message;
-        return 'stop';
-      }
-      // The listing was out of date: the name exists after all.
-      if (res.code === 'exists' && !overwrite) {
-        current = null;
-        if (await confirm(`Replace ${file.name}?`, `${target} exists on ${pane.hostName}. Uploading replaces its contents.`, 'Replace')) {
-          overwrite = true;
-          continue;
-        }
-        return 'skip';
-      }
-      uploadNotice = `${file.name}: ${errorText(res)}`;
-      return 'skip';
-    }
-  }
-
-  function dragOver(e: DragEvent) {
-    if (!canUpload || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-    dropping = true;
-  }
-
-  function dragLeave(e: DragEvent) {
-    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) dropping = false;
-  }
-
-  function drop(e: DragEvent) {
-    dropping = false;
-    if (!canUpload || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-    e.preventDefault();
-    enqueue(e.dataTransfer?.files);
-  }
-
-  const percent = (c: { sent: number; total: number }) => (c.total > 0 ? Math.floor((c.sent / c.total) * 100) : 0);
 </script>
 
 <section
   class="pane"
   class:hidden={!visible}
-  class:dropping
   aria-label="Files on {pane.hostName}"
-  ondragover={dragOver}
+  {@attach measure}
+  ondragover={(e) => dragOver(own, e)}
   ondragleave={dragLeave}
-  ondrop={drop}
+  ondrop={(e) => drop(own, e)}
 >
   <header class="head edge-{env}" class:focused>
     <FolderOpen size={16} aria-hidden="true" />
     <span class="label name">{pane.hostName}</span>
     <EnvironmentTag environment={pane.environment} />
     <span class="mono-small muted">{pane.endpoint}</span>
-    <span class="state small">
-      {#if loading}<span role="status">Loading…</span>{/if}
-    </span>
+    <span class="state"></span>
+    {#if !pane.disconnected}
+      <button type="button" class="act" aria-label="Second side" aria-pressed={two} title={two ? 'Hide the second side' : 'Show a second side'} onclick={() => (wanted = !two)}>
+        <PanelRight size={16} aria-hidden="true" />
+      </button>
+    {/if}
     {#if onSplit}
       <button type="button" class="act" aria-label="Split right: terminal on {pane.hostName}" title="Split right (Alt+Shift+=)" onclick={() => onSplit('right')}>
         <Columns2 size={16} aria-hidden="true" />
@@ -256,130 +441,101 @@
   </header>
 
   {#if pane.disconnected}
-    <div class="body">
-      <div class="failed">
-        <p class="small">Restored from a saved layout. Nothing is connected until you connect.</p>
-        {#if onReconnect}<Button onclick={onReconnect}>Connect</Button>{/if}
-      </div>
+    <div class="restored">
+      <p class="small">Restored from a saved layout. Nothing is connected until you connect.</p>
+      {#if onReconnect}<Button onclick={onReconnect}>Connect</Button>{/if}
     </div>
   {:else}
-  <div class="bar">
-    <Button variant="ghost" aria-label="Up one directory" title="Up" disabled={!listing || listing.path === '/'} onclick={() => listing && load(parentOf(listing.path))}>
-      {#snippet icon()}<ArrowUp />{/snippet}
-    </Button>
-    <Button variant="ghost" aria-label="Refresh" title="Refresh" onclick={() => load(listing?.path ?? wanted)}>
-      {#snippet icon()}<RefreshCw />{/snippet}
-    </Button>
-    <form
-      class="path"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void load(pathInput.trim());
-      }}
-    >
-      <label class="lr-visually-hidden" for="path-{pane.id}">Path on {pane.hostName}</label>
-      <input id="path-{pane.id}" class="lr-input lr-input--mono" bind:this={pathField} bind:value={pathInput} spellcheck="false" autocomplete="off" />
-      <Button type="submit">Go</Button>
-    </form>
-    <Button disabled={!canUpload} onclick={() => picker?.click()}>
-      {#snippet icon()}<Upload />{/snippet}Upload
-    </Button>
-    <input
-      bind:this={picker}
-      class="lr-visually-hidden"
-      type="file"
-      multiple
-      tabindex="-1"
-      aria-hidden="true"
-      onchange={(e) => {
-        enqueue(e.currentTarget.files);
-        e.currentTarget.value = '';
-      }}
-    />
-  </div>
-
-  {#if listing}
-    <nav class="crumbs" aria-label="Path parts">
-      {#each crumbs(listing.path) as c, i (c.path)}
-        {#if i > 1}<span class="muted" aria-hidden="true">/</span>{/if}
-        <button type="button" class="crumb mono-small" aria-current={c.path === listing.path ? 'location' : undefined} onclick={() => load(c.path)}>{c.name}</button>
-      {/each}
-    </nav>
-  {/if}
-
-  {#if current}
-    <div class="upload small">
-      <span class="name-cell">Uploading {current.name}</span>
-      <progress max={current.total || 1} value={current.sent} aria-label="Upload of {current.name}"></progress>
-      <span role="status">{percent(current)}%</span>
-      <Button onclick={() => current?.transfer?.abort()}>Cancel</Button>
-    </div>
-  {/if}
-  {#if uploadNotice}
-    <p class="notice small" role="alert">{uploadNotice}</p>
-  {/if}
-
-  <div class="body">
-    {#if failure}
-      <div class="failed">
-        <p class="small" role="alert">{errorText(failure)}</p>
-        {#if failure.code && hostKeyCodes.includes(failure.code)}
-          <Button onclick={onShowHostKey}>Show host key</Button>
-        {:else if failure.code && credentialCodes.includes(failure.code)}
-          <Button onclick={onShowHostKey}>Show host settings</Button>
+    <div class="sides">
+      {#snippet view(side: Side)}
+        <FileSide
+          {side}
+          {canDownload}
+          titled={side !== own || two}
+          onCopy={two && other ? (rows) => void copy(side, rows) : undefined}
+          onEdit={(name) => void edit(side, name)}
+          onPick={(files) => void upload(side, picked(files))}
+          onDragRows={(rows) => ((dragged = rows ? { from: side, rows } : null), rows || (over = null))}
+          onDragOver={(e) => dragOver(side, e)}
+          onDragLeave={dragLeave}
+          onDrop={(e) => drop(side, e)}
+          dropping={over === side}
+          onLeave={side === own ? undefined : () => (other = null)}
+          onShowHostKey={side === own ? onShowHostKey : undefined}
+          bind:pathField={() => (side === own ? pathField : undefined), (v) => side === own && (pathField = v)}
+        />
+      {/snippet}
+      {@render view(own)}
+      {#if two}
+        {#if other}
+          {#key other}{@render view(other)}{/key}
+        {:else}
+          <div class="choose" role="group" aria-label="Second side">
+            <p class="small">Copy files to or from {desktop ? 'another host or a folder of this computer' : 'another host'}. Nothing connects until you choose.</p>
+            {#if hosts}
+              <Button onclick={pickHost}>{#snippet icon()}<Server />{/snippet}Choose a host…</Button>
+            {/if}
+            {#if desktop}
+              <Button onclick={openFolder}>{#snippet icon()}<FolderOpen />{/snippet}Open a folder…</Button>
+              {#if folders.length > 0}
+                <ul aria-label="Open folders">
+                  {#each folders as f (f.id)}
+                    <li>
+                      <Button onclick={() => useFolder(f)}>{f.name}</Button>
+                      <span class="mono-small muted name">{f.path}</span>
+                      <Button variant="ghost" aria-label="Forget folder {f.name}" onclick={() => forget(f)}>Forget</Button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if otherError}<p class="lr-field__error" role="alert">{otherError}</p>{/if}
+            {/if}
+          </div>
         {/if}
-        <Button onclick={() => load(wanted)}>Retry</Button>
-      </div>
-    {/if}
-    {#if listing}
-      {#if listing.truncated}
-        <p class="notice small" role="status">The directory has more entries than the 10,000 shown.</p>
       {/if}
-      <table class="lr-hosttable">
-        <caption class="lr-visually-hidden">Files in {listing.path}</caption>
-        <thead>
-          <tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Modified</th><th scope="col">Mode</th></tr>
-        </thead>
-        <tbody>
-          {#each listing.entries as e, i (i)}
-            {@const act = actionOf(e)}
-            {@const full = joinPath(listing.path, e.name)}
-            <tr class="lr-hostrow" class:unsafe={e.unsafe}>
-              <td><span class="name-cell">
-                {#if e.kind === 'dir'}<Folder size={16} aria-hidden="true" />{:else if e.kind === 'link'}<Link size={16} aria-hidden="true" />{:else}<FileIcon size={16} aria-hidden="true" />{/if}
-                {#if act === 'open'}
-                  <button type="button" class="entry mono-small" onclick={() => load(full)}>{e.name}{#if e.kind === 'link'}{` → ${e.target}`}{/if}</button>
-                {:else if act === 'download'}
-                  <a class="entry mono-small" href={downloadHref(pane, full)} download="" aria-label="Download {e.name}">{e.name}{#if e.kind === 'link'}{` → ${e.target}`}{/if}</a>
-                {:else}
-                  <span class="mono-small">{e.name}{#if e.kind === 'link'}{` → ${e.target}`}{/if}</span>
-                  {#if e.unsafe}<span class="small">(name not safe to use: no actions)</span>{/if}
-                {/if}
-              </span></td>
-              <td class="lr-hostrow__meta">{e.kind === 'file' ? formatSize(e.size) : ''}</td>
-              <td class="lr-hostrow__meta">{formatTime(e.modified)}</td>
-              <td class="lr-hostrow__addr">{e.mode}</td>
-            </tr>
-          {:else}
-            <tr class="lr-hostrow"><td colspan="4" class="lr-hostrow__meta">This directory is empty.</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    {/if}
-  </div>
+    </div>
+    <FileQueue {uploads} {jobs} {hostName} onRetryUpload={retryUpload} />
+    <p class="keys small">
+      Keys: arrows move, Space select, Enter open, Backspace up, F2 rename, Delete delete, F5 copy to the other side, F7 new folder.
+    </p>
   {/if}
 </section>
 
-{#if ask}
-  {#key ask}
-    <Dialog title={ask.title} onClose={() => answer(false)}>
-      <p class="lr-dialog__body">{ask.body}</p>
+{#if choosing}
+  <Dialog title="Choose the second host" onClose={() => (choosing = null)}>
+    {#if hosts}<HostChooser hosts={choosing.hosts} bind:chosen={choosing.chosen} max={1} />{/if}
+    {#if !choosing.complete}<p class="lr-dialog__notice">Not every host of the workspace could be listed.</p>{/if}
+    {#if choosing.error}<p class="lr-field__error" role="alert">{choosing.error}</p>{/if}
+    <div class="lr-dialog__actions">
+      <Button onclick={() => (choosing = null)}>Cancel</Button>
+      <Button variant="primary" disabled={choosing.chosen.length === 0} onclick={openHost}>Open files</Button>
+    </div>
+  </Dialog>
+{/if}
+
+{#if question}
+  {#key question}
+    <Dialog title={question.title} onClose={() => answer(null)}>
+      <p class="lr-dialog__body">{question.body}</p>
+      {#if question.list.length > 0}
+        <ul class="lr-dialog__list">
+          {#each question.list.slice(0, 10) as item, i (i)}<li class="lr-dialog__value">{item}</li>{/each}
+          {#if question.list.length > 10}<li>and {question.list.length - 10} more</li>{/if}
+        </ul>
+      {/if}
       <div class="lr-dialog__actions">
-        <Button onclick={() => answer(false)}>Cancel</Button>
-        <Button variant={prod ? 'danger' : 'primary'} onclick={() => answer(true)}>{ask.action}</Button>
+        <Button onclick={() => answer(null)}>Cancel</Button>
+        {#each question.answers as a (a.value)}
+          <Button variant={a.variant} onclick={() => answer(a.value)}>{a.label}</Button>
+        {/each}
       </div>
     </Dialog>
   {/key}
+{/if}
+
+{#if editing}
+  {@const e = editing}
+  <FileEditDialog host={e.host} dir={e.dir} name={e.name} onClose={() => (editing = null)} onSaved={() => void e.side.reload()} />
 {/if}
 
 <style>
@@ -391,15 +547,11 @@
     min-height: 0;
     background: var(--bg-100);
     color: var(--ink-100);
+    container-type: inline-size;
   }
 
   .hidden {
     display: none;
-  }
-
-  .pane.dropping {
-    outline: 2px dashed var(--accent);
-    outline-offset: -2px;
   }
 
   .head {
@@ -439,14 +591,13 @@
     border-radius: var(--radius-md);
   }
 
-  .act:hover {
+  .act:hover,
+  .act[aria-pressed='true'] {
     background: var(--bg-200);
     color: var(--ink-100);
   }
 
-  .act:focus-visible,
-  .crumb:focus-visible,
-  .entry:focus-visible {
+  .act:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
@@ -455,8 +606,7 @@
     overflow-wrap: anywhere;
   }
 
-  .muted,
-  .state {
+  .muted {
     color: var(--ink-200);
   }
 
@@ -464,90 +614,73 @@
     margin-left: auto;
   }
 
-  .bar,
-  .upload,
-  .failed {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-  }
-
-  .path {
+  .sides {
     display: flex;
     flex: 1;
-    gap: var(--space-2);
-    min-width: 12rem;
+    gap: 1px;
+    min-height: 0;
+    overflow: auto;
+    background: var(--border-100);
   }
 
-  .path input {
-    flex: 1;
+  .sides > :global(*) {
+    background: var(--bg-100);
+  }
+
+  /* Two sides stand one above the other where the pane is narrow. */
+  @container (max-width: 45rem) {
+    .sides {
+      flex-direction: column;
+    }
+
+    .sides > :global(*) {
+      flex: 1 0 auto;
+      max-height: 100%;
+    }
+  }
+
+  .choose {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding: var(--space-4);
     min-width: 0;
   }
 
-  .crumbs {
+  .choose p,
+  .choose ul {
+    margin: 0;
+  }
+
+  .choose ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: 0;
+    list-style: none;
+  }
+
+  .choose li {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-1);
-    padding: 0 var(--space-3) var(--space-2);
+    gap: var(--space-2);
   }
 
-  .crumb,
-  .entry {
-    padding: 0 var(--space-1);
-    border: none;
-    background: none;
-    color: var(--ink-100);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    border-radius: var(--radius-md);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    overflow-wrap: anywhere;
-  }
-
-  .crumb[aria-current] {
-    text-decoration: none;
-    font-weight: 600;
-  }
-
-  .upload progress {
-    flex: 1;
-    min-width: 6rem;
-    accent-color: var(--accent);
-  }
-
-  .notice,
-  .failed {
-    margin: 0;
-    padding: var(--space-2) var(--space-3);
-    background: var(--bg-200);
-    color: var(--ink-100);
-  }
-
-  .failed p {
-    margin: 0;
-    flex: 1;
-  }
-
-  .body {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-  }
-
-  .name-cell {
+  .restored {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--space-2);
-    white-space: normal;
-    overflow-wrap: anywhere;
+    padding: var(--space-2) var(--space-3);
   }
 
-  .unsafe td {
+  .keys {
+    margin: 0;
+    padding: var(--space-1) var(--space-3);
+    border-top: 1px solid var(--border-100);
     color: var(--ink-200);
   }
 </style>

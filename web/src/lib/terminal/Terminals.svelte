@@ -527,6 +527,7 @@
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               onShowHostKey={() => onShowHostKey(p)}
               onReconnect={() => tabs.reconnect(p.id)}
+              {hosts}
             />
           {/key}
           {:else if p.kind === 'vnc'}

@@ -66,6 +66,27 @@
   let error = $state('');
   let saved = $state('');
   let confirmReset = $state(false);
+  /** The third-party notices, while their dialog is open. */
+  let notices = $state<string | null>(null);
+
+  /**
+   * Shown in a dialog: following the link would leave the page and end the
+   * open terminals, and the desktop window opens no new tabs. A modified
+   * click still follows it.
+   */
+  async function showNotices(e: MouseEvent) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    notices = 'Loading…';
+    let text = 'The notices could not be read.';
+    try {
+      const res = await fetch('/third-party-notices.txt', { credentials: 'same-origin', redirect: 'error' });
+      if (res.ok) text = await res.text();
+    } catch {
+      // The message above says so.
+    }
+    if (notices !== null) notices = text;
+  }
   let workspaces = $state<Workspace[]>([]);
   let workspace = $state('');
   let folders = $state<Folder[]>([]);
@@ -357,7 +378,21 @@
       {#if !desktop}<li><a href="/members">Members and roles of a workspace</a> (workspace admins)</li>{/if}
     </ul>
   </section>
+
+  <section aria-labelledby="{uid}-about">
+    <h2 id="{uid}-about" class="heading-2">About</h2>
+    <p class="body">
+      <a href="/third-party-notices.txt" target="_blank" rel="noopener" onclick={showNotices}>Third-party notices</a>: the licences of the
+      software Lumarack includes.
+    </p>
+  </section>
 </main>
+
+{#if notices !== null}
+  <Dialog title="Third-party notices" wide onClose={() => (notices = null)}>
+    <pre class="notices mono-small">{notices}</pre>
+  </Dialog>
+{/if}
 
 {#if confirmReset}
   <Dialog title="Reset every setting?" onClose={() => (confirmReset = false)}>
@@ -385,6 +420,12 @@
   .settings p,
   .settings h2 {
     margin: 0;
+  }
+
+  .notices {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .muted {

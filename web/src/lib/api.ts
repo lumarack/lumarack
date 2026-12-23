@@ -796,6 +796,14 @@ export class Api {
     return this.#request('PUT', '/api/desktop/local-terminal', { enabled }, true, false);
   }
 
+  /**
+   * Opens the operating system's folder dialog (R0.11); 204 when nothing was
+   * chosen. It answers when the user does, so there is no time limit.
+   */
+  chooseFolder(): Promise<ApiResult<unknown>> {
+    return this.#request('POST', '/api/desktop/files/folders', {}, true, false);
+  }
+
   /** Seals the vault on desktop (Lock). */
   desktopLock(): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/desktop/lock', {}, true);

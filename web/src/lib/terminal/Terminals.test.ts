@@ -423,6 +423,18 @@ describe('terminal tabs', () => {
     expect(prod.input()).toBe('x[201~y201~');
   });
 
+  it('binds a waiting paste to the session it was asked for', async () => {
+    await start();
+    const prod = await openFromDetail('10.0.0.5');
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    paste('db-01', 'a\nb');
+    await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' });
+    prod.end(1006, '');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(prod.input()).toBe('');
+  });
+
   it('returns to sign-in when the server ends the terminal with the login', async () => {
     const onUnauthorized = vi.fn();
     await start('operator', { onUnauthorized });
@@ -1122,6 +1134,18 @@ describe('macros (T9.5)', () => {
     expect(prod.input()).toBe('uptimesystemctl restart nginx\r');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('runs no macro shortcut while a dialog lies over the terminals', async () => {
+    await start('operator', { more });
+    const prod = await openFromDetail('10.0.0.5');
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    paste('db-01', 'a\nb');
+    await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' });
+    await screen.findByRole('toolbar', { name: 'Macros' });
+    await fireEvent.keyDown(window, { code: 'KeyU', key: 'u', ctrlKey: true, altKey: true });
+    expect(prod.input()).toBe('');
+  });
 });
 
 describe('Telnet panes (T9.7)', () => {
@@ -1293,6 +1317,29 @@ describe('recording a macro (R0.10, T102)', () => {
     expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Discard recording' }));
     expect(server.writes().filter((c) => !c.path.endsWith('/recent'))).toHaveLength(0);
+  });
+});
+
+describe('recording per workspace (R0.10)', () => {
+  it('offers no recording of another workspace terminal', async () => {
+    const two = [
+      { id: 'w1', name: 'Client A', color: '', role: 'operator' },
+      { id: 'w2', name: 'Client B', color: '', role: 'operator' },
+    ];
+    const empty = (w: string): Record<string, Reply> => ({
+      [`GET /api/workspaces/${w}/macros`]: { status: 200, body: { macros: [] } },
+      [`GET /api/workspaces/${w}/macros-prefs`]: { status: 200, body: { sent: {}, shortcuts: {}, pinned: [] } },
+    });
+    await start('operator', { more: { 'GET /api/workspaces': { status: 200, body: { workspaces: two } }, ...empty('w1'), ...empty('w2') } });
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    expect(await screen.findByRole('button', { name: 'Record macro' })).toBeInTheDocument();
+    await fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'w2' } });
+    // The terminal stays open and focused; its lines are not another workspace's macro.
+    await screen.findByRole('button', { name: 'Macros' });
+    expect(pane('db-01')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Record macro' })).toBeNull();
   });
 });
 

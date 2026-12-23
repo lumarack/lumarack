@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer } from '../fake-server.test-util';
 import SettingsScreen from './SettingsScreen.svelte';
@@ -30,6 +30,19 @@ describe('the Settings page', () => {
     await fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'midnight' } });
     expect(document.documentElement.dataset.theme).toBe('midnight');
     await waitFor(() => expect(server.bodyOf('PUT', path)).toEqual({ theme: 'midnight', scrollback: 2000, copyOnSelect: true }));
+  });
+
+  it('shows the third-party notices without leaving the page', async () => {
+    start();
+    const link = screen.getByRole('link', { name: 'Third-party notices' });
+    expect(link).toHaveAttribute('href', '/third-party-notices.txt');
+    const read = vi.fn(async () => new Response('noVNC <b>MPL-2.0</b>'));
+    vi.stubGlobal('fetch', read);
+    await fireEvent.click(link);
+    const dialog = await screen.findByRole('dialog', { name: 'Third-party notices' });
+    await waitFor(() => expect(dialog).toHaveTextContent('noVNC <b>MPL-2.0</b>'));
+    expect(dialog.querySelector('b')).toBeNull();
+    vi.unstubAllGlobals();
   });
 
   it('refuses a number out of bounds', async () => {

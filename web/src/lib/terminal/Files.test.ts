@@ -159,7 +159,7 @@ const bar = () => screen.getByRole('list', { name: 'Terminals' });
 
 async function openFiles() {
   await fireEvent.click(within(aside()).getByRole('button', { name: 'Open files on 10.0.0.5:22' }));
-  await within(files()).findByRole('table');
+  await within(files()).findByRole('grid');
 }
 
 /** Picks files in the pane's file input, as the Upload button's dialog would. */
@@ -256,7 +256,7 @@ describe('files pane', () => {
     await fireEvent.click(within(files()).getByRole('button', { name: 'Show host key' }));
     await waitFor(() => expect(document.activeElement).toBe(document.getElementById('hostkey-e1')));
     await fireEvent.click(within(files()).getByRole('button', { name: 'Retry' }));
-    expect(await within(files()).findByRole('table')).toBeInTheDocument();
+    expect(await within(files()).findByRole('grid')).toBeInTheDocument();
     expect(within(files()).queryByRole('alert')).toBeNull();
   });
 
@@ -272,7 +272,7 @@ describe('files pane', () => {
     await start('operator', [home], 'lab');
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await fireEvent.click(await screen.findByRole('option', { name: /Open files on db-01/ }));
-    expect(await within(files()).findByRole('table')).toBeInTheDocument();
+    expect(await within(files()).findByRole('grid')).toBeInTheDocument();
     expect(within(bar()).getByRole('listitem')).toHaveClass('lr-tab--lab');
     expect(files().querySelector('header')).toHaveClass('edge-lab');
   });
@@ -320,16 +320,60 @@ describe('uploads', () => {
     await openFiles();
     await pick('<b>x</b>.html', 'second.txt');
     await asked();
-    // No prod question on lab; the existing name asks.
-    expect(dialog()).toHaveTextContent('Replace <b>x</b>.html?');
+    // No prod question on lab; the existing name asks, once for the batch.
+    expect(dialog()).toHaveTextContent('<b>x</b>.html exists already');
     expect(dialog().querySelector('b')).toBeNull();
-    await fireEvent.click(within(dialog()).getByRole('button', { name: 'Replace' }));
-    await waitFor(() => expect(FakeXHR.all).toHaveLength(1));
+    for (const name of ['Skip', 'Keep both', 'Overwrite']) expect(within(dialog()).getByRole('button', { name })).toBeInTheDocument();
+    await fireEvent.click(within(dialog()).getByRole('button', { name: 'Overwrite' }));
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(2));
     expect(FakeXHR.all[0].url).toContain('overwrite=true');
-    await fireEvent.click(within(files()).getByRole('button', { name: 'Cancel' }));
+    expect(FakeXHR.all[1].url).toContain('name=second.txt&overwrite=false');
+    await fireEvent.click(within(files()).getByRole('button', { name: 'Cancel all uploads' }));
     expect(FakeXHR.all[0].aborted).toBe(true);
-    expect(await within(files()).findByText('The upload was cancelled.')).toBeInTheDocument();
-    expect(FakeXHR.all).toHaveLength(1);
+    expect(FakeXHR.all[1].aborted).toBe(true);
+    expect(await within(files()).findAllByText('The upload was cancelled.')).toHaveLength(2);
+  });
+
+  it('runs two uploads at once, keeps both under a new name, and retries a cancelled one', async () => {
+    await start('operator', [home], 'lab');
+    await openFiles();
+    await pick('<b>x</b>.html', 'two.txt', 'three.txt');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep both' }));
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(2));
+    expect(new URL(FakeXHR.all[0].url, 'http://x').searchParams.get('name')).toBe('<b>x</b> (2).html');
+    expect(FakeXHR.all[0].url).toContain('overwrite=false');
+    FakeXHR.all[1].answer(201, {});
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(3));
+    await fireEvent.click(within(files()).getByRole('button', { name: 'Cancel upload of three.txt' }));
+    expect(FakeXHR.all[2].aborted).toBe(true);
+    await fireEvent.click(await within(files()).findByRole('button', { name: 'Retry upload of three.txt' }));
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(4));
+    expect(FakeXHR.all[3].url).toContain('name=three.txt');
+    FakeXHR.all[3].answer(201, {});
+    FakeXHR.all[0].answer(201, {});
+    await within(files()).findByText('Saved as <b>x</b> (2).html.');
+    await fireEvent.click(within(files()).getByRole('button', { name: 'Clear finished' }));
+    await waitFor(() => expect(within(files()).queryByRole('region', { name: 'Transfers' })).toBeNull());
+  });
+
+  it('makes the folders of an uploaded folder, merging one that exists', async () => {
+    const mkdir = `POST ${ws}/hosts/h1/endpoints/e1/sftp/mkdir`;
+    const empty: Reply = { status: 200, body: { path: '/home/oper/docs', home: '/home/oper', truncated: false, entries: [] } };
+    const server = await start('operator', [home, empty], 'lab');
+    routes[mkdir] = [{ status: 409, body: { error: 'A file with that name exists.', code: 'exists' } }, { status: 204 }];
+    await openFiles();
+    const input = files().querySelector<HTMLInputElement>('input[webkitdirectory]')!;
+    const file = new File(['d'], 'a.txt');
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'docs/new/a.txt' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    await fireEvent.change(input);
+    await fireEvent.click(within(await screen.findByRole('dialog', { name: 'docs exists already' })).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(1));
+    expect(server.calls.filter((c) => c.path.endsWith('/mkdir')).map((c) => JSON.parse(String(c.init.body)))).toEqual([
+      { path: '/home/oper', name: 'docs' },
+      { path: '/home/oper/docs', name: 'new' },
+    ]);
+    expect(new URL(FakeXHR.all[0].url, 'http://x').searchParams.get('dir')).toBe('/home/oper/docs/new');
   });
 
   it('asks when the server finds the name exists, then sends overwrite; shows refusals as text', async () => {
@@ -338,12 +382,14 @@ describe('uploads', () => {
     await pick('late.txt');
     await waitFor(() => expect(FakeXHR.all).toHaveLength(1));
     FakeXHR.all[0].answer(409, { error: 'A file with that name exists.', code: 'exists' });
-    await fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: 'Replace' }));
+    await fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: 'Overwrite' }));
     await waitFor(() => expect(FakeXHR.all).toHaveLength(2));
     expect(FakeXHR.all[1].url).toContain('name=late.txt&overwrite=true');
     FakeXHR.all[1].answer(400, { error: 'The path is not valid <i>x</i>.', code: 'bad_path' });
-    const alert = await within(files()).findByText(/late.txt: The path is not valid/);
-    expect(alert).toHaveTextContent('late.txt: The path is not valid <i>x</i>.');
+    const shown = await within(files()).findByText(/The path is not valid/);
+    expect(shown).toHaveTextContent('The path is not valid <i>x</i>.');
+    expect(shown.querySelector('i')).toBeNull();
+    expect(within(files()).getByRole('button', { name: 'Retry upload of late.txt' })).toBeInTheDocument();
   });
 
   it('takes files dropped on the pane', async () => {
@@ -394,12 +440,13 @@ describe('upload safety', () => {
   it('stops the upload and drops the rest when the pane closes', async () => {
     await start('operator', [home], 'lab');
     await openFiles();
-    await pick('one.txt', 'two.txt');
-    await waitFor(() => expect(FakeXHR.all).toHaveLength(1));
+    await pick('one.txt', 'two.txt', 'three.txt');
+    await waitFor(() => expect(FakeXHR.all).toHaveLength(2));
     await fireEvent.click(within(bar()).getByRole('button', { name: 'Close files on db-01' }));
     expect(FakeXHR.all[0].aborted).toBe(true);
+    expect(FakeXHR.all[1].aborted).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
-    expect(FakeXHR.all).toHaveLength(1);
+    expect(FakeXHR.all).toHaveLength(2);
   });
 
   it('asks on a host that became prod after the pane opened, and skips files over 2 GiB', async () => {

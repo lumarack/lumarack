@@ -125,13 +125,11 @@
     view = 'login';
   }
 
-  const api = setApi(
-    new Api((message) =>
-      signedOut(
-        message ?? (held === null ? '' : 'You were signed out before the recovery codes were saved. Sign in and make new ones on your account page.'),
-      ),
-    ),
-  );
+  /** What a sign-out nobody here asked for has to say: codes shown once may be lost. */
+  const lostCodes = () =>
+    held === null ? '' : 'You were signed out before the recovery codes were saved. Sign in and make new ones on your account page.';
+
+  const api = setApi(new Api((message) => signedOut(message ?? lostCodes())));
   /** The user's terminal highlighting rules (T9.6), read when a terminal or the dialog first needs them. */
   const highlightRules = setHighlightRules(new HighlightRules(api));
   let highlightOpen = $state(false);
@@ -391,10 +389,21 @@
   window.addEventListener('focus', recheckUser);
 
   let lockHeard: ReturnType<typeof setTimeout> | undefined;
+  /** How often the vault state is read after another window's Lock. */
+  const lockReads = 10;
+  /** The other window says Lock before the vault is sealed, so read until it is. */
+  function awaitLock(left: number) {
+    clearTimeout(lockHeard);
+    const gen = generation;
+    lockHeard = setTimeout(async () => {
+      await refreshVault();
+      if (gen === generation && vault !== 'sealed' && left > 1) awaitLock(left - 1);
+    }, 1000);
+  }
   const others = sessionChannel((m) => {
     if (!session) return;
     if (m === 'signed-out') {
-      if (!desktop) signedOut();
+      if (!desktop) signedOut(lostCodes());
       return;
     }
     if (!desktop) return;
@@ -402,8 +411,7 @@
     forgetHandoff();
     openTerminals = 0;
     epoch++;
-    clearTimeout(lockHeard);
-    lockHeard = setTimeout(() => void refreshVault(), 1000);
+    awaitLock(lockReads);
   });
 
   onDestroy(() => {
