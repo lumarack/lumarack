@@ -215,12 +215,9 @@ func TestRelayEcho(t *testing.T) {
 func TestRelayRefused(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
-	e.svc.bounds.handshake = 300 * time.Millisecond
 	_, cookie := e.open(t)
 	srv := e.proxyServer(t)
 	other := "01900000-0000-7000-8000-0000000000ff"
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	for _, tc := range []struct {
 		name      string
 		bmc       http.HandlerFunc
@@ -253,8 +250,6 @@ func TestRelayRefused(t *testing.T) {
 			bmc: rawUpgradeBMC("evil"), protocols: []string{"kvm"}},
 		{name: "protocol in another case", cookie: cookie, status: http.StatusBadGateway, reached: true,
 			bmc: rawUpgradeBMC("KVM"), protocols: []string{"kvm"}},
-		{name: "silent BMC", cookie: cookie, status: http.StatusGatewayTimeout, reached: true,
-			bmc: func(http.ResponseWriter, *http.Request) { <-release }},
 	} {
 		before := len(e.requests())
 		if tc.bmc != nil {
@@ -295,6 +290,27 @@ func TestRelayRefused(t *testing.T) {
 	}
 	if ev := e.events(t, ActionRelay); len(ev) != 0 {
 		t.Fatalf("refusals wrote relay events %v", ev)
+	}
+}
+
+// A BMC that never answers the upgrade is given up. On its own, so that the
+// short bound does not cut off the cases above on a busy machine.
+func TestRelaySilentBMC(t *testing.T) {
+	t.Parallel()
+	e := newBMCEnv(t)
+	e.svc.bounds.handshake = 300 * time.Millisecond
+	_, cookie := e.open(t)
+	srv := e.proxyServer(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	e.serve(func(http.ResponseWriter, *http.Request) { <-release })
+	c, status, err := e.wsDial(t, srv, cookie, "/ws", nil)
+	if err == nil {
+		_ = c.CloseNow()
+		t.Fatal("relay opened")
+	}
+	if status != http.StatusGatewayTimeout {
+		t.Errorf("%d %v", status, err)
 	}
 }
 
