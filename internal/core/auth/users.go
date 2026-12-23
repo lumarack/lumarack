@@ -140,7 +140,8 @@ func (s *Service) AdminResetPassword(ctx context.Context, actorID, userID string
 // SetInstanceAdmin grants or removes instance admin rights. Removing them
 // ends every session of the user in the same transaction as the change and
 // its user.instance_admin event (T4). The last instance admin cannot be
-// demoted (ErrLastAdmin), so the instance cannot lock itself out.
+// demoted (ErrLastAdmin), nor the last one with a password
+// (ErrLastPasswordAdmin), so the instance cannot lock itself out.
 func (s *Service) SetInstanceAdmin(ctx context.Context, actorID, userID string, admin bool) error {
 	ev := userEvent(ActionInstanceAdmin, actorID, userID)
 	ev.Details["instance_admin"] = admin
@@ -164,9 +165,8 @@ func (s *Service) setInstanceAdmin(ctx context.Context, ev *audit.Event, userID 
 	ev.Details["previous"] = t.admin
 	demote := !admin && t.admin
 	if demote {
-		// Neither the last enabled admin nor, under admins_only, the last
-		// one with a password (T10.3a).
-		reason, err := guardAdmins(ctx, tx, userID, t, true, false)
+		// Neither the last enabled admin nor the last one with a password.
+		reason, err := guardAdmins(ctx, tx, userID, t, true)
 		if reason != "" {
 			_ = tx.Rollback()
 			return s.failed(ctx, *ev, reason, err)

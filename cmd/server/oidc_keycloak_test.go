@@ -205,7 +205,11 @@ func (s *stack) addUser(name string) (id, token string) {
 	if err != nil {
 		s.t.Fatalf("create %s: %v", name, err)
 	}
-	token, _, err = s.users.ChangePassword(s.t.Context(), u.ID, []byte(otp), []byte(localPW), "127.0.0.1")
+	first, _, err := s.users.Login(s.t.Context(), name, []byte(otp), "127.0.0.1")
+	if err != nil {
+		s.t.Fatalf("one-time login of %s: %v", name, err)
+	}
+	token, _, err = s.users.ChangePassword(s.t.Context(), u.ID, refOf(first), []byte(otp), []byte(localPW), "127.0.0.1")
 	if err != nil {
 		s.t.Fatalf("password of %s: %v", name, err)
 	}

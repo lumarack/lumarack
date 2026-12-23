@@ -24,9 +24,9 @@ const (
 
 var (
 	// ErrLastPasswordAdmin is returned for a change that would leave no
-	// enabled instance admin with a password while password login is
-	// admins_only: the break-glass path (T10.3 decision 4).
-	ErrLastPasswordAdmin = errors.New("the last instance admin with a password must keep it while password login is for admins only")
+	// enabled instance admin with a password: the way in when a provider,
+	// the directory or the vault is down (T10.3 decision 4, T170, T172).
+	ErrLastPasswordAdmin = errors.New("the last instance admin with a password must stay one")
 	// ErrIdentityTaken is returned for linking an identity that another
 	// user has.
 	ErrIdentityTaken = errors.New("that identity is linked to another user")
@@ -186,13 +186,13 @@ func readTarget(ctx context.Context, tx *sql.Tx, userID string) (targetState, er
 }
 
 // guardAdmins refuses a change that takes userID, an enabled instance
-// admin (t), out of the admins (losesAdmin: demoted or disabled) or out of
-// the password-holding admins while password login is admins_only, or
-// whatever the policy with breakGlass (removing the password itself). It
-// returns the refusal reason and error, or "" and nil. The caller's
+// admin (t), out of the admins (losesAdmin: demoted or disabled) or takes
+// the password away, if no other enabled instance admin, or none with a
+// password, would be left. Directory sign-in may need the unsealed vault,
+// which only someone signed in can unseal. It returns the refusal reason and error, or "" and nil. The caller's
 // transaction holds the write lock (_txlock=immediate), so two changes
 // cannot both see a second admin.
-func guardAdmins(ctx context.Context, tx *sql.Tx, userID string, t targetState, losesAdmin, breakGlass bool) (string, error) {
+func guardAdmins(ctx context.Context, tx *sql.Tx, userID string, t targetState, losesAdmin bool) (string, error) {
 	if !t.admin || t.disabled {
 		return "", nil
 	}
@@ -206,13 +206,6 @@ func guardAdmins(ctx context.Context, tx *sql.Tx, userID string, t targetState, 
 		}
 	}
 	if !t.password {
-		return "", nil
-	}
-	mode, err := passwordLogin(ctx, tx)
-	if err != nil {
-		return "", err
-	}
-	if mode != PasswordLoginAdminsOnly && !breakGlass {
 		return "", nil
 	}
 	n, err := countAdmins(ctx, tx, userID, true)
@@ -243,8 +236,8 @@ func endSessions(ctx context.Context, tx *sql.Tx, ev *audit.Event, userID string
 // admin the caller has authorized. Disabling ends every session of the user
 // in the same transaction as the change and its user.disable event. Admins
 // cannot disable themselves (ErrSelf), the last enabled instance admin
-// cannot be disabled (ErrLastAdmin), nor the last one with a password while
-// password login is admins_only (ErrLastPasswordAdmin).
+// cannot be disabled (ErrLastAdmin), nor the last one with a password
+// (ErrLastPasswordAdmin).
 func (s *Service) SetDisabled(ctx context.Context, actorID, userID string, disabled bool) error {
 	action := ActionUserEnable
 	if disabled {
@@ -273,7 +266,7 @@ func (s *Service) setDisabled(ctx context.Context, ev *audit.Event, userID strin
 	}
 	ev.Details["previous"] = t.disabled
 	if disabled {
-		reason, err := guardAdmins(ctx, tx, userID, t, true, false)
+		reason, err := guardAdmins(ctx, tx, userID, t, true)
 		if reason != "" {
 			_ = tx.Rollback()
 			return s.failed(ctx, *ev, reason, err)
@@ -397,7 +390,7 @@ func (s *Service) linkIdentity(ctx context.Context, ev *audit.Event, userID stri
 	}
 	removePassword := ssoOnly && t.password
 	if removePassword {
-		reason, err := guardAdmins(ctx, tx, userID, t, false, true)
+		reason, err := guardAdmins(ctx, tx, userID, t, false)
 		if reason != "" {
 			_ = tx.Rollback()
 			return s.failed(ctx, *ev, reason, err)
@@ -478,7 +471,7 @@ func (s *Service) unlinkIdentity(ctx context.Context, ev *audit.Event, userID st
 	// An admin without a password cannot sign in once unlinked: the last
 	// enabled admin must not end up like that (T10.3a review L1).
 	if !t.password {
-		reason, err := guardAdmins(ctx, tx, userID, t, true, false)
+		reason, err := guardAdmins(ctx, tx, userID, t, true)
 		if reason != "" {
 			_ = tx.Rollback()
 			return s.failed(ctx, *ev, reason, err)

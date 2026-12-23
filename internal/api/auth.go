@@ -41,7 +41,7 @@ type Auth interface {
 	LogoutReplacedRef(ctx context.Context, ref, ip string) error
 	// ChangePassword checks current and sets next for userID, ends the
 	// user's sessions and returns a new one.
-	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
+	ChangePassword(ctx context.Context, userID, sessionRef string, current, next []byte, ip string) (string, auth.Session, error)
 	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
 	SetSessionPolicy(ctx context.Context, actorID string, p auth.SessionPolicy) error
 	// IssueDesktopGrant and RedeemDesktopGrant sign a desktop app in

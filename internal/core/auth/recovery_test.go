@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResetPassword(t *testing.T) {
@@ -106,7 +107,8 @@ func TestChangePasswordAfterReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restricted, _, _ := e.s.Login(ctx, "alice", []byte(otp), "")
+	restricted, first, _ := e.s.Login(ctx, "alice", []byte(otp), "")
+	ref := tokenHash(restricted)
 	other, _, _ := e.s.Login(ctx, "alice", []byte(otp), "")
 	next := []byte("my own new password")
 
@@ -121,20 +123,20 @@ func TestChangePasswordAfterReset(t *testing.T) {
 		{"same", []byte(otp), []byte(otp), ErrSamePassword},
 	}
 	for _, tc := range tests {
-		if _, _, err := e.s.ChangePassword(ctx, u.ID, tc.current, tc.next, ""); !errors.Is(err, tc.want) {
+		if _, _, err := e.s.ChangePassword(ctx, u.ID, ref, tc.current, tc.next, ""); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	if _, _, err := e.s.ChangePassword(ctx, "missing", []byte(otp), next, ""); !errors.Is(err, ErrInvalidCredentials) {
+	if _, _, err := e.s.ChangePassword(ctx, "missing", ref, []byte(otp), next, ""); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("unknown user: %v", err)
 	}
 
-	tok, sess, err := e.s.ChangePassword(ctx, u.ID, []byte(otp), next, "192.0.2.7")
+	tok, sess, err := e.s.ChangePassword(ctx, u.ID, ref, []byte(otp), next, "192.0.2.7")
 	if err != nil {
 		t.Fatalf("change: %v", err)
 	}
-	if sess.User.PasswordChangeRequired {
-		t.Fatal("new session still restricted")
+	if sess.User.PasswordChangeRequired || sess.ExpiresAt.After(first.ExpiresAt) {
+		t.Fatalf("new session still restricted, or it lasts longer: %+v", sess)
 	}
 	for _, old := range []string{restricted, other} {
 		if _, err := e.s.Authenticate(ctx, old); !errors.Is(err, ErrSessionInvalid) {
@@ -165,7 +167,7 @@ func TestChangePasswordNeedsAudit(t *testing.T) {
 	u := mustUser(t, e, "alice", false)
 	old, _, _ := e.s.Login(ctx, "alice", pw, "")
 	failAudit(t, e)
-	if _, _, err := e.s.ChangePassword(ctx, u.ID, pw, []byte("my own new password"), ""); err == nil {
+	if _, _, err := e.s.ChangePassword(ctx, u.ID, tokenHash(old), pw, []byte("my own new password"), ""); err == nil {
 		t.Fatal("change without an audit event")
 	}
 	if _, err := e.s.Authenticate(ctx, old); err != nil {
@@ -183,6 +185,7 @@ func TestChangePasswordLosesToReset(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	u := mustUser(t, e, "alice", false)
+	old, _, _ := e.s.Login(ctx, "alice", pw, "")
 	var otp string
 	e.s.afterVerify = func() {
 		var err error
@@ -190,7 +193,7 @@ func TestChangePasswordLosesToReset(t *testing.T) {
 			t.Errorf("reset: %v", err)
 		}
 	}
-	if _, _, err := e.s.ChangePassword(ctx, u.ID, pw, []byte("my own new password"), ""); !errors.Is(err, ErrPasswordChanged) {
+	if _, _, err := e.s.ChangePassword(ctx, u.ID, tokenHash(old), pw, []byte("my own new password"), ""); !errors.Is(err, ErrPasswordChanged) {
 		t.Fatalf("change after a concurrent reset: %v", err)
 	}
 	var sessions int
@@ -199,5 +202,74 @@ func TestChangePasswordLosesToReset(t *testing.T) {
 	}
 	if _, s, err := e.s.Login(ctx, "alice", []byte(otp), ""); err != nil || !s.User.PasswordChangeRequired {
 		t.Fatalf("reset lost: %+v, %v", s, err)
+	}
+}
+
+// The session after a password change is the one before it: how it signed in,
+// the directory's recheck and its end stay, and one that has ended gets none
+// (T169).
+func TestChangePasswordKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	e := newTOTPEnv(t)
+	ctx := t.Context()
+	u := mustUser(t, e.env, "dora", false)
+	id := directoryID("id-dora")
+	if err := e.s.LinkIdentity(ctx, u.ID, u.ID, id, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.s.LoginDirectory(ctx, id, e.recheck(30*time.Minute), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, before, _ := e.s.Login(ctx, "dora", pw, "")
+	e.clock.advance(20 * time.Minute)
+	next := []byte("my own new password")
+	token, sess, err := e.s.ChangePassword(ctx, u.ID, tokenHash(res.Token), pw, next, "")
+	if err != nil || sess.Via != ViaDirectory || sess.ExpiresAt.After(before.ExpiresAt) {
+		t.Fatalf("via %q until %v: %v", sess.Via, sess.ExpiresAt, err)
+	}
+	if list, err := e.s.DirectorySessions(ctx); err != nil || len(list) != 1 {
+		t.Fatalf("no longer rechecked: %+v, %v", list, err)
+	}
+	e.clock.advance(11 * time.Minute)
+	if _, err := e.s.Check(ctx, token); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("goes on without the directory's answer: %v", err)
+	}
+
+	old, _, err := e.s.Login(ctx, "dora", next, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A maximum shortened since the sign-in counts from the sign-in.
+	if err := e.s.SetSessionPolicy(ctx, "admin", SessionPolicy{Idle: 30 * time.Minute, Max: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.advance(19 * time.Minute)
+	if old, _, err = e.s.ChangePassword(ctx, u.ID, tokenHash(old), next, pw, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.advance(20 * time.Minute)
+	if _, err := e.s.Authenticate(ctx, old); err != nil {
+		t.Fatalf("ended early: %v", err)
+	}
+	e.clock.advance(22 * time.Minute)
+	if _, err := e.s.Authenticate(ctx, old); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("lasts longer than the maximum from the sign-in: %v", err)
+	}
+	next = pw
+	if old, _, err = e.s.Login(ctx, "dora", next, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.s.afterVerify = func() {
+		if err := e.s.Logout(ctx, old, ""); err != nil {
+			t.Errorf("logout: %v", err)
+		}
+	}
+	if _, _, err := e.s.ChangePassword(ctx, u.ID, tokenHash(old), next, []byte("a third long password"), ""); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("change after a logout: %v", err)
+	}
+	e.s.afterVerify = nil
+	if _, _, err := e.s.Login(ctx, "dora", next, ""); err != nil {
+		t.Fatalf("the password changed all the same: %v", err)
 	}
 }

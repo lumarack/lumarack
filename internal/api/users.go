@@ -377,8 +377,8 @@ func (h *userHandlers) userError(w http.ResponseWriter, doing string, err error)
 	case errors.Is(err, auth.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "The last enabled instance admin cannot be demoted or disabled.")
 	case errors.Is(err, auth.ErrLastPasswordAdmin):
-		writeError(w, http.StatusConflict, "While password login is for admins only, "+
-			"at least one enabled instance admin must keep a password.")
+		writeError(w, http.StatusConflict, "At least one enabled instance admin must keep a Lumarack password, "+
+			"to get in when single sign-on or the directory is down. Give another admin a password first.")
 	case errors.Is(err, auth.ErrIdentityTaken):
 		writeError(w, http.StatusConflict, "That identity is linked to another user.")
 	case errors.Is(err, auth.ErrInvalidIdentity):

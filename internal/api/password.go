@@ -62,7 +62,8 @@ func (h *authHandlers) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.leave()
 
-	token, newSess, err := h.auth.ChangePassword(ctx, sess.User.ID, []byte(req.CurrentPassword), []byte(req.NewPassword), ip)
+	live, _ := liveFrom(ctx)
+	token, newSess, err := h.auth.ChangePassword(ctx, sess.User.ID, live.key, []byte(req.CurrentPassword), []byte(req.NewPassword), ip)
 	switch {
 	case err == nil:
 		// The success event was written with the change.
@@ -83,6 +84,13 @@ func (h *authHandlers) changePassword(w http.ResponseWriter, r *http.Request) {
 		h.giveBack(pairTry, userTry)
 		h.byIP.refund(ip)
 		writeError(w, http.StatusBadRequest, "The new password must be 12 to 1024 bytes long.")
+	case errors.Is(err, auth.ErrSessionInvalid):
+		// Signed out while the password was checked: not a guess.
+		h.giveBack(pairTry, userTry)
+		h.byIP.refund(ip)
+		ev.Result = ResultConflict
+		h.emit(ctx, ev)
+		writeError(w, http.StatusUnauthorized, "You were signed out meanwhile. Your password is unchanged: sign in again.")
 	case errors.Is(err, auth.ErrPasswordChanged):
 		// A reset or another change won the race: not a guess.
 		h.giveBack(pairTry, userTry)

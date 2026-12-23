@@ -163,6 +163,14 @@ func TestPasswordLoginAdminsOnly(t *testing.T) {
 	if err := e.s.LinkIdentity(ctx, other.ID, root.ID, sub, true); !errors.Is(err, ErrLastPasswordAdmin) {
 		t.Errorf("sso only under all: %v", err)
 	}
+	// Nor is that admin demoted or disabled: only they can unseal while a
+	// sealed vault stops the directory (T170, T172).
+	if err := e.s.SetInstanceAdmin(ctx, other.ID, root.ID, false); !errors.Is(err, ErrLastPasswordAdmin) {
+		t.Errorf("demote under all: %v", err)
+	}
+	if err := e.s.SetDisabled(ctx, other.ID, root.ID, true); !errors.Is(err, ErrLastPasswordAdmin) {
+		t.Errorf("disable under all: %v", err)
+	}
 	// admins_only is refused without a password-holding admin.
 	if _, err := e.db.ExecContext(ctx, `UPDATE users SET password_hash = '' WHERE id = ?`, root.ID); err != nil {
 		t.Fatal(err)

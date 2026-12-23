@@ -616,11 +616,15 @@ func TestEnrolmentBeatsLinkAndPasswordChange(t *testing.T) {
 	}
 
 	u := mustUser(t, e.env, "alice", false)
+	before, _, err := e.s.Login(ctx, "alice", pw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.s.afterVerify = func() {
 		e.s.afterVerify = nil
 		e.enrol(t, u)
 	}
-	token, _, err := e.s.ChangePassword(ctx, u.ID, pw, []byte("another long password"), "ip")
+	token, _, err := e.s.ChangePassword(ctx, u.ID, tokenHash(before), pw, []byte("another long password"), "ip")
 	if !errors.Is(err, ErrPasswordChanged) || token != "" {
 		t.Fatalf("password change around an enrolment: %v", err)
 	}
