@@ -172,7 +172,7 @@ func TestCards(t *testing.T) {
 			}
 			if tc.logout[0] != "" {
 				before = len(card.Seen())
-				for _, tail := range []string{"/", "%00", "%20", "%09", "%0a", "%7f"} {
+				for _, tail := range []string{"/", "%00", "%20", "%09", "%0a", "%7f", "%3F", "%23", "%2500"} {
 					ask(b, tc.logout[0], tc.logout[1]+tail, "")
 				}
 				if got := len(card.Seen()); got != before {
@@ -412,4 +412,32 @@ func TestCardDetails(t *testing.T) {
 
 func inventoryUpdate(driver string, on bool) inventory.EndpointUpdate {
 	return inventory.EndpointUpdate{Driver: &driver, ExperimentalLogin: &on}
+}
+
+// Another driver on the endpoint ends the session of the old one, with the
+// switch on all the time (T173).
+func TestDriverChange(t *testing.T) {
+	t.Parallel()
+	card := drivertest.IDRAC9()
+	e := newCardProxy(t, "idrac", card)
+	up := e.open(t, e.Oper)
+	defer up.Close("")
+	secrets := card.Secrets()
+	if _, err := e.Inventory.UpdateEndpoint(t.Context(), "actor", e.WS, e.Host.ID, e.Endpoint.ID, inventoryUpdate("supermicro", true)); err != nil {
+		t.Fatal(err)
+	}
+	e.pool.sweep(t.Context())
+	if _, logouts, open := card.Counts(); logouts != 1 || open != 0 {
+		t.Errorf("%d logouts, %d open", logouts, open)
+	}
+	// An answer still on its way is searched for the ended session too.
+	c, ok := up.(proxy.SecretChecker)
+	if !ok {
+		t.Fatal("the upstream checks no secrets")
+	}
+	for _, s := range secrets {
+		if !c.EchoesSecret([]byte("x" + s + "x")) {
+			t.Error("a secret of the ended session passes")
+		}
+	}
 }

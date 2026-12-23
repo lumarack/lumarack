@@ -109,14 +109,15 @@ func (p *Pool) check(ctx context.Context, e *entry, now time.Time) {
 		p.end(ctx, e, "profile", true)
 		return
 	}
-	// The switch for untried drivers was turned off (T173).
-	switch on, err := p.cfg.Pins.ExperimentalLogin(ctx, e.key.workspaceID, e.key.hostID, e.key.endpointID); {
+	// The switch for untried drivers was turned off, or is now for
+	// another driver (T173).
+	switch driver, on, err := p.cfg.Pins.ExperimentalLogin(ctx, e.key.workspaceID, e.key.hostID, e.key.endpointID); {
 	case errors.Is(err, tlslegacy.ErrNotFound):
 		p.end(ctx, e, "endpoint", false)
 		return
 	case err != nil:
 		p.cfg.Logger.Error("checking a BMC session", "bmc_session", e.id, "err", err)
-	case !on:
+	case !on || driver != e.key.driver:
 		p.end(ctx, e, "switched_off", true)
 		return
 	}
@@ -220,7 +221,7 @@ func (p *Pool) endIf(ctx context.Context, e *entry, reason string, logout bool, 
 			result = "failure"
 		}
 	}
-	e.jar.Clear()
+	e.forget()
 	ev := p.event("", e.key, "success")
 	ev.Details["phase"] = "end"
 	ev.Details["bmc_session"] = e.id

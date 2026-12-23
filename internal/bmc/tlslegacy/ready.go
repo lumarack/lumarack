@@ -52,14 +52,15 @@ func (s *PinService) Ready(ctx context.Context, actorID, workspaceID, hostID, en
 }
 
 // ExperimentalLogin returns the endpoint's switch as it is now, for the
-// session pool, which ends its sessions once it is off (T173). It checks no
+// session pool, which ends its sessions once it is off (T173), and the
+// driver it is for, which ends them when it is another. It checks no
 // permission: the switch is no secret and gives nothing by itself.
-func (s *PinService) ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (bool, error) {
+func (s *PinService) ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (driver string, on bool, err error) {
 	t, err := s.target(ctx, workspaceID, hostID, endpointID)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return t.ep.ExperimentalLogin, nil
+	return t.ep.Driver, t.ep.ExperimentalLogin, nil
 }
 
 // PinState returns the fingerprint of a BMC endpoint's confirmed pin, for

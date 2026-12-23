@@ -90,6 +90,7 @@ func TestScrubRefuses(t *testing.T) {
 	for name, body := range map[string]string{
 		"a long name over an array": `{"` + long + `":[` + strings.Repeat("1,", 1<<20) + `1]}`,
 		"a long element":            `<?xml version="1.0"?><` + long + strings.Repeat(` a="1"`, 1000) + `></` + long + `>`,
+		"spaces before many names":  strings.Repeat(" ", 3<<20) + "[" + strings.Repeat(`{"name":"a"},`, 20000) + "{}]",
 		"many links":                strings.Repeat(`"/js/a.js"`, 1<<18),
 	} {
 		start := time.Now()
@@ -98,6 +99,27 @@ func TestScrubRefuses(t *testing.T) {
 		}
 		if d := time.Since(start); d > 20*time.Second {
 			t.Errorf("%s took %s", name, d)
+		}
+	}
+	for name, e := range map[string]string{
+		"a form in very many parts": `{"response":{"content":{"mimeType":"application/x-www-form-urlencoded","text":"x=` + strings.Repeat("&a", 2<<20-2) + `"}}}`,
+		"an address in many parts":  `{"request":{"url":"https://h.example/?token=` + strings.Repeat("a&", 4<<20) + `"}}`,
+	} {
+		start := time.Now()
+		if _, _, err := Scrub([]byte(`{"log":{"entries":[` + e + `]}}`)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d := time.Since(start); d > 20*time.Second {
+			t.Errorf("%s took %s", name, d)
+		}
+	}
+	for name, e := range map[string]string{
+		"many messages": `{"_webSocketMessages":[` + strings.Repeat("{},", maxMessages) + `{}]}`,
+		"many headers":  `{"request":{"headers":[` + strings.Repeat("{},", maxParts) + `{}]}}`,
+		"a long header": `{"request":{"headers":[{"name":"x","value":"` + strings.Repeat("a,", maxLine) + `"}]}}`,
+	} {
+		if _, _, err := Scrub([]byte(`{"log":{"entries":[` + e + `]}}`)); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	deep := `{"log":{"entries":[{"response":{"content":{"text":` + q(strings.Repeat("[", 5000)+`"deep-secret-value"`+strings.Repeat("]", 5000)) + `}}}]}}`
@@ -132,6 +154,20 @@ func TestScrubDisguised(t *testing.T) {
 		"IPMIPrivilegeLevel2", "iDRAC9.min.js", "getServerInfoAndStatus"} {
 		if !plainName(v) {
 			t.Errorf("%s is not taken for a name", v)
+		}
+	}
+}
+
+func TestAddressLike(t *testing.T) {
+	t.Parallel()
+	for _, a := range []string{"fe80::3ec:efff:fe12:3456", "::1:2:3", "fd00::5", "2001:db8:0:1:2:3:4:5", "::1", "fe80::", "10.0.0.1", "0c:c4:7a:01:02:03"} {
+		if got := addressLike.ReplaceAllString("at "+a+" x", "-"); got != "at - x" {
+			t.Errorf("%s leaves %q", a, got)
+		}
+	}
+	for _, a := range []string{"path=/; secure", "a: b", "1. GET / -> 200", "header x: V1"} {
+		if addressLike.MatchString(a) {
+			t.Errorf("%q is taken for an address", a)
 		}
 	}
 }

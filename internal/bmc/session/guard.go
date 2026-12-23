@@ -100,6 +100,7 @@ func (u *upstream) guardedValues() [][]byte {
 		add([]string{auth.Key})
 	}
 	add(u.e.jar.ValuesOf(u.e.protected))
+	add(u.e.lastCookies())
 	return out
 }
 

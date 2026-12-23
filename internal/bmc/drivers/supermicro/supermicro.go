@@ -112,7 +112,7 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 	a := &drivers.Auth{Headers: referer(t)}
 	menu, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), a.Headers, nil)
 	if err != nil || menu.Status != http.StatusOK {
-		_ = d.Logout(ctx, c, t, a)
+		// The pool logs out what a failed login left (its own time limit).
 		return nil, drivers.ErrBMC
 	}
 	// Firmware without a token has no header to send.
@@ -142,7 +142,11 @@ func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a
 
 // Logout implements drivers.Driver.
 func (Driver) Logout(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
-	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathLogout, a.Headers, nil)
+	h := a.Headers
+	if h.Get("Referer") == "" { // after a login that did not finish
+		h = referer(t)
+	}
+	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathLogout, h, nil)
 	if err == nil && r.Status >= 400 && r.Status != http.StatusUnauthorized {
 		err = drivers.ErrBMC
 	}

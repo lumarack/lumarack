@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -79,8 +80,9 @@ var errWrongSecretType = errors.New("the BMC credential profile does not hold a 
 type Pins interface {
 	proxy.Clients
 	Ready(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (tlslegacy.Ready, error)
-	// ExperimentalLogin is the endpoint's switch as it is now (T173).
-	ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (bool, error)
+	// ExperimentalLogin is the endpoint's switch and driver as they are
+	// now (T173).
+	ExperimentalLogin(ctx context.Context, workspaceID, hostID, endpointID string) (driver string, on bool, err error)
 	SessionClient(ctx context.Context, workspaceID, hostID, endpointID, fingerprint string, cfg tlslegacy.ClientConfig) (*http.Client, error)
 }
 
@@ -200,6 +202,9 @@ type entry struct {
 	det    drivers.Detection
 	target drivers.Target
 	jar    *proxy.Jar
+	// last holds the cookies of an ended session, for answers that were
+	// still on their way.
+	last atomic.Pointer[[]string]
 	// sc is the pool's own client, for KeepAlive and Logout.
 	sc *http.Client
 	// ctx ends with the session, closing its WebSocket relays.
@@ -552,10 +557,10 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 	}
 	uc.Jar = e.jar
 	// Detection may have taken its time: the switch as it is now (T173).
-	switch on, err := p.cfg.Pins.ExperimentalLogin(ctx, k.workspaceID, k.hostID, k.endpointID); {
+	switch driver, on, err := p.cfg.Pins.ExperimentalLogin(ctx, k.workspaceID, k.hostID, k.endpointID); {
 	case err != nil:
 		return nil, nil, "", err
-	case !on:
+	case !on || driver != k.driver:
 		return nil, nil, "", proxy.ErrBMCLogin
 	}
 	cred, err := p.cfg.Credentials.UseForHost(ctx, s.UserID, k.workspaceID, k.hostID, k.profileID, credential.KindBMC)
@@ -578,7 +583,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 	})
 	if err != nil {
 		reason := loginReason(ctx, err)
-		if reason == "bmc_error" && len(e.jar.Values()) > 0 {
+		if (reason == "bmc_error" || reason == "timeout") && len(e.jar.Values()) > 0 {
 			// The card may have opened a session all the same.
 			p.logoutUnused(ctx, e, sc, &drivers.Auth{Headers: http.Header{}})
 		}
@@ -595,6 +600,21 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 		p.cfg.Logger.Error("marking a BMC credential profile used", "profile", k.profileID, "err", err)
 	}
 	return auth, sc, "", nil
+}
+
+// forget empties the jar of an ended session.
+func (e *entry) forget() {
+	vs := e.jar.Values()
+	e.last.Store(&vs)
+	e.jar.Clear()
+}
+
+// lastCookies are the cookies an ended session had.
+func (e *entry) lastCookies() []string {
+	if vs := e.last.Load(); vs != nil {
+		return *vs
+	}
+	return nil
 }
 
 // logoutUnused ends a session on the BMC that the pool cannot use.
@@ -919,6 +939,7 @@ func (u *upstream) EchoesSecret(b []byte) bool {
 		secrets = append(secrets, auth.Key)
 	}
 	secrets = append(secrets, u.e.jar.Values()...)
+	secrets = append(secrets, u.e.lastCookies()...)
 	for _, v := range secrets {
 		if len(v) >= minEcho && bytes.Contains(b, []byte(v)) {
 			// For whoever tries a driver with a new card.

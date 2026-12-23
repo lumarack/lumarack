@@ -35,7 +35,9 @@ const (
 	maxLinks    = 60  // file names listed per page
 	maxFrames   = 3   // WebSocket messages described per direction
 	maxNameSize = 64
-	maxParts    = 200     // headers, cookies and messages of a request
+	maxParts    = 200     // headers and cookies of a request
+	maxMessages = 20000   // WebSocket messages of a connection
+	maxLine     = 1 << 16 // an address or a header's value
 	maxWalk     = 20000   // values looked at in a body
 	maxSecrets  = 512     // values the last look searches for
 	maxOut      = 4 << 20 // the result; the rest is left out
@@ -53,28 +55,66 @@ var (
 
 type pair struct{ Name, Value string }
 
+type message struct {
+	Type   string
+	Opcode int
+	Data   string
+}
+
+// pairs and messages stop at their bounds while they are read.
+type (
+	pairs    []pair
+	messages []message
+)
+
+func (l *pairs) UnmarshalJSON(b []byte) (err error) {
+	*l, err = some[pair](b, maxParts)
+	return err
+}
+
+func (l *messages) UnmarshalJSON(b []byte) (err error) {
+	*l, err = some[message](b, maxMessages)
+	return err
+}
+
+// some reads a list of at most limit parts.
+func some[T any](b []byte, limit int) ([]T, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return nil, err // null, or no list
+	}
+	var out []T
+	for d.More() {
+		if len(out) == limit {
+			return nil, ErrTooLarge
+		}
+		var v T
+		if err := d.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 type entry struct {
 	Request struct {
 		Method   string
 		URL      string
-		Headers  []pair
-		Cookies  []pair
+		Headers  pairs
+		Cookies  pairs
 		PostData *struct {
 			MimeType, Text string
-			Params         []pair
+			Params         pairs
 		}
 	}
 	Response struct {
 		Status  int
-		Headers []pair
-		Cookies []pair
+		Headers pairs
+		Cookies pairs
 		Content struct{ MimeType, Text, Encoding string }
 	}
-	Messages []struct {
-		Type   string
-		Opcode int
-		Data   string
-	} `json:"_webSocketMessages"`
+	Messages messages `json:"_webSocketMessages"`
 }
 
 // Report says what was left out.
@@ -138,8 +178,9 @@ type scrubber struct {
 }
 
 func (s *scrubber) printf(format string, a ...any) {
-	if s.out.Len() < maxOut {
-		fmt.Fprintf(&s.out, format, a...)
+	if left := maxOut - s.out.Len(); left > 0 {
+		line := fmt.Sprintf(format, a...)
+		s.out.WriteString(line[:min(len(line), left)])
 	}
 }
 
@@ -163,12 +204,16 @@ func read(in []byte) ([]entry, error) {
 			return nil, ErrTooLarge
 		}
 		var e entry
-		if err := d.Decode(&e); err != nil {
+		if err := d.Decode(&e); errors.Is(err, ErrTooLarge) {
+			return nil, ErrTooLarge
+		} else if err != nil {
 			return nil, ErrNotHAR
 		}
-		for _, l := range []*[]pair{&e.Request.Headers, &e.Request.Cookies, &e.Response.Headers, &e.Response.Cookies} {
-			if len(*l) > maxParts {
-				return nil, ErrTooLarge
+		for _, l := range []pairs{e.Request.Headers, e.Request.Cookies, e.Response.Headers, e.Response.Cookies} {
+			for _, p := range l {
+				if len(p.Name)+len(p.Value) > maxLine {
+					return nil, ErrTooLarge
+				}
 			}
 		}
 		out = append(out, e)
@@ -246,9 +291,10 @@ func (s *scrubber) collectBody(text, contentType string) {
 	if len(text) > maxBody {
 		return
 	}
+	data := strings.HasPrefix(strings.TrimSpace(text), "{")
 	walk(text, contentType, func(name, value string, _ bool) bool {
 		// A login form may call the user just that.
-		if sensitive.MatchString(name) || strings.EqualFold(name, "name") && !strings.HasPrefix(strings.TrimSpace(text), "{") {
+		if sensitive.MatchString(name) || !data && strings.EqualFold(name, "name") {
 			s.follow(value)
 		}
 		return true
@@ -401,13 +447,22 @@ func (s *scrubber) address(raw string) string {
 
 func splitQuery(raw string) []pair {
 	var out []pair
+	var rest []string // of the last value
+	flush := func() {
+		if len(rest) > 0 {
+			out[len(out)-1].Value += "," + strings.Join(rest, ",")
+			rest = nil
+		}
+	}
+	raw = raw[:min(len(raw), maxLine)]
 	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' || r == ',' }) {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok && len(out) > 0 && sensitive.MatchString(out[len(out)-1].Name) {
 			// The rest of a value with such a sign in it.
-			out[len(out)-1].Value += "," + kv
+			rest = append(rest, kv)
 			continue
 		}
+		flush()
 		if d, err := url.QueryUnescape(k); err == nil {
 			k = d
 		}
@@ -416,6 +471,7 @@ func splitQuery(raw string) []pair {
 		}
 		out = append(out, pair{k, v})
 	}
+	flush()
 	return out
 }
 
@@ -649,17 +705,29 @@ func formLike(t string) bool {
 
 func splitForm(t string) []pair {
 	var out []pair
+	var rest []string // of the last value
+	flush := func() {
+		if len(rest) > 0 {
+			out[len(out)-1].Value += "&" + strings.Join(rest, "&")
+			rest = nil
+		}
+	}
 	for _, kv := range strings.Split(t, "&") {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok && len(out) > 0 {
-			out[len(out)-1].Value += "&" + kv
+			rest = append(rest, kv)
 			continue
+		}
+		flush()
+		if len(out) > maxWalk {
+			return out
 		}
 		if d, err := url.QueryUnescape(v); err == nil {
 			v = d
 		}
 		out = append(out, pair{k, v})
 	}
+	flush()
 	return out
 }
 
@@ -830,7 +898,7 @@ func (s *scrubber) frames(e *entry) {
 }
 
 // addressLike finds what no part of the result should hold.
-var addressLike = regexp.MustCompile(`(?i)\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b|\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{0,4}\b|\b(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}`)
+var addressLike = regexp.MustCompile(`(?i)\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b|\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{0,4}\b|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?`)
 
 // lastLook removes any followed value or address the result still holds.
 func (s *scrubber) lastLook(out []byte) []byte {

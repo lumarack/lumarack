@@ -299,12 +299,13 @@ func driverMatched(up Upstream) bool {
 
 // canonicalPath reports whether r's path is in the one spelling a
 // driver's matchers compare: no escapes, no empty, "." or ".." segment,
-// no ";" parameters, no backslash, no space and no control character. A BMC that normalises another
-// spelling to its console or logout would otherwise get it past the lock
-// or the interception (T47).
+// no ";" parameters, no backslash, no escaped "?", "#" or "%", no space and
+// no control character. A BMC that normalises another spelling to its
+// console or logout would otherwise get it past the lock or the
+// interception (T47).
 func canonicalPath(r *http.Request) bool {
 	p := r.URL.Path
-	if r.URL.RawPath != "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, `;\`) ||
+	if r.URL.RawPath != "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, `;\?#%`) ||
 		strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
 		return false
 	}
