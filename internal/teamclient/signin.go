@@ -361,7 +361,7 @@ func (s *Service) SignOut(ctx context.Context, actorID, serverID string) error {
 	if sess == nil {
 		return nil
 	}
-	defer s.leaving.Done()
+	defer s.gone()
 	reached := s.logout(ctx, e, sess)
 	e.client.CloseIdleConnections()
 	return s.event(ctx, actorID, ActionSignIn, e.Server, map[string]any{"user": sess.user, "how": "signed out",
@@ -380,7 +380,7 @@ func (s *Service) leave(e *entry) *session {
 	}
 	if sess != nil {
 		sess.end()
-		s.leaving.Add(1)
+		s.leaving++
 	}
 	return sess
 }
@@ -402,7 +402,7 @@ func (s *Service) CloseAll() {
 	s.mu.Unlock()
 	for _, o := range ended {
 		go func() {
-			defer s.leaving.Done()
+			defer s.gone()
 			ctx := context.Background()
 			reached := s.logout(ctx, o.e, o.sess)
 			o.e.client.CloseIdleConnections()
@@ -411,5 +411,18 @@ func (s *Service) CloseAll() {
 				map[string]any{"user": o.sess.user, "how": "signed out", "reached": reached})
 		}()
 	}
-	s.leaving.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.leaving > 0 {
+		s.left.Wait()
+	}
+}
+
+// gone counts one sign-out as told and recorded.
+func (s *Service) gone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaving--; s.leaving == 0 {
+		s.left.Broadcast()
+	}
 }

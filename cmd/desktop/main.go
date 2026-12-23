@@ -257,7 +257,7 @@ func newApp(dir string, port int, handler http.Handler, log *slog.Logger) (*appl
 		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { closed() })
 		return placedWindow{win: win, app: app}, nil
 	})
-	main = newWindow(app, windowOptions("", "/", nil))
+	main = newWindow(app, windowOptions(desktop.MainWindowID, "/", nil))
 	// Closing the main window closes the others, and the app ends with
 	// the last.
 	main.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { windows.Shutdown() })

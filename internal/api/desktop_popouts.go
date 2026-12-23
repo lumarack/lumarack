@@ -31,6 +31,8 @@ type DesktopWindows interface {
 	Close(id string) bool
 	Has(id string) bool
 	IsTeam(id string) bool
+	HasTeam() bool
+	Owns(id string) bool
 	CloseAll()
 }
 

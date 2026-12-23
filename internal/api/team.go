@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,11 +328,29 @@ func teamPath(rest string) (string, bool) {
 	return "/" + rest, true
 }
 
+// teamTarget is teamPath with the one path value that holds a slash: the
+// range of "DELETE …/discovery/ranges/{cidr}", which is checked and returned
+// escaped as well.
+func teamTarget(method, rest string) (path, escaped string, ok bool) {
+	seg := strings.Split(rest, "/")
+	if method == http.MethodDelete && len(seg) == 7 && seg[3] == "discovery" && seg[4] == "ranges" {
+		cidr := seg[len(seg)-2] + "/" + seg[len(seg)-1]
+		base, ok := teamPath(strings.Join(seg[:len(seg)-2], "/"))
+		if _, err := netip.ParsePrefix(cidr); err != nil || !ok || !strings.HasSuffix(base, "/discovery/ranges") {
+			path, ok = teamPath(rest)
+			return path, "", ok
+		}
+		return base + "/" + cidr, base + "/" + url.PathEscape(cidr), true
+	}
+	path, ok = teamPath(rest)
+	return path, "", ok
+}
+
 const teamWithheldMsg = "Do this in the server’s own web app."
 
 func (h *teamHandlers) proxy(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("server")
-	path, ok := teamPath(r.PathValue("rest"))
+	path, escaped, ok := teamTarget(r.Method, r.PathValue("rest"))
 	if !ok || len(r.URL.RawQuery) > maxTeamQuery {
 		writeError(w, http.StatusNotFound, "No such API endpoint.")
 		return
@@ -339,18 +359,25 @@ func (h *teamHandlers) proxy(w http.ResponseWriter, r *http.Request) {
 		h.signOut(w, r)
 		return
 	}
-	if !teamList(teamForwarded).has(r.Method, path) {
+	listed := path
+	if escaped != "" {
+		listed = escaped
+	}
+	if !teamList(teamForwarded).has(r.Method, listed) {
 		writeError(w, http.StatusForbidden, teamWithheldMsg)
 		return
 	}
-	in := teamclient.Request{Method: r.Method, Path: path, Query: r.URL.RawQuery}
+	in := teamclient.Request{Method: r.Method, Path: path, RawPath: escaped, Query: r.URL.RawQuery}
 	if !safeMethod(r.Method) {
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		limit, length := int64(maxTeamJSON), r.ContentLength
 		switch {
 		case err == nil && media == "application/json":
-		case err == nil && media == "application/octet-stream" && r.Method == http.MethodPut:
-			limit = maxStreamUpload
+		case err == nil && media == "application/octet-stream" &&
+			(r.Method == http.MethodPut || rawBodyPath(r.Method, path)):
+			if r.Method == http.MethodPut {
+				limit = maxStreamUpload
+			}
 			// The Windows webview sends bytes without a length.
 			if n, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64); length < 0 && err == nil && n >= 0 {
 				length = n

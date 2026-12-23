@@ -155,7 +155,9 @@ type Service struct {
 	mu      sync.Mutex
 	servers []*entry
 	// leaving are the sign-outs under way, which quitting waits for.
-	leaving sync.WaitGroup
+	leaving int
+	// left is signalled, with mu, when leaving reaches zero.
+	left *sync.Cond
 }
 
 // New reads the list.
@@ -164,6 +166,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("team client: incomplete configuration")
 	}
 	s := &Service{cfg: cfg}
+	s.left = sync.NewCond(&s.mu)
 	f, err := os.Open(filepath.Join(cfg.Dir, fileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -466,6 +469,8 @@ type Request struct {
 	Method string
 	// Path starts with /api/ and is already clean.
 	Path, Query string
+	// RawPath, when set, is Path escaped, for a value that holds a slash.
+	RawPath     string
 	ContentType string
 	Body        io.Reader
 	Length      int64
@@ -499,7 +504,7 @@ func (s *Service) Do(ctx context.Context, serverID string, in Request) (*http.Re
 			release()
 		}
 	}()
-	target := origin + (&url.URL{Path: in.Path}).EscapedPath()
+	target := origin + (&url.URL{Path: in.Path, RawPath: in.RawPath}).EscapedPath()
 	if in.Query != "" {
 		target += "?" + in.Query
 	}

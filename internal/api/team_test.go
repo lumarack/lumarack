@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/internal/store/storetest"
 	"github.com/lumarack/lumarack/internal/teamclient"
@@ -335,5 +336,92 @@ func TestTeamAnswersAreBounded(t *testing.T) {
 		if rec.Body.Len() > 5<<10 {
 			t.Errorf("%s: %d bytes held", name, rec.Body.Len())
 		}
+	}
+}
+
+// Go holds the windows apart where it is wired in, not only in teamWindowMay
+// (T141, T142).
+func TestTeamWindowGuard(t *testing.T) {
+	t.Parallel()
+	const id = "a0b1c2d3e4f50617"
+	windows := desktop.NewWindows(func(string, string, *desktop.Placement, func()) (desktop.Window, error) {
+		return shut{}, nil
+	})
+	guard := teamWindowGuard(windows, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	status := func(method, path, window string) int {
+		r := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		if window != "" {
+			r.Header.Set(wailsWindowName, window)
+		}
+		w := httptest.NewRecorder()
+		guard.ServeHTTP(w, r)
+		return w.Code
+	}
+	if status(http.MethodGet, "/api/session", "") != http.StatusNoContent {
+		t.Error("refused before any team window")
+	}
+	if err := windows.Open(desktop.ViewTeam, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, window string
+		want         int
+	}{
+		{"/api/session", desktop.MainWindowID, http.StatusNoContent},
+		{"/api/session", "", http.StatusForbidden},
+		{"/api/session", "made-up", http.StatusForbidden},
+		{"/api/session", id, http.StatusForbidden},
+		{"/api/desktop/team/" + id + "/api/session", id, http.StatusNoContent},
+		{"/api/desktop/team/0000000000000000/api/session", id, http.StatusForbidden},
+		{"/", "", http.StatusNoContent},
+	} {
+		if got := status(http.MethodGet, tc.path, tc.window); got != tc.want {
+			t.Errorf("%q from %q: %d", tc.path, tc.window, got)
+		}
+	}
+	if windows.Has(id) || windows.Owns(id) || len(windows.Placements()) != 0 {
+		t.Error("a team window counts as one of the app's own")
+	}
+}
+
+func TestTeamTarget(t *testing.T) {
+	t.Parallel()
+	path, escaped, ok := teamTarget(http.MethodDelete, "api/workspaces/w/discovery/ranges/10.0.0.0/24")
+	if !ok || path != "/api/workspaces/w/discovery/ranges/10.0.0.0/24" ||
+		escaped != "/api/workspaces/w/discovery/ranges/10.0.0.0%2F24" || !teamList(teamForwarded).has("DELETE", escaped) {
+		t.Errorf("%q %q %v", path, escaped, ok)
+	}
+	for _, rest := range []string{
+		"api/workspaces/w/discovery/ranges/../admin", "api/workspaces/../discovery/ranges/10.0.0.0/24",
+		"api/admin/users/x/y/10.0.0.0/24",
+	} {
+		if _, escaped, _ := teamTarget(http.MethodDelete, rest); escaped != "" {
+			t.Errorf("%q escaped to %q", rest, escaped)
+		}
+	}
+}
+
+// shut is a window that does nothing.
+type shut struct{}
+
+func (shut) Close()                               {}
+func (shut) Placement() (desktop.Placement, bool) { return desktop.Placement{}, true }
+
+// An import goes through as the bytes it is.
+func TestTeamImportIsPassedOn(t *testing.T) {
+	t.Parallel()
+	h := &teamHandlers{logger: discardLogger(), maxAnswer: 4 << 10, maxDownload: 4 << 10, stall: time.Minute,
+		team: fakeTeam{do: func(context.Context) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+		}}}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", strings.NewReader("a,b"))
+	r.Header.Set("Content-Type", "application/octet-stream")
+	r.SetPathValue("rest", "api/workspaces/w/import/preview")
+	w := httptest.NewRecorder()
+	h.proxy(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }

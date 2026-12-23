@@ -174,6 +174,23 @@ func (w *Windows) IsTeam(id string) bool {
 	return w.team[id]
 }
 
+// HasTeam reports whether a team server's window has been opened since the
+// app started. From then on a request must name the window it comes from.
+func (w *Windows) HasTeam() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.team) > 0
+}
+
+// Owns reports whether id names a secondary window of this app's own, one
+// still opening included.
+func (w *Windows) Owns(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.wins[id]
+	return ok && !w.team[id]
+}
+
 // Has reports whether a secondary window of this app's own, which may take
 // terminals, is open under id.
 func (w *Windows) Has(id string) bool {

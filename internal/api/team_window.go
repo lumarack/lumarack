@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"strings"
+
+	"github.com/lumarack/lumarack/internal/desktop"
 )
 
 // A team window is the app's own page, with the same origin and local session
@@ -41,8 +43,22 @@ func teamWindowMay(method, path, id string) bool {
 
 func teamWindowGuard(windows DesktopWindows, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The loopback listener's sockets name no window; their ticket was
+		// issued to one that was checked here.
+		if ticketedUpgrade(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		id := r.Header.Get(wailsWindowName)
-		if id == "" || !windows.IsTeam(id) {
+		if !windows.IsTeam(id) {
+			// Once a team window has been open, a request that names no
+			// window of the app's own is refused: Wails leaves the name out
+			// for a window that is closing, and the page could set its own.
+			if strings.HasPrefix(r.URL.Path, "/api/") && windows.HasTeam() &&
+				id != desktop.MainWindowID && !windows.Owns(id) {
+				writeError(w, http.StatusForbidden, "This window is not one of Lumarack’s.")
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
