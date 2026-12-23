@@ -4,6 +4,8 @@
   decides is set elsewhere, linked below, and wins over anything here.
 -->
 <script lang="ts">
+  import TeamServers from '../team/TeamServers.svelte';
+  import { teamId } from '../team/team';
   import PageHeader from '../components/PageHeader.svelte';
   import LocalSetting from '../local/LocalSetting.svelte';
   import { pages } from '../pages';
@@ -282,7 +284,10 @@
     )}
   </section>
 
-  {#if desktop}<LocalSetting />{/if}
+  {#if desktop}
+    <LocalSetting />
+    <TeamServers />
+  {/if}
 
   <section aria-labelledby="{uid}-hosts">
     <h2 id="{uid}-hosts" class="heading-2">Hosts</h2>
@@ -373,7 +378,7 @@
   <section aria-labelledby="{uid}-elsewhere">
     <h2 id="{uid}-elsewhere" class="heading-2">Set elsewhere</h2>
     <ul>
-      {#if !desktop}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
+      {#if !desktop && !teamId}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
       <li><a href="/">Terminal type, font size and jump host of a host or folder</a>: its settings on the Hosts page</li>
       <li>Highlighting of terminal output: your user menu, Highlighting</li>
       <li>Macros: the Macros button above the terminals</li>

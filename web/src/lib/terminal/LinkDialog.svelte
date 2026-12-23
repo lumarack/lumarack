@@ -13,7 +13,7 @@
   let { link, onClose }: { link: Link; onClose: () => void } = $props();
 
   const api = getApi();
-  const desktop = getShell()?.desktop?.() ?? false;
+  const desktop = getShell()?.webview?.() ?? getShell()?.desktop?.() ?? false;
   let error = $state('');
   let copied = $state(false);
 

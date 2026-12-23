@@ -23,6 +23,11 @@ export interface Shell {
    */
   desktop?: () => boolean;
   /**
+   * Whether the page runs in the desktop app's webview, a team window
+   * included: its sockets take a ticket and it opens nothing by itself.
+   */
+  webview?: () => boolean;
+  /**
    * While something shown once is on screen (recovery codes), Log out and
    * the password form ask message first. Returns how to stop asking.
    */

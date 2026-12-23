@@ -12,6 +12,9 @@
   vault) replaces Log out and the password change.
 -->
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { grantPath, keepGrant, waitingGrant } from '../team/grant';
+  import { teamId } from '../team/team';
   import { pages } from '../pages';
   import Highlighter from '@lucide/svelte/icons/highlighter';
   import SunMoon from '@lucide/svelte/icons/sun-moon';
@@ -28,6 +31,8 @@
   import MenuButton from '../components/MenuButton.svelte';
   import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
+  import { listServers } from '../team/api';
+  import { setTeamName } from '../team/name.svelte';
   import { setChannelUser } from '../terminal/windows';
   import { sessionChannel } from './session-channel';
   import { applyStoredTheme, applyTerminalTheme, applyTheme, setShell, toggleTheme } from '../shell';
@@ -137,6 +142,15 @@
   let highlightOpen = $state(false);
   /** The user's own settings (R0.10), read once and shared by every screen. */
   const userSettings = setUserSettings(new UserSettings(api));
+  /** The team server's name, shown for as long as the window lives. */
+  let teamName = $state('');
+  async function nameTeam() {
+    const res = await listServers(api);
+    const server = res.ok ? res.data.find((s) => s.id === teamId) : undefined;
+    teamName = server?.name ?? '';
+    setTeamName(teamName);
+  }
+  if (teamId) void nameTeam();
   setShell({
     holdLeave: (message) => {
       held = message;
@@ -149,8 +163,10 @@
     membershipChanged: () => void refreshDiscover(),
     terminalsOpen: (n) => (openTerminals = n),
     desktop: () => desktop !== null,
+    webview: () => desktop !== null || teamId !== '',
   });
   applyStoredTheme();
+  keepGrant();
   // The user's own choice wins over what this device last showed.
   $effect(() => {
     const { theme, terminalTheme } = userSettings.values;
@@ -185,6 +201,8 @@
       return;
     }
     view = 'workspace';
+    // Back from signing in, single sign-on included, to the app's approval.
+    if (location.pathname === '/' && waitingGrant()) void goto(grantPath);
     if (recoveryCodesLeft !== undefined) {
       notice = `You signed in with a recovery code. ${recoveryCodesLeft} left; make new ones on your account page.`;
     }
@@ -436,7 +454,8 @@
     const w = new URL(location.href).searchParams.get('w');
     const link = (href: string) => (w ? `${href}?${new URLSearchParams({ w })}` : href);
     const out: MenuItem[] = [];
-    if (!desktop) {
+    // A server's own account settings are changed in its web app.
+    if (!desktop && !teamId) {
       out.push({ id: 'account', label: pages.account.label, icon: pages.account.icon, href: pages.account.href });
       out.push({ id: 'password', label: 'Change password', icon: RectangleEllipsis, run: openPasswordForm });
     }
@@ -483,6 +502,9 @@
     {/if}
     {#if session}
       <div class="account">
+        {#if teamId}
+          <span class="team-server" title="Everything in this window is on this server">Server: {teamName || 'team server'}</span>
+        {/if}
         {#if view === 'workspace' && !popout}
           <MenuButton label={session.user.username} variant="ghost" alignRight items={accountItems}>{#snippet icon()}<CircleUser />{/snippet}</MenuButton>
         {:else}
@@ -491,7 +513,7 @@
         {#if desktop}
           <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>{#snippet icon()}<Lock />{/snippet}Lock</Button>
         {:else}
-          <Button variant="ghost" disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}Log out</Button>
+          <Button variant="ghost" disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}{teamId ? 'Sign out of server' : 'Log out'}</Button>
         {/if}
       </div>
     {/if}
@@ -619,6 +641,20 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--ink-200);
+  }
+
+  /* Which server, on every page of a team window. */
+  .team-server {
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    background: var(--bg-200);
+    color: var(--ink-100);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   .screens {

@@ -6,6 +6,7 @@
   server still decides every write.
 -->
 <script lang="ts">
+  import { teamId } from '../team/team';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
   import Server from '@lucide/svelte/icons/server';
@@ -349,7 +350,9 @@
     void settings.recover;
     untrack(() => recovery.changed(main, others, touched));
   });
-  const popOut = windows
+  // A team window moves nothing into another: the webview has no
+  // window.open, and Go's own windows are the local app's.
+  const popOut = windows && !teamId
     ? { kind: 'out' as const, can: (ids: number[]) => canMove(tabs, ids), run: (ids: number[]) => void windows.popOut(ids) }
     : undefined;
   /** A pane's terminal now runs in a pop-out: the pane goes, and the page says where it went. */
@@ -2188,7 +2191,7 @@
         onReconnectTelnet={(p) => void reconnectTelnet(p)}
         onReconnectSerial={(p) => void reconnectSerial(p)}
         onReconnectLocal={(p) => void reconnectLocal(p)}
-        onVncWindow={windows ? (p) => void vncWindow(p) : undefined}
+        onVncWindow={windows && !teamId ? (p) => void vncWindow(p) : undefined}
         localItems={shellsHere ? localItems : undefined}
         newTabItems={canConnect || shellsHere ? newTabItems : undefined}
         onDuplicate={(id) => void duplicateTab(id)}

@@ -5,6 +5,7 @@
   downloads; both reads are audited on the server.
 -->
 <script lang="ts">
+  import { apiHref } from '../team/team';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -84,7 +85,7 @@
             <td class="actions">
               {#if h.outputBytes > 0}
                 <Button variant="ghost" onclick={() => onView(h)}>View output <span class="lr-visually-hidden">of {h.hostName}</span></Button>
-                <a class="lr-btn lr-btn--ghost" href={outputHref(workspace, run, h.hostId)} download="">Download <span class="lr-visually-hidden">output of {h.hostName}</span></a>
+                <a class="lr-btn lr-btn--ghost" href={apiHref(outputHref(workspace, run, h.hostId))} download="">Download <span class="lr-visually-hidden">output of {h.hostName}</span></a>
               {/if}
             </td>
           </tr>

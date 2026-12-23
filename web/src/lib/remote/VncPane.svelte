@@ -48,6 +48,7 @@
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
+  const webview = getShell()?.webview?.() ?? desktop;
   const uid = $props.id();
 
   let screen = $state<HTMLDivElement>();
@@ -78,7 +79,7 @@
     const path = vncPath(pane.workspace, pane.hostId, pane.endpointId);
     const RFB = await loadRFB();
     let ticket: SocketTicket | undefined;
-    if (desktop) {
+    if (webview) {
       const res = await api.socketTicket(path);
       if (gone) return;
       if (!res.ok) {

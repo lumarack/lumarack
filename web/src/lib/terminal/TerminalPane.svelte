@@ -147,6 +147,7 @@
   const settings = getUserSettings() ?? new UserSettings(null);
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
   const desktop = getShell()?.desktop?.() ?? false;
+  const webview = getShell()?.webview?.() ?? desktop;
   let screen = $state<HTMLDivElement>();
   let session = $state<TerminalSession | null>(null);
   let ready = $state(false);
@@ -472,7 +473,7 @@
         // terminal is never detached, so it never has one.
         const reattach = plain ? undefined : takeTicket?.();
         let ticket: SocketTicket | undefined;
-        if (desktop) {
+        if (webview) {
           // Bound to the exact path the upgrade will use (the query is not part of it).
           const res = await api.socketTicket(reattach ? `${path}/attach` : path);
           if (gone) return;

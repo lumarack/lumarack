@@ -8,6 +8,7 @@
 // - The BroadcastChannel carries descriptors only: which window holds which
 //   panes, that a window closed, and on the desktop that a handoff waits.
 // - Every message is checked by shape; anything else is dropped whole.
+import { teamId } from '../team/team';
 import type { Environment } from '../types';
 import { savedTabsOf, type SavedTab } from './layouts';
 import { sessionTabsOf, type SessionTab } from './last-session';
@@ -250,7 +251,7 @@ let channelUser = '';
 
 /** Names the channel after the user, so that a window of another user's session is never heard (T103). */
 export function setChannelUser(id: string) {
-  channelUser = id;
+  channelUser = teamId && id ? `${teamId}:${id}` : id;
 }
 
 /** The window channel, or null where the browser has none. */

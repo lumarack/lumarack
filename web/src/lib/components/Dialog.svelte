@@ -20,6 +20,7 @@
   import { onMount, tick } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import Button from './Button.svelte';
+  import { teamName } from '../team/name.svelte';
 
   interface Props {
     title: string;
@@ -185,6 +186,7 @@
   >
     <div class="lr-dialog__header">
       <h2 id={titleId} class="lr-dialog__title">{title}</h2>
+      {#if teamName()}<span class="small muted">Server: {teamName()}</span>{/if}
       <span class="lr-dialog__close">
         <Button variant="ghost" aria-label="Close dialog" title="Close (Escape)" onclick={requestClose}>
           {#snippet icon()}<X />{/snippet}

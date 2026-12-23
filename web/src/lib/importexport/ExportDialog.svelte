@@ -11,6 +11,7 @@
   is never saved as the file. Without the picker, the link remains.
 -->
 <script lang="ts">
+  import { apiHref } from '../team/team';
   import { errorText, getApi } from '../api';
   import Dialog from '../components/Dialog.svelte';
   import Button from '../components/Button.svelte';
@@ -26,7 +27,7 @@
 
   const api = getApi();
   const shell = getShell();
-  const picker = shell?.desktop?.() ? saveFilePicker() : null;
+  const picker = shell?.desktop?.() || shell?.webview?.() ? saveFilePicker() : null;
   // macOS and Linux (T10.4): the WebView has no picker, so Go opens the
   // native Save panel and writes the file; the page sees only its name.
   const native = !!shell?.desktop?.() && !picker;
@@ -122,7 +123,7 @@
       {#if picker || native}
         <Button variant="primary" onclick={picker ? saveAs : saveNative} disabled={busy}>Save {format.toUpperCase()}…</Button>
       {:else}
-        <a class="lr-btn lr-btn--primary" href={exportHref(workspace.id, format)} download="">Download {format.toUpperCase()}</a>
+        <a class="lr-btn lr-btn--primary" href={apiHref(exportHref(workspace.id, format))} download="">Download {format.toUpperCase()}</a>
       {/if}
     </div>
   </div>

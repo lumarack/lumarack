@@ -5,6 +5,8 @@
   again when it opens, so the environment and sharing shown are current.
 -->
 <script lang="ts">
+  import { openServerWeb } from '../team/api';
+  import { teamId } from '../team/team';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -28,6 +30,8 @@
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
+  // A team window leaves the .rdp file to the server's own web app.
+  const team = teamId !== '';
 
   let target = $state<{ hostName: string; endpoint: Endpoint; environment: Environment | null; jump: boolean } | null>(null);
   /** The desktop's client: '' for none, null while unknown. */
@@ -93,6 +97,13 @@
       } else if (res.code === 'changed') await reload();
       else fail(res);
     } else {
+      if (team) {
+        const opened = await openServerWeb(api);
+        busy = false;
+        if (opened.ok) done = 'The server’s web app is open in your browser. Download the .rdp file of this host there.';
+        else error = errorText(opened);
+        return;
+      }
       const res = await downloadRdpFile(api, workspace, hostId, endpointId, t.hostName, prod);
       if (res.ok) {
         done = 'The .rdp file was downloaded. Open it with your Remote Desktop client.';
@@ -172,7 +183,7 @@
       <Button onclick={onClose}>{done ? 'Close' : 'Cancel'}</Button>
       {#if target && !(desktop && client === '')}
         <Button type="submit" variant={prod ? 'danger' : 'primary'} disabled={busy || !confirmed}>
-          {desktop ? 'Start Remote Desktop' : 'Download .rdp file'}
+          {desktop ? 'Start Remote Desktop' : team ? 'Open the server’s web app' : 'Download .rdp file'}
         </Button>
       {/if}
     </div>
