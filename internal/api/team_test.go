@@ -212,6 +212,9 @@ func TestTeamServerThroughTheDesktop(t *testing.T) {
 	}
 	do("GET", base+"api/desktop", "", http.StatusForbidden)
 	do("GET", base+"api/admin/users", "", http.StatusForbidden)
+	// What the app's page asks first when it starts in a team window.
+	do("GET", base+"api/setup", "", http.StatusOK)
+	do("POST", base+"api/setup", "{}", http.StatusForbidden)
 	// The server still decides: a write it refuses is refused.
 	do("POST", base+"api/workspaces/"+rig.b.ID+"/folders", `{"name":"mine"}`, http.StatusNotFound)
 

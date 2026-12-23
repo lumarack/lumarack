@@ -6,6 +6,8 @@ package api
 
 // teamForwarded are the requests passed on.
 var teamForwarded = []string{
+	// Whether the server has its first admin: the page asks before anything.
+	"GET /api/setup",
 	"POST /api/logout",
 	"GET /api/prefs/highlight-rules",
 	"PUT /api/prefs/highlight-rules",
@@ -217,7 +219,6 @@ var teamWithheld = []string{
 	"POST /api/login/totp",
 	"POST /api/login/totp/unseal",
 	"POST /api/password",
-	"GET /api/setup",
 	"POST /api/setup",
 	"GET /api/totp",
 	"POST /api/totp/confirm",
