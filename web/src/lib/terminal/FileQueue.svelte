@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import Button from '../components/Button.svelte';
-  import { codeWords, formatSize, type Job } from './files';
+  import { failureWords, formatSize, type Job } from './files';
   import { isActive, type Jobs } from './file-jobs.svelte';
   import type { UploadItem, Uploads } from './file-uploads.svelte';
 
@@ -77,7 +77,7 @@
           {#if j.current}<span class="message">{j.current}</span>{/if}
           {#if j.skipped > 0}<span>{j.skipped} skipped</span>{/if}
           {#if j.failed > 0}<span>{j.failed} failed</span>{/if}
-          {#if j.code}<span class="message">{codeWords(j.code)}</span>{/if}
+          {#if j.code}<span class="message">{failureWords(j.code, j.left)}</span>{/if}
           {#if isActive(j)}
             <Button aria-label="Cancel copy of {what(j)}" onclick={() => jobs.cancel(j.id)}>Cancel</Button>
           {:else if j.state !== 'done' && jobs.canRetry(j.id)}
@@ -85,7 +85,7 @@
           {/if}
           {#if j.failures.length > 0}
             <ul class="failures" aria-label="Failed in {what(j)}">
-              {#each j.failures as f, n (n)}<li><span class="name">{f.name}</span>: {codeWords(f.code)}</li>{/each}
+              {#each j.failures as f, n (n)}<li><span class="name">{f.name}</span>: {failureWords(f.code, f.left)}</li>{/each}
             </ul>
           {/if}
         </li>

@@ -603,9 +603,8 @@ func sftpRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, "owner", "The file belongs to another user, and replacing it would change its owner."
 	case errors.Is(err, sshx.ErrLeftBehind):
 		msg := "The change did not finish. Nothing was deleted."
-		var left *sshx.Left
-		if errors.As(err, &left) {
-			msg += " A copy is on the host: " + path.Base(left.Name)
+		if name := leftName(err); name != "" {
+			msg += " A copy is on the host: " + name
 		}
 		return http.StatusBadGateway, "left_behind", msg
 	case errors.Is(err, errSessionEnded):

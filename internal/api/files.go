@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -439,6 +440,7 @@ func (h *fileHandlers) owner(r *http.Request) transfer.Owner {
 type failureJSON struct {
 	Name string `json:"name"`
 	Code string `json:"code"`
+	Left string `json:"left,omitempty"` // the copy a half-done change left beside it
 }
 
 type jobJSON struct {
@@ -454,6 +456,7 @@ type jobJSON struct {
 	Failures  []failureJSON `json:"failures"`
 	Current   string        `json:"current,omitempty"`
 	Code      string        `json:"code,omitempty"`
+	Left      string        `json:"left,omitempty"`
 }
 
 // code is the constant word for why a file or job failed; nothing a host
@@ -482,15 +485,24 @@ func (h *fileHandlers) code(err error) string {
 	return code
 }
 
+// leftName is the name, without its folder, of the copy that err says was
+// left on the host, or "".
+func leftName(err error) string {
+	if left, ok := errors.AsType[*sshx.Left](err); ok {
+		return path.Base(left.Name)
+	}
+	return ""
+}
+
 func (h *fileHandlers) view(j transfer.Job) jobJSON {
 	p := j.Progress
 	out := jobJSON{ID: j.ID, State: j.State, Info: j.Info, Files: p.Files, FilesDone: p.FilesDone, Bytes: p.Bytes,
 		BytesDone: p.BytesDone, Skipped: p.Skipped, Failed: p.Failed, Failures: []failureJSON{}, Current: p.Current}
 	for _, f := range p.Failures {
-		out.Failures = append(out.Failures, failureJSON{Name: f.Name, Code: h.code(f.Err)})
+		out.Failures = append(out.Failures, failureJSON{Name: f.Name, Code: h.code(f.Err), Left: leftName(f.Err)})
 	}
 	if j.Err != nil {
-		out.Code = h.code(j.Err)
+		out.Code, out.Left = h.code(j.Err), leftName(j.Err)
 	}
 	return out
 }

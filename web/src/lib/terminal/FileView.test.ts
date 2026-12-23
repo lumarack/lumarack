@@ -294,12 +294,12 @@ describe('copies between the sides', () => {
     expect(await within(queue).findByRole('progressbar')).toHaveAttribute('value', '10');
     routes[jobs] = {
       status: 200,
-      body: { transfers: [job('failed', { failed: 1, failures: [{ name: '<i>a</i>', code: 'owner' }], code: 'left_behind' })] },
+      body: { transfers: [job('failed', { failed: 1, failures: [{ name: '<i>a</i>', code: 'owner' }], code: 'left_behind', left: 'a.txt.old' })] },
     };
     await click(queue, /^Cancel copy of/);
     expect(await within(queue).findByText('Failed')).toBeInTheDocument();
     expect(queue).toHaveTextContent('belongs to another user');
-    expect(queue).toHaveTextContent('A copy was left on the host');
+    expect(queue).toHaveTextContent('nothing was deleted. Its name: a.txt.old');
     expect(queue.querySelector('i')).toBeNull();
     await click(queue, /^Retry copy of/);
     await waitFor(() => expect(posts(server, `${sftp('h1')}/transfers`)).toHaveLength(2));
