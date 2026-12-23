@@ -507,7 +507,8 @@
     flex-direction: column;
     flex: 1 1 0;
     min-width: 0;
-    min-height: 16rem;
+    /* The tools and a few rows: in a short window the sides scroll as a whole. */
+    min-height: 26rem;
   }
 
   .side.dropping {
@@ -611,7 +612,7 @@
 
   .body {
     flex: 1;
-    min-height: 6rem;
+    min-height: 10rem;
     overflow: auto;
   }
 

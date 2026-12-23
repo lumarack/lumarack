@@ -683,4 +683,11 @@
     border-top: 1px solid var(--border-100);
     color: var(--ink-200);
   }
+
+  /* A short window keeps the room for the files. */
+  @media (max-height: 45rem) {
+    .keys {
+      display: none;
+    }
+  }
 </style>
