@@ -6,7 +6,7 @@ Lumarack never writes to the directory and never stores a user's directory passw
 
 ## Before you start
 
-- **Keep one instance admin with a Lumarack password and two-factor login.** Sign-in with a service account needs the vault to be unsealed, and any directory can be down. This admin gets you in then.
+- **Keep one instance admin with a Lumarack password and two-factor login.** Sign-in with a service account needs the vault to be unsealed, and any directory can be down. This admin gets you in then. Lumarack does not let you disable or demote the last one.
 - **The connection is always encrypted** with LDAPS or StartTLS, and the certificate is always checked. If your directory has a certificate from your own CA, have the CA's certificate ready in PEM form. There is no setting to skip the check.
 - **Use the name in the certificate** as the server address, not an IP address the certificate does not contain.
 
