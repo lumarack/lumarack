@@ -82,7 +82,7 @@ func encode(v any) ([]byte, error) {
 var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 
 // Login implements drivers.Driver.
-func (Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cred credential.Credential) (*drivers.Auth, error) {
+func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cred credential.Credential) (*drivers.Auth, error) {
 	if err := drivers.CheckLogin(cred, nil); err != nil {
 		return nil, err
 	}
@@ -102,6 +102,11 @@ func (Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cred 
 		c.Jar.SetCookies(t.BaseURL, []*http.Cookie{{Name: cookieName, Value: a.Key, Path: "/", Secure: true, HttpOnly: true,
 			SameSite: http.SameSiteStrictMode}})
 		return &drivers.Auth{Key: a.Key}, nil
+	}
+	if a.Key != "" && len(a.Key) <= 256 {
+		// A key of another form opened a session that cannot be used.
+		_ = d.Logout(ctx, c, t, &drivers.Auth{Key: a.Key})
+		return nil, drivers.ErrBMC
 	}
 	for _, refused := range []string{"Invalid login attempt", "JS_ERR_FAILED_LOGIN"} {
 		if bytes.Contains(r.Body, []byte(refused)) {

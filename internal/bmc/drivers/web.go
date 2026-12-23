@@ -83,9 +83,15 @@ func CheckLogin(cred credential.Credential, bad func(r rune) bool) error {
 	return nil
 }
 
-// Path is r's path in lower case, for matching: the cards' web servers are
-// not known to tell the cases apart.
-func Path(r *http.Request) string { return strings.ToLower(r.URL.Path) }
+// Path is r's path for matching, in lower case and without a slash at the
+// end: the cards' web servers are not known to tell the spellings apart.
+func Path(r *http.Request) string {
+	p := strings.ToLower(r.URL.Path)
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, "/")
+	}
+	return p
+}
 
 // IsUpgrade reports whether r asks for a WebSocket. Every one of a card's
 // panel is taken for its console, so that a stream under an unknown path is

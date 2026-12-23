@@ -96,7 +96,7 @@ func (p *Pool) check(ctx context.Context, e *entry, now time.Time) {
 		return
 	}
 	// The credential, or the host's profile, changed: log out (Question 3).
-	rd := tlslegacy.Ready{EndpointID: e.key.endpointID, Address: e.key.address, Port: e.key.port,
+	rd := tlslegacy.Ready{EndpointID: e.key.endpointID, Driver: e.key.driver, Address: e.key.address, Port: e.key.port,
 		Fingerprint: e.key.fingerprint}
 	k, ok, err := p.resolve(ctx, e.key.workspaceID, e.key.hostID, rd)
 	switch {
@@ -146,7 +146,7 @@ func (p *Pool) keepAlive(ctx context.Context, e *entry) {
 	switch {
 	case err == nil:
 	case errors.Is(err, drivers.ErrSessionGone):
-		p.end(ctx, e, "bmc_dropped", false)
+		p.dropped(ctx, e)
 	case endReason(err) != "":
 		p.end(ctx, e, endReason(err), false)
 	case fails >= maxKeepAliveFails:

@@ -32,6 +32,9 @@ var dropUp = map[string]bool{
 	"Host": true, "Origin": true, "Referer": true, "Content-Length": true, "Expect": true, "Http2-Settings": true,
 	"Service-Worker": true, "True-Client-Ip": true, "X-Client-Ip": true, "Client-Ip": true,
 	"X-Cluster-Client-Ip": true, "X-Original-Forwarded-For": true, "Fastly-Client-Ip": true,
+	// A card that follows one would take a request for another than the
+	// driver matched (T47).
+	"X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
 }
 
 // dropUpPrefix are request header prefixes never sent to a BMC.

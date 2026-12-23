@@ -94,11 +94,11 @@ func TestDroppedOnWebSocketDial(t *testing.T) {
 	if c != nil || resp != nil || !errors.Is(err, proxy.ErrUpstreamEnded) {
 		t.Fatalf("dial on a dropped session: %v %v %v", c, resp, err)
 	}
-	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] != "skipped" {
+	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] == "skipped" {
 		t.Fatalf("end events %v", ends)
 	}
-	if _, _, logouts, _ := e.counts(); logouts != 0 {
-		t.Fatalf("logged out of a dropped session: %d", logouts)
+	if _, _, logouts, _ := e.counts(); logouts != 1 {
+		t.Fatalf("logouts of a dropped session: %d", logouts)
 	}
 }
 

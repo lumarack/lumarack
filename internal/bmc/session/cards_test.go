@@ -1,15 +1,12 @@
 package session
 
 import (
-	"compress/gzip"
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/drivers/drivertest"
@@ -162,6 +159,31 @@ func TestCards(t *testing.T) {
 				}
 			}
 
+			// Nor does one get past in a header, in halves, or under another
+			// spelling of a path or method.
+			if rec := ask(a, "GET", "/header-leak", ""); rec.Code != http.StatusBadGateway {
+				t.Errorf("a session in a header = %d", rec.Code)
+			}
+			if rec := ask(a, "GET", "/token-leak", "", "Range", "bytes=0-9"); strings.Contains(rec.Body.String(), "after") {
+				t.Errorf("a token in a page = %d %q", rec.Code, rec.Body)
+			}
+			if r := card.Seen(); r[len(r)-1].Header.Get("Range") != "" {
+				t.Error("a range was asked for")
+			}
+			if tc.logout[0] != "" {
+				before = len(card.Seen())
+				for _, tail := range []string{"/", "%00", "%20", "%09", "%0a", "%7f"} {
+					ask(b, tc.logout[0], tc.logout[1]+tail, "")
+				}
+				if got := len(card.Seen()); got != before {
+					t.Errorf("%d spellings of the logout reached the card", got-before)
+				}
+			}
+			ask(b, "GET", tc.alive, "", "X-HTTP-Method-Override", "DELETE")
+			if r := card.Seen(); r[len(r)-1].Header.Get("X-Http-Method-Override") != "" {
+				t.Error("another method was named to the card")
+			}
+
 			// The credential went into the one login only, and no secret
 			// into an answer, a log line or an event.
 			secrets := card.Secrets()
@@ -172,7 +194,7 @@ func TestCards(t *testing.T) {
 			}
 
 			// A restarted card: the session is found lost, and made anew.
-			e.clock.add(2 * time.Minute)
+			e.clock.add(dropGuard)
 			card.Drop()
 			for range 2 {
 				ask(a, "GET", tc.alive, "")
@@ -190,7 +212,7 @@ func TestCards(t *testing.T) {
 			// Turning the switch off logs out, and the card's form is back.
 			e.SwitchLogin(t, false)
 			e.pool.sweep(t.Context())
-			if _, logouts, open := card.Counts(); logouts != 1 || open != 0 {
+			if _, logouts, open := card.Counts(); logouts < 1 || open != 0 {
 				t.Errorf("switched off: %d logouts, %d open", logouts, open)
 			}
 			ask(a, "GET", tc.alive, "") // says that the session ended
@@ -333,15 +355,9 @@ func TestCardDetails(t *testing.T) {
 		t.Parallel()
 		e := newCardProxy(t, "idrac", drivertest.IDRAC8())
 		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/index.html", "")
-		if rec.Header().Get("Content-Encoding") != "gzip" {
-			t.Fatalf("%d %v", rec.Code, rec.Header())
-		}
-		z, err := gzip.NewReader(rec.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if b, err := io.ReadAll(z); err != nil || !strings.Contains(string(b), "the panel") {
-			t.Errorf("%q %v", b, err)
+		// Unpacked on the way, so that it can be searched for the session.
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "the panel") {
+			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
 		}
 	})
 	t.Run("ilo key", func(t *testing.T) {

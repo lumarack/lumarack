@@ -402,7 +402,15 @@ func TestLoginBackoff(t *testing.T) {
 	if len(fails) != 2 || fails[0]["reason"] != "bad_credentials" || fails[1]["reason"] != "backoff" {
 		t.Fatalf("failure events %v", fails)
 	}
-	e.clock.add(backoffMin)
+	// A refused password waits longer than another failure (T157).
+	e.clock.add(badLoginWait - time.Second)
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+		t.Fatal(err)
+	}
+	if logins, _, _, _ := e.counts(); logins != 1 {
+		t.Fatalf("logins during the wait %d", logins)
+	}
+	e.clock.add(time.Second)
 	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatal(err)
 	}
@@ -410,17 +418,17 @@ func TestLoginBackoff(t *testing.T) {
 		t.Fatalf("logins after the wait %d", logins)
 	}
 	// Every attempt that used the credential has its own event (G4).
-	if fails := e.logins(t, "failure"); len(fails) != 3 || fails[2]["reason"] != "bad_credentials" ||
-		fails[2]["_user"] != e.Oper {
+	if fails := e.logins(t, "failure"); len(fails) != 4 || fails[3]["reason"] != "bad_credentials" ||
+		fails[3]["_user"] != e.Oper {
 		t.Fatalf("failure events after the wait %v", fails)
 	}
-	// The wait doubled.
+	// The BMC takes the password again, and the wait still holds.
 	e.clock.add(backoffMin)
 	e.BMC.Set(false, false, false)
 	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatal(err)
 	}
-	e.clock.add(backoffMin)
+	e.clock.add(badLoginWait)
 	wantOK(t, e.open(t, e.Oper))
 
 	// A BMC without a free session is its own page.
@@ -452,11 +460,12 @@ func TestKeepAlive(t *testing.T) {
 	if _, ka, _, _ := e.counts(); ka != 1 {
 		t.Fatalf("keepalive despite traffic: %d", ka)
 	}
-	// The BMC forgot the session: it ends, and is not logged out.
+	// The BMC forgot the session: it ends, with one try to log out.
+	e.clock.add(dropGuard)
 	e.BMC.Drop()
 	e.clock.add(keepAliveEvery)
 	e.pool.sweep(context.Background())
-	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] != "skipped" {
+	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] == "skipped" {
 		t.Fatalf("end events %v", ends)
 	}
 	if _, err := get(t, up, "/panel"); !errors.Is(err, proxy.ErrUpstreamEnded) {

@@ -34,6 +34,10 @@ const (
 // spelling of the name.
 var token = regexp.MustCompile(`("CSRF[_-]TOKEN"\s*,\s*")([^"\\\x00-\x20\x7f-\xff]{8,128})(")`)
 
+// toStart is a page's way back to the login, which some firmware answers
+// with instead of a redirect.
+var toStart = regexp.MustCompile(`location(?:\.href)?\s*=\s*["']/?["']`)
+
 // Driver implements drivers.Driver.
 type Driver struct{}
 
@@ -99,6 +103,10 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 		return nil, drivers.ErrBMC
 	case !bytes.Contains(r.Body, []byte("url_name="+pageMain)) && !bytes.Contains(r.Body, []byte("url_name="+pageMenu)):
 		// The board answers a refused login with 200 and its login page.
+		// Another page may stand for a session that cannot be used.
+		if !bytes.Contains(r.Body, []byte(pathLogin)) {
+			_ = d.Logout(ctx, c, t, &drivers.Auth{Headers: referer(t)})
+		}
 		return nil, drivers.ErrBadCredentials
 	}
 	a := &drivers.Auth{Headers: referer(t)}
@@ -116,17 +124,18 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 }
 
 // KeepAlive implements drivers.Driver. Assumed: without a session the menu
-// is refused, redirected or holds the way back to the login.
+// is refused, redirected or holds the way back to the login. Any other
+// answer is an error and no sign of a lost session.
 func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
 	r, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), a.Headers, nil)
 	switch {
 	case err != nil:
 		return err
-	case r.Status >= 500:
-		return drivers.ErrBMC
-	case r.Status != http.StatusOK, a.Headers.Get("CSRF_TOKEN") != "" && !token.Match(r.Body),
-		bytes.Contains(r.Body, []byte("/cgi/login.cgi")):
+	case r.Status == http.StatusUnauthorized, r.Status >= 300 && r.Status < 400, bytes.Contains(r.Body, []byte(pathLogin)),
+		!token.Match(r.Body) && toStart.Match(r.Body):
 		return drivers.ErrSessionGone
+	case r.Status != http.StatusOK, a.Headers.Get("CSRF_TOKEN") != "" && !token.Match(r.Body):
+		return drivers.ErrBMC
 	}
 	return nil
 }
@@ -196,8 +205,9 @@ func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
 	return drivers.Answer{}, false
 }
 
-// Rewrites implements drivers.Driver.
-func (Driver) Rewrites(r *http.Request) bool { return shows(r, pageMenu) }
+// Rewrites implements drivers.Driver: any of the panel's pages may hold the
+// token.
+func (Driver) Rewrites(r *http.Request) bool { return drivers.Path(r) == pathRedirect }
 
 // RewriteResponse puts a placeholder in place of the page's token.
 func (Driver) RewriteResponse(_ *http.Request, in drivers.Rewrite) ([]byte, error) {

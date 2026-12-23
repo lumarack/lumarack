@@ -157,7 +157,7 @@ func TestDetectBehindPin(t *testing.T) {
 }
 
 // TestDropped: an answer the driver reads as a dropped session ends the
-// shared session without a logout; a drop right after the login backs off
+// shared session, with one try to log out; a drop right after the login backs off
 // (T4.4 item 4, T46).
 func TestDropped(t *testing.T) {
 	t.Parallel()
@@ -169,14 +169,14 @@ func TestDropped(t *testing.T) {
 		t.Fatalf("dropped session: %v", err)
 	}
 	up.Close("")
-	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "dropped_after_login" || ends[0]["logout"] != "skipped" {
+	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "dropped_after_login" || ends[0]["logout"] == "skipped" {
 		t.Fatalf("end events %v", ends)
 	}
 	// The loop guard: the next attach waits.
 	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatalf("attach during the guard's backoff: %v", err)
 	}
-	if logins, _, logouts, _ := e.counts(); logins != 1 || logouts != 0 {
+	if logins, _, logouts, _ := e.counts(); logins != 1 || logouts != 1 {
 		t.Fatalf("logins %d logouts %d", logins, logouts)
 	}
 

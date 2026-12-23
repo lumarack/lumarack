@@ -178,7 +178,7 @@ func (Driver) RewriteResponse(_ *http.Request, in drivers.Rewrite) ([]byte, erro
 		return in.Body, nil
 	}
 	u, err := url.Parse(loc)
-	if err != nil {
+	if err != nil || u.Opaque != "" || strings.HasPrefix(u.Path, "//") {
 		return nil, drivers.ErrBMC
 	}
 	port := in.Origin.Port()

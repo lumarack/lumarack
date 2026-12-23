@@ -98,16 +98,17 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 }
 
 // KeepAlive implements drivers.Driver: the power state is a small answer.
-// Assumed: without a session it is refused, or not XML with a pwState.
+// Assumed: without a session it answers 401 or leads elsewhere. Any other
+// answer is an error and no sign of a lost session.
 func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
 	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathAlive, a.Headers, nil)
 	switch {
 	case err != nil:
 		return err
-	case r.Status >= 500:
-		return drivers.ErrBMC
-	case r.Status != http.StatusOK || !bytes.Contains(r.Body, []byte("<pwState>")):
+	case r.Status == http.StatusUnauthorized, r.Status >= 300 && r.Status < 400:
 		return drivers.ErrSessionGone
+	case r.Status != http.StatusOK || !bytes.Contains(r.Body, []byte("<pwState>")):
+		return drivers.ErrBMC
 	}
 	return nil
 }

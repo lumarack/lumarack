@@ -123,6 +123,10 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 			h.Del(k)
 		}
 		h.Set("Accept-Encoding", "identity")
+	} else if _, ok := up.(SecretChecker); ok {
+		// Parts of an answer would get the session past the guard.
+		h.Del("Range")
+		h.Del("If-Range")
 	}
 
 	x := newExchange(r.Context(), w, s.bounds)
@@ -174,6 +178,12 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	if !ok {
 		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
 		return
+	}
+	for _, vs := range hd {
+		if echoes(up, []byte(strings.Join(vs, "\n"))) {
+			s.page(w, http.StatusBadGateway, msgDriver, "")
+			return
+		}
 	}
 	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK {
 		// Buffered and rewritten by the driver; never passed unrewritten.

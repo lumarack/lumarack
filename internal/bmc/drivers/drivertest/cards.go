@@ -104,13 +104,31 @@ func (c *Card) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	c.mu.Lock()
 	c.seen = append(c.seen, CardRequest{Method: r.Method, Target: r.URL.RequestURI(), Header: r.Header.Clone(), Body: string(body)})
+	var secrets []string
+	for id, token := range c.sessions {
+		secrets = append(secrets, id, token)
+	}
+	switch r.URL.Path {
+	case "/header-leak":
+		w.Header().Set("Etag", strings.Join(secrets, " "))
+	case "/token-leak":
+		// The token, or the cookie of a card that has none.
+		for id, token := range c.sessions {
+			if !strings.Contains(fmt.Sprint(r.Header), token) {
+				token = id
+			}
+			_, _ = io.WriteString(w, "before "+token+" after") // #nosec G705 -- a fake for tests
+		}
+		c.mu.Unlock()
+		return
+	}
 	done := c.proto(c, w, r, body)
 	c.mu.Unlock()
 	if done {
 		return
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		if ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}); err == nil {
+		if ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}}); err == nil {
 			_, _, _ = ws.Read(r.Context())
 			_ = ws.CloseNow()
 		}

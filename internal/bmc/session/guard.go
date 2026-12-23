@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"mime"
@@ -69,11 +70,72 @@ func (g *guarded) start(b []byte) int {
 
 func (g *guarded) Close() error { return g.r.Close() }
 
-// guard wraps an answer's body. Packed bodies pass: a card that packs its
-// session into a page is no accident, and it knows the session anyway.
+// maxGuarded and maxGuardedLen bound what is searched for: a card may set
+// many long cookies. The start of a longer value finds it as well.
+const (
+	maxGuarded    = 32
+	maxGuardedLen = 256
+)
+
+// guardedValues are the values that no answer may hold: the login's
+// headers, and its cookies as they are now.
+func (u *upstream) guardedValues() [][]byte {
+	u.p.mu.Lock()
+	auth := u.e.auth
+	u.p.mu.Unlock()
+	var out [][]byte
+	add := func(vs []string) {
+		for _, v := range vs {
+			if len(v) >= minEcho && len(out) < maxGuarded {
+				out = append(out, []byte(v[:min(len(v), maxGuardedLen)]))
+			}
+		}
+	}
+	if auth != nil {
+		for k, vs := range auth.Headers {
+			if k != "Referer" { // an address, not a secret
+				add(vs)
+			}
+		}
+		add([]string{auth.Key})
+	}
+	add(u.e.jar.ValuesOf(u.e.protected))
+	return out
+}
+
+// unpacked reads a gzip body, so that it can be searched. It starts with
+// the first read, since a stream may have nothing to say yet.
+type unpacked struct {
+	r   io.ReadCloser
+	z   *gzip.Reader
+	err error
+}
+
+func (z *unpacked) Read(p []byte) (int, error) {
+	if z.z == nil && z.err == nil {
+		z.z, z.err = gzip.NewReader(z.r)
+	}
+	if z.err != nil {
+		return 0, z.err
+	}
+	return z.z.Read(p)
+}
+
+func (z *unpacked) Close() error { return z.r.Close() }
+
+// guard wraps an answer's body, unpacked: the browser is nearby, and only
+// the way to the card may need the packed form.
 func (u *upstream) guard(r *http.Request, resp *http.Response) {
-	secrets := u.e.cookies
-	if len(secrets) == 0 || resp.Body == nil {
+	if resp.Body == nil || resp.Body == http.NoBody {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") && r.Method != http.MethodHead {
+		resp.Body, resp.ContentLength = &unpacked{r: resp.Body}, -1
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Del("Content-Length")
+	}
+	secrets := u.guardedValues()
+	if len(secrets) == 0 {
 		return
 	}
 	path := r.URL.Path

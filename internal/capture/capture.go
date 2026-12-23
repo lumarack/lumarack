@@ -35,6 +35,8 @@ const (
 	maxLinks    = 60  // file names listed per page
 	maxFrames   = 3   // WebSocket messages described per direction
 	maxNameSize = 64
+	maxParts    = 200     // headers, cookies and messages of a request
+	maxWalk     = 20000   // values looked at in a body
 	maxSecrets  = 512     // values the last look searches for
 	maxOut      = 4 << 20 // the result; the rest is left out
 	// minValue is the shortest value that is followed: shorter ones would
@@ -48,12 +50,6 @@ var (
 	// ErrNotHAR means that the file is not a browser's recording.
 	ErrNotHAR = errors.New("this is not a HAR file")
 )
-
-type har struct {
-	Log *struct {
-		Entries []entry `json:"entries"`
-	} `json:"log"`
-}
 
 type pair struct{ Name, Value string }
 
@@ -110,29 +106,21 @@ func Scrub(in []byte) ([]byte, Report, error) {
 	if len(in) > MaxFile {
 		return nil, s.report, ErrTooLarge
 	}
-	var h har
-	if err := json.Unmarshal(bytes.TrimPrefix(in, []byte("\ufeff")), &h); err != nil || h.Log == nil {
-		// The decoder's error may quote the file.
-		return nil, s.report, ErrNotHAR
+	entries, err := read(in)
+	if err != nil {
+		return nil, s.report, err
 	}
-	if len(h.Log.Entries) > maxEntries {
-		return nil, s.report, ErrTooLarge
+	for i := range entries {
+		s.collect(&entries[i])
 	}
-	if len(h.Log.Entries) == 0 {
-		return nil, s.report, ErrNotHAR
-	}
-	for i := range h.Log.Entries {
-		s.collect(&h.Log.Entries[i])
-	}
-	s.report.Requests, s.report.Hosts = len(h.Log.Entries), len(s.hosts)
-	s.printf("Lumarack capture, format 1\n%d requests, %d addresses\n", len(h.Log.Entries), len(s.hosts))
+	s.report.Requests, s.report.Hosts = len(entries), len(s.hosts)
+	s.printf("Lumarack capture, format 1\n%d requests, %d addresses\n", len(entries), len(s.hosts))
 	s.printf("Values are replaced by their kind. V1, V2, … mark the same value wherever it appears.\n")
-	for i := range h.Log.Entries {
-		if s.out.Len() > maxOut {
-			s.printf("\n%d more requests left out\n", len(h.Log.Entries)-i)
-			break
-		}
-		s.entry(i+1, &h.Log.Entries[i])
+	for i := range entries {
+		s.entry(i+1, &entries[i])
+	}
+	if s.out.Len() >= maxOut {
+		s.out.WriteString("\nThe rest is left out: too long.\n")
 	}
 	return s.lastLook(s.out.Bytes()), s.report, nil
 }
@@ -149,7 +137,47 @@ type scrubber struct {
 	secret []string
 }
 
-func (s *scrubber) printf(format string, a ...any) { fmt.Fprintf(&s.out, format, a...) }
+func (s *scrubber) printf(format string, a ...any) {
+	if s.out.Len() < maxOut {
+		fmt.Fprintf(&s.out, format, a...)
+	}
+}
+
+// read decodes the requests one by one, so that a file of very many small
+// ones is refused before it fills the memory.
+func read(in []byte) ([]entry, error) {
+	var file struct {
+		Log *struct{ Entries json.RawMessage }
+	}
+	// The decoder's errors may quote the file.
+	if err := json.Unmarshal(bytes.TrimPrefix(in, []byte("\ufeff")), &file); err != nil || file.Log == nil {
+		return nil, ErrNotHAR
+	}
+	d := json.NewDecoder(bytes.NewReader(file.Log.Entries))
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return nil, ErrNotHAR
+	}
+	var out []entry
+	for d.More() {
+		if len(out) == maxEntries {
+			return nil, ErrTooLarge
+		}
+		var e entry
+		if err := d.Decode(&e); err != nil {
+			return nil, ErrNotHAR
+		}
+		for _, l := range []*[]pair{&e.Request.Headers, &e.Request.Cookies, &e.Response.Headers, &e.Response.Cookies} {
+			if len(*l) > maxParts {
+				return nil, ErrTooLarge
+			}
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return nil, ErrNotHAR
+	}
+	return out, nil
+}
 
 func (s *scrubber) removed(kind string) { s.report.Removed[kind]++ }
 
@@ -241,7 +269,10 @@ func content(e *entry) string {
 // shownHeaders are headers whose values say how a panel works and nothing
 // about whose it is.
 var shownHeaders = map[string]bool{"content-type": true, "content-encoding": true, "accept-encoding": true, "upgrade": true,
-	"x-requested-with": true, "sec-websocket-protocol": true, "x-frame-options": true, "sec-fetch-mode": true, "sec-fetch-dest": true}
+	"x-requested-with": true, "x-frame-options": true, "sec-fetch-mode": true, "sec-fetch-dest": true}
+
+// protocols are the usual names of WebSocket protocols.
+var protocols = map[string]bool{"binary": true, "base64": true, "chat": true, "kvm": true, "rfb": true, "vnc": true}
 
 // quietHeaders are not worth a line.
 var quietHeaders = map[string]bool{"user-agent": true, "accept-language": true, "date": true, "connection": true, "server": true,
@@ -303,6 +334,17 @@ func (s *scrubber) headers(label string, hs []pair) {
 			s.printf("%s header set-cookie: %s = %s; %s\n", label, s.name(name), s.describe(cutAt(rest, ";")), strings.Join(kept, "; "))
 		case n == "location" || n == "referer":
 			s.printf("%s header %s: %s\n", label, n, s.address(h.Value))
+		case n == "sec-websocket-protocol":
+			// Some panels put their token here.
+			var ps []string
+			for _, p := range strings.Split(h.Value, ",") {
+				if p = strings.ToLower(strings.TrimSpace(p)); !protocols[p] {
+					s.removed(kindHeader)
+					p = s.describe(p)
+				}
+				ps = append(ps, p)
+			}
+			s.printf("%s header %s: %s\n", label, n, strings.Join(ps, ", "))
 		case shownHeaders[n] && shownValue.MatchString(h.Value):
 			s.printf("%s header %s: %s\n", label, n, h.Value)
 		default:
@@ -315,7 +357,7 @@ func (s *scrubber) headers(label string, hs []pair) {
 func cutAt(v, sep string) string { v, _, _ = strings.Cut(v, sep); return v }
 
 // shownValue is what a shown header may hold: words, as in
-// "text/html; charset=utf-8". Digits in a row could be anything.
+// "text/html; charset=utf-8".
 var shownValue = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 ,;=/+.*_-]{0,120}$`)
 
 func (s *scrubber) cookies(label string, cs []pair) {
@@ -360,7 +402,12 @@ func (s *scrubber) address(raw string) string {
 func splitQuery(raw string) []pair {
 	var out []pair
 	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' || r == ',' }) {
-		k, v, _ := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok && len(out) > 0 && sensitive.MatchString(out[len(out)-1].Name) {
+			// The rest of a value with such a sign in it.
+			out[len(out)-1].Value += "," + kv
+			continue
+		}
 		if d, err := url.QueryUnescape(k); err == nil {
 			k = d
 		}
@@ -401,8 +448,36 @@ func plainName(v string) bool {
 	if year.MatchString(v) || version.MatchString(v) {
 		return true
 	}
-	return len(v) <= maxNameSize && nameForm.MatchString(v) && !manyDigit.MatchString(v) &&
+	return len(v) <= maxNameSize && !strings.Contains(v, "::") && nameForm.MatchString(v) && !manyDigit.MatchString(v) && !mixed(v) &&
 		(!hexRun.MatchString(v) || !strings.ContainsAny(v, "0123456789"))
+}
+
+// mixed reports whether v looks drawn by chance: a longer run of letters
+// and digits that changes between capitals, small letters and digits again
+// and again, as no name of a program does.
+func mixed(v string) bool {
+	for _, part := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune("_-.:$@#", r) }) {
+		changes, digits, last := 0, 0, 0
+		for _, r := range part {
+			k := 1
+			switch {
+			case r >= '0' && r <= '9':
+				k = 3
+				digits++
+			case r >= 'A' && r <= 'Z':
+				k = 2
+			}
+			// A capital that starts a word is one change, not two.
+			if last != 0 && k != last && (last != 2 || k != 1) {
+				changes++
+			}
+			last = k
+		}
+		if len(part) >= 12 && (digits > 0 && changes >= 4 || changes*3 >= len(part)) {
+			return true
+		}
+	}
+	return false
 }
 
 // name shows a header's, field's or parameter's name.
@@ -527,35 +602,59 @@ func mediaType(ct string) string { return strings.ToLower(strings.TrimSpace(cutA
 
 // walk calls f for every value of a form, JSON or XML body with its name,
 // until f returns false. ok is false for other or broken bodies.
-func walk(text, contentType string, f func(name, value string, str bool) bool) (kind string, ok bool) {
-	t := strings.TrimSpace(text)
+func walk(text, contentType string, visit func(name, value string, str bool) bool) (kind string, ok bool) {
+	t, seen := strings.TrimSpace(text), 0
+	f := func(name, value string, str bool) error {
+		if len(name) > maxNameSize {
+			name = "<long name>"
+		}
+		if seen++; seen > maxWalk || !visit(name, value, str) {
+			return errStop
+		}
+		return nil
+	}
 	switch mt := mediaType(contentType); {
 	case t == "":
 		return "", false
 	case t[0] == '{' || t[0] == '[':
 		d := json.NewDecoder(strings.NewReader(t))
 		d.UseNumber()
-		if walkJSON(d, "", 0, f) != nil {
-			return "", false
-		}
-		return "JSON", true
-	case mt == "application/x-www-form-urlencoded" || !strings.ContainsAny(t, "<>{}\n ") && strings.Contains(t, "="):
+		err := walkJSON(d, "", 0, f)
+		return "JSON", err == nil || errors.Is(err, errStop)
+	case mt == "application/x-www-form-urlencoded" || !strings.ContainsAny(t, "<>{}\n ") && formLike(t):
 		for _, p := range splitForm(t) {
-			if !f(p.Name, p.Value, true) {
+			if f(p.Name, p.Value, true) != nil {
 				break
 			}
 		}
 		return "form", true
 	case strings.HasPrefix(t, "<?xml") || strings.HasSuffix(mt, "/xml"):
-		return "XML", walkXML(t, f) == nil
+		err := walkXML(t, f)
+		return "XML", err == nil || errors.Is(err, errStop)
 	}
 	return "", false
+}
+
+// formLike reports whether t can only be a form: parts with a plain name
+// and a value. A lone token that ends in "=" is none.
+func formLike(t string) bool {
+	for _, kv := range strings.Split(t, "&") {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || !plainName(k) || strings.Trim(v, "=") == "" && v != "" {
+			return false
+		}
+	}
+	return strings.Contains(t, "&") || !strings.HasSuffix(t, "=")
 }
 
 func splitForm(t string) []pair {
 	var out []pair
 	for _, kv := range strings.Split(t, "&") {
-		k, v, _ := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok && len(out) > 0 {
+			out[len(out)-1].Value += "&" + kv
+			continue
+		}
 		if d, err := url.QueryUnescape(v); err == nil {
 			v = d
 		}
@@ -564,7 +663,12 @@ func splitForm(t string) []pair {
 	return out
 }
 
-func walkJSON(d *json.Decoder, name string, depth int, f func(string, string, bool) bool) error {
+// errStop ends a walk that has seen enough.
+var errStop = errors.New("stop")
+
+type visitor func(name, value string, str bool) error
+
+func walkJSON(d *json.Decoder, name string, depth int, f visitor) error {
 	if depth > maxDepth {
 		return ErrTooLarge
 	}
@@ -581,7 +685,9 @@ func walkJSON(d *json.Decoder, name string, depth int, f func(string, string, bo
 				if err != nil {
 					return err
 				}
-				at, _ = k.(string)
+				if at, _ = k.(string); len(at) > maxNameSize {
+					at = at[:maxNameSize+1]
+				}
 			}
 			if err := walkJSON(d, at, depth+1, f); err != nil {
 				return err
@@ -590,14 +696,12 @@ func walkJSON(d *json.Decoder, name string, depth int, f func(string, string, bo
 		_, err = d.Token()
 		return err
 	case string:
-		f(name, v, true)
-	default:
-		f(name, fmt.Sprint(v), false)
+		return f(name, v, true)
 	}
-	return nil
+	return f(name, fmt.Sprint(t), false)
 }
 
-func walkXML(t string, f func(string, string, bool) bool) error {
+func walkXML(t string, f visitor) error {
 	d := xml.NewDecoder(strings.NewReader(t))
 	d.CharsetReader = func(_ string, in io.Reader) (io.Reader, error) { return in, nil }
 	var at []string
@@ -614,9 +718,12 @@ func walkXML(t string, f func(string, string, bool) bool) error {
 			if len(at) > maxDepth {
 				return ErrTooLarge
 			}
-			at = append(at, v.Name.Local)
+			name := v.Name.Local[:min(len(v.Name.Local), maxNameSize+1)]
+			at = append(at, name)
 			for _, a := range v.Attr {
-				f(v.Name.Local+"."+a.Name.Local, a.Value, true)
+				if err := f(name+"."+a.Name.Local[:min(len(a.Name.Local), maxNameSize+1)], a.Value, true); err != nil {
+					return err
+				}
 			}
 		case xml.EndElement:
 			if len(at) > 0 {
@@ -624,7 +731,9 @@ func walkXML(t string, f func(string, string, bool) bool) error {
 			}
 		case xml.CharData:
 			if s := strings.TrimSpace(string(v)); s != "" && len(at) > 0 {
-				f(at[len(at)-1], s, true)
+				if err := f(at[len(at)-1], s, true); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -679,12 +788,13 @@ func (s *scrubber) body(label, text, contentType string) {
 	if !utf8.ValidString(text) {
 		return
 	}
-	n := 0
-	for _, m := range links.FindAllStringSubmatch(text, -1) {
-		if l := s.address(m[1]); !seen[l] && n < maxLinks {
+	for _, m := range links.FindAllStringSubmatch(text, 20*maxLinks) {
+		if l := s.address(m[1]); !seen[l] {
 			seen[l] = true
-			n++
 			s.printf("      names %s\n", l)
+			if len(seen) == maxLinks {
+				break
+			}
 		}
 	}
 }
@@ -706,7 +816,7 @@ func (s *scrubber) frames(e *entry) {
 			}
 		}
 		found := s.appears(data)
-		if count[dir] > maxFrames && found == "" {
+		if count[dir] > maxFrames && (found == "" || count[dir] > maxParts) {
 			continue
 		}
 		if found != "" {
@@ -720,7 +830,7 @@ func (s *scrubber) frames(e *entry) {
 }
 
 // addressLike finds what no part of the result should hold.
-var addressLike = regexp.MustCompile(`(?i)\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b|\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{0,4}\b`)
+var addressLike = regexp.MustCompile(`(?i)\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b|\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{0,4}\b|\b(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}`)
 
 // lastLook removes any followed value or address the result still holds.
 func (s *scrubber) lastLook(out []byte) []byte {

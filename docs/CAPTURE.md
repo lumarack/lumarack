@@ -35,9 +35,10 @@ lumarack capture bmc.har bmc.txt
 
 The command works on your computer only and sends nothing. It writes a new text file: the order of the requests, the names of pages, fields, headers and cookies, and what kind of value stood in each. The values themselves are left out, and so are pages, scripts and console data. `V1`, `V2` and so on mark the same value in different places, which is what a driver needs to know.
 
-It prints what it removed. It cannot recognise everything. Names are kept when they look like a part of the panel, so a user name in a path or as the name of a field could remain. **Read the whole result** and look for:
+It prints what it removed. It cannot recognise everything. Names are kept when they look like a part of the panel, so a user name, or a short or word-like token, in a path or as the name of a field could remain. **Read the whole result** and look for:
 
 - your user name, host names, domains, people and places
+- passwords and tokens, or parts of them, in paths and names
 - IP and MAC addresses, serial numbers and service tags
 - anything you would not put on a public page
 

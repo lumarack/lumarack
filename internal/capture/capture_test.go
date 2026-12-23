@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -84,9 +85,54 @@ func TestScrubRefuses(t *testing.T) {
 	if _, _, err := Scrub([]byte(many)); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("many entries: %v", err)
 	}
+	// What a hostile card could put into one answer (R3): each ends quickly.
+	long := strings.Repeat("n", 1<<20)
+	for name, body := range map[string]string{
+		"a long name over an array": `{"` + long + `":[` + strings.Repeat("1,", 1<<20) + `1]}`,
+		"a long element":            `<?xml version="1.0"?><` + long + strings.Repeat(` a="1"`, 1000) + `></` + long + `>`,
+		"many links":                strings.Repeat(`"/js/a.js"`, 1<<18),
+	} {
+		start := time.Now()
+		if _, _, err := Scrub([]byte(`{"log":{"entries":[{"response":{"content":{"text":` + q(body) + `}}}]}}`)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d := time.Since(start); d > 20*time.Second {
+			t.Errorf("%s took %s", name, d)
+		}
+	}
 	deep := `{"log":{"entries":[{"response":{"content":{"text":` + q(strings.Repeat("[", 5000)+`"deep-secret-value"`+strings.Repeat("]", 5000)) + `}}}]}}`
 	if out, _, err := Scrub([]byte(deep)); err != nil || strings.Contains(string(out), "deep-secret") {
 		t.Errorf("deep: %v", err)
+	}
+}
+
+// Tokens and passwords in places where names stand (R3).
+func TestScrubDisguised(t *testing.T) {
+	t.Parallel()
+	one := func(req, resp string) string {
+		out, _, err := Scrub([]byte(`{"log":{"entries":[{"request":` + req + `,"response":` + resp + `}]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	for name, tc := range map[string]struct{ req, resp, gone, stays string }{
+		"a WebSocket protocol": {`{"headers":[{"name":"Sec-WebSocket-Protocol","value":"binary, tkQpLmZrWvXs"}]}`, `{}`, "tkqplm", "binary, <"},
+		"a token as a path":    {`{"url":"https://h.example/kvm/aB3dE5fGhIjKlMnOp/x.html"}`, `{}`, "aB3dE", "/kvm/<"},
+		"a token as a body":    {`{}`, `{"content":{"mimeType":"text/plain","text":"QWxhZGRpbjpvcGVuIHNl="}}`, "QWxh", "left out"},
+		"a password in parts":  {`{"url":"https://h.example/l?password=Abc;Winter"}`, `{}`, "Winter", "password=<password"},
+		"a form in parts":      {`{"postData":{"mimeType":"application/x-www-form-urlencoded","text":"pwd=Abc&Winter"}}`, `{}`, "Winter", "pwd: text <password"},
+		"a short IPv6 address": {`{"url":"https://h.example/fd00::5/a"}`, `{}`, "fd00", "/a"},
+	} {
+		if out := one(tc.req, tc.resp); strings.Contains(out, tc.gone) || !strings.Contains(out, tc.stays) {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+	for _, v := range []string{"url_redirect.cgi", "man_ikvm_html5_bootstrap", "XSRF-TOKEN", "SmcCsrfInsert", "ManagerFirmwareVersion", "x-auth-token",
+		"IPMIPrivilegeLevel2", "iDRAC9.min.js", "getServerInfoAndStatus"} {
+		if !plainName(v) {
+			t.Errorf("%s is not taken for a name", v)
+		}
 	}
 }
 
