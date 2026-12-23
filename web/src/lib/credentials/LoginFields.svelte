@@ -8,7 +8,7 @@
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import type { Kind, Profile, SecretType } from './api';
-  import { generating, maxKeyFile, sameUser, type LoginDraft } from './login';
+  import { generating, maxKeyFile, noManager, sameUser, type LoginDraft } from './login';
 
   interface Props {
     kind: Kind;
@@ -53,7 +53,7 @@
 {#if fixedUser !== undefined}
   <p class="lr-field__help">User <span class="mono-small">{fixedUser}</span></p>
 {:else if kind !== 'vnc'}
-  <Input label="User name" required mono autocomplete="off" spellcheck="false" autocapitalize="off" bind:value={draft.username} />
+  <Input label="User name" required mono autocomplete="off" spellcheck="false" autocapitalize="off" {...noManager} bind:value={draft.username} />
   {#if similar.length}
     <div class="similar" role="status">
       <p class="lr-field__help">
@@ -101,6 +101,7 @@
     <label class="lr-field__label" for="{uid}-secret">{fixedType ? 'New ' : ''}{type === 'private_key' ? (fixedType ? 'private key' : 'Private key') : fixedType ? 'password' : 'Password'}</label>
     {#if type === 'private_key'}
       <textarea
+        {...noManager}
         id="{uid}-secret"
         class="lr-input lr-input--mono"
         rows="5"
@@ -114,6 +115,7 @@
       <span><Button onclick={() => picker?.click()}>Load from a file…</Button></span>
     {:else}
       <input
+        {...noManager}
         id="{uid}-secret"
         class="lr-input"
         type="password"

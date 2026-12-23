@@ -162,8 +162,9 @@ type hop struct {
 	// typed is a login being tried on the target (TestLogin): it is offered
 	// instead of a stored one, which is then not looked up.
 	typed *credential.Credential
-	// used is true once the hop's credential was offered.
-	used bool
+	// used is true once the hop's credential was offered, unclear that the
+	// handshake then ended without the server refusing it.
+	used, unclear bool
 	// addrs are the checked addresses of the first hop; later hops are
 	// dialed by the hop before them.
 	addrs []netip.Addr
@@ -394,6 +395,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		c, herr := handshake(ctx, conn, dialed, cfg, stuck...)
 		a.clear()
 		h.used = a.used
+		h.unclear = herr != nil && a.used && !refusedLogin(herr)
 		if kc.seen != nil {
 			details[i]["fingerprint"] = ssh.FingerprintSHA256(kc.seen)
 		}
@@ -525,6 +527,20 @@ func (a *hopAuth) signers() ([]ssh.Signer, error) {
 		return nil, a.err
 	}
 	return []ssh.Signer{sg}, nil
+}
+
+// refusedLogin says that err, the end of a handshake after the login was
+// sent, is the server refusing it, and not a lost connection.
+func refusedLogin(err error) bool {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "unable to authenticate"):
+		// A method the server accepted as a first factor is not listed.
+		return !strings.Contains(msg, "attempted methods [none]")
+	case strings.Contains(msg, "ssh: disconnect, reason 2:"), strings.Contains(msg, "ssh: disconnect, reason 14:"):
+		return true // too many failures
+	}
+	return false
 }
 
 // clear overwrites a parsed Ed25519 key; the signer shares its bytes.

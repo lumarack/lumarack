@@ -155,6 +155,25 @@ describe('LoginDialog', () => {
     expect(server.bodyOf('PUT', `${ws}/hosts/h1/login`)).toEqual({ kind: 'vnc', secretType: 'password', secret: 'screen', endpointId: 'e2', unverified: true });
   });
 
+  it('asks again for a VNC consent that was given for another path', async () => {
+    const e = { id: 'e2', hostId: 'h1', kind: 'vnc', address: '10.0.0.5', port: 5900, driver: '', via: 'network', credential: 'p3', credentialUnverified: true };
+    const at = (credentialPath: string) => ({ status: 200, body: { ...host.body, endpoints: [{ ...e, credentialPath }] } });
+    const vnc = `${ws}/hosts/h1/endpoints/e2/login-test`;
+    const { in: d, server } = await show(
+      {
+        [`GET ${ws}/hosts/h1`]: at('jump:h9'),
+        [`GET ${ws}/credential-profiles/p3/usage`]: usage(2),
+        [`POST ${vnc}`]: { status: 200, body: { result: 'accepted', message: 'The login works.' } },
+      },
+      { kind: 'vnc', endpointId: 'e2' },
+    );
+    expect(d.getByRole('checkbox', { name: /without verifying the server/ })).not.toBeChecked();
+    await type(d.getByLabelText('Password'), 'screen');
+    await fireEvent.click(d.getByRole('button', { name: 'Test login' }));
+    expect(await d.findByText('The login works.')).toBeInTheDocument();
+    expect(server.bodyOf('POST', vnc)).not.toHaveProperty('unverified');
+  });
+
   it('says that the SSH user setting names the user', async () => {
     const { in: d, server } = await show({
       [`GET ${ws}/hosts/h1/settings`]: settings({}, { ssh_user: { value: 'deploy', source: 'host' } }),

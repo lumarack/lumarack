@@ -29,6 +29,8 @@ type Credentials interface {
 	PublicKey(ctx context.Context, actorID, workspaceID, profileID string) (string, error)
 	// RestorePrevious puts back the login before the last change.
 	RestorePrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) (credential.Profile, error)
+	// ForgetPrevious deletes that login at once.
+	ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string) error
 }
 
 // loginUsers lists the hosts that log in with a profile, inherited or not.
@@ -70,6 +72,7 @@ func (h *credentialHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/{profile}/reveal", view, h.with(h.reveal))
 	rt.handle("POST "+base+"/{profile}/public-key", manage, h.with(h.publicKey))
 	rt.handle("POST "+base+"/{profile}/restore", manage, h.with(h.restore))
+	rt.handle("DELETE "+base+"/{profile}/previous", manage, h.with(h.forget))
 }
 
 // with answers 500 when the server was built without a credential service
@@ -113,8 +116,8 @@ func toProfileJSON(p credential.Profile) profileJSON {
 	out := profileJSON{ID: p.ID, Name: p.Name, Kind: string(p.Kind), SecretType: string(p.SecretType),
 		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt, Revision: p.Revision}
 	if p.Previous != nil {
-		v := previousJSON(*p.Previous)
-		out.Previous = &v
+		out.Previous = &previousJSON{Username: p.Previous.Username, ReplacedAt: p.Previous.ReplacedAt,
+			ExpiresAt: p.Previous.ExpiresAt}
 	}
 	if !p.CreatedAt.IsZero() {
 		out.CreatedAt = &p.CreatedAt
@@ -298,6 +301,19 @@ func (h *credentialHandlers) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toProfileJSON(p))
+}
+
+// forget deletes the kept earlier login at once.
+func (h *credentialHandlers) forget(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := profilePath(w, r)
+	if !ok {
+		return
+	}
+	if err := h.creds.ForgetPrevious(r.Context(), actor(r), ws, id); err != nil {
+		h.credentialError(w, "forgetting an earlier login", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // publicKey answers the authorized_keys line of a key profile. A POST,

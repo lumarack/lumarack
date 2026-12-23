@@ -61,45 +61,48 @@ func version(line []byte) (int, error) {
 
 // Authenticate runs the security handshake with a server whose version line
 // was line, answering its challenge with password. It reads no more than the
-// handshake's own bytes, so that what follows stays for the relay. The
-// caller bounds the time, by closing rw.
-func Authenticate(rw io.ReadWriter, line, password []byte) error {
+// handshake's own bytes, so that what follows stays for the relay. asked
+// says whether the server got an answer to a challenge: without one, its
+// result says nothing about the password. The caller bounds the time, by
+// closing rw.
+func Authenticate(rw io.ReadWriter, line, password []byte) (asked bool, err error) {
 	minor, err := version(line)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := io.WriteString(rw, "RFB 003.00"+strconv.Itoa(minor)+"\n"); err != nil {
-		return ErrProtocol
+		return false, ErrProtocol
 	}
 	method, err := choose(rw, minor)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if method == securityVNC {
 		var challenge [challengeSize]byte
 		if _, err := io.ReadFull(rw, challenge[:]); err != nil {
-			return ErrProtocol
+			return false, ErrProtocol
 		}
 		answer, err := respond(challenge[:], password)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := rw.Write(answer); err != nil {
-			return ErrProtocol
+			return false, ErrProtocol
 		}
+		asked = true
 	}
 	// Before 3.8 a server says nothing after choosing no authentication.
 	if method == securityNone && minor < 8 {
-		return nil
+		return false, nil
 	}
 	var result [4]byte
 	if _, err := io.ReadFull(rw, result[:]); err != nil {
-		return ErrProtocol
+		return asked, ErrProtocol
 	}
 	if binary.BigEndian.Uint32(result[:]) != 0 {
-		return ErrRejected
+		return asked, ErrRejected
 	}
-	return nil
+	return asked, nil
 }
 
 // choose reads what the server offers and picks VNC authentication, else

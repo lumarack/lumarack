@@ -54,7 +54,7 @@ func TestAuthenticate(t *testing.T) {
 		"not a version":       {"SSH-2.0-x\r\n\n", []string{"rest"}, ErrProtocol, -12},
 	} {
 		s := server(tc.in...)
-		err := Authenticate(s, []byte(tc.line), []byte("password"))
+		_, err := Authenticate(s, []byte(tc.line), []byte("password"))
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 			continue
@@ -92,7 +92,7 @@ func FuzzAuthenticate(f *testing.F) {
 	f.Add([]byte("RFB 003.003\n"), []byte("\x00\x00\x00\x02"+challenge))
 	f.Fuzz(func(t *testing.T, line, in []byte) {
 		s := &script{in: bytes.NewReader(in)}
-		_ = Authenticate(s, line, []byte("secret"))
+		_, _ = Authenticate(s, line, []byte("secret"))
 		if s.out.Len() > 12+1+challengeSize {
 			t.Fatalf("sent %d bytes", s.out.Len())
 		}

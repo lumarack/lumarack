@@ -60,5 +60,12 @@ export const profileText = (p: Profile) =>
 
 const loopback = (a: string) => /^(localhost|::1|127(\.\d{1,3}){3})$/i.test(a.trim());
 
+/** Password managers leave a field with these alone: it is another device's login. */
+export const noManager = { 'data-1p-ignore': '', 'data-lpignore': 'true', 'data-bwignore': '' } as const;
+
+/** Whether an admin's stored consent is for the path the endpoint takes now (inventory.CredentialPath). */
+export const consentHolds = (e: Endpoint, jumpHost: string) =>
+  !!e.credentialUnverified && e.credentialPath === (e.via === 'ssh' ? 'ssh' : jumpHost ? `jump:${jumpHost}` : 'direct');
+
 /** Through SSH to the host itself, the confirmed SSH connection proves who answers VNC. */
 export const provenPath = (e: Pick<Endpoint, 'via' | 'address'>) => e.via === 'ssh' && loopback(e.address);

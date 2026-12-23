@@ -1,4 +1,4 @@
-<!-- The hosts that log in with a stored login, before it is changed for all of them. -->
+<!-- The hosts that log in with, and the folders that name, a stored login, before it is changed for all of them. -->
 <script lang="ts">
   import type { Usage } from './api';
 
@@ -6,6 +6,12 @@
   const n = $derived(usage.loginTotal);
 </script>
 
+{#if usage.folderTotal > 0}
+  <p class="lr-field__help">
+    Login of {usage.folderTotal === 1 ? 'the folder' : `${usage.folderTotal} folders:`}
+    {usage.folders.map((f) => f.name).join(', ')}{usage.folderTotal > usage.folders.length ? ' and others' : ''}.
+  </p>
+{/if}
 {#if n === 0}
   <p class="lr-field__help">No host logs in with it now.</p>
 {:else}

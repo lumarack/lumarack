@@ -57,6 +57,9 @@ var (
 	ErrNotBMC = errors.New("the endpoint is not a BMC")
 	// ErrAuth: the BMC refused the credential (401 or 403).
 	ErrAuth = errors.New("the BMC refused the credential")
+	// ErrUnasked: the BMC shows its systems without a login, so a test says
+	// nothing about one.
+	ErrUnasked = errors.New("the BMC did not ask for the login")
 	// ErrNoRedfish: the BMC serves no Redfish service root.
 	ErrNoRedfish = errors.New("the BMC does not serve Redfish")
 	// ErrUnreachable: the connection failed.

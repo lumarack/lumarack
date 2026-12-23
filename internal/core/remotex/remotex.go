@@ -64,6 +64,9 @@ var (
 	// ErrUnverified: the path does not prove who the server is, and no admin
 	// allowed the stored password on it.
 	ErrUnverified = errors.New("the stored password may not be used on this path")
+	// ErrUnasked: the server let the test in, or turned it away, without
+	// asking for the password.
+	ErrUnasked = errors.New("the server did not ask for the password")
 )
 
 // Code is the constant word for err, or "internal". An error of the SSH
@@ -86,6 +89,8 @@ func Code(err error) string {
 		return "no_stored_password"
 	case errors.Is(err, ErrUnverified):
 		return "unverified_path"
+	case errors.Is(err, ErrUnasked):
+		return "not_asked"
 	case errors.Is(err, vncauth.ErrRejected):
 		return "password_rejected"
 	case errors.Is(err, vncauth.ErrUnsupported):
@@ -229,11 +234,15 @@ func storedAllowed(t Target) error {
 	switch {
 	case t.Kind != inventory.KindVNC || t.Endpoint.Credential == "":
 		return ErrNoStored
-	case t.Path == PathSSH && loopback(t.Endpoint.Address),
-		t.Endpoint.CredentialUnverified && t.Endpoint.CredentialPath == inventory.CredentialPath(t.Endpoint.Via, t.Via):
+	case provenOrAllowed(t):
 		return nil
 	}
 	return ErrUnverified
+}
+
+func provenOrAllowed(t Target) bool {
+	return t.Path == PathSSH && loopback(t.Endpoint.Address) ||
+		t.Endpoint.CredentialUnverified && t.Endpoint.CredentialPath == inventory.CredentialPath(t.Endpoint.Via, t.Via)
 }
 
 func loopback(address string) bool {
@@ -440,7 +449,7 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	// An SSH channel takes no deadline: closing is what ends a stall.
 	stop := time.AfterFunc(timeout, func() { _ = x.Conn.Close() })
 	defer stop.Stop()
-	if err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
+	if _, err := vncauth.Authenticate(x.Conn, version, cred.Secret); err != nil {
 		return err
 	}
 	if err := x.s.cfg.Creds.MarkUsed(ctx, t.WorkspaceID, t.Endpoint.Credential, x.s.cfg.Now()); err != nil {

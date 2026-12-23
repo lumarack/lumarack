@@ -197,3 +197,81 @@ func TestTypedLogin(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoredCountsAsProven: a login that was put back is kept again by the
+// next change, although nothing logged in with it meanwhile (T160).
+func TestRestoredCountsAsProven(t *testing.T) {
+	t.Parallel()
+	e, sec, p := previousEnv(t)
+	ctx, ws := t.Context(), p.WorkspaceID
+	for _, wrong := range []string{"wrong-one", "wrong-two"} {
+		up, err := e.s.UpdateProfile(ctx, "admin", ws, p.ID, ProfileUpdate{Secret: sec.add([]byte(wrong))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := e.s.RestorePrevious(ctx, "admin", ws, p.ID, up.Revision)
+		if err != nil || e.secretOf(t, back) != "first-password" {
+			t.Fatalf("after %s: %v", wrong, err)
+		}
+	}
+}
+
+// A user name changed alone can be put back too.
+func TestPreviousUserName(t *testing.T) {
+	t.Parallel()
+	e, _, p := previousEnv(t)
+	ctx, ws := t.Context(), p.WorkspaceID
+	up, err := e.s.UpdateProfile(ctx, "admin", ws, p.ID, ProfileUpdate{Username: ptr("ops")})
+	if err != nil || up.Previous == nil || up.Previous.Username != "root" {
+		t.Fatalf("changed: %+v %v", up, err)
+	}
+	back, err := e.s.RestorePrevious(ctx, "admin", ws, p.ID, up.Revision)
+	if err != nil || back.Username != "root" || e.secretOf(t, back) != "first-password" {
+		t.Fatalf("restored: %+v %v", back, err)
+	}
+}
+
+// TestForgetPrevious: the kept secret can be deleted at once, also while the
+// vault is sealed, by those who may manage credentials (T160).
+func TestForgetPrevious(t *testing.T) {
+	t.Parallel()
+	e, sec, p := previousEnv(t)
+	ctx, ws := t.Context(), p.WorkspaceID
+	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID); !errors.Is(err, ErrNoPrevious) {
+		t.Fatalf("nothing kept: %v", err)
+	}
+	if _, err := e.s.UpdateProfile(ctx, "admin", ws, p.ID, ProfileUpdate{Secret: sec.add([]byte("second-password"))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.ForgetPrevious(ctx, "oper", ws, p.ID); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("operator: %v", err)
+	}
+	if err := e.s.ForgetPrevious(ctx, "admin", e.workspace(t, "w2"), p.ID); err == nil {
+		t.Fatal("forgotten through another workspace")
+	}
+	e.vault.Seal()
+	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wantEvent(t, ActionForget, "success")
+	if n := e.count(t, `SELECT count(*) FROM secrets`); n != 1 {
+		t.Fatalf("%d secrets", n)
+	}
+}
+
+// The kept secret can become nobody else's.
+func TestPreviousSecretHasOneOwner(t *testing.T) {
+	t.Parallel()
+	e, sec, p := previousEnv(t)
+	if _, err := e.s.UpdateProfile(t.Context(), "admin", p.WorkspaceID, p.ID, ProfileUpdate{Secret: sec.add([]byte("second-password"))}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE credential_profiles SET secret_ref = (SELECT secret_ref FROM credential_previous)`,
+		`UPDATE users SET totp_secret_ref = (SELECT secret_ref FROM credential_previous) WHERE id = 'oper'`,
+	} {
+		if _, err := e.db.ExecContext(t.Context(), q); err == nil {
+			t.Errorf("%s: accepted", q)
+		}
+	}
+}

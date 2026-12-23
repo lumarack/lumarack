@@ -12,7 +12,7 @@
   import { getHost, getSettings, setHostLogin, testLogin, type HostDetail, type LoginChange, type LoginTest as Tried, type Settings } from '../workspace/api';
   import { listProfiles, profileUsage, updateProfile, type Kind, type Profile, type Usage } from './api';
   import HostsUsing from './HostsUsing.svelte';
-  import { draftError, emptyDraft, generating, loginInput, profileText, provenPath } from './login';
+  import { consentHolds, draftError, emptyDraft, generating, loginInput, profileText, provenPath } from './login';
   import LoginFields from './LoginFields.svelte';
   import LoginTest from './LoginTest.svelte';
   import PublicKeyDialog from './PublicKeyDialog.svelte';
@@ -97,7 +97,8 @@
     } else if (sshUser) draft.username = sshUser;
     // One host only: "for all" is this host. Otherwise the choice that touches no other host comes first.
     mode = current && usage && usage.loginTotal <= 1 ? 'change' : 'new';
-    consent = !!endpoint?.credentialUnverified;
+    // A consent given for another path is asked again.
+    consent = !!endpoint && consentHolds(endpoint, String(settings.resolved.jump_host?.value ?? ''));
     ready = true;
   }
 
@@ -119,7 +120,8 @@
       username: kind === 'vnc' ? '' : change && fixedUser ? fixedUser : d.username.trim(),
       secretType: d.secretType,
       secret: d.secret,
-      ...(kind === 'vnc' && consent ? { unverified: true } : {}),
+      // Otherwise the server goes by the stored consent, for the path it was given for.
+      ...(needsConsent && consent ? { unverified: true } : {}),
     });
   }
 
@@ -178,7 +180,7 @@
       return;
     }
     draft.secret = '';
-    onDone(`${res.data.name} is changed.${res.data.previous ? ' The earlier login can be put back for 72 hours under Credential profiles.' : ''}`);
+    onDone(`${res.data.name} is changed.${res.data.previous ? ` The earlier login can be put back until ${new Date(res.data.previous.expiresAt).toLocaleString()} under Credential profiles.` : ''}`);
   }
 
   function close() {
@@ -204,8 +206,8 @@
       <form class="lr-dialog__form" onsubmit={save} novalidate>
         {#if refused}
           <p class="lr-dialog__notice" role="status">
-            {hostName} refused the stored login. Lumarack does not try it again by itself: repeated wrong passwords can lock the
-            account. Enter the right one here.
+            {hostName} refused the stored login. Repeated wrong passwords can lock the account. Enter the right one here{#if kind === 'bmc'},
+              soon: the hourly status check tries the stored one again{/if}.
           </p>
         {/if}
         <p class="lr-dialog__body">
@@ -278,6 +280,7 @@
             <p id="{uid}-folder-help" class="lr-field__help">
               It becomes the login of every host in this folder and the folders below that has no login of its own. It is sent
               only to hosts whose identity an admin confirmed.
+              {#if kind === 'ssh'}Its user name replaces the folder's setting "SSH user", also for hosts with a login of their own.{/if}
             </p>
           {/if}
         {/if}

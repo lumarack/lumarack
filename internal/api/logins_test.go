@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/login"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/remotex"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
@@ -33,7 +35,7 @@ func newLoginHarness(t *testing.T) (credentialHarness, *fakeTester, *fakeTester)
 	t.Helper()
 	ssh, bmc := &fakeTester{}, &fakeTester{}
 	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service, v *vault.Service) {
-		cfg.Logins = &login.Service{Creds: credential.New(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz),
+		cfg.Logins = &login.Service{Creds: credential.New(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz), Authz: authz,
 			SSH: ssh, BMC: bmc}
 	})
 	return ch, ssh, bmc
@@ -178,6 +180,57 @@ func TestLoginTestRoute(t *testing.T) {
 	}
 }
 
+// TestLoginTestRefusals: refused tests are bounded for each login and each
+// device, whoever runs them (T157).
+func TestLoginTestRefusals(t *testing.T) {
+	t.Parallel()
+	ch, ssh, _ := newLoginHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID
+	rec := ch.do(t, req{method: "POST", path: ws + "/hosts", cookie: ch.root,
+		body: `{"name":"web-01","endpoints":[{"kind":"ssh","address":"10.0.0.5"},{"kind":"ssh","address":"10.0.0.6"}]}`})
+	host := decodeInto[createdJSON](t, rec.Body.Bytes())
+	try := func(ep int, user string) int {
+		t.Helper()
+		rec := ch.do(t, req{method: "POST", path: ws + "/hosts/" + host.ID + "/endpoints/" + host.Endpoints[ep].ID + "/login-test",
+			cookie: ch.root, body: `{"kind":"ssh","username":"` + user + `","secret":"` + typedSecret + `"}`})
+		if rec.Code == http.StatusTooManyRequests && !strings.Contains(rec.Body.String(), "15 minutes") {
+			t.Fatalf("the wrong limit: %s", rec.Body)
+		}
+		return rec.Code
+	}
+	// What works, or never reached the login, is not counted.
+	for _, err := range []error{nil, sshx.ErrUnreachable} {
+		ssh.err = err
+		try(0, "root")
+	}
+	ssh.err = sshx.ErrAuthFailed
+	for i := range refusedPerLogin {
+		if code := try(0, "root"); code != http.StatusOK {
+			t.Fatalf("refusal %d: %d", i, code)
+		}
+	}
+	n := ssh.tries
+	if code := try(0, "root"); code != http.StatusTooManyRequests || ssh.tries != n {
+		t.Fatalf("one more: %d, %d tries", code, ssh.tries-n)
+	}
+	if a, b := try(0, "other"), try(1, "root"); a != http.StatusOK || b != http.StatusOK {
+		t.Fatalf("another login %d, another device %d", a, b)
+	}
+}
+
+// Two logins for one purpose are refused, not silently dropped.
+func TestDuplicateSetupLogins(t *testing.T) {
+	t.Parallel()
+	ch, _, _ := newLoginHarness(t)
+	l := `{"kind":"ssh","username":"root","secret":"` + typedSecret + `"}`
+	rec := ch.do(t, req{method: "POST", path: "/api/workspaces/" + ch.a.ID + "/hosts", cookie: ch.root,
+		body: `{"name":"web-01","endpoints":[{"kind":"ssh","address":"10.0.0.5"}],"logins":[` + l + `,` + l + `]}`})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "logins[1]") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	ch.noSecret(t, rec.Body.String())
+}
+
 // TestRestoreRoute: the login before a change is offered with the profile and
 // put back; a stale revision is refused (T158, T160).
 func TestRestoreRoute(t *testing.T) {
@@ -204,6 +257,14 @@ func TestRestoreRoute(t *testing.T) {
 	if rec = ch.do(t, req{method: "POST", path: ws + p.ID + "/restore", cookie: ch.root, body: `{"revision":2}`}); rec.Code != http.StatusConflict {
 		t.Fatalf("stale restore: %d %s", rec.Code, rec.Body)
 	}
+	for _, tc := range []struct {
+		cookie string
+		want   int
+	}{{ch.ops, http.StatusForbidden}, {ch.root, http.StatusNoContent}, {ch.root, http.StatusConflict}} {
+		if f := ch.do(t, req{method: "DELETE", path: ws + p.ID + "/previous", cookie: tc.cookie}); f.Code != tc.want {
+			t.Fatalf("forget: %d %s, want %d", f.Code, f.Body, tc.want)
+		}
+	}
 	ch.noSecret(t, rec.Body.String())
 }
 
@@ -229,9 +290,29 @@ func TestVNCLoginTest(t *testing.T) {
 	if err := try("u-root", true); err != nil {
 		t.Fatal(err)
 	}
+	// A stored consent counts on the path it was given for only.
+	consent := func(path string) {
+		t.Helper()
+		if _, err := r.db.ExecContext(t.Context(), `UPDATE remote_endpoints SET credential_profile = (SELECT id FROM credential_profiles WHERE kind = 'vnc'),
+			credential_unverified = 1, credential_path = ? WHERE id = ?`, path, r.vnc.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID,
+		credential.NewProfile{Name: "screen", Kind: credential.KindVNC, SecretType: credential.SecretPassword, Secret: []byte("s3cretpw")}); err != nil {
+		t.Fatal(err)
+	}
+	consent("jump:another")
+	if err := try("u-root", false); !errors.Is(err, remotex.ErrUnverified) {
+		t.Fatalf("consent for another path: %v", err)
+	}
+	consent("direct")
+	if err := try("u-root", false); err != nil {
+		t.Fatalf("consent for this path: %v", err)
+	}
 	var ok1, failed int
 	if err := r.db.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE result = 'success'), count(*) FILTER (WHERE result = 'failure')
-		FROM audit_events WHERE action = 'vnc.login.test'`).Scan(&ok1, &failed); err != nil || ok1 != 1 || failed != 2 {
+		FROM audit_events WHERE action = 'vnc.login.test'`).Scan(&ok1, &failed); err != nil || ok1 != 2 || failed != 3 {
 		t.Fatalf("events: %d ok, %d failed, %v", ok1, failed, err)
 	}
 }

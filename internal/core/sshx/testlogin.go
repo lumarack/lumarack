@@ -16,6 +16,10 @@ const ActionLoginTest = "ssh.login.test"
 // the password or key, so the test says nothing about them.
 var ErrUnasked = errors.New("the server did not ask for the login")
 
+// ErrTestUnclear means that the connection ended after the login was sent,
+// without the server's answer to it.
+var ErrTestUnclear = errors.New("the connection ended before the server answered the login")
+
 // TestLogin tries login on an SSH endpoint of a host, once, before it is
 // saved (R0.13, T157). It connects as Connect does: through the host's jump
 // hosts with their own stored logins, and to the target only when its key
@@ -73,6 +77,9 @@ func (s *Service) testLogin(ctx context.Context, actorID, workspaceID, hostID, e
 		if kc != nil && kc.seen != nil && (errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged)) {
 			// Kept for an admin to compare, as a connection would.
 			return true, s.refuseKey(wctx, *ev, err, actorID, hopVia(hops, failed), hops[failed].target, kc.seen)
+		}
+		if errors.Is(err, ErrAuthFailed) && hops[last].unclear {
+			return false, ErrTestUnclear
 		}
 		return false, err
 	}

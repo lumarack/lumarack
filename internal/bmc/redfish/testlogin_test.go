@@ -2,6 +2,8 @@ package redfish
 
 import (
 	"errors"
+	"io"
+	"net/http"
 	"testing"
 
 	"github.com/lumarack/lumarack/internal/bmc/drivers/drivertest"
@@ -43,5 +45,31 @@ func TestTestLogin(t *testing.T) {
 	}
 	if len(e.BMC.Requests()) != n {
 		t.Fatal("a request went to a changed certificate")
+	}
+}
+
+// A BMC that shows its systems to anyone says nothing about a login, and is
+// not sent one.
+func TestTestLoginUnasked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.BMC.Serve(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == rootPath || r.URL.Path == rootPath+"/" {
+			_, _ = io.WriteString(w, `{"Systems":{"@odata.id":"/redfish/v1/Systems"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"Members":[]}`)
+	})
+	n := len(e.BMC.Requests())
+	err := e.r.TestLogin(t.Context(), e.Admin, e.target(), credential.Credential{Username: "root",
+		SecretType: credential.SecretPassword, Secret: []byte("typed")})
+	if !errors.Is(err, rf.ErrUnasked) {
+		t.Fatal(err)
+	}
+	for _, s := range e.BMC.Requests()[n:] {
+		if s.Authorization != "" {
+			t.Fatal("the login was sent")
+		}
 	}
 }

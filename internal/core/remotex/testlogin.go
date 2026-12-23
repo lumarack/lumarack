@@ -17,8 +17,9 @@ const ActionLoginTest = "vnc.login.test"
 
 // TestLogin tries password on a VNC endpoint of a host, once, before it is
 // saved (R0.13, T157). It needs manage_credentials and connect on the host.
-// As for a stored password, the path must prove who the server is, or the
-// admin allows this one on it (unverified, T138). The connection ends right
+// As for a stored password, the path must prove who the server is, or an
+// admin allowed the stored one on exactly the path taken now, or the actor
+// allows this one on it (unverified, T138). The connection ends right
 // after the server's answer; nothing is shown or sent to its desktop.
 func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, endpointID string, password []byte,
 	unverified bool, timeout time.Duration) error {
@@ -29,7 +30,7 @@ func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, e
 	if err == nil {
 		t, err = s.target(ctx, req)
 	}
-	if err == nil && !unverified && (t.Path != PathSSH || !loopback(t.Endpoint.Address)) {
+	if err == nil && !unverified && !provenOrAllowed(t) {
 		err = ErrUnverified
 	}
 	if err == nil {
@@ -39,7 +40,9 @@ func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, e
 		s.Refuse(ctx, ActionLoginTest, t, Code(err))
 		return err
 	}
-	return s.Record(ctx, Event(ActionLoginTest, t))
+	ev := Event(ActionLoginTest, t)
+	ev.Details["unverified"] = unverified
+	return s.Record(ctx, ev)
 }
 
 func (s *Service) tryLogin(ctx context.Context, t Target, password []byte, timeout time.Duration) error {
@@ -55,5 +58,9 @@ func (s *Service) tryLogin(ctx context.Context, t Target, password []byte, timeo
 	if _, err := io.ReadFull(conn, version); err != nil {
 		return errors.Join(vncauth.ErrProtocol, err)
 	}
-	return vncauth.Authenticate(conn, version, password)
+	asked, err := vncauth.Authenticate(conn, version, password)
+	if !asked && (err == nil || errors.Is(err, vncauth.ErrRejected)) {
+		return ErrUnasked
+	}
+	return err
 }

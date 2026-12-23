@@ -106,3 +106,27 @@ func TestTestLoginJump(t *testing.T) {
 		t.Fatalf("jump refusal: %v", err)
 	}
 }
+
+// TestTestLoginUnclear: a connection lost after the password was sent, and a
+// server that wants a second factor, are not a wrong password (T157).
+func TestTestLoginUnclear(t *testing.T) {
+	t.Parallel()
+	for name, dev := range map[string]*device{"dropped": {drop: true}, "second factor": {second: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			dev.key, dev.user, dev.password = edKey(t), "root", "typed-right"
+			d := e.at(epAddr+":22", dev)
+			try := func() error {
+				return e.s.TestLogin(t.Context(), e.admin, e.ws, e.host.ID, e.ep.ID, typed(t, "root", "typed-right"))
+			}
+			if err := try(); !errors.Is(err, ErrHostKeyUnconfirmed) {
+				t.Fatal(err)
+			}
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			if err := try(); !errors.Is(err, ErrTestUnclear) || d.authTries() != 1 {
+				t.Fatalf("%v, %d tries", err, d.authTries())
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -136,6 +137,11 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 	}
 	// The same for logins entered here: refused before anything is made.
 	for i, l := range in.Logins {
+		if slices.ContainsFunc(in.Logins[:i], func(o SetupLogin) bool {
+			return o.Kind == l.Kind && (l.Kind != org.ProfileKindVNC || o.Endpoint == l.Endpoint)
+		}) {
+			return &PartError{Part: fmt.Sprintf("logins[%d]", i), Err: ErrInvalidLogin}
+		}
 		if err := s.checkSetupLogin(ctx, actorID, workspaceID, in, l, ev.Details); err != nil {
 			return &PartError{Part: fmt.Sprintf("logins[%d]", i), Err: err}
 		}

@@ -18,7 +18,7 @@
   import Dialog from '../components/Dialog.svelte';
   import { relativeTime } from '../time';
   import { listWorkspaces, type Workspace } from '../workspace/api';
-  import { deleteProfile, listProfiles, profileUsage, restoreProfile, type Profile, type Usage } from './api';
+  import { deleteProfile, forgetPrevious, listProfiles, profileUsage, restoreProfile, type Profile, type Usage } from './api';
   import ProfileDialog from './ProfileDialog.svelte';
   import PublicKeyDialog from './PublicKeyDialog.svelte';
   import RevealDialog from './RevealDialog.svelte';
@@ -28,7 +28,7 @@
     | { mode: 'new' }
     | { mode: 'edit'; profile: Profile }
     | { mode: 'delete'; profile: Profile }
-    | { mode: 'restore'; profile: Profile }
+    | { mode: 'restore' | 'forget'; profile: Profile }
     | { mode: 'reveal'; profile: Profile }
     | { mode: 'public'; profile: Profile };
 
@@ -150,6 +150,16 @@
     if (dialog?.mode !== 'restore' || !current || busy) return;
     busy = true;
     const res = await restoreProfile(api, current.id, dialog.profile.id, dialog.profile.revision);
+    busy = false;
+    if (res.ok) await done();
+    else dialogError = errorText(res);
+  }
+
+  async function forget(event: SubmitEvent) {
+    event.preventDefault();
+    if (dialog?.mode !== 'forget' || !current || busy) return;
+    busy = true;
+    const res = await forgetPrevious(api, current.id, dialog.profile.id);
     busy = false;
     if (res.ok) await done();
     else dialogError = errorText(res);
@@ -323,8 +333,23 @@
         </p>
         {#if dialogError}<p class="lr-field__error" role="alert">{dialogError}</p>{/if}
         <div class="lr-dialog__actions">
+          <Button onclick={() => show({ mode: 'forget', profile: p })} disabled={busy}>Forget the old one now…</Button>
           <Button onclick={closeDialog} disabled={busy}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={busy}>Put it back</Button>
+        </div>
+      </form>
+    </Dialog>
+  {:else if dialog.mode === 'forget'}
+    <Dialog title="Forget the earlier login of {dialog.profile.name}?" onClose={closeDialog}>
+      <form class="lr-dialog__form" onsubmit={forget}>
+        <p class="lr-dialog__body">
+          Its stored {dialog.profile.secretType === 'private_key' ? 'key' : 'password'} is deleted now and cannot be put back. The present
+          login stays as it is.
+        </p>
+        {#if dialogError}<p class="lr-field__error" role="alert">{dialogError}</p>{/if}
+        <div class="lr-dialog__actions">
+          <Button onclick={closeDialog} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant="danger" disabled={busy}>Forget it</Button>
         </div>
       </form>
     </Dialog>

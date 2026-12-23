@@ -349,9 +349,9 @@
   <fieldset class="section typed">
     <legend class="label section-title">{ssh ? 'SSH' : 'BMC'} login</legend>
     {#if ssh}
-      <LoginFields {kind} bind:draft={form.sshLogin!} {profiles} onUse={(id) => (form.sshProfile = id)} error={err('login.ssh')} />
+      <LoginFields {kind} bind:draft={form.sshLogin!} {profiles} onUse={(id) => ((form.sshProfile = id), loginChosen(kind))} error={err('login.ssh')} />
     {:else}
-      <LoginFields {kind} bind:draft={form.bmcLogin!} {profiles} onUse={(id) => (form.bmcProfile = id)} error={err('login.bmc')} />
+      <LoginFields {kind} bind:draft={form.bmcLogin!} {profiles} onUse={(id) => ((form.bmcProfile = id), loginChosen(kind))} error={err('login.bmc')} />
     {/if}
     {#if form.folderId}
       <label class="lr-setting__toggle small">

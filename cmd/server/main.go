@@ -351,7 +351,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
-		Logins:         compose.Logins(creds, inv, ssh, redfish, remote),
+		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote),
 		TLSPins:        pins,
 		Redfish:        redfish,
 		Discovery:      disc,

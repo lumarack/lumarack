@@ -20,6 +20,7 @@ const KeepPrevious = 72 * time.Hour
 const (
 	ActionRestore       = "credential.restore"
 	ActionPreviousEnded = "credential.previous.expire"
+	ActionForget        = "credential.previous.forget"
 )
 
 // Previous is the login a profile had before its last change. Its secret is
@@ -27,6 +28,9 @@ const (
 type Previous struct {
 	Username              string
 	ReplacedAt, ExpiresAt time.Time
+
+	// restored says that the profile's present login was put back.
+	restored bool
 }
 
 // previousBinding ties a kept secret to its profile and to being a kept
@@ -39,28 +43,31 @@ func previousBinding(p Profile) []byte {
 // anywhere since. Replacing it again keeps that earlier login, so that two
 // wrong passwords in a row do not lose the last one that worked. The use of
 // a BMC profile is recorded only for driver logins, not for Redfish, so there
-// every login counts as proven.
+// every login counts as proven. So does a login that was put back.
 func (p Profile) unproven() bool {
-	return p.Previous != nil && p.Kind != KindBMC &&
+	return p.Previous != nil && !p.Previous.restored && p.Kind != KindBMC &&
 		(p.LastUsedAt == nil || p.LastUsedAt.Before(p.Previous.ReplacedAt))
 }
 
 // keepPrevious stores p's current login as the restorable one, in place of
-// an older one. A secret that cannot be read is not kept: there is nothing
-// to go back to.
-func (s *Service) keepPrevious(ctx context.Context, tx *sql.Tx, p Profile, secretRef sql.NullString, username string) (bool, error) {
+// an older one, and says whether one is kept now. A secret that cannot be
+// read is not kept: there is nothing to go back to, and an older one stays.
+// restoring says that the login being replaced gives way to the kept one.
+func (s *Service) keepPrevious(ctx context.Context, tx *sql.Tx, p Profile, secretRef sql.NullString, username string,
+	restoring bool) (bool, error) {
 	secret, err := s.open(ctx, tx, p, secretRef)
 	if errors.Is(err, ErrUnreadable) {
-		return false, nil
+		return p.Previous != nil, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	defer clear(secret)
-	return true, s.putPrevious(ctx, tx, p, username, secret)
+	return true, s.putPrevious(ctx, tx, p, username, secret, restoring)
 }
 
-func (s *Service) putPrevious(ctx context.Context, tx *sql.Tx, p Profile, username string, secret []byte) error {
+func (s *Service) putPrevious(ctx context.Context, tx *sql.Tx, p Profile, username string, secret []byte,
+	restoring bool) error {
 	if err := s.dropPrevious(ctx, tx, p.WorkspaceID, p.ID); err != nil {
 		return err
 	}
@@ -70,8 +77,8 @@ func (s *Service) putPrevious(ctx context.Context, tx *sql.Tx, p Profile, userna
 	}
 	now := s.now()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO credential_previous
-		(profile_id, workspace_id, username, secret_ref, replaced_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.WorkspaceID, username, ref, now.Unix(), now.Add(KeepPrevious).Unix()); err != nil {
+		(profile_id, workspace_id, username, secret_ref, replaced_at, expires_at, restored) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.WorkspaceID, username, ref, now.Unix(), now.Add(KeepPrevious).Unix(), restoring); err != nil {
 		return fmt.Errorf("keeping the earlier login: %w", err)
 	}
 	return nil
@@ -127,14 +134,12 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 			return fmt.Errorf("reading the earlier login: %w", err)
 		}
 		defer clear(old)
-		kept, err := s.keepPrevious(ctx, tx, cur, secretRef, cur.Username)
-		if err != nil {
+		// The kept one goes first: it is the login in use again.
+		if err := s.dropPrevious(ctx, tx, workspaceID, cur.ID); err != nil {
 			return err
 		}
-		if !kept {
-			if err := s.dropPrevious(ctx, tx, workspaceID, cur.ID); err != nil {
-				return err
-			}
+		if _, err := s.keepPrevious(ctx, tx, cur, secretRef, cur.Username, true); err != nil {
+			return err
 		}
 		bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
 		if secretRef.Valid {
@@ -161,6 +166,27 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 		return Profile{}, err
 	}
 	return p, nil
+}
+
+// ForgetPrevious deletes the kept login at once, for a secret that must not
+// stay anywhere, such as a leaked one. It works while the vault is sealed
+// and needs manage_credentials.
+func (s *Service) ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string) error {
+	ev := newEvent(ActionForget, actorID, workspaceID, target(profileID))
+	return s.write(ctx, &ev, func(tx *sql.Tx) error {
+		if err := s.authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID); err != nil {
+			return err
+		}
+		p, _, err := profileRow(ctx, tx, workspaceID, profileID)
+		if err != nil {
+			return err
+		}
+		ev.Details["name"], ev.Details["kind"] = p.Name, string(p.Kind)
+		if p.Previous == nil {
+			return ErrNoPrevious
+		}
+		return s.dropPrevious(ctx, tx, workspaceID, p.ID)
+	})
 }
 
 // maxExpired bounds one round of ExpirePrevious.

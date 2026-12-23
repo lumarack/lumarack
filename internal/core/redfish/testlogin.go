@@ -75,6 +75,9 @@ func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, e
 		if errors.Is(err, ErrNoRedfish) {
 			reason = "no_redfish"
 		}
+		if errors.Is(err, ErrUnasked) {
+			reason = "not_asked"
+		}
 		return s.record(ctx, ev, reason, err)
 	}
 	ev.Result = "success"

@@ -321,7 +321,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Inventory:    inv,
 		Credentials:  creds,
 		HostKeys:     ssh,
-		Logins:       compose.Logins(creds, inv, ssh, redfish, remote),
+		Logins:       compose.Logins(creds, inv, authz, ssh, redfish, remote),
 		TLSPins:      pins,
 		Redfish:      redfish,
 		Discovery:    disc,

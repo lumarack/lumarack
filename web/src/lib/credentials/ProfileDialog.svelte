@@ -10,9 +10,10 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
-  import { getHost, testLogin } from '../workspace/api';
+  import { getHost, getSettings, testLogin } from '../workspace/api';
   import HostsUsing from './HostsUsing.svelte';
   import LoginTest from './LoginTest.svelte';
+  import { noManager } from './login';
   import { createProfile, profileUsage, updateProfile, type Usage, type Generate, type Kind, type Profile, type SecretType } from './api';
 
   interface Props {
@@ -62,12 +63,18 @@
   function test() {
     if (!secret) return `Enter the new ${isKey ? 'key' : 'password'} first.`;
     return (async () => {
-      const host = await getHost(api, workspace, testHost);
+      const [host, settings] = await Promise.all([
+        getHost(api, workspace, testHost),
+        getSettings(api, workspace, { host: testHost }),
+      ]);
       if (!host.ok) return host;
+      if (!settings.ok) return settings;
       const e = host.data.endpoints.find((x) => x.kind === kind && (kind !== 'vnc' || x.credential === old?.id));
       if (!e) return { ok: true as const, status: 200, data: { result: 'unclear' as const, message: 'This host has no endpoint to try it on.' } };
-      const input = { kind, username: kind === 'vnc' ? '' : username, secretType: type, secret };
-      return testLogin(api, workspace, testHost, e.id, { ...input, ...(e.credentialUnverified ? { unverified: true } : {}) });
+      // The setting "SSH user" replaces the user name, as when connecting. A
+      // stored consent for a VNC path is the server's to check.
+      const user = (kind === 'ssh' && String(settings.data.resolved.ssh_user.value ?? '')) || username;
+      return testLogin(api, workspace, testHost, e.id, { kind, username: kind === 'vnc' ? '' : user, secretType: type, secret });
     })();
   }
 
@@ -169,6 +176,7 @@
         <label class="lr-field__label" for="{uid}-secret">{secretLabel}</label>
         {#if isKey}
           <textarea
+            {...noManager}
             id="{uid}-secret"
             class="lr-input lr-input--mono"
             rows="6"
@@ -180,6 +188,7 @@
           ></textarea>
         {:else}
           <input
+            {...noManager}
             id="{uid}-secret"
             class="lr-input"
             type="password"
@@ -209,7 +218,7 @@
         </div>
         <LoginTest of={[username, secret, testHost]} run={test} />
       {/if}
-      <p class="lr-field__help">A changed user name, password or key can be put back for 72 hours.</p>
+      <p class="lr-field__help">A changed user name, password or key can be put back for up to 72 hours.</p>
     {/if}
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <div class="lr-dialog__actions">

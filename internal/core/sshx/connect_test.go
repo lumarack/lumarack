@@ -63,6 +63,9 @@ type device struct {
 	// noPTY refuses PTY requests; deaf leaves global requests such as
 	// keepalives unanswered.
 	noPTY, deaf bool
+	// drop ends the connection when a password arrives, and second takes
+	// the right one as the first of two factors.
+	drop, second bool
 	// files, when set, serves the "sftp" subsystem from it, starting in
 	// home.
 	files *sftp.Handlers
@@ -108,7 +111,17 @@ func (d *device) serve(raw net.Conn) {
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 			d.tried()
+			if d.drop {
+				_ = raw.Close()
+				return nil, errors.New("gone")
+			}
 			if d.password != "" && m.User() == d.user && string(p) == d.password {
+				if d.second {
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+						KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+							return nil, errors.New("denied")
+						}}}
+				}
 				return nil, nil
 			}
 			return nil, errors.New("denied")

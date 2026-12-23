@@ -14,7 +14,10 @@ CREATE TABLE credential_previous (
 	username     TEXT NOT NULL,
 	secret_ref   TEXT NOT NULL UNIQUE REFERENCES secrets (id),
 	replaced_at  INTEGER NOT NULL,
-	expires_at   INTEGER NOT NULL CHECK (expires_at > replaced_at)
+	expires_at   INTEGER NOT NULL CHECK (expires_at > replaced_at),
+	-- 1 when the profile's present login was put back: it had been kept
+	-- as the good one, so the next change keeps it again.
+	restored     INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1))
 ) STRICT;
 CREATE INDEX credential_previous_expires ON credential_previous (expires_at);
 
@@ -22,6 +25,22 @@ CREATE INDEX credential_previous_expires ON credential_previous (expires_at);
 CREATE TRIGGER credential_previous_owned_insert BEFORE INSERT ON credential_previous
 WHEN NEW.secret_ref IN (SELECT secret_ref FROM credential_profiles WHERE secret_ref IS NOT NULL)
 	OR NEW.secret_ref IN (SELECT totp_secret_ref FROM users WHERE totp_secret_ref IS NOT NULL)
+BEGIN
+	SELECT RAISE(ABORT, 'secret already has an owner');
+END;
+
+CREATE TRIGGER credential_profiles_not_previous_insert BEFORE INSERT ON credential_profiles
+WHEN NEW.secret_ref IN (SELECT secret_ref FROM credential_previous)
+BEGIN
+	SELECT RAISE(ABORT, 'secret already has an owner');
+END;
+CREATE TRIGGER credential_profiles_not_previous_update BEFORE UPDATE OF secret_ref ON credential_profiles
+WHEN NEW.secret_ref IN (SELECT secret_ref FROM credential_previous)
+BEGIN
+	SELECT RAISE(ABORT, 'secret already has an owner');
+END;
+CREATE TRIGGER users_totp_not_previous BEFORE UPDATE OF totp_secret_ref ON users
+WHEN NEW.totp_secret_ref IN (SELECT secret_ref FROM credential_previous)
 BEGIN
 	SELECT RAISE(ABORT, 'secret already has an owner');
 END;

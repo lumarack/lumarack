@@ -389,7 +389,7 @@ func (r *Reader) TestLogin(ctx context.Context, actorID string, t rf.Target, log
 		return mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cn := &conn{c: c, base: base, left: 2, timeout: r.request}
+	cn := &conn{c: c, base: base, left: 3, timeout: r.request}
 	// The root is read without the login: a BMC may check it there, refuse
 	// it only at the next path, and count two failures. A BMC that hides its
 	// root from strangers has its systems at the usual path.
@@ -402,8 +402,20 @@ func (r *Reader) TestLogin(ctx context.Context, actorID string, t rf.Target, log
 	case sysPath == "":
 		return rf.ErrNoRedfish
 	}
-	cn.cred = &login
+	// One that shows its systems to strangers says nothing about a login.
 	var col collection
+	switch err := cn.get(ctx, sysPath, &col); {
+	case err == nil:
+		return rf.ErrUnasked
+	case errors.Is(err, errNotFound):
+		return rf.ErrNoRedfish
+	case !errors.Is(err, rf.ErrAuth):
+		return err
+	}
+	// On a connection of its own: Go sends a GET again when a kept one turns
+	// out to be dead, which would be a second attempt.
+	c.CloseIdleConnections()
+	cn.cred = &login
 	if err := cn.get(ctx, sysPath, &col); err != nil {
 		if errors.Is(err, errNotFound) {
 			return rf.ErrNoRedfish

@@ -28,6 +28,7 @@ var teamForwarded = []string{
 	"DELETE /api/workspaces/{workspace}/credential-profiles/{profile}",
 	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/public-key",
 	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/restore",
+	"DELETE /api/workspaces/{workspace}/credential-profiles/{profile}/previous",
 	"GET /api/workspaces/{workspace}/credential-profiles/{profile}/usage",
 	"GET /api/workspaces/{workspace}/discovery/ranges",
 	"POST /api/workspaces/{workspace}/discovery/ranges",

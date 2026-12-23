@@ -9,13 +9,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ErrInvalid refuses a login that names both a stored profile and a new one,
@@ -59,13 +62,23 @@ type (
 	}
 )
 
+// Authorizer is the rbac service.
+type Authorizer interface {
+	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
+}
+
 // Service joins them. A nil tester refuses its kind.
 type Service struct {
 	Creds Credentials
 	Inv   Inventory
+	Authz Authorizer
 	SSH   SSH
 	BMC   BMC
 	VNC   VNC
+
+	// generate lets one key be made at a time: an RSA key takes seconds of
+	// a processor.
+	generate sync.Mutex
 }
 
 // Login is a login to assign: ProfileID names a stored one, or New holds one
@@ -87,13 +100,17 @@ type Setup struct {
 // CreateHost creates a host with its logins, all or nothing (T154). The
 // caller owns the secrets and clears them.
 func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, in inventory.HostSetup, logins []Setup) (inventory.CreatedHost, error) {
+	defer func() {
+		for _, l := range logins {
+			if l.New != nil {
+				l.New.Clear()
+			}
+		}
+	}()
 	for _, l := range logins {
-		mk, err := s.maker(actorID, workspaceID, l.Kind, l.Login)
+		mk, err := s.maker(ctx, actorID, workspaceID, l.Kind, l.Login)
 		if err != nil {
 			return inventory.CreatedHost{}, err
-		}
-		if l.New != nil {
-			defer l.New.Clear()
 		}
 		in.Logins = append(in.Logins, inventory.SetupLogin{Kind: string(l.Kind), ForFolder: l.ForFolder, Endpoint: l.Endpoint, Make: mk})
 	}
@@ -116,12 +133,12 @@ type Change struct {
 func (s *Service) Set(ctx context.Context, actorID, workspaceID, hostID string, c Change) error {
 	ch := inventory.LoginChange{Kind: string(c.Kind), EndpointID: c.EndpointID, ForFolder: c.ForFolder, Unverified: c.Unverified}
 	if c.ProfileID != "" || c.New != nil {
-		mk, err := s.maker(actorID, workspaceID, c.Kind, c.Login)
-		if err != nil {
-			return err
-		}
 		if c.New != nil {
 			defer c.New.Clear()
+		}
+		mk, err := s.maker(ctx, actorID, workspaceID, c.Kind, c.Login)
+		if err != nil {
+			return err
 		}
 		ch.Make = mk
 	}
@@ -129,8 +146,11 @@ func (s *Service) Set(ctx context.Context, actorID, workspaceID, hostID string, 
 }
 
 // maker checks l and returns what gives its profile inside the transaction.
-// A key to generate is made here, before the database is locked.
-func (s *Service) maker(actorID, workspaceID string, kind credential.Kind, l Login) (inventory.MakeLogin, error) {
+// A key to generate is made here, before the database is locked, and only
+// for an actor who may store it. A login that may not or cannot be stored is
+// refused by what is returned, so that the inventory service, which checks
+// the rights again, records the refusal.
+func (s *Service) maker(ctx context.Context, actorID, workspaceID string, kind credential.Kind, l Login) (inventory.MakeLogin, error) {
 	if (l.ProfileID != "") == (l.New != nil) {
 		return nil, ErrInvalid
 	}
@@ -150,8 +170,15 @@ func (s *Service) maker(actorID, workspaceID string, kind credential.Kind, l Log
 		}, nil
 	}
 	l.New.Kind = kind
-	if err := l.New.Prepare(); err != nil {
-		return nil, err
+	err := s.Authz.Authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID)
+	if err == nil {
+		err = s.prepare(l.New)
+	}
+	if err != nil {
+		if r := credential.Refusal(err); r != nil {
+			err = &inventory.LoginError{Err: r}
+		}
+		return func(context.Context, *sql.Tx, string, string) (string, string, error) { return "", "", err }, nil
 	}
 	return func(ctx context.Context, tx *sql.Tx, hostID, hostName string) (string, string, error) {
 		in := *l.New
@@ -167,6 +194,14 @@ func (s *Service) maker(actorID, workspaceID string, kind credential.Kind, l Log
 		}
 		return p.ID, p.Username, nil
 	}, nil
+}
+
+func (s *Service) prepare(p *credential.NewProfile) error {
+	if p.Generate != "" {
+		s.generate.Lock()
+		defer s.generate.Unlock()
+	}
+	return p.Prepare()
 }
 
 // autoName is "user on host", cut to the longest profile name.
@@ -194,6 +229,15 @@ type Typed struct {
 	// the server is.
 	Unverified bool
 }
+
+// String keeps the secret out of a stray format verb (T10).
+func (t Typed) String() string { return "login.Typed{Kind:" + string(t.Kind) + " Secret:[REDACTED]}" }
+
+// GoString implements fmt.GoStringer for %#v.
+func (t Typed) GoString() string { return t.String() }
+
+// LogValue implements slog.LogValuer.
+func (t Typed) LogValue() slog.Value { return slog.StringValue(t.String()) }
 
 // ErrNoTester means that a login of this kind cannot be tried here.
 var ErrNoTester = errors.New("a login of this kind cannot be tested")

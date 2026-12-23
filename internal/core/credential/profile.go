@@ -327,6 +327,16 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 				cur.Comment = *u.Comment
 			}
 		}
+		// The old login stays restorable for a while (T160).
+		if u.Secret != nil || cur.Username != oldUsername {
+			kept := true
+			if !cur.unproven() {
+				if kept, err = s.keepPrevious(ctx, tx, cur, secretRef, oldUsername, false); err != nil {
+					return err
+				}
+			}
+			ev.Details["previous_kept"] = kept
+		}
 		if u.Secret != nil {
 			secret, err := checkSecret(cur.SecretType, u.Secret)
 			if err != nil {
@@ -335,15 +345,6 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			if cur.SecretType == SecretPrivateKey {
 				defer clear(secret)
 			}
-			// The old login stays restorable for a while (T160).
-			kept, err := true, error(nil)
-			if !cur.unproven() {
-				kept, err = s.keepPrevious(ctx, tx, cur, secretRef, oldUsername)
-			}
-			if err != nil {
-				return err
-			}
-			ev.Details["previous_kept"] = kept
 			bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
 			if secretRef.Valid {
 				// Also binds a secret written before T2.3b.
@@ -467,7 +468,7 @@ type queryRower interface {
 // with the vault.
 const profileSelect = `SELECT p.id, p.name, p.kind, p.secret_type, p.username, p.secret_ref,
 	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision,
-	o.username, o.replaced_at, o.expires_at
+	o.username, o.replaced_at, o.expires_at, coalesce(o.restored, 0)
 	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref
 	LEFT JOIN credential_previous o ON o.profile_id = p.id AND o.workspace_id = p.workspace_id
 		AND o.expires_at > unixepoch()`
@@ -481,15 +482,16 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 		secretRef, rotated, used  sql.NullString
 		oldUser                   sql.NullString
 		replaced, expires         sql.NullInt64
+		restored                  bool
 	)
 	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated,
-		&used, &p.Comment, &p.Revision, &oldUser, &replaced, &expires); err != nil {
+		&used, &p.Comment, &p.Revision, &oldUser, &replaced, &expires, &restored); err != nil {
 		return Profile{}, sql.NullString{}, err
 	}
 	p.Kind, p.SecretType = Kind(kind), SecretType(secretType)
 	if expires.Valid {
 		p.Previous = &Previous{Username: oldUser.String, ReplacedAt: time.Unix(replaced.Int64, 0).UTC(),
-			ExpiresAt: time.Unix(expires.Int64, 0).UTC()}
+			ExpiresAt: time.Unix(expires.Int64, 0).UTC(), restored: restored}
 	}
 	if created != "" {
 		t, err := time.Parse(time.RFC3339Nano, created)
