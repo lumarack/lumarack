@@ -506,7 +506,7 @@
     {#if session}
       <div class="account">
         {#if teamId}
-          <span class="team-server" title="Everything in this window is on this server">Server: {teamName || 'team server'}</span>
+          <span class="team-server" title="Everything in this window is on the server {teamName}">Server: {teamName || 'team server'}</span>
         {/if}
         {#if view === 'workspace' && !popout}
           <MenuButton label={session.user.username} variant="ghost" alignRight items={accountItems}>{#snippet icon()}<CircleUser />{/snippet}</MenuButton>
