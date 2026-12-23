@@ -193,7 +193,7 @@ jobs:
       - name: Install GTK 3 and WebKitGTK
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config xvfb dbus
 
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -206,6 +206,13 @@ jobs:
 
       - name: Lint the Linux desktop code
         run: golangci-lint run --build-tags desktop,production,gtk3 ./internal/desktop/... ./cmd/desktop/...
+
+      # The isolation list of T59 in a real WebKitGTK window: every way out of
+      # the page must fail (T10.4).
+      - name: Isolation probe
+        run: |
+          go build -tags gtk3 -o bin/probe ./internal/desktop/webkitguard/probe
+          timeout 120 xvfb-run -a dbus-run-session -- bin/probe
 
       - name: Build the desktop app
         run: make desktop-linux

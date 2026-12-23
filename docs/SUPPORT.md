@@ -41,7 +41,7 @@ These features exist and have automated tests, mostly against fakes, but nobody 
 - **Automatic login to BMC panels** with a real iDRAC, iLO or Supermicro board.
 - **Virtual media** on any BMC (see above).
 - **Serial console** with a real adapter and console device.
-- **Linux desktop isolation**: the manual checklist in [T10.4](tasks/T10.4-desktop-macos-linux.md).
+- **Linux desktop** on a real GNOME desktop with Wayland: the short checklist in [T10.4](tasks/T10.4-desktop-macos-linux.md). It was tried on a virtual screen, and the isolation of its window is tested on every change.
 - **Single sign-on** with anything but Keycloak (Entra ID, Google Workspace, Authentik).
 - **Runbooks, Run command, MultiExec, host statistics and Telnet** on real hosts.
 - **Windows desktop** manual checks.
@@ -51,6 +51,26 @@ Also: the Windows installer is not Authenticode-signed, the Linux packages are n
 ## Not supported
 
 Controllers whose console needs Java (iDRAC7, older iLO 4, Supermicro X9 and X10) are not supported in v1.0. Their web panels may still open through the proxy, and Redfish status works where the firmware offers it, but nothing is promised for them.
+
+## Acceptance test for a card (T6.3)
+
+About 30 minutes for each card, on a lab server. Note vendor, model and firmware. A card is "tested on hardware" when every step passes, or is marked as not offered by the card.
+
+| # | Do | Expected |
+| --- | --- | --- |
+| 1 | Add the host with its BMC address, compare the certificate's fingerprint with the card's own, confirm it | the pin is stored |
+| 2 | **Open panel** with the experimental login off, log in by hand, click through three pages | the panel looks and works as it does directly |
+| 3 | Store a BMC login for the host. Edit the BMC address, turn on **Log in to the panel by itself**, open the panel | you are logged in; the BMC's log shows **one** login |
+| 4 | Change the stored password to a wrong one, open the panel once | the BMC's own login page; its log shows **one** failed login. Store the right one again |
+| 5 | Open the HTML5 console, type, watch the screen for two minutes | works (not on an iDRAC8) |
+| 6 | Open the console as a second Lumarack user | "console in use" |
+| 7 | Leave the panel open for 40 minutes, go on; then close it | still logged in; after closing, the BMC lists no session that stays behind |
+| 8 | Give the host a Redfish login, look at its details | power, health, temperatures and fans agree with the card's own page |
+| 9 | Graceful shutdown, power on, restart | the server does it; the state follows within a minute |
+| 10 | Virtual media, iDRAC9 and iLO: the [check of T9.9c](tasks/T9.9-virtual-media.md#t99c-hardware-check) | see there |
+| 11 | Discover devices on the card's address | vendor and kind are right |
+
+If step 3 lands on the login page, the driver does not know this card. Please record it as [CAPTURE.md](CAPTURE.md) says and send the scrubbed file.
 
 ## Help us test
 

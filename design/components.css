@@ -24,7 +24,7 @@
 .lr-badge--unknown .lr-badge__dot { background: var(--status-unknown); }
 
 /* Environment tag */
-.lr-env { display: inline-flex; align-items: center; padding: 1px var(--space-2); border-radius: var(--radius-sm); border: 1px solid currentColor; font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.02em; background: var(--bg-100); }
+.lr-env { display: inline-flex; align-items: center; padding: 1px var(--space-2); border-radius: var(--radius-sm); border: 1px solid currentColor; font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.02em; white-space: nowrap; background: var(--bg-100); }
 .lr-env--prod { color: var(--env-prod); }
 .lr-env--staging { color: var(--env-staging); }
 .lr-env--lab { color: var(--env-lab); }

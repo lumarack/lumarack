@@ -582,7 +582,7 @@ The packages install `/usr/bin/lumarack-desktop`, a menu entry and an icon, and 
 - **Browser panels and release notes** open in your default browser through `/usr/bin/xdg-open` (from `xdg-utils`); without it, Lumarack shows the address to copy.
 - **Updates:** as on Windows (see [above](#using-it)): one question after setup, then a daily check of GitHub's API when on, and **Open release page** to open the release; Lumarack installs nothing itself. Update with the same `apt` or `dnf` command on the next release's verified file.
 - **Serial console:** **Serial console…** (in the **Tools** menu) opens a port of this computer. Your account needs access to the device, on most distributions through the `dialout` group. Not yet tried with a real adapter.
-- **Two launches:** a second launch focuses the first. Both Wayland and X11 sessions are supported; X11 has not been checked on a real desktop yet.
+- **Two launches:** a second launch focuses the first. Both Wayland and X11 sessions are supported; X11 was tried on a virtual screen only.
 
 ### Uninstalling (Linux)
 

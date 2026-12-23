@@ -52,6 +52,7 @@ func TestPrepareEnvironment(t *testing.T) { // not parallel: sets the environmen
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", "/elsewhere/data")
 	t.Setenv("XDG_CACHE_HOME", "/elsewhere/cache")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unused") // CI has no session bus
 	if err := prepareEnvironment(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +89,41 @@ func TestPlatformMiddleware(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/wails/runtime", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("/wails/runtime: %d", rec.Code)
+	}
+}
+
+// The panel opens in the last folder, in Downloads or in the home folder.
+func TestSaveFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := saveFolder("/no/such/folder"); got != home {
+		t.Errorf("without Downloads: %q", got)
+	}
+	downloads := filepath.Join(home, "Downloads")
+	if err := os.Mkdir(downloads, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := saveFolder(""); got != downloads {
+		t.Errorf("first: %q", got)
+	}
+	if got := saveFolder(home); got != home {
+		t.Errorf("last used: %q", got)
+	}
+}
+
+func TestSessionBus(t *testing.T) {
+	run := t.TempDir()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", run)
+	t.Setenv("PATH", run)
+	if sessionBus() || prepareEnvironment(t.TempDir()) == nil {
+		t.Error("a missing bus is not noticed")
+	}
+	if err := os.WriteFile(filepath.Join(run, "bus"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !sessionBus() {
+		t.Error("the bus of the runtime directory is not found")
 	}
 }
 

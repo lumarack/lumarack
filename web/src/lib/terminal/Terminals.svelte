@@ -12,7 +12,8 @@
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
-  import { untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
+  import { strip } from '../strip';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
@@ -142,6 +143,16 @@
 
   const screenMode = new WindowFullscreen();
   $effect(() => screenMode.watch());
+
+  // The tab in front is in sight, however it came to the front.
+  let row = $state<HTMLElement>();
+  $effect(() => {
+    const id = tabs.active;
+    void tick().then(() => {
+      const tab = [...(row?.querySelectorAll<HTMLElement>('[data-tab]') ?? [])].find((b) => b.dataset.tab === String(id));
+      tab?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  });
 
   // The maximized pane follows the focus within its tab, and ends with its tab or pane.
   $effect(() => {
@@ -442,7 +453,7 @@
     {/if}
   </div>
   <div class="strip">
-  <ul class="bar" aria-label="Terminals">
+  <ul class="bar" aria-label="Terminals" bind:this={row} use:strip>
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
       {@const envs = envsOf(t)}
@@ -789,6 +800,7 @@
     padding: 0;
     list-style: none;
     overflow-x: auto;
+    scrollbar-width: none; /* strip.ts */
   }
 
   .strip > :global(.lr-menubutton) {
