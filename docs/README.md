@@ -5,6 +5,7 @@
 - `DIRECTORY.md` — signing in with LDAP or Active Directory, and roles for groups.
 - `RECOVERY.md` — setup and password reset from the shell, backups and restore.
 - `ASSISTANT.md` — setting up and using the assistant, and what it sends.
+- `CAPTURE.md` — record a BMC panel for a login driver, without the private parts.
 - `SUPPORT.md` — hardware support today and the v1.0 target.
 - `THREAT_MODEL.md` — assets, adversaries, goals and the control for each threat.
 - `PLAN.md` — architecture and the v1.0 plan, including the ordered task list.

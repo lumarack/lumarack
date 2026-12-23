@@ -18,7 +18,7 @@
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
-It discovers servers and management controllers on your network, keeps their credentials in an encrypted vault, and opens BMC panels, KVM consoles and terminals in your browser. Once the vendor login drivers ship, operators reach the BMC with one click and without ever seeing its password ([what works today](docs/SUPPORT.md)).
+It discovers servers and management controllers on your network, keeps their credentials in an encrypted vault, and opens BMC panels, KVM consoles and terminals in your browser. Where the experimental login works for your card, operators reach the BMC with one click and without ever seeing its password ([what works today](docs/SUPPORT.md)).
 
 ## Why
 
@@ -46,9 +46,9 @@ Lumarack is built around three ideas:
 - Prometheus metrics
 - Import and export as CSV and JSON, import from `~/.ssh/config`, plain and encrypted backups with an offline restore
 
-**Not yet:** one-click auto-login to iDRAC, iLO and Supermicro panels. The vendor drivers wait for captures from real hardware; until then users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which controller.
+**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have not been tried with a real card, and are off until you turn them on for a host. Without them, users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which card.
 
-Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: the vendor auto-login drivers, a macOS desktop app, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: a macOS desktop app, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Quick start
 
@@ -81,10 +81,10 @@ The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 | Vendor | Controller | Panel through the proxy | Auto-login | Redfish status and power |
 | --- | --- | --- | --- | --- |
-| Dell | iDRAC9 | Yes | Planned (v1.0) | Yes |
-| Dell | iDRAC8 | Yes | Planned (v1.0) | Partial |
-| HPE | iLO 5 / iLO 6 | Yes | Planned (v1.0) | Yes |
-| Supermicro | X11 / X12 / X13 | Yes | Planned (v1.0) | Yes |
+| Dell | iDRAC9 | Yes | Experimental | Yes |
+| Dell | iDRAC8 | Yes | Experimental | Partial |
+| HPE | iLO 5 / iLO 6 | Yes | Experimental | Yes |
+| Supermicro | X11 / X12 / X13 | Yes | Experimental | Yes |
 | Generic | Any HTTPS panel | Yes | — | If available |
 
 Nothing has been verified on real hardware yet; that is the v1.0 acceptance test. Controllers that only offer a Java-based KVM (iDRAC7, older iLO 4, Supermicro X9/X10) are not supported in v1.0. Details, including HTML5 KVM: [docs/SUPPORT.md](docs/SUPPORT.md).

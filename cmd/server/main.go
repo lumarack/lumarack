@@ -68,6 +68,9 @@ func main() {
 		stop()
 		os.Exit(code)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "capture" {
+		os.Exit(captureCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		// Secrets pass through memory; keep them out of core dumps.
 		if err := disableCoreDumps(); err != nil {
