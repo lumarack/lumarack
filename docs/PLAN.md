@@ -429,11 +429,11 @@ The maintainer's feedback on `v0.9.0-rc.2` and approved additions, as one branch
 
 A local terminal on the desktop, VNC inside the app, RDP through the computer's own client and a two-sided file view, as one branch, one PR and one release (`docs/tasks/R0.11-connections.md`, which holds the decisions and the progress table). Security threats T111–T131 (`docs/THREAT_MODEL.md` section 6.16).
 
-- [ ] R0.11A Local terminal on the desktop (PowerShell, CMD, WSL, Git Bash; the login shell on Linux)
-- [ ] R0.11B VNC targets and the noVNC viewer, direct, through SSH or through the jump host
-- [ ] R0.11C RDP targets, opened in Windows' Remote Desktop (Remmina on Linux, an `.rdp` file on the web)
-- [ ] R0.11D Two-sided file view: this computer and a server (desktop), server to server, a transfer queue, editing
-- [ ] R0.11E The open findings of 0.10 and the maintainer's feedback on `v0.10.0-rc.1`
+- [x] R0.11A Local terminal on the desktop (PowerShell, CMD, WSL, Git Bash; the login shell on Linux)
+- [x] R0.11B VNC targets and the noVNC viewer, direct, through SSH or through the jump host
+- [x] R0.11C RDP targets, opened in Windows' Remote Desktop (Remmina on Linux, an `.rdp` file on the web)
+- [x] R0.11D Two-sided file view: this computer and a server (desktop), server to server, a transfer queue, editing
+- [x] R0.11E The open findings of 0.10 and the maintainer's feedback on `v0.10.0-rc.1`
 
 ## Next releases (decided 2026-12-22, not built)
 
