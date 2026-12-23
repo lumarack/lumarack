@@ -22,6 +22,10 @@ const MaxWindows = 8
 // terminals moved out of another window (T9.2b, T9.2c).
 const ViewPopout = "popout"
 
+// ViewTeam is a team server's window: /?team=<server id>, the app's own
+// pages working on that server (R0.12, T141).
+const ViewTeam = "team"
+
 // MainWindowID names the main window as a handoff target. It never
 // matches WindowIDPattern, so no secondary window can take its name.
 const MainWindowID = "main"
@@ -46,7 +50,7 @@ var (
 )
 
 // viewPaths maps each view to its page.
-var viewPaths = map[string]string{ViewPopout: "/popout"}
+var viewPaths = map[string]string{ViewPopout: "/popout", ViewTeam: "/"}
 
 // WindowURL is the in-process URL of view for the window id: a path and a
 // query the shell resolves against the app's own origin, never anything
@@ -59,7 +63,11 @@ func WindowURL(view, id string) (string, error) {
 	if !WindowIDPattern.MatchString(id) {
 		return "", ErrBadWindowID
 	}
-	return path + "?" + url.Values{"w": {id}}.Encode(), nil
+	key := "w"
+	if view == ViewTeam {
+		key = "team"
+	}
+	return path + "?" + url.Values{key: {id}}.Encode(), nil
 }
 
 // Window is a secondary window the shell opened.

@@ -42,6 +42,7 @@ import (
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
+	"github.com/lumarack/lumarack/internal/teamclient"
 	"github.com/lumarack/lumarack/internal/update"
 )
 
@@ -349,6 +350,15 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},
+	}
+	team, err := teamclient.New(teamclient.Config{Dir: opts.DataDir, Audit: auditLog, OpenURL: opts.OpenLink,
+		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenLoopback(ctx, 0, logger) }})
+	if err != nil {
+		// A list that cannot be read does not keep the app from opening.
+		logger.Warn("loading the team servers", "err", err)
+	} else {
+		cfg.Team = team
+		a.closers = append(a.closers, team.CloseAll)
 	}
 	closeLocal, err := addLocalTerminal(&cfg, opts, auditLog)
 	if err != nil {

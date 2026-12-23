@@ -23,6 +23,8 @@ import (
 
 // fakeAuth stands in for the auth service.
 type fakeAuth struct {
+	// loginUser is who LoginStep lets in; "admin" when empty.
+	loginUser string
 	mu        sync.Mutex
 	hasUsers  bool
 	password  string // the one valid password for user "admin"
@@ -116,7 +118,11 @@ func (f *fakeAuth) LoginStep(_ context.Context, username string, password []byte
 	defer f.mu.Unlock()
 	f.logins++
 	f.lastIP = ip
-	if username != "admin" || string(password) != f.password || f.password == "" {
+	want := f.loginUser
+	if want == "" {
+		want = "admin"
+	}
+	if username != want || string(password) != f.password || f.password == "" {
 		return auth.LoginResult{}, auth.ErrInvalidCredentials
 	}
 	token, s := f.newSession(username, true)

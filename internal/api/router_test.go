@@ -268,7 +268,7 @@ func checkDecl(t *testing.T, fset *token.FileSet, decl ast.Decl) {
 		case *ast.SelectorExpr:
 			switch n.Sel.Name {
 			case "Handle", "HandleFunc":
-				if key != "router.handle" && key != "router.websocket" && key != "router.stream" &&
+				if key != "router.handle" && key != "router.websocket" && key != "router.stream" && key != "router.relay" && key != "router.relaySocket" &&
 					key != "router.notFound" && key != "Server.routes" {
 					fail(n, n.Sel.Name)
 				}
