@@ -161,11 +161,12 @@ func TestSessionCallers(t *testing.T) {
 
 // execCommands are the only arguments sshx's own code may pass to exec as
 // the command, each in one function of one file only: the statistics
-// constant (G11), and the user's command in RunCommand, which checks
+// constant (G11), the shell probe before the Lumarack prompt (R0.12), the
+// user's command in RunCommand, which checks
 // run_fleet and only fleet may call (T9.3), and CopyFile's fixed install
 // command (T10.2).
 var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand",
-	"installCommand": "copyfile.go:CopyFile"}
+	"installCommand": "copyfile.go:CopyFile", "probeCommand": "terminal.go:promptCommand"}
 
 // checkExecCalls fails for a call of exec in sshx whose command is not one
 // of execCommands in its function, or that is outside any function.

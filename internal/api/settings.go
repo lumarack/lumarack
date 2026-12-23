@@ -57,6 +57,7 @@ func resolvedSettingsJSON(r org.ResolvedSettings, names map[string]string, rd re
 		"default_tags":           src(toResolvedJSON(r.DefaultTags)),
 		"terminal_font_size":     src(toResolvedJSON(r.TerminalFontSize)),
 		"host_stats":             src(toResolvedJSON(r.HostStats)),
+		"shell_prompt":           src(toResolvedJSON(r.ShellPrompt)),
 	}
 }
 

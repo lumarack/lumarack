@@ -61,7 +61,7 @@ func ptyOutput(t *testing.T, p Process, want *regexp.Regexp) string {
 func TestPTY(t *testing.T) {
 	t.Parallel()
 	b := NewBackend([]string{"PATH=/usr/bin:/bin", "LUMARACK_GIVEN=yes"})
-	p, err := b.Start(Shell{ID: "login", path: "/bin/sh"}, 80, 25)
+	p, err := b.Start(Shell{ID: "login", path: "/bin/sh"}, 80, 25, Setup{})
 	if err != nil {
 		t.Fatal(err)
 	}

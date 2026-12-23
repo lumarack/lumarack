@@ -32,7 +32,7 @@ type LocalTerminal interface {
 	// SetEnabled turns them on, after a dialog of the operating system
 	// that the page cannot answer, or off.
 	SetEnabled(ctx context.Context, actorID string, on bool) error
-	Open(ctx context.Context, actorID, workspaceID, shellID string, cols, rows int) (LocalSession, error)
+	Open(ctx context.Context, actorID, workspaceID, shellID string, cols, rows int, prompt string) (LocalSession, error)
 	// Code is the constant word for an error of this interface.
 	Code(err error) string
 	// CloseAll ends every open shell.

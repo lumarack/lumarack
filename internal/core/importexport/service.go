@@ -474,6 +474,10 @@ func (s *Service) exportDoc(ctx context.Context, workspaceID string) (Doc, error
 			v := *st.HostStats
 			out.HostStats = &v
 		}
+		if st.ShellPrompt != nil {
+			v := *st.ShellPrompt
+			out.ShellPrompt = &v
+		}
 		if st.JumpHost != nil {
 			h, ok := snap.byID[*st.JumpHost]
 			if !ok {

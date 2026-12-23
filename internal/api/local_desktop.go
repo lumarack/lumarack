@@ -158,7 +158,7 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 		return
 	}
 	for k := range r.URL.Query() {
-		if k != "cols" && k != "rows" {
+		if k != "cols" && k != "rows" && k != "prompt" {
 			writeError(w, http.StatusBadRequest, "A local terminal takes a size only.")
 			return
 		}
@@ -213,7 +213,7 @@ func (h *localHandlers) serve(w http.ResponseWriter, r *http.Request, live liveS
 			return
 		}
 	}
-	local, err := h.t.Open(ctx, sess.User.ID, ws, shellID, size.Cols, size.Rows)
+	local, err := h.t.Open(ctx, sess.User.ID, ws, shellID, size.Cols, size.Rows, r.URL.Query().Get("prompt"))
 	if err != nil {
 		_, code, msg := h.refusal(err)
 		if code == "internal" {

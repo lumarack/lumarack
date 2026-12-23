@@ -17,6 +17,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/id"
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // SettingFile marks the local terminal as turned on. It is a file in the
@@ -109,7 +110,7 @@ type Process interface {
 // Backend finds and starts shells; the OS's is NewBackend.
 type Backend interface {
 	Shells() ([]Shell, error)
-	Start(s Shell, cols, rows int) (Process, error)
+	Start(s Shell, cols, rows int, setup Setup) (Process, error)
 	Elevated() bool
 }
 
@@ -277,6 +278,8 @@ func (s *Service) append(ctx context.Context, ev audit.Event) error {
 type Request struct {
 	ActorID, WorkspaceID, ShellID string
 	Cols, Rows                    int
+	// Prompt is the Lumarack prompt the user wants, or off.
+	Prompt shellprompt.Style
 }
 
 // Open starts the shell named by the request's ID. The caller has checked
@@ -330,7 +333,12 @@ func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 		s.release(x)
 		return nil, err
 	}
-	proc, err := s.cfg.Backend.Start(*shell, req.Cols, req.Rows)
+	// A prompt that cannot be set up is left out; the shell still starts.
+	setup, err := s.setup(req.Prompt)
+	if err != nil {
+		setup = Setup{}
+	}
+	proc, err := s.cfg.Backend.Start(*shell, req.Cols, req.Rows, setup)
 	if err != nil {
 		s.release(x)
 		_ = s.append(ctx, x.event("end", "failure"))

@@ -16,6 +16,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 type winBackend struct{}
@@ -128,7 +130,27 @@ func pipe() (r, w *os.File, err error) {
 	return os.NewFile(uintptr(rh), "|0"), os.NewFile(uintptr(wh), "|1"), nil
 }
 
-func (winBackend) Start(s Shell, cols, rows int) (_ Process, err error) {
+// promptArgs is the shell's arguments with the prompt's setup.
+func promptArgs(s Shell, setup Setup) []string {
+	l := setup.Look
+	if l.Style == shellprompt.Off {
+		return s.args
+	}
+	switch {
+	case s.ID == "pwsh" || s.ID == "powershell":
+		return []string{"-NoLogo", "-NoExit", "-Command", shellprompt.PowerShell(l)}
+	case s.ID == "cmd":
+		// No argument needs quoting, which cmd reads in its own way.
+		return append([]string{"/K", "prompt"}, shellprompt.CmdPrompt(l))
+	case s.ID == "gitbash":
+		return []string{"--rcfile", filepath.ToSlash(setup.RCFile), "-i"}
+	case strings.HasPrefix(s.ID, "wsl-"):
+		return append(append([]string{}, s.args...), "-e", "sh", "-c", shellprompt.WSLScript(l))
+	}
+	return s.args
+}
+
+func (winBackend) Start(s Shell, cols, rows int, setup Setup) (_ Process, err error) {
 	if cols < 1 || cols > 1000 || rows < 1 || rows > 1000 {
 		return nil, errors.New("terminal size out of range")
 	}
@@ -187,7 +209,7 @@ func (winBackend) Start(s Shell, cols, rows int) (_ Process, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("shell path: %w", err)
 	}
-	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{s.path}, s.args...)))
+	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{s.path}, promptArgs(s, setup)...)))
 	if err != nil {
 		return nil, fmt.Errorf("command line: %w", err)
 	}

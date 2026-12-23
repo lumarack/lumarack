@@ -64,7 +64,7 @@ func (b *fakeBackend) Shells() ([]Shell, error) {
 	return []Shell{{ID: "cmd", Label: "Command Prompt", path: "/x"}}, nil
 }
 func (b *fakeBackend) Elevated() bool { return false }
-func (b *fakeBackend) Start(Shell, int, int) (Process, error) {
+func (b *fakeBackend) Start(Shell, int, int, Setup) (Process, error) {
 	if b.onStart != nil {
 		b.onStart()
 	}

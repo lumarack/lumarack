@@ -37,6 +37,10 @@ type Settings struct {
 	// level sets it, because a forced command on the host would run
 	// instead on every poll (T9.1 Decision 9, T70).
 	HostStats *bool `json:"host_stats,omitempty"`
+	// ShellPrompt turns the Lumarack prompt on or off for SSH terminals
+	// (R0.12, T134). Unset leaves it to the user's own default, which never
+	// applies to prod.
+	ShellPrompt *bool `json:"shell_prompt,omitempty"`
 }
 
 // Bounds on settings.
@@ -211,6 +215,7 @@ type ResolvedSettings struct {
 	DefaultTags          Resolved[[]string]
 	TerminalFontSize     Resolved[int]
 	HostStats            Resolved[bool]
+	ShellPrompt          Resolved[bool]
 }
 
 func pick[T any](dst *Resolved[T], v *T, src Source) {
@@ -230,6 +235,7 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 	pick(&r.DefaultTags, st.DefaultTags, src)
 	pick(&r.TerminalFontSize, st.TerminalFontSize, src)
 	pick(&r.HostStats, st.HostStats, src)
+	pick(&r.ShellPrompt, st.ShellPrompt, src)
 }
 
 // SetFolderSettings replaces a folder's own settings. Referenced
@@ -560,6 +566,7 @@ func (r ResolvedSettings) values() map[string]any {
 		"bmc_credential_profile": r.BMCCredentialProfile.Value, "jump_host": r.JumpHost.Value,
 		"ssh_user": r.SSHUser.Value, "ssh_port": r.SSHPort.Value, "default_tags": r.DefaultTags.Value,
 		"terminal_font_size": r.TerminalFontSize.Value, "host_stats": r.HostStats.Value,
+		"shell_prompt": r.ShellPrompt.Value,
 	}
 }
 
@@ -588,6 +595,7 @@ func resolve(chain []node, overrides Settings) (ResolvedSettings, error) {
 	setDefault(&r.DefaultTags, def)
 	setDefault(&r.TerminalFontSize, def)
 	setDefault(&r.HostStats, def)
+	setDefault(&r.ShellPrompt, def)
 	return r, nil
 }
 

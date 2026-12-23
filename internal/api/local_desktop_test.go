@@ -80,7 +80,7 @@ func (f *fakeLocal) SetEnabled(_ context.Context, _ string, on bool) error {
 	f.on = on
 	return nil
 }
-func (f *fakeLocal) Open(_ context.Context, _, _, shell string, _, _ int) (LocalSession, error) {
+func (f *fakeLocal) Open(_ context.Context, _, _, shell string, _, _ int, _ string) (LocalSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.on || shell != "cmd" {

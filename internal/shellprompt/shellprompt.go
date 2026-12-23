@@ -1,0 +1,351 @@
+// Package shellprompt builds the Lumarack prompt for bash, zsh, PowerShell
+// and cmd (R0.12). The scripts are constants plus values of two closed lists,
+// the style and the environment: nothing a user or a host chose is ever part
+// of a script. Names a prompt shows (user, host, directory, branch) are read
+// by the shell at each prompt, with unprintable characters replaced, and are
+// never expanded a second time (T135).
+//
+// Nothing here runs anything: sshx and localterm start the shells.
+package shellprompt
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Style is how the prompt looks. The zero value is off.
+type Style string
+
+// The styles. Powerline uses the separator and branch glyphs that the
+// terminal draws itself; the others need no special glyph.
+const (
+	Off       Style = ""
+	Powerline Style = "powerline"
+	Blocks    Style = "blocks"
+	Plain     Style = "plain"
+)
+
+// ParseStyle accepts the three styles; anything else is not a style.
+func ParseStyle(s string) (Style, bool) {
+	switch v := Style(s); v {
+	case Powerline, Blocks, Plain:
+		return v, true
+	}
+	return Off, false
+}
+
+// Look is one prompt: a style and the host's environment ("" for none).
+type Look struct {
+	Style Style
+	Env   string
+}
+
+// env returns the environment's background colour and word. The colours are
+// ANSI ones, so they follow the terminal's colour scheme; the word is shown
+// too, so that colour never says it alone.
+func (l Look) env() (bg int, word string) {
+	switch l.Env {
+	case "prod":
+		return 41, "PROD"
+	case "staging":
+		return 43, "STAGING"
+	case "lab":
+		return 46, "LAB"
+	}
+	return 42, ""
+}
+
+// Probe is the fixed command that asks a host for its login shell before
+// anything is set up (T134). A device that is no POSIX host does not answer
+// in this form and gets a plain shell.
+const Probe = `printf 'lumarack-shell:%s\n' "$SHELL"`
+
+var probeLine = regexp.MustCompile(`^lumarack-shell:(/(?:[A-Za-z0-9._-]+/)*(bash|zsh))\r?$`)
+
+// ProbedShell reads Probe's output: the absolute path of bash or zsh, and
+// which of the two it is.
+func ProbedShell(out []byte) (path, name string, ok bool) {
+	for _, line := range strings.Split(string(out), "\n") {
+		if m := probeLine.FindStringSubmatch(line); m != nil {
+			return m[1], m[2], true
+		}
+	}
+	return "", "", false
+}
+
+// quote makes s one word of a POSIX shell.
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// Command is the exec command that starts the probed shell with the prompt.
+// Nothing is written on the host: bash reads its setup from a pipe, zsh gets
+// its prompt in the environment (T136). "" when there is nothing to do.
+func Command(path, name string, l Look) string {
+	if l.Style == Off {
+		return ""
+	}
+	switch name {
+	case "bash":
+		return "exec " + path + " --rcfile <(printf '%s' " + quote(BashRC(l)) + ") -i"
+	case "zsh":
+		return "PS1=" + quote(ZshPrompt(l)) + " exec " + path + " -o promptsubst -l"
+	}
+	return ""
+}
+
+// sgr is an ANSI colour sequence as bash's $'...' writes it, inside the
+// marks that tell readline it takes no room.
+func sgr(params ...int) string {
+	s := make([]string, len(params))
+	for i, p := range params {
+		s[i] = strconv.Itoa(p)
+	}
+	return `\[\e[` + strings.Join(s, ";") + `m\]`
+}
+
+const (
+	sep    = "\ue0b0" // the powerline separator
+	branch = "\ue0a0" // the powerline branch mark
+
+	black, white, blueBG, yellowBG, redBG, grayBG = 30, 97, 44, 43, 41, 100
+)
+
+// BashRC is the file bash reads instead of ~/.bashrc: it reads the login
+// files a login shell would, then sets the prompt, unless the user already
+// runs a prompt framework.
+func BashRC(l Look) string {
+	bg, word := l.env()
+	who := "${__lr_who}"
+	if word != "" {
+		who = word + " " + who
+	}
+	var ps1 strings.Builder
+	switch l.Style {
+	case Plain:
+		ps1.WriteString(sgr(1, bg-10) + who + sgr(0) + ":" + sgr(34) + "${__lr_dir}" + sgr(0) +
+			"${__lr_git:+ (}${__lr_git}${__lr_git:+)}${__lr_code:+ " + sgr(31) + "exit }${__lr_code}" + sgr(0) +
+			" ${__lr_sign} ")
+	default:
+		// A segment's colour, its text and, for the powerline style, the
+		// separator into the next one.
+		next := func(from, to int) string {
+			if l.Style == Powerline {
+				return "${__lr_sep:+" + sgr(from-10, to) + "}${__lr_sep}"
+			}
+			return ""
+		}
+		end := func(from int) string {
+			if l.Style == Powerline {
+				return sgr(0) + sgr(from-10) + "${__lr_sep}" + sgr(0)
+			}
+			return sgr(0)
+		}
+		// Root stands out whatever the environment is.
+		ps1.WriteString(`\[\e[${__lr_whocolor}m\] ` + who + " ")
+		if l.Style == Powerline {
+			ps1.WriteString(`\[\e[${__lr_whoedge};44m\]${__lr_sep}`)
+		}
+		ps1.WriteString(sgr(white, blueBG) + " ${__lr_dir} ")
+		ps1.WriteString("${__lr_git:+" + next(blueBG, yellowBG) + sgr(black, yellowBG) + " }${__lr_git:+${__lr_mark}}${__lr_git}${__lr_git:+ }")
+		ps1.WriteString("${__lr_git:+" + end(yellowBG) + "}${__lr_nogit:+" + end(blueBG) + "}")
+		ps1.WriteString("${__lr_code:+ " + sgr(white, redBG) + " exit }${__lr_code}${__lr_code:+ " + sgr(0) + "}")
+		ps1.WriteString(" ${__lr_sign} ")
+	}
+	whoColor, whoEdge := strconv.Itoa(black)+";"+strconv.Itoa(bg), strconv.Itoa(bg-10)
+	if bg == 41 {
+		whoColor = strconv.Itoa(white) + ";41"
+	}
+	// The glyphs need a UTF-8 locale, else readline counts their bytes.
+	glyphs := ""
+	if l.Style == Powerline {
+		glyphs = `case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in *[Uu][Tt][Ff]*) __lr_sep=$'\xee\x82\xb0' __lr_mark=$'\xee\x82\xa0 ';; esac` + "\n"
+	}
+	return `[ -r /etc/profile ] && . /etc/profile
+for __lr_f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [ -r "$__lr_f" ]; then . "$__lr_f"; break; fi
+done
+unset __lr_f
+__lr_sep= __lr_mark=
+__lr_user=${USER:-${LOGNAME:-${USERNAME:-$(id -un 2>/dev/null)}}}
+` + glyphs + `__lr_clean() { printf -v "$1" '%s' "${2//[^[:print:]]/?}"; }
+__lr_gitinfo() {
+  __lr_git=
+  local d=$PWD g= h= s= i=0
+  while [ -n "$d" ] && [ "$i" -lt 40 ]; do
+    if [ -d "$d/.git" ]; then g=$d/.git; break; fi
+    if [ -f "$d/.git" ]; then
+      IFS= read -r -n 4096 g < "$d/.git"
+      g=${g#gitdir: }
+      case $g in /*) ;; *) g=$d/$g ;; esac
+      break
+    fi
+    d=${d%/*}; i=$((i+1))
+  done
+  [ -n "$g" ] && [ -f "$g/HEAD" ] || return 0
+  IFS= read -r -n 256 h < "$g/HEAD"
+  case $h in
+    'ref: refs/heads/'*) h=${h#ref: refs/heads/} ;;
+    *) h=${h:0:8} s=detached ;;
+  esac
+  if [ -d "$g/rebase-merge" ] || [ -d "$g/rebase-apply" ]; then s=rebase; fi
+  [ -f "$g/MERGE_HEAD" ] && s=merge
+  [ -f "$g/CHERRY_PICK_HEAD" ] && s=cherry-pick
+  [ -f "$g/BISECT_LOG" ] && s=bisect
+  __lr_clean __lr_git "${h:0:80}${s:+ [$s]}"
+}
+__lr_osc7() {
+  local LC_ALL=C p=$PWD o= c i=0
+  [ "${#p}" -le 1024 ] || return 0
+  while [ "$i" -lt "${#p}" ]; do
+    c=${p:i:1}
+    case $c in
+      [A-Za-z0-9/._~-]) o+=$c ;;
+      *) printf -v c '%%%02X' "'$c"; o+=${c: -3} ;;
+    esac
+    i=$((i+1))
+  done
+  printf '\e]7;file://%s\a' "$o"
+}
+__lr_prompt() {
+  local code=$?
+  __lr_code= __lr_sign='$' __lr_whocolor=` + quote(whoColor) + ` __lr_whoedge=` + whoEdge + `
+  [ "$code" -eq 0 ] || __lr_code=$code
+  if [ "${EUID:-1}" -eq 0 ]; then __lr_sign='#' __lr_whocolor='97;41' __lr_whoedge=31; fi
+  __lr_clean __lr_who "${__lr_user}@${HOSTNAME%%.*}"
+  __lr_clean __lr_dir "${PWD/#$HOME/\~}"
+  __lr_gitinfo
+  __lr_nogit=; [ -n "$__lr_git" ] || __lr_nogit=1
+  __lr_osc7
+  return "$code"
+}
+if [ -z "${STARSHIP_SHELL-}" ] && [ -z "${OSH-}" ] && ! declare -F starship_precmd _omp_hook p10k >/dev/null 2>&1; then
+  shopt -s promptvars
+  PS1=` + quote(ps1.String()) + `
+  PROMPT_COMMAND="__lr_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+fi
+`
+}
+
+// ZshPrompt is the PS1 given to zsh in its environment. A prompt the user's
+// own start files set replaces it.
+func ZshPrompt(l Look) string {
+	bg, word := l.env()
+	color := map[int]string{41: "red", 42: "green", 43: "yellow", 46: "cyan"}[bg]
+	who := "%n@%m"
+	if word != "" {
+		who = word + " " + who
+	}
+	dir := `${${${PWD/#$HOME/~}//[^[:print:]]/?}//\%/%%}`
+	// The branch is read from .git without running git; the loop is one
+	// command substitution, whose output is not expanded again.
+	git := `$(d=$PWD; while [ -n "$d" ] && [ ! -e "$d/.git" ]; do d=${d%/*}; done; g=$d/.git; ` +
+		`if [ -f "$g" ]; then read -r g < "$g"; g=${g#gitdir: }; case $g in /*) ;; *) g=$d/$g ;; esac; fi; ` +
+		`if [ -n "$d" ] && [ -f "$g/HEAD" ]; then read -r h < "$g/HEAD"; h=${h#ref: refs/heads/}; ` +
+		`h=${h//[^[:print:]]/?}; print -rn -- " ${h//\%/%%} "; fi)`
+	mark := ""
+	if l.Style == Powerline {
+		mark = branch
+	}
+	switch l.Style {
+	case Plain:
+		return "%B%F{" + color + "}" + who + "%f%b:%F{blue}" + dir + "%f" + git + "%(?.. %F{red}exit %?%f) %# "
+	case Powerline:
+		return "%(!.%K{red}%F{white}.%K{" + color + "}%F{black}) " + who + " %(!.%F{red}.%F{" + color + "})%K{blue}" + sep +
+			"%F{white} " + dir + " %k%F{blue}" + sep + "%f" + "%F{yellow}" + mark + git + "%f%(?.. %K{red}%F{white} exit %? %k%f) %# "
+	}
+	return "%(!.%K{red}%F{white}.%K{" + color + "}%F{black}) " + who + " %K{blue}%F{white} " + dir + " %k%f%F{yellow}" +
+		git + "%f%(?.. %K{red}%F{white} exit %? %k%f) %# "
+}
+
+// PowerShell is the command PowerShell runs after the user's profile. It
+// replaces only the built-in prompt.
+func PowerShell(l Look) string {
+	if l.Style == Off {
+		return ""
+	}
+	bg, word := l.env()
+	who := `"$([Environment]::UserName)@$([Environment]::MachineName)"`
+	if word != "" {
+		who = `"` + word + ` $([Environment]::UserName)@$([Environment]::MachineName)"`
+	}
+	whoColor := "30;" + strconv.Itoa(bg)
+	if bg == 41 {
+		whoColor = "97;41"
+	}
+	sepExpr, markExpr := "''", "''"
+	if l.Style == Powerline {
+		sepExpr, markExpr = "[string][char]0xE0B0", "[string][char]0xE0A0 + ' '"
+	}
+	plain := "$false"
+	if l.Style == Plain {
+		plain = "$true"
+	}
+	return `if ((Get-Command prompt -ErrorAction SilentlyContinue).Definition -like '*PS $($executionContext.SessionState.Path.CurrentLocation)*' -and -not $env:STARSHIP_SHELL -and -not $env:POSH_SHELL_VERSION) {
+function global:prompt {
+  $ok = $?; $code = $global:LASTEXITCODE
+  $e = [string][char]27; $sep = ` + sepExpr + `; $mark = ` + markExpr + `
+  function clean($s) { ([string]$s) -replace '[\p{C}]', '?' }
+  $loc = $executionContext.SessionState.Path.CurrentLocation
+  $dir = clean $loc.Path
+  if ($HOME -and $dir.StartsWith($HOME, [StringComparison]::OrdinalIgnoreCase)) { $dir = '~' + $dir.Substring($HOME.Length) }
+  $git = ''
+  if ($loc.Provider.Name -eq 'FileSystem' -and -not $loc.ProviderPath.StartsWith('\\')) {
+    $d = $loc.ProviderPath
+    for ($i = 0; $d -and $i -lt 40; $i++) {
+      $g = [IO.Path]::Combine($d, '.git')
+      if ([IO.File]::Exists($g)) { $l = [IO.File]::ReadAllText($g).Trim() -replace '^gitdir: ', ''; $g = [IO.Path]::Combine($d, $l) }
+      if ([IO.File]::Exists([IO.Path]::Combine($g, 'HEAD'))) {
+        $h = [IO.File]::ReadAllText([IO.Path]::Combine($g, 'HEAD')).Trim()
+        if ($h.StartsWith('ref: refs/heads/')) { $git = $h.Substring(16) } elseif ($h.Length -ge 8) { $git = $h.Substring(0, 8) + ' [detached]' }
+        if ([IO.File]::Exists([IO.Path]::Combine($g, 'MERGE_HEAD'))) { $git += ' [merge]' }
+        if ([IO.Directory]::Exists([IO.Path]::Combine($g, 'rebase-merge'))) { $git += ' [rebase]' }
+        break
+      }
+      $d = [IO.Path]::GetDirectoryName($d)
+    }
+  }
+  $git = clean $git
+  $who = clean ` + who + `
+  $sign = '>' * ($nestedPromptLevel + 1)
+  $out = ''
+  if ($loc.Provider.Name -eq 'FileSystem') { $out += "$e]7;file:///" + [Uri]::EscapeDataString($loc.ProviderPath.Replace('\', '/')).Replace('%2F', '/').Replace('%3A', ':') + "$([char]7)" }
+  if (` + plain + `) {
+    $out += "$e[1;` + strconv.Itoa(bg-10) + `m$who$e[0m:$e[34m$dir$e[0m"
+    if ($git) { $out += " ($git)" }
+    if (-not $ok) { $out += " $e[31mfailed$e[0m" }
+  } else {
+    $out += "$e[` + whoColor + `m $who "
+    if ($sep) { $out += "$e[` + strconv.Itoa(bg-10) + `;44m$sep" }
+    $out += "$e[97;44m $dir "
+    $last = 34
+    if ($git) {
+      if ($sep) { $out += "$e[34;43m$sep" }
+      $out += "$e[30;43m $mark$git "; $last = 33
+    }
+    $out += "$e[0m"
+    if ($sep) { $out += "$e[$($last)m$sep$e[0m" }
+    if (-not $ok) { $out += " $e[97;41m failed $e[0m" }
+  }
+  $global:LASTEXITCODE = $code
+  "$out $sign "
+}
+}`
+}
+
+// CmdPrompt is cmd.exe's PROMPT variable: colours and the directory.
+func CmdPrompt(l Look) string {
+	if l.Style == Off {
+		return ""
+	}
+	return `$E[34m$P$E[0m$G$S`
+}
+
+// WSLScript is the sh command that starts a distribution's login shell with
+// the prompt. bash's setup travels as an argument and reaches it through a
+// pipe.
+func WSLScript(l Look) string {
+	return `s=$(getent passwd "$(id -u)" | cut -d: -f7); case ${s##*/} in ` +
+		`bash) exec "$s" -c 'exec "$0" --rcfile <(printf %s "$1") -i' "$s" ` + quote(BashRC(l)) + ` ;; ` +
+		`zsh) PS1=` + quote(ZshPrompt(l)) + ` exec "$s" -o promptsubst -l ;; ` +
+		`"") exec sh -l ;; *) exec "$s" -l ;; esac`
+}

@@ -11,4 +11,4 @@ func (noBackend) Shells() ([]Shell, error) { return nil, nil }
 
 func (noBackend) Elevated() bool { return false }
 
-func (noBackend) Start(Shell, int, int) (Process, error) { return nil, ErrUnsupported }
+func (noBackend) Start(Shell, int, int, Setup) (Process, error) { return nil, ErrUnsupported }

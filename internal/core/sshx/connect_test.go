@@ -73,9 +73,10 @@ type device struct {
 	run         func(cmd string, ch ssh.Channel) (uint32, bool)
 	maxSessions int
 
-	mu    sync.Mutex
-	open  int
-	execs []string
+	mu     sync.Mutex
+	open   int
+	shells int
+	execs  []string
 	// requests are the request types of sessions that ran exec.
 	requests []string
 	tries    int
@@ -214,6 +215,9 @@ func (d *device) session(nc ssh.NewChannel) {
 				d.size(p.Cols, p.Rows)
 			}
 		case "shell":
+			d.mu.Lock()
+			d.shells++
+			d.mu.Unlock()
 			_ = r.Reply(true, nil)
 			go func() {
 				d.echo(ch)

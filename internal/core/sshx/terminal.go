@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
 // ActionSession is the audit action for a terminal session's start and
@@ -131,6 +133,53 @@ type Terminal struct {
 	stats     *statsSampler
 }
 
+// Prompt is what the user wants of the Lumarack prompt for one terminal
+// (R0.12). The zero value leaves the shell as it is.
+type Prompt struct {
+	Style shellprompt.Style
+	// ByDefault applies the style where the host's shell_prompt setting is
+	// unset and the host is not prod.
+	ByDefault bool
+}
+
+// probeCommand asks a host for its login shell; the fixed command is the
+// only one a terminal's start runs (G11, T134).
+const probeCommand = shellprompt.Probe
+
+// Bounds of the shell probe.
+var probeLimits = execLimits{Output: 4 << 10, Timeout: 5 * time.Second}
+
+// promptCommand returns the command that starts the host's shell with the
+// prompt, or "" for a plain shell. It asks the host for its shell only when
+// the prompt is wanted there (T134): an unknown answer changes nothing.
+func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID string, p Prompt) string {
+	if p.Style == shellprompt.Off {
+		return ""
+	}
+	_, r, err := s.inv.HostSettings(ctx, workspaceID, c.HostID)
+	if err != nil {
+		return ""
+	}
+	env := ""
+	if r.Environment.Value != nil {
+		env = *r.Environment.Value
+	}
+	on := r.ShellPrompt.Value
+	switch {
+	case on != nil && !*on, on == nil && (!p.ByDefault || env == "prod"):
+		return ""
+	}
+	res, err := exec(ctx, c, probeCommand, probeLimits, nil)
+	if err != nil {
+		return ""
+	}
+	path, name, ok := shellprompt.ProbedShell(res.Stdout)
+	if !ok {
+		return ""
+	}
+	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env})
+}
+
 // OpenTerminal opens a shell with a PTY of the given size on an endpoint
 // (connect), through Connect: the host key, jump chain and credential rules
 // are Connect's, and Connect writes ssh.connect. The shell gets no
@@ -138,7 +187,7 @@ type Terminal struct {
 // once the shell runs, or a failure event if the device refuses it (G4,
 // T18).
 func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
-	size TerminalSize) (*Terminal, error) {
+	size TerminalSize, prompt ...Prompt) (*Terminal, error) {
 	if !size.Valid() {
 		return nil, ErrTerminalSize
 	}
@@ -155,7 +204,14 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 	t := &Terminal{Connection: c.ID, HostID: c.HostID, EndpointID: c.EndpointID, s: s, actorID: actorID,
 		workspaceID: workspaceID, client: c, ended: make(chan struct{}), gate: make(chan struct{})}
 	close(t.gate)
-	if err := t.start(cctx, size); err != nil {
+	var command string
+	if len(prompt) > 0 {
+		command = s.promptCommand(cctx, c, workspaceID, prompt[0])
+	}
+	if command != "" {
+		ev.Details["prompt"] = string(prompt[0].Style)
+	}
+	if err := t.start(cctx, size, command); err != nil {
 		_ = c.Close()
 		return nil, s.auditFailure(ctx, ev, err)
 	}
@@ -174,11 +230,11 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 // start opens the session, its PTY and the shell. A device that does not
 // answer is cut off with the handshake's bound. The device's refusal text
 // is not returned.
-func (t *Terminal) start(ctx context.Context, size TerminalSize) error {
+func (t *Terminal) start(ctx context.Context, size TerminalSize, command string) error {
 	sctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
 	stop := context.AfterFunc(sctx, func() { _ = t.client.Close() })
-	err := t.open(size)
+	err := t.open(size, command)
 	if !stop() || err != nil {
 		// Ends the goroutine that closes the output pipe, if it started.
 		t.end(EndError)
@@ -195,7 +251,7 @@ func (t *Terminal) start(ctx context.Context, size TerminalSize) error {
 	return nil
 }
 
-func (t *Terminal) open(size TerminalSize) error {
+func (t *Terminal) open(size TerminalSize, command string) error {
 	sess, err := t.client.newSession()
 	if err != nil {
 		return err
@@ -213,7 +269,12 @@ func (t *Terminal) open(size TerminalSize) error {
 	if t.stdin, err = sess.StdinPipe(); err != nil {
 		return err
 	}
-	if err := sess.Shell(); err != nil {
+	if command == "" {
+		err = sess.Shell()
+	} else {
+		err = sess.Start(command)
+	}
+	if err != nil {
 		return err
 	}
 	go func() {
