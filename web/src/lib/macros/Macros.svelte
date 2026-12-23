@@ -312,7 +312,7 @@
         </div>
       </form>
     {:else}
-      <div class="top">
+      <div class="lr-formrow">
         <Input label="Search macros" type="search" bind:value={query} maxlength={64} />
         {#if canPersonal}<Button onclick={() => startNew('personal')}>New personal macro</Button>{/if}
         {#if canShared}<Button onclick={() => startNew('shared')}>New shared macro</Button>{/if}
@@ -374,13 +374,6 @@
 {/if}
 
 <style>
-  .top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-2);
-  }
-
   .list {
     display: flex;
     flex-direction: column;

@@ -180,7 +180,7 @@
   {/if}
 {/snippet}
 
-<main class="credentials">
+<main class="credentials lr-page">
   <PageHeader
     title={pages.credentials.label}
     icon={pages.credentials.icon}

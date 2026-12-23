@@ -174,7 +174,7 @@
     </div>
   {/if}
 
-  <form class="link" onsubmit={addUser} aria-label="Add user">
+  <form class="lr-formrow" onsubmit={addUser} aria-label="Add user">
     <Input label="New username" name="new-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength={64} required bind:value={newName} />
     <Button type="submit" disabled={busy}>Add user</Button>
   </form>
@@ -235,7 +235,7 @@
   {/if}
 
   {#if linking}
-    <form class="link" onsubmit={submitLink} aria-label="Link {linking.username} to a provider">
+    <form class="lr-formrow" onsubmit={submitLink} aria-label="Link {linking.username} to a provider">
       <div class="lr-field">
         <label class="lr-field__label" for="link-provider">Provider</label>
         <select id="link-provider" class="lr-input" bind:value={provider}>
@@ -320,13 +320,6 @@
     flex-wrap: wrap;
     gap: var(--space-1);
     justify-content: flex-end;
-  }
-
-  .link {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-3);
   }
 
   .check {

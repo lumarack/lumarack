@@ -258,7 +258,7 @@ steps:
   void start();
 </script>
 
-<main class="runbooks">
+<main class="runbooks lr-page">
   <PageHeader
     title={pages.runbooks.label}
     icon={pages.runbooks.icon}

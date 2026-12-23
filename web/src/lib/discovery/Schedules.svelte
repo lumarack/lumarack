@@ -223,7 +223,7 @@
 
   {#if admin && schedules}
     {#if formOpen}
-      <form class="form" onsubmit={save} aria-label={editing ? 'Edit schedule' : 'New schedule'}>
+      <form class="form lr-formrow" onsubmit={save} aria-label={editing ? 'Edit schedule' : 'New schedule'}>
         <Input
           label="Range to scan"
           mono
@@ -299,15 +299,11 @@
   }
 
   .form {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--space-3);
+    align-self: stretch;
   }
 
   .buttons {
     display: flex;
     gap: var(--space-2);
-    align-self: flex-end;
   }
 </style>

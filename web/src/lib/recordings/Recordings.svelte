@@ -198,7 +198,7 @@
   void start();
 </script>
 
-<main class="recordings">
+<main class="recordings lr-page">
   <PageHeader
     title={pages.recordings.label}
     icon={pages.recordings.icon}

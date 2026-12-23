@@ -280,7 +280,7 @@
   {#if iso}<time datetime={iso} title={new Date(iso).toLocaleString()}>{relativeTime(new Date(iso))}</time>{/if}
 {/snippet}
 
-<main class="runs">
+<main class="runs lr-page">
   <PageHeader
     title={pages.runs.label}
     icon={pages.runs.icon}

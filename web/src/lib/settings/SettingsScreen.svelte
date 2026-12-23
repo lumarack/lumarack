@@ -203,7 +203,7 @@
   </label>
 {/snippet}
 
-<main class="settings">
+<main class="settings lr-page">
   <PageHeader
     title={pages.settings.label}
     icon={pages.settings.icon}

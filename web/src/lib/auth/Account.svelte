@@ -93,7 +93,7 @@
   });
 </script>
 
-<main class="account">
+<main class="account lr-page">
   <PageHeader title={pages.account.label} icon={pages.account.icon} description="How you sign in." />
   {#if shell?.desktop?.()}
     <EmptyState icon={pages.account.icon} text="The desktop app has no account to manage.">
@@ -132,7 +132,7 @@
         Link your account to a provider to sign in with it. This asks for your Lumarack password and then signs you in again
         at the provider. Your roles and workspaces stay as they are. To change or remove a link, ask an instance admin.
       </p>
-      <form class="link" onsubmit={begin} aria-label="Link a sign-in provider">
+      <form class="lr-formrow" onsubmit={begin} aria-label="Link a sign-in provider">
         <div class="lr-field">
           <label class="lr-field__label" for="sso-provider">Provider</label>
           <select id="sso-provider" class="lr-input" bind:value={choice} disabled={busy}>
@@ -158,7 +158,7 @@
     flex-direction: column;
     gap: var(--space-4);
     padding: var(--space-6);
-    max-width: 48rem;
+    --page-max: 48rem;
   }
 
   section,
@@ -173,13 +173,6 @@
   dl,
   dd {
     margin: 0;
-  }
-
-  .link {
-    display: flex;
-    align-items: flex-end;
-    flex-wrap: wrap;
-    gap: var(--space-3);
   }
 
   .ident {
