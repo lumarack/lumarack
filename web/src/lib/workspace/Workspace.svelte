@@ -2656,6 +2656,11 @@
     flex: 1;
   }
 
+  /* On a row of its own, so that Add and Tools keep their words. */
+  .actions > :global(.lr-btn) {
+    flex-basis: 100%;
+  }
+
   .open-notice {
     align-self: stretch;
     display: flex;
