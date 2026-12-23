@@ -214,7 +214,7 @@ describe('send dialog', () => {
 
 describe('a command from the assistant', () => {
   it('opens in the editor to be reviewed, and saves only on Save', async () => {
-    const server = routes({ [`POST ${base}/personal`]: { status: 201, body: snippet } });
+    const server = routes({ [`POST ${base}/personal`]: { status: 201, body: wire({ id: '0190c0de-0000-7000-8000-000000000009', name: 'Disk use', body: 'df -h' }) } });
     const { api, s } = await store();
     render(Macros, { context: apiContext(api), props: { store: s, canPersonal: true, canShared: false, onSend: () => {}, onClose: () => {}, prefill: 'df -h' } });
     expect(screen.getByLabelText<HTMLTextAreaElement>('Command').value).toBe('df -h');
