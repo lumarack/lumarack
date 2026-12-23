@@ -98,6 +98,8 @@ async function start({ desktop = false, env = 'lab', more = {} as Record<string,
 const side = (name: string) => screen.getByRole('group', { name: `Files of ${name}` });
 const row = (of: HTMLElement, name: string) => within(of).getByText(name).closest('tr')!;
 const rowNames = (of: HTMLElement) => [...of.querySelectorAll('tbody tr .name-cell > :nth-child(2)')].map((e) => e.textContent);
+/** Waits until a side has its listing: keys and buttons do nothing before. */
+const listed = (of: HTMLElement) => waitFor(() => expect(within(of).getByRole('button', { name: 'New folder' })).toBeEnabled());
 const key = (k: string, more: object = {}) => fireEvent.keyDown(document.activeElement!, { key: k, ...more });
 const dialog = () => screen.findByRole('dialog');
 const click = (of: HTMLElement, name: string | RegExp) => fireEvent.click(within(of).getByRole('button', { name }));
@@ -170,7 +172,7 @@ describe('the two sides', () => {
     await key('Home');
     await key('Enter');
     await waitFor(() => expect(posts(server, `${sftp('h1')}/list`).at(-1)).toEqual({ path: '/home/a/sub' }));
-    await within(own).findByRole('grid');
+    await listed(own);
     row(own, 'sub').focus();
     await key('Backspace');
     await waitFor(() => expect(posts(server, `${sftp('h1')}/list`)).toHaveLength(3));
@@ -196,6 +198,7 @@ describe('changes on a host', () => {
     await fireEvent.submit(d.querySelector('form')!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts(server, `${sftp('h1')}/mkdir`)).toEqual([{ path: '/home/a', name: 'new' }]);
+    await listed(own);
     await waitFor(() => expect(document.activeElement?.closest('tbody')).not.toBeNull());
 
     row(own, 'a.txt').focus();
@@ -208,6 +211,7 @@ describe('changes on a host', () => {
     await fireEvent.submit(d.querySelector('form')!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts(server, `${sftp('h1')}/rename`)[1]).toEqual({ path: '/home/a', name: 'a.txt', to: 'c.txt' });
+    await listed(own);
 
     await fireEvent.click(row(own, 'b.txt'));
     await click(own, 'Permissions');
@@ -220,6 +224,7 @@ describe('changes on a host', () => {
     await fireEvent.submit(d.querySelector('form')!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts(server, `${sftp('h1')}/chmod`)).toEqual([{ path: '/home/a', name: 'b.txt', mode: 0o4750 }]);
+    await listed(own);
 
     await fireEvent.click(row(own, 'sub'));
     await click(own, 'Delete');
