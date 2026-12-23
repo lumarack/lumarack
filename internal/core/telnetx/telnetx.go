@@ -41,8 +41,6 @@ const (
 	// IdleTimeout ends a session without traffic either way, as the BMC
 	// relay does.
 	IdleTimeout = 15 * time.Minute
-	// maxResolvedAddrs is how many resolved addresses are checked and tried.
-	maxResolvedAddrs = 8
 	// refusalWindow is how long a refusal for one user, target and reason
 	// is audited once.
 	refusalWindow = time.Minute

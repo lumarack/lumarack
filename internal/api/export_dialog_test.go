@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,58 @@ func TestExportDialogOneAtATime(t *testing.T) {
 	close(release)
 	if code := <-done; code != http.StatusOK || n != 1 {
 		t.Errorf("first request: %d, %d panels", code, n)
+	}
+}
+
+// The Windows webview sends no Content-Length: the desktop takes a small
+// body of unknown length, and still a bounded one.
+func TestStreamPostUnknownLength(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"small", `{"format":"json"}`, http.StatusOK},
+		{"too large", `{"format":"` + strings.Repeat("x", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
+	} {
+		target := filepath.Join(t.TempDir(), "inv.json")
+		h := newDialogHarness(t, &fakeExporter{content: "{}"},
+			func(context.Context, string) (string, error) { return target, nil }, true)
+		inner := h.h
+		h.h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.ContentLength = -1
+			inner.ServeHTTP(w, r)
+		})
+		if rec := h.do(t, http.MethodPost, dialogPath, tc.body, h.csrf(t)); rec.Code != tc.status {
+			t.Errorf("%s: %d %s", tc.name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The same for an upload: the desktop takes the length the page declares.
+func TestStreamPutUnknownLength(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query  string
+		status int
+	}{
+		{"?size=3&dir=/tmp&name=a", http.StatusNotFound}, // past the length check: no such host
+		{"", http.StatusLengthRequired},
+		{"?size=-1", http.StatusLengthRequired},
+	} {
+		th := newTerminalHarness(t)
+		dt := newDesktopTerminalAs(t, th, th.root)
+		path := "http://" + DesktopHost + "/api/workspaces/" + dt.a.ID + "/hosts/nope/endpoints/nope/sftp/file" + tc.query
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path, strings.NewReader("abc"))
+		r.ContentLength = -1
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("Origin", "http://"+DesktopHost)
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set(CSRFHeader, csrfToken(dt.token))
+		rec := httptest.NewRecorder()
+		dt.s.Handler().ServeHTTP(rec, r)
+		if rec.Code != tc.status {
+			t.Errorf("%q: %d %s", tc.query, rec.Code, rec.Body)
+		}
 	}
 }

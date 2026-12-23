@@ -99,6 +99,7 @@ func platformCore(app *application.App, o *desktopapp.Options) {
 	o.Origin = appOrigin
 	o.DirectSockets = true
 	o.SaveDialog = saveDialog(app)
+	o.ConfirmLocalTerminal = confirmLocalTerminal
 }
 
 // savePanel is the native pieces of the Save panel, replaced in tests.

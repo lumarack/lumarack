@@ -37,7 +37,7 @@ func (s *Service) checkAddress(ctx context.Context, addr string) (string, error)
 		return "", ErrInvalidAddress
 	}
 	if ip, err := netip.ParseAddr(clean); err == nil {
-		self, err := s.selfAddrs(ctx)
+		self, err := s.guard().Self(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -46,56 +46,6 @@ func (s *Service) checkAddress(ctx context.Context, addr string) (string, error)
 		}
 	}
 	return clean, nil
-}
-
-// selfAddrs returns a test for the server's own addresses: its interface
-// addresses (Own) exactly, and every address inside a Reserved prefix (the
-// configured listen and advertised addresses, trusted proxies and, in a
-// container, the default gateway). Addresses are compared unmapped and
-// without zones.
-func (s *Service) selfAddrs(ctx context.Context) (func(netip.Addr) bool, error) {
-	if s.cfg.Own == nil {
-		return nil, errors.New("listing interface addresses: not configured")
-	}
-	prefixes, err := s.cfg.Own()
-	if err != nil {
-		return nil, fmt.Errorf("listing interface addresses: %w", err)
-	}
-	own := make(map[netip.Addr]bool, len(prefixes))
-	for _, p := range prefixes {
-		own[p.Addr().WithZone("").Unmap()] = true
-	}
-	var reserved []netip.Prefix
-	if s.cfg.Reserved != nil {
-		got, err := s.cfg.Reserved(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("listing reserved addresses: %w", err)
-		}
-		for _, p := range got {
-			reserved = append(reserved, unmapPrefix(p))
-		}
-	}
-	return func(a netip.Addr) bool {
-		a = a.WithZone("").Unmap()
-		if own[a] {
-			return true
-		}
-		for _, p := range reserved {
-			if p.Contains(a) {
-				return true
-			}
-		}
-		return false
-	}, nil
-}
-
-// unmapPrefix returns p masked, with an IPv4-mapped address as IPv4.
-func unmapPrefix(p netip.Prefix) netip.Prefix {
-	a := p.Addr().WithZone("")
-	if a.Is4In6() {
-		return netip.PrefixFrom(a.Unmap(), max(p.Bits()-96, 0)).Masked()
-	}
-	return netip.PrefixFrom(a, p.Bits()).Masked()
 }
 
 func validPort(p int) bool { return p >= 1 && p <= 65535 }

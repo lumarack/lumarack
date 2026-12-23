@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -50,6 +52,24 @@ func TestBulkAndFavoriteRoutes(t *testing.T) {
 	}
 	call(oh.viewer, "/hosts/bulk/apply", `{"hosts":["h1"],"action":"delete"}`, http.StatusForbidden)
 	call(oh.ops, "/hosts/bulk/apply", `{"hosts":[],"action":"delete"}`, http.StatusBadRequest)
+	// Over the limit, and another workspace's host.
+	many := make([]string, inventory.MaxBulkHosts+1)
+	for i := range many {
+		many[i] = `"h` + strconv.Itoa(i) + `"`
+	}
+	call(oh.ops, "/hosts/bulk/apply", `{"hosts":[`+strings.Join(many, ",")+`],"action":"delete"}`, http.StatusBadRequest)
+	if _, err := oh.db.ExecContext(t.Context(), `INSERT INTO hosts (id, workspace_id, name, setting_overrides)
+		VALUES ('other', ?, 'theirs', '{}')`, oh.b.ID); err != nil {
+		t.Fatal(err)
+	}
+	foreign := call(oh.ops, "/hosts/bulk/apply", `{"hosts":["other"],"action":"delete"}`, http.StatusOK)
+	if len(foreign.Hosts) != 1 || foreign.Hosts[0].Error == "" {
+		t.Fatalf("another workspace's host: %+v", foreign)
+	}
+	var kept int
+	if err := oh.db.QueryRowContext(t.Context(), `SELECT count(*) FROM hosts WHERE id = 'other'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("the other workspace's host: %d %v", kept, err)
+	}
 	call(oh.ops, "/hosts/bulk/apply", `{"hosts":["h1","h1"],"action":"delete"}`, http.StatusBadRequest)
 	call(oh.ops, "/hosts/bulk/apply", `{"hosts":["h1","h2"],"action":"tags","addTags":["role:db"]}`, http.StatusOK)
 	var n int
@@ -78,6 +98,24 @@ func TestBulkAndFavoriteRoutes(t *testing.T) {
 	for _, h := range got.Hosts {
 		if h.Error != "" {
 			t.Fatalf("delete %+v", got)
+		}
+	}
+}
+
+// The connection test is limited per user (T107).
+func TestConnectionTestRate(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	path := "/api/workspaces/" + th.a.ID + "/connection-test"
+	for i := range scansPerUser + 1 {
+		rec := th.do(t, req{method: "POST", path: path, cookie: th.ops,
+			body: `{"kind":"ssh","address":"127.0.0.1","port":22}`})
+		want := http.StatusBadRequest
+		if i == scansPerUser {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("test %d: %d %s", i+1, rec.Code, rec.Body)
 		}
 	}
 }

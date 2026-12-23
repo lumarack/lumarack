@@ -32,7 +32,7 @@ var (
 	ErrTooManyHosts     = errors.New("the workspace already holds the maximum number of hosts")
 	ErrTooManyEndpoints = errors.New("the host already has the maximum number of endpoints")
 	ErrInUse            = errors.New("the host is the jump host of folders or hosts")
-	ErrInvalidKind      = errors.New("endpoint kind must be ssh, bmc or https")
+	ErrInvalidKind      = errors.New("endpoint kind must be ssh, bmc, https, vnc or rdp")
 	ErrInvalidAddress   = errors.New("address must be an IP address or DNS name that is not loopback, link-local or multicast")
 	ErrInvalidPort      = errors.New("port must be between 1 and 65535")
 	ErrInvalidDriver    = errors.New("driver is not valid for this endpoint kind")

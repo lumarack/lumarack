@@ -9,6 +9,9 @@
   (T10.5b2) says "Serial" with its port, host and environment (or that it
   has no host), shows its line settings, and sends a BREAK only after a
   confirmation; it never moves, broadcasts, splits or asks for statistics.
+  A local pane (R0.11, desktop only) says "This computer" and has its own
+  edge instead of an environment; its socket takes no query but the size,
+  it never reconnects by itself, and it is never moved.
 -->
 <script lang="ts">
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
@@ -29,6 +32,8 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
+  import { localTerminalPath } from '../local/local';
   import { hostFontSize, resolvedSettings, telnetTerminalPath, terminalPath } from '../workspace/api';
   import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import type { Environment } from '../types';
@@ -195,8 +200,11 @@
   const telnet = $derived(tab.kind === 'telnet');
   /** A serial pane (T10.5b2): fixed when the pane opens. */
   const serial = $derived(tab.kind === 'serial' && !!tab.serial);
-  /** Telnet and serial sockets close on stats, group and detach messages, and a serial pane never splits. */
-  const plain = $derived(telnet || serial);
+  /** A local pane (R0.11): fixed when the pane opens. */
+  const local = $derived(tab.kind === 'local');
+  const elevated = $derived(!!(session?.elevated || tab.local?.elevated));
+  /** Telnet, serial and local sockets close on stats, group and detach messages, and a serial pane never splits. */
+  const plain = $derived(telnet || serial || local);
   const split = $derived(serial ? undefined : onSplit);
   /** Telnet and serial panes have no window moves or MultiExec: the server would close the socket. */
   const move = $derived(plain ? undefined : onMove);
@@ -447,8 +455,14 @@
       term = t;
       t.fit();
       const sp = tab.serial;
-      const path =
-        serial && sp
+      // The web has no local terminals: nothing is asked for there.
+      if (local && !desktop) {
+        failure = 'A local terminal opens only in the desktop app.';
+        return;
+      }
+      const path = local
+        ? localTerminalPath(tab.workspace, tab.local?.shellId ?? tab.endpointId)
+        : serial && sp
           ? serialTerminalPath(tab.workspace, sp.portId)
           : telnet
             ? telnetTerminalPath(tab.workspace, tab.hostId, tab.endpointId)
@@ -478,7 +492,7 @@
               (d) => t.write(d),
               undefined,
               null,
-              { telnet, serial },
+              { telnet, serial, local },
             );
         session = s;
         onSession?.(s);
@@ -511,7 +525,7 @@
         // Before it is sent, so the mark is where its echo will begin.
         if (userInput) recorder?.typed(tab.id, d);
         session?.input(d);
-        if (userInput && !plain) onTyped?.(d);
+        if (userInput && (!plain || local)) onTyped?.(d);
       });
       // Mouse reports in some modes: one byte per character. Never mirrored.
       t.onBinary((d) => session?.input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
@@ -577,11 +591,16 @@
   class="pane"
   class:hidden={!visible}
   class:broadcast={!!broadcastMode}
-  aria-label="{serial ? `Serial console on ${tab.endpoint}, ${tab.serial?.hostTied ? `host ${tab.hostName}` : 'no host'}` : `Terminal on ${tab.hostName}`}{telnet ? ', Telnet, unencrypted' : ''}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
+  class:local
+  aria-label="{local ? `Local terminal ${tab.hostName} on this computer${elevated ? ', Administrator' : ''}` : serial ? `Serial console on ${tab.endpoint}, ${tab.serial?.hostTied ? `host ${tab.hostName}` : 'no host'}` : `Terminal on ${tab.hostName}`}{telnet ? ', Telnet, unencrypted' : ''}{session?.recording ? ', recorded' : ''}{broadcastMode ? `, receives broadcast ${broadcastMode} input` : ''}"
 >
-  <header class="head edge-{env}" class:focused class:flash>
+  <header class="head edge-{local ? 'local' : env}" class:focused class:flash>
     <span class="label name">{tab.hostName}</span>
-    <EnvironmentTag environment={tab.environment} />
+    {#if local}
+      <LocalBadges {elevated} />
+    {:else}
+      <EnvironmentTag environment={tab.environment} />
+    {/if}
     {#if telnet}
       <!-- T9.7 Decision 7: beside the environment, on every Telnet pane. -->
       <span class="telnet" title="Telnet is unencrypted and has no device identity.">
@@ -604,7 +623,7 @@
         <Badge status="warn" label="Recording" />
       </span>
     {/if}
-    <span class="mono-small muted extra" title={tab.endpoint}>{tab.endpoint}</span>
+    {#if !local}<span class="mono-small muted extra" title={tab.endpoint}>{tab.endpoint}</span>{/if}
     <span class="state small">
       {#if failure}
         <span role="alert">{failure}</span>
@@ -738,6 +757,11 @@
       <Button onclick={() => reconnector.now()}>Reconnect now</Button>
       <Button onclick={stopReconnect}>Stop</Button>
     </div>
+  {:else if tab.disconnected && local}
+    <div class="ended">
+      <p class="small">A terminal of this computer. Nothing runs until you open it again.</p>
+      <Button onclick={onReconnect}>Open again</Button>
+    </div>
   {:else if tab.disconnected}
     <div class="ended">
       <p class="small">
@@ -758,7 +782,7 @@
       {:else if !plain && credentialCodes.includes(ended.code)}
         <Button onclick={onShowHostKey}>Show host settings</Button>
       {/if}
-      <Button onclick={onReconnect}>Reconnect</Button>
+      <Button onclick={onReconnect}>{local ? 'Open again' : 'Reconnect'}</Button>
     </div>
   {/if}
   <div class="screen" bind:this={screen}></div>
@@ -922,6 +946,15 @@
 
   .edge-lab {
     box-shadow: inset 0 3px 0 var(--env-lab);
+  }
+
+  .edge-local {
+    box-shadow: inset 0 3px 0 var(--ink-100);
+  }
+
+  /* This computer, not a server (R0.11): a double edge down the pane. */
+  .pane.local {
+    border-left: var(--space-1) double var(--ink-100);
   }
 
   /* The focused pane of a split tab: the amber marker, as on the active tab. */

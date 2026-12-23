@@ -9,6 +9,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { gridLayout } from './grid';
 import { MacroRecorder } from '../macros/recorder.svelte';
+import type { LocalPane } from '../local/local';
 import type { SerialPane } from '../serial/serial';
 import type { Environment } from '../types';
 import { Broadcast } from './multiexec.svelte';
@@ -47,8 +48,13 @@ export interface TerminalTarget {
  * (T10.5b2) is the same on a local port: hostId is the tied host or '', and
  * endpointId is the port's ID (valid only until the ports are listed again).
  * An empty pane (R0.10) waits for a host and holds nothing to save.
+ * A local pane (R0.11, desktop only) is a shell of this computer: no host,
+ * and endpointId is the shell's ID. Like serial, its socket has no window
+ * moves, server-side MultiExec or host statistics.
+ * A VNC pane (R0.11) shows a screen: endpointId is the VNC endpoint's ID,
+ * and it has no terminal, so none of MultiExec, moves or statistics apply.
  */
-export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'empty';
+export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc' | 'empty';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -61,10 +67,12 @@ export interface Pane extends TerminalTarget {
   restored?: 'layout' | 'session';
   /** A serial pane's port and line settings. */
   serial?: SerialPane;
+  /** A local pane's shell. */
+  local?: LocalPane;
 }
 
-/** A pane of a restored tab: where it connects, and a serial pane's port. */
-export type RestoreTarget = TerminalTarget & { kind: PaneKind; serial?: SerialPane };
+/** A pane of a restored tab: where it connects, and a serial pane's port or a local pane's shell. */
+export type RestoreTarget = TerminalTarget & { kind: PaneKind; serial?: SerialPane; local?: LocalPane };
 
 /** How a pane opens: on a new terminal, attached to a detached one, or not at all. */
 export interface OpenAs {
@@ -73,6 +81,8 @@ export interface OpenAs {
   disconnected?: boolean;
   /** A serial pane's data (kind 'serial'). */
   serial?: SerialPane;
+  /** A local pane's shell (kind 'local'). */
+  local?: LocalPane;
 }
 
 /** A leaf, or two parts side by side ('row') or one above the other ('column'). */
@@ -179,7 +189,7 @@ export class TerminalTabs {
   #pane(target: TerminalTarget, kind: PaneKind, as: OpenAs = {}): Pane {
     const id = this.#next++;
     if (as.ticket) this.#tickets.set(id, as.ticket);
-    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected, ...(as.serial ? { serial: as.serial } : {}) });
+    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected, ...(as.serial ? { serial: as.serial } : {}), ...(as.local ? { local: as.local } : {}) });
     // The state's own (proxied) object, which later changes go through.
     return this.panes[this.panes.length - 1];
   }
@@ -225,11 +235,11 @@ export class TerminalTabs {
     return true;
   }
 
-  /** Puts a host in an empty pane, at the same place. */
-  fill(id: number, target: TerminalTarget, kind: PaneKind = 'terminal'): Pane | null {
+  /** Puts a host (or a local shell) in an empty pane, at the same place. */
+  fill(id: number, target: TerminalTarget, kind: PaneKind = 'terminal', as: OpenAs = {}): Pane | null {
     const tab = this.tabOf(id);
     if (!tab || this.pane(id)?.kind !== 'empty') return null;
-    const pane = this.#pane(target, kind);
+    const pane = this.#pane(target, kind, as);
     tab.layout = replace(tab.layout, id, () => ({ pane: pane.id }))!;
     tab.focused = pane.id;
     this.panes = this.panes.filter((p) => p.id !== id);
@@ -311,13 +321,14 @@ export class TerminalTabs {
   /**
    * Opens a terminal on target at the edge of pane `at`, which takes the
    * focus. Refused (null) past maxPanes. kind is 'telnet' only for a split
-   * of a Telnet pane, whose target is a Telnet target (T9.7).
+   * of a Telnet pane, whose target is a Telnet target (T9.7), 'local' for a
+   * shell of this computer and 'vnc' for a VNC screen (R0.11).
    */
-  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' = 'terminal'): Pane | null {
+  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' | 'local' | 'vnc' = 'terminal', as: OpenAs = {}): Pane | null {
     const tab = this.tabOf(at);
     if (!tab || !this.canSplit(tab)) return null;
     // A split always opens a terminal, also beside a files pane.
-    const pane = this.#pane(target, kind);
+    const pane = this.#pane(target, kind, as);
     this.#insert(tab, at, edge, pane.id);
     return pane;
   }
@@ -344,8 +355,8 @@ export class TerminalTabs {
   restore(root: Tree<RestoreTarget>, from: 'layout' | 'session' = 'layout'): TerminalTab {
     const build = (n: Tree<RestoreTarget>): Layout => {
       if ('pane' in n) {
-        const { kind, serial, ...target } = n.pane;
-        const pane = this.#pane(target, kind, { disconnected: true, serial });
+        const { kind, serial, local, ...target } = n.pane;
+        const pane = this.#pane(target, kind, { disconnected: true, serial, local });
         pane.restored = from;
         return { pane: pane.id };
       }

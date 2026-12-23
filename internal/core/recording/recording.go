@@ -321,14 +321,24 @@ func (s *Service) PlanSerial(ctx context.Context, actorID, username, workspaceID
 	if hostID != "" {
 		return s.Plan(ctx, actorID, username, workspaceID, hostID)
 	}
+	return s.planUnhosted(ctx, actorID, username, workspaceID, "serial: "+portLabel, "serial:"+auditID(portLabel))
+}
+
+// PlanLocal is Plan for a shell of this computer (R0.11), which is tied to
+// no host: recorded only when the workspace records all sessions.
+func (s *Service) PlanLocal(ctx context.Context, actorID, username, workspaceID, shellLabel string) (Plan, error) {
+	return s.planUnhosted(ctx, actorID, username, workspaceID, "local: "+shellLabel, "local:"+auditID(shellLabel))
+}
+
+func (s *Service) planUnhosted(ctx context.Context, actorID, username, workspaceID, name, target string) (Plan, error) {
 	pol, err := s.Policy(ctx, workspaceID)
 	if err != nil || pol.Mode != ModeAll {
 		return Plan{}, err
 	}
 	p := Plan{record: true, mode: pol.Mode, workspaceID: workspaceID, actorID: actorID, username: username,
-		hostName: "serial: " + portLabel}
+		hostName: name}
 	if reason := s.spaceProblem(ctx); reason != "" {
-		ev := newEvent(ActionRecording, actorID, workspaceID, "serial:"+auditID(portLabel))
+		ev := newEvent(ActionRecording, actorID, workspaceID, target)
 		ev.Details["phase"], ev.Details["mode"] = "start", string(pol.Mode)
 		return Plan{}, s.failure(ctx, ev, reason, ErrUnavailable)
 	}

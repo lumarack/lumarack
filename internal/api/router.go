@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -426,7 +427,8 @@ const streamIdle = 60 * time.Second
 func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 	method, _, _ := strings.Cut(pattern, " ")
 	workspaceRoute := a.kind == accessWorkspace && (method == http.MethodGet || method == http.MethodPut || method == http.MethodPost)
-	instanceDownload := a.kind == accessInstance && method == http.MethodGet
+	// A desktop POST that waits for a dialog of the operating system.
+	instanceDownload := a.kind == accessInstance && (method == http.MethodGet || method == http.MethodPost && rt.desktop)
 	if !workspaceRoute && !instanceDownload {
 		panic(fmt.Sprintf("api: stream route %q must be a GET, PUT or POST workspace route or a GET instance route", pattern))
 	}
@@ -451,12 +453,22 @@ func (rt *router) stream(pattern string, a access, h http.HandlerFunc) {
 				writeError(w, http.StatusUnsupportedMediaType, "Send the request as application/json.")
 				return
 			}
-			if r.ContentLength < 0 || r.ContentLength > maxBodyBytes {
+			// The Windows webview sends no Content-Length, so on the desktop
+			// the length may be unknown; the body is bounded either way.
+			if r.ContentLength > maxBodyBytes || r.ContentLength < 0 && !rt.desktop {
 				writeError(w, http.StatusRequestEntityTooLarge, "The request is too large.")
 				return
 			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		case http.MethodPut:
 			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			// The Windows webview sends bytes without a length: the desktop
+			// takes the page's size, and the handler reads no more than it.
+			if rt.desktop && r.ContentLength < 0 {
+				if n, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64); err == nil && n >= 0 {
+					r.ContentLength = n
+				}
+			}
 			switch {
 			case err != nil || mediaType != "application/octet-stream":
 				writeError(w, http.StatusUnsupportedMediaType, "Send the file as application/octet-stream.")

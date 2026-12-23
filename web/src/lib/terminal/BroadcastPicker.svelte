@@ -9,6 +9,7 @@
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import Input from '../components/Input.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
   import { prodFirst } from './multiexec.svelte';
   import type { Pane } from './tabs.svelte';
 
@@ -17,21 +18,26 @@
     panes: Pane[];
     /** Chosen to start with. */
     chosen: number[];
+    /** Connected local terminals (R0.11): listed apart, never chosen to start with. */
+    locals?: Pane[];
     onStart: (ids: number[], workspace: string, prodTyped: boolean) => void;
     onClose: () => void;
   }
 
-  let { panes, chosen, onStart, onClose }: Props = $props();
+  let { panes, chosen, locals = [], onStart, onClose }: Props = $props();
 
   // The workspace of the first pane chosen, or of the first pane: a group
   // holds one workspace's terminals.
   const workspace = $derived(panes.find((p) => chosen.includes(p.id))?.workspace ?? panes[0]?.workspace ?? '');
   const listed = $derived(prodFirst(panes.filter((p) => p.workspace === workspace)));
   // svelte-ignore state_referenced_locally
-  let picked = $state<number[]>([...chosen]);
+  let picked = $state<number[]>(chosen.filter((id) => !locals.some((p) => p.id === id)));
   let typed = $state('');
 
   const pickedPanes = $derived(listed.filter((p) => picked.includes(p.id)));
+  const listedLocals = $derived(locals.filter((p) => p.workspace === workspace));
+  const pickedLocals = $derived(listedLocals.filter((p) => picked.includes(p.id)));
+  const total = $derived(pickedPanes.length + pickedLocals.length);
   const hasProd = $derived(pickedPanes.some((p) => p.environment === 'prod'));
   const confirmed = $derived(!hasProd || typed === 'prod');
 
@@ -43,7 +49,7 @@
     e.preventDefault();
     if (pickedPanes.length === 0 || !confirmed) return;
     onStart(
-      pickedPanes.map((p) => p.id),
+      [...pickedPanes, ...pickedLocals].map((p) => p.id),
       workspace,
       hasProd,
     );
@@ -75,6 +81,22 @@
         </ul>
       </fieldset>
     {/if}
+    {#if listedLocals.length > 0 && listed.length > 0}
+      <fieldset>
+        <legend class="label">This computer</legend>
+        <ul>
+          {#each listedLocals as p (p.id)}
+            <li>
+              <label>
+                <input type="checkbox" checked={picked.includes(p.id)} onchange={(e) => toggle(p.id, e.currentTarget.checked)} />
+                <span class="name">{p.hostName}</span>
+                <LocalBadges elevated={p.local?.elevated} />
+              </label>
+            </li>
+          {/each}
+        </ul>
+      </fieldset>
+    {/if}
     {#if hasProd}
       <Input
         label="Type prod to include production hosts"
@@ -90,9 +112,9 @@
         type="submit"
         variant={hasProd ? 'danger' : 'primary'}
         disabled={pickedPanes.length === 0 || !confirmed}
-        disabledReason={pickedPanes.length === 0 ? 'Choose at least one terminal.' : 'Type prod first.'}
+        disabledReason={pickedPanes.length === 0 ? (locals.length ? 'Choose at least one server terminal.' : 'Choose at least one terminal.') : 'Type prod first.'}
       >
-        Broadcast to {pickedPanes.length} terminal{pickedPanes.length === 1 ? '' : 's'}
+        Broadcast to {total} terminal{total === 1 ? '' : 's'}
       </Button>
     </div>
   </form>

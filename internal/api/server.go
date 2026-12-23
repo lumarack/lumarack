@@ -22,6 +22,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/transfer"
 )
 
 const (
@@ -206,6 +207,17 @@ type Config struct {
 	// Serial serves the serial console of this computer (desktop mode only,
 	// T10.5, T94); the server never sets it, and its routes are then absent.
 	Serial Serial
+	// LocalTerminal serves the shells of this computer (desktop build and
+	// mode only, R0.11); nil leaves the routes out.
+	LocalTerminal LocalTerminal
+	// LocalFiles serves this computer's side of the file view (desktop
+	// build and mode only).
+	LocalFiles LocalFiles
+	// Remote opens VNC and RDP endpoints (R0.11).
+	Remote Remote
+	// RDPClient starts this computer's Remote Desktop client (desktop mode
+	// only); nil leaves the route out.
+	RDPClient RDPClient
 	// SerialPrefs keeps each user's remembered serial ports (T10.5b2); nil
 	// answers 500 on its routes (tests).
 	SerialPrefs SerialPrefs
@@ -237,6 +249,8 @@ type Server struct {
 	terminals *terminalRegistry
 	// files are the held SFTP connections, closed on shutdown.
 	files *filesRegistry
+	// jobs are the file view's transfers.
+	jobs *transfer.Jobs
 	// health caches the vault state for /healthz and /readyz.
 	health healthCache
 	// handler is what Handler returns: in desktop mode the in-process
@@ -285,7 +299,7 @@ func NewServer(cfg Config) *Server {
 		cfg.AllowedHosts = []string{host}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg, scheme), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry(), files: newFilesRegistry(), tickets: newSocketTickets(cfg.Now),
+		terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
 		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
 	if cfg.Desktop == nil {
@@ -392,10 +406,12 @@ func (s *Server) routes() http.Handler {
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
 		s.terminals.closeSession(ref)
-		s.files.closeSession(ref)
+		wait := s.jobs.EndSession(ref)
 		if s.cfg.BMC != nil {
 			s.cfg.BMC.EndAppSession(context.Background(), ref)
 		}
+		wait()
+		s.files.closeSession(ref)
 	}
 	ah.register(rt)
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
@@ -459,6 +475,7 @@ func (s *Server) routes() http.Handler {
 	}
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
+	(&remoteHandlers{s: s.cfg.Remote, rdp: s.cfg.RDPClient, th: th, logger: s.logger}).register(rt, s.cfg.Desktop != nil)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
 	if s.cfg.filesCheckInterval > 0 {
 		fh.checkIn = s.cfg.filesCheckInterval
@@ -470,6 +487,9 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
+	files := &fileHandlers{sftp: fh, jobs: s.jobs, authz: s.cfg.RBAC}
+	s.registerLocalFiles(rt, files)
+	files.register(rt)
 	bh := newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now)
 	if s.cfg.Desktop != nil {
 		bh.open = s.cfg.DesktopOpen
@@ -493,6 +513,7 @@ func (s *Server) routes() http.Handler {
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
+		s.registerLocalTerminal(rt, th)
 		if s.cfg.Serial != nil {
 			(&serialHandlers{s: s.cfg.Serial, th: th, hosts: s.cfg.Inventory, authz: s.cfg.RBAC, prefs: s.cfg.SerialPrefs, logger: s.logger}).register(rt)
 		}
@@ -567,7 +588,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
-	s.files.closeSession(ref)
+	wait := s.jobs.EndSession(ref)
 	s.forwards.closeSession(ref)
 	if s.cfg.Serial != nil {
 		// Lock releases every port at once, before the terminals end by themselves,
@@ -576,12 +597,24 @@ func (s *Server) endLocal(ref string) {
 			s.logger.Error("closing serial ports", "err", err)
 		}
 	}
+	if s.cfg.LocalTerminal != nil {
+		s.cfg.LocalTerminal.CloseAll("locked")
+	}
+	if s.cfg.RDPClient != nil {
+		s.cfg.RDPClient.CloseAll()
+	}
 	s.terminals.closeSession(ref)
 	if s.cfg.BMC != nil {
 		s.cfg.BMC.EndAppSession(context.Background(), ref)
 	}
 	if s.cfg.DesktopWindows != nil {
 		s.cfg.DesktopWindows.CloseAll()
+	}
+	// Last, so that a transfer's cleanup holds nothing else open.
+	wait()
+	s.files.closeSession(ref)
+	if s.cfg.LocalFiles != nil {
+		s.cfg.LocalFiles.CloseAll()
 	}
 }
 
@@ -737,6 +770,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	// and wait for their end events.
 	s.terminals.closeAll()
 	defer s.terminals.wait(shutdownCtx)
+	s.jobs.Close(shutdownCtx)
 	s.files.closeAll()
 	defer s.files.wait(shutdownCtx)
 	s.forwards.closeAll()

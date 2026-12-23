@@ -507,7 +507,12 @@ func (s *Service) exportDoc(ctx context.Context, workspaceID string) (Doc, error
 		}
 		x := Host{Name: h.Name, Folder: nilIfEmpty(path), Notes: h.Notes, Tags: nilIfEmpty(h.Tags), Settings: st}
 		for _, e := range h.Endpoints {
-			x.Endpoints = append(x.Endpoints, Endpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver})
+			out := Endpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver,
+				Username: e.Username, Domain: e.Domain}
+			if e.Via == inventory.ViaSSH {
+				out.Via = e.Via
+			}
+			x.Endpoints = append(x.Endpoints, out)
 		}
 		d.Hosts = append(d.Hosts, x)
 	}

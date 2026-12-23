@@ -14,6 +14,9 @@ type Duplicate struct {
 	// SkippedProfiles means the source names a credential profile of its
 	// own that the caller may not assign (T45), so the copy inherits.
 	SkippedProfiles bool
+	// SkippedJumpHost means the source names a jump host of its own that
+	// the caller may not choose (T10.1), so the copy inherits.
+	SkippedJumpHost bool
 }
 
 // DuplicateHost creates a copy of a host in the same folder, named "name
@@ -48,6 +51,16 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 			return Duplicate{}, err
 		}
 	}
+	if own.JumpHost != nil {
+		err := org.AuthorizeJumpHost(ctx, s.authz, actorID, workspaceID, *own.JumpHost)
+		switch {
+		case errors.Is(err, org.ErrUnknownRef), errors.Is(err, org.ErrJumpHostPermission):
+			own.JumpHost = nil
+			out.SkippedJumpHost = true
+		case err != nil:
+			return Duplicate{}, err
+		}
+	}
 	tags, err := ownTags(ctx, s.db, workspaceID, h.ID)
 	if err != nil {
 		return Duplicate{}, err
@@ -62,7 +75,8 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 		in.Settings = &own
 	}
 	for _, e := range eps {
-		in.Endpoints = append(in.Endpoints, NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver})
+		in.Endpoints = append(in.Endpoints, NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver,
+			Remote: e.Remote})
 	}
 	out.CreatedHost, err = s.CreateHostSetup(ctx, actorID, workspaceID, in)
 	if err != nil {

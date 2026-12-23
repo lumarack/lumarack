@@ -3,10 +3,10 @@
 // with its endpoints, tags and own settings, and saying what each setting
 // would inherit. Nothing here resolves a name or opens a connection: a
 // pasted target is only text split into fields.
-import type { EndpointKind, HostSetup, OwnSettings, ResolvedSetting, ResolvedSettings, SettingKey } from './api';
+import type { EndpointKind, HostSetup, OwnSettings, RemoteSettings, ResolvedSetting, ResolvedSettings, SettingKey } from './api';
 import { defaultFontSize, fontSizeHelp, fontSizeOf, linesOf, sourceText, valueText } from './detail';
 
-export const defaultPorts: Record<EndpointKind, number> = { ssh: 22, bmc: 443, https: 443 };
+export const defaultPorts: Record<EndpointKind, number> = { ssh: 22, bmc: 443, https: 443, vnc: 5900, rdp: 3389 };
 
 /** A target typed or pasted into an address field. */
 export interface Target {
@@ -87,6 +87,24 @@ export interface EndpointRow {
   address: string;
   port: string;
   driver: string;
+  /** VNC and RDP only (R0.11). */
+  via?: 'network' | 'ssh';
+  username?: string;
+  domain?: string;
+  share?: RemoteSettings['share'];
+}
+
+/** What a VNC or RDP row sends beyond the other kinds; nothing for them. */
+export function remoteFields(e: EndpointRow): RemoteSettings {
+  if (e.kind !== 'vnc' && e.kind !== 'rdp') return {};
+  const via = e.via ?? 'network';
+  if (e.kind === 'vnc') return { via };
+  return {
+    via,
+    ...(e.username?.trim() ? { username: e.username.trim() } : {}),
+    ...(e.domain?.trim() ? { domain: e.domain.trim() } : {}),
+    share: { drives: !!e.share?.drives, printers: !!e.share?.printers, clipboard: !!e.share?.clipboard },
+  };
 }
 
 /** The dialog's fields. Empty settings inherit. */
@@ -146,8 +164,14 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
       if (p === null) errors[`endpoints.${e.key}.port`] = 'The port must be a whole number from 1 to 65535.';
       else port = p;
     }
-    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '' };
+    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '', ...remoteFields(e) };
   });
+  if (!endpoints.some((e) => e.kind === 'ssh')) {
+    for (const e of filledRows(f.endpoints)) {
+      if ((e.kind === 'vnc' || e.kind === 'rdp') && e.via === 'ssh')
+        errors[`endpoints.${e.key}.address`] = 'Through SSH needs an SSH endpoint on this host: fill in its address, or connect another way.';
+    }
+  }
   const settings: OwnSettings = {};
   if (f.environment) settings.environment = f.environment;
   if (canAssignProfiles && f.sshProfile) settings.ssh_credential_profile = f.sshProfile;

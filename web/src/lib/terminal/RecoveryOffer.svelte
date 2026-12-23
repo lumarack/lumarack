@@ -2,6 +2,7 @@
 <script lang="ts">
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
   import type { Recovery } from './recovery.svelte';
 
   let { recovery }: { recovery: Recovery } = $props();
@@ -19,7 +20,7 @@
       {#each offer.panes as p, i (i)}
         <li>
           <span class="name">{p.name}</span>
-          <EnvironmentTag environment={p.environment} />
+          {#if p.local}<LocalBadges />{:else}<EnvironmentTag environment={p.environment} />{/if}
           <span class="mono-small muted">{p.detail}</span>
         </li>
       {/each}

@@ -49,7 +49,7 @@ func TestParseLastSession(t *testing.T) {
 		{"control in port", doc(`{"workspace":"w1","kind":"serial","port":"a\u0007"}`), false},
 		{"no workspace", doc(`{"host":"h1","endpoint":"e1","kind":"terminal"}`), false},
 		{"name not accepted", doc(`{"workspace":"w1","host":"h1","endpoint":"e1","kind":"terminal","name":"db"}`), false},
-		{"unknown kind", doc(`{"workspace":"w1","host":"h1","endpoint":"e1","kind":"vnc"}`), false},
+		{"unknown kind", doc(`{"workspace":"w1","host":"h1","endpoint":"e1","kind":"kvm"}`), false},
 		{"no panes", `{"windows":[{"tabs":[]}]}`, false},
 		{"no windows", `{"windows":[]}`, false},
 		{"empty pop-out", `{"windows":[{"tabs":[]},{"tabs":[]}]}`, false},

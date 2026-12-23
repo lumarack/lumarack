@@ -12,8 +12,9 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
   import { escapeControls } from '../runs/text';
-  import { joinTexts, leaveTexts, lineProblem, sendLine, type LineAnswer } from './multiexec';
+  import { joinTexts, leaveTexts, lineProblem, type LineAnswer } from './multiexec';
   import { prodFirst, type Broadcast } from './multiexec.svelte';
   import type { Pane } from './tabs.svelte';
 
@@ -40,8 +41,14 @@
 
   const members = $derived(prodFirst(broadcast.members.flatMap((id) => pane(id) ?? [])));
   const joined = $derived(broadcast.joined.length);
+  const localPanes = $derived(broadcast.all.filter((id) => pane(id)?.kind === 'local').flatMap((id) => pane(id) ?? []));
+  /** Added local panes the input reaches now. */
+  const reached = $derived(broadcast.locals.filter((id) => broadcast.localReached(id)).length);
   const live = $derived(broadcast.live);
-  const prompt = $derived(broadcast.joined.some((id) => broadcast.sessionOf(id)?.passwordPrompt));
+  const prompt = $derived(
+    broadcast.joined.some((id) => broadcast.sessionOf(id)?.passwordPrompt) ||
+      broadcast.locals.some((id) => broadcast.localSession(id)?.passwordPrompt),
+  );
   $effect(() => {
     if (!prompt) lineChosen = false;
   });
@@ -56,10 +63,16 @@
     return leaveTexts[g.reason] ?? 'Left the group.';
   }
 
-  function summary(a: LineAnswer): string {
+  function localText(id: number): string {
+    if (broadcast.localReached(id)) return live ? 'Live' : 'Added';
+    return broadcast.locals.includes(id) ? 'Waiting for a server terminal' : 'Not connected any more';
+  }
+
+  function summary(a: LineAnswer, local: number): string {
     const sent = a.members.filter((m) => m.result === 'sent').length;
     const other = a.members.length - sent;
-    return `Sent to ${sent} of ${a.members.length} terminal${a.members.length === 1 ? '' : 's'}${other ? ` (${other} did not take it)` : ''}.`;
+    const here = sent && local ? ` and ${local} on this computer` : '';
+    return `Sent to ${sent} of ${a.members.length} terminal${a.members.length === 1 ? '' : 's'}${other ? ` (${other} did not take it)` : ''}${here}.`;
   }
 
   async function send(text: string, isSecret: boolean, confirmDestructive = false) {
@@ -73,12 +86,13 @@
     const id = broadcast.id;
     if (!id || busy) return;
     busy = true;
-    const res = await sendLine(api, broadcast.workspace, { group: id, line: text, secret: isSecret, confirmDestructive });
+    const here = reached;
+    const res = await broadcast.sendLine(api, broadcast.workspace, { group: id, line: text, secret: isSecret, confirmDestructive });
     busy = false;
     if (isSecret) secret = '';
     if (res.ok) {
       if (!isSecret) line = '';
-      status = summary(res.data);
+      status = summary(res.data, here);
       return;
     }
     if (res.code === 'confirm_destructive' && !isSecret) {
@@ -125,7 +139,7 @@
 <section class="bar" aria-label="Broadcast">
   <div class="top">
     <Radio size={16} aria-hidden="true" />
-    <h2 class="label">Broadcast to {joined} of {members.length} terminal{members.length === 1 ? '' : 's'}</h2>
+    <h2 class="label">Broadcast to {joined + reached} of {members.length + localPanes.length} terminal{members.length + localPanes.length === 1 ? '' : 's'}</h2>
     <span class="mode small">{live ? 'Broadcast: live' : 'Broadcast: line'}</span>
     <span class="grow"></span>
     {#if live}
@@ -142,6 +156,16 @@
         <EnvironmentTag environment={p.environment} />
         <span class="small muted">{stateText(p.id)}</span>
         <button type="button" class="drop small" aria-label="Remove {p.hostName} from the broadcast" onclick={() => broadcast.remove(p.id)}>
+          Remove
+        </button>
+      </li>
+    {/each}
+    {#each localPanes as p (p.id)}
+      <li>
+        <span class="name">{p.hostName}</span>
+        <LocalBadges elevated={p.local?.elevated} />
+        <span class="small muted">{localText(p.id)}</span>
+        <button type="button" class="drop small" aria-label="Remove {p.hostName} on this computer from the broadcast" onclick={() => broadcast.remove(p.id)}>
           Remove
         </button>
       </li>
@@ -191,12 +215,12 @@
 </section>
 
 {#if destructive !== null}
-  <Dialog title="Send a destructive line to {joined} terminal{joined === 1 ? '' : 's'}?" onClose={() => (destructive = null)}>
+  <Dialog title="Send a destructive line to {joined + reached} terminal{joined + reached === 1 ? '' : 's'}?" onClose={() => (destructive = null)}>
     <p class="lr-dialog__body">This line matches a destructive pattern. The patterns are a guard, not a boundary.</p>
     <pre class="mono-small shown">{escapeControls(destructive)}</pre>
     <div class="lr-dialog__actions">
       <Button onclick={() => (destructive = null)}>Cancel</Button>
-      <Button variant="danger" onclick={confirmDestructive}>Send to {joined} terminal{joined === 1 ? '' : 's'}</Button>
+      <Button variant="danger" onclick={confirmDestructive}>Send to {joined + reached} terminal{joined + reached === 1 ? '' : 's'}</Button>
     </div>
   </Dialog>
 {/if}

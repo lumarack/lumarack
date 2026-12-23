@@ -110,3 +110,51 @@ func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, forHost
 	}
 	return &ThroughConn{Conn: conn, Connection: c.ID, client: c, s: s}, nil
 }
+
+// DialFrom opens dest from hostID itself, over the host's own SSH
+// connection (R0.11: a VNC or RDP server that listens on the host, often on
+// its loopback only). The user needs connect on the host; the pins, the
+// jump chain, the credential and the seal are Connect's. The returned
+// connection is rechecked and closed as DialThrough's.
+func (s *Service) DialFrom(ctx context.Context, actorID, workspaceID, hostID string, dest Destination) (*ThroughConn, error) {
+	if err := s.authorizeOpen(ctx, actorID, workspaceID, hostID); err != nil {
+		return nil, err
+	}
+	if err := ValidDestination(dest); err != nil {
+		return nil, err
+	}
+	// The host's own loopback is what this is often for; other denied
+	// addresses stay denied, whatever was stored.
+	if ip, err := netip.ParseAddr(dest.Host); err == nil && !ip.IsLoopback() && inventory.DeniedAddr(ip) {
+		return nil, ErrDeniedAddress
+	}
+	_, eps, err := s.inv.Host(ctx, workspaceID, hostID)
+	if errors.Is(err, inventory.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading host: %w", err)
+	}
+	endpointID := ""
+	for _, e := range eps {
+		if e.Kind == "ssh" {
+			endpointID = e.ID
+			break
+		}
+	}
+	if endpointID == "" {
+		return nil, ErrNotFound
+	}
+	c, err := s.Connect(ctx, actorID, workspaceID, hostID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	dctx, cancel := context.WithTimeout(ctx, ThroughDialTimeout)
+	conn, err := c.client.DialContext(dctx, "tcp", dest.String())
+	cancel()
+	if err != nil {
+		_ = c.Close()
+		return nil, ErrUnreachable
+	}
+	return &ThroughConn{Conn: conn, Connection: c.ID, client: c, s: s}, nil
+}

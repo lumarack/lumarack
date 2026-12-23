@@ -212,7 +212,7 @@ export async function createHost(api: Api, ws: string, name: string, folderId: s
 }
 
 /** An endpoint of a host created with its setup. Port 0 is the kind's default. */
-export interface NewEndpoint {
+export interface NewEndpoint extends RemoteSettings {
   kind: EndpointKind;
   address: string;
   port: number;
@@ -279,7 +279,7 @@ export interface ConnectionTest {
 export async function testConnection(
   api: Api,
   ws: string,
-  input: { kind: EndpointKind; address: string; port: number; jumpHostId: string },
+  input: { kind: 'ssh' | 'bmc' | 'https'; address: string; port: number; jumpHostId: string },
 ): Promise<ApiResult<ConnectionTest>> {
   const names = (v: unknown) => (Array.isArray(v) ? v.filter(isStr).slice(0, 20) : []);
   return mapped(await api.send('POST', `${base(ws)}/connection-test`, input, isObj), (d) => ({
@@ -297,6 +297,8 @@ export async function renameHost(api: Api, ws: string, id: string, name: string)
 /** A duplicated host; skippedProfiles when credential profiles were not copied (only admins may assign them). */
 export interface DuplicatedHost extends CreatedHost {
   skippedProfiles: boolean;
+  /** The jump host was not copied: this member may not choose it. */
+  skippedJumpHost?: boolean;
 }
 
 export type BulkAction = 'move' | 'tags' | 'environment' | 'sshProfile' | 'bmcProfile' | 'delete';
@@ -362,6 +364,7 @@ export async function duplicateHost(api: Api, ws: string, id: string) {
   return mapped(await api.send('POST', path, undefined, single(createdHostOf)), (d): DuplicatedHost => ({
     ...createdHostOf(d)!,
     skippedProfiles: (d as { skippedProfiles?: unknown }).skippedProfiles === true,
+      skippedJumpHost: (d as { skippedJumpHost?: unknown }).skippedJumpHost === true,
   }));
 }
 
@@ -497,12 +500,20 @@ export async function putSettings(api: Api, ws: string, item: Item, own: OwnSett
   return mapped(await api.send('PUT', itemPath(ws, item), own, single(settingsOf)), (d) => settingsOf(d)!);
 }
 
-export type EndpointKind = 'ssh' | 'bmc' | 'https';
-export const endpointKinds: readonly EndpointKind[] = ['ssh', 'bmc', 'https'];
+export type EndpointKind = 'ssh' | 'bmc' | 'https' | 'vnc' | 'rdp';
+export const endpointKinds: readonly EndpointKind[] = ['ssh', 'bmc', 'https', 'vnc', 'rdp'];
 /** BMC drivers; '' lets discovery choose. Other kinds have no driver. */
 export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const;
 
-export interface Endpoint {
+/** What only VNC and RDP endpoints have (R0.11): the path, and RDP's login name and sharing. */
+export interface RemoteSettings {
+  via?: 'network' | 'ssh';
+  username?: string;
+  domain?: string;
+  share?: { drives?: boolean; printers?: boolean; clipboard?: boolean };
+}
+
+export interface Endpoint extends RemoteSettings {
   id: string;
   kind: EndpointKind;
   address: string;
@@ -510,10 +521,25 @@ export interface Endpoint {
   driver: string;
 }
 
+function remoteOf(v: Obj, kind: string): RemoteSettings | null {
+  if (kind !== 'vnc' && kind !== 'rdp') return {};
+  const out: RemoteSettings = { via: v.via === 'ssh' ? 'ssh' : 'network' };
+  if (v.via !== undefined && v.via !== 'ssh' && v.via !== 'network') return null;
+  if (kind === 'vnc') return out;
+  if ((v.username !== undefined && !isStr(v.username)) || (v.domain !== undefined && !isStr(v.domain))) return null;
+  if (v.username) out.username = v.username as string;
+  if (v.domain) out.domain = v.domain as string;
+  const s = isObj(v.share) ? v.share : {};
+  out.share = { drives: s.drives === true, printers: s.printers === true, clipboard: s.clipboard === true };
+  return out;
+}
+
 function endpointOf(v: unknown): Endpoint | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.kind) || !(endpointKinds as readonly string[]).includes(v.kind)) return null;
-  if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(v.driver)) return null;
-  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver: v.driver };
+  const driver = v.driver ?? '';
+  if (!isStr(v.address) || typeof v.port !== 'number' || !isStr(driver)) return null;
+  const remote = remoteOf(v, v.kind);
+  return remote && { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...remote };
 }
 
 function endpointRefOf(v: unknown): EndpointRef | null {
@@ -563,7 +589,7 @@ export async function setHostTags(api: Api, ws: string, id: string, tags: string
   return mapped(await api.send('PUT', `${base(ws)}/hosts/${enc(id)}/tags`, { tags }, ok), (d) => d.tags);
 }
 
-export interface EndpointInput {
+export interface EndpointInput extends RemoteSettings {
   address: string;
   port: number;
   driver: string;

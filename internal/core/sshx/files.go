@@ -698,12 +698,16 @@ func (f *Files) fail(ctx, octx context.Context, ev auditEvent, err error) error 
 	err = fileError(err)
 	// An operation stopped by its caller fails with the caller's reason,
 	// not with whatever the closed session made the client return.
+	var left *Left
+	if errors.As(err, &left) {
+		ev.Details["left"] = auditPath(left.Name)
+	}
 	var abort Abort
-	if errors.As(context.Cause(octx), &abort) && validAbort(abort) {
+	if left == nil && errors.As(context.Cause(octx), &abort) && validAbort(abort) {
 		err = abort
 	}
 	code := errorCode(octx, err)
-	if a := Abort(f.EndReason()); f.life.Err() != nil && validAbort(a) &&
+	if a := Abort(f.EndReason()); left == nil && f.life.Err() != nil && validAbort(a) &&
 		(code == "internal" || code == "cancelled" || code == "refused") {
 		// Close started, and its closed connection failed the operation
 		// before begin named the reason as the cause: the reason still wins
@@ -747,6 +751,9 @@ func fileError(err error) error {
 
 // errorCode is the constant code audited for a failed operation.
 func errorCode(octx context.Context, err error) string {
+	if errors.Is(err, ErrLeftBehind) {
+		return "left_behind"
+	}
 	var a Abort
 	if (errors.As(context.Cause(octx), &a) || errors.As(err, &a)) && validAbort(a) {
 		return string(a)
@@ -757,7 +764,8 @@ func errorCode(octx context.Context, err error) string {
 	}{{ErrBadPath, "bad_path"}, {ErrNoSuchFile, "not_found"}, {ErrPermissionDenied, "permission_denied"},
 		{ErrExists, "exists"}, {ErrNotRegular, "not_regular"}, {ErrNotDirectory, "not_directory"},
 		{ErrUploadSize, "too_large"}, {ErrShortUpload, "short"}, {io.ErrUnexpectedEOF, "short"},
-		{ErrSFTPRefused, "refused"}, {ErrRemoteFailure, "remote_failure"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
+		{ErrSFTPRefused, "refused"}, {ErrRemoteFailure, "remote_failure"},
+		{ErrNotText, "not_text"}, {ErrChangedMeanwhile, "changed"}, {ErrNotEmpty, "not_empty"}, {ErrTreeTooLarge, "too_many"}, {ErrOwner, "owner"}, {ErrLeftBehind, "left_behind"}, {context.DeadlineExceeded, "timeout"}, {context.Canceled, "cancelled"}}
 	for _, c := range codes {
 		if errors.Is(err, c.err) {
 			return c.code

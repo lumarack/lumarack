@@ -89,7 +89,8 @@ export function uploadFile(
   file: Blob,
   onProgress: (sent: number, total: number) => void,
 ): Upload<unknown> {
-  const q = new URLSearchParams({ dir, name, overwrite: String(overwrite) });
+  // The server refuses a body of another length before it touches the file.
+  const q = new URLSearchParams({ dir, name, overwrite: String(overwrite), size: String(file.size) });
   return api.upload(`${sftpBase(t)}/file?${q}`, file, onProgress);
 }
 
@@ -129,4 +130,213 @@ export function formatTime(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso;
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// The two-sided file view (R0.11): changes and the editor on a host,
+// transfer jobs, and on the desktop the opened folders of this computer.
+
+export type Conflict = 'overwrite' | 'skip' | 'keep_both';
+
+/** Most names one transfer takes, as on the server. */
+export const maxNames = 1000;
+/** The editor's limit, as on the server. */
+export const maxText = 1 << 20;
+
+/** A folder of this computer the user opened. Its path is only shown. */
+export interface LocalFolder {
+  id: string;
+  name: string;
+  path: string;
+}
+
+/** One row of either side. Mode and target are a host's only; hidden is a local flag or a dot name. */
+export interface Row {
+  name: string;
+  kind: EntryKind;
+  size: number;
+  modified: string;
+  hidden: boolean;
+  unsafe: boolean;
+  mode: string;
+  target: string;
+  targetKind: EntryKind | '';
+}
+
+export const rowOfEntry = (e: Entry): Row => ({ ...e, hidden: e.name.startsWith('.') });
+
+export const sftpMkdir = (api: Api, t: FilesTarget, path: string, name: string) =>
+  api.send('POST', `${sftpBase(t)}/mkdir`, { path, name });
+export const sftpRename = (api: Api, t: FilesTarget, path: string, name: string, to: string) =>
+  api.send('POST', `${sftpBase(t)}/rename`, { path, name, to });
+export const sftpDelete = (api: Api, t: FilesTarget, path: string, name: string, recursive: boolean) =>
+  api.send('POST', `${sftpBase(t)}/delete`, { path, name, recursive });
+export const sftpChmod = (api: Api, t: FilesTarget, path: string, name: string, mode: number) =>
+  api.send('POST', `${sftpBase(t)}/chmod`, { path, name, mode });
+
+export const readText = (api: Api, t: FilesTarget, path: string, name: string) =>
+  api.send('POST', `${sftpBase(t)}/text`, { path, name }, (d): d is { content: string; hash: string } => isObj(d) && isStr(d.content) && isStr(d.hash));
+export const writeText = (api: Api, t: FilesTarget, path: string, name: string, content: string, hash: string) =>
+  api.send('PUT', `${sftpBase(t)}/text`, { path, name, content, hash }, (d): d is { hash: string } => isObj(d) && isStr(d.hash));
+
+export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface Job {
+  id: string;
+  state: JobState;
+  info: { names: string[]; receive: boolean; host: string; dir: string; peerHost: string; peerDir: string };
+  files: number;
+  filesDone: number;
+  bytes: number;
+  bytesDone: number;
+  skipped: number;
+  failed: number;
+  failures: { name: string; code: string }[];
+  current: string;
+  code: string;
+}
+
+const jobStates: readonly string[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+function jobOf(v: unknown): Job | null {
+  if (!isObj(v) || !isStr(v.id) || !/^[A-Za-z0-9_-]{1,64}$/.test(v.id) || !isStr(v.state) || !jobStates.includes(v.state)) return null;
+  const i = v.info;
+  if (!isObj(i) || !Array.isArray(i.names) || !i.names.every(isStr) || typeof i.receive !== 'boolean') return null;
+  if (!isStr(i.host) || !isStr(i.dir) || !optStr(i.peer_host) || !isStr(i.peer_dir)) return null;
+  const n = [v.files, v.files_done, v.bytes, v.bytes_done, v.skipped, v.failed];
+  if (!n.every(isNum) || !Array.isArray(v.failures) || !optStr(v.current) || !optStr(v.code)) return null;
+  if (!v.failures.every((f) => isObj(f) && isStr(f.name) && isStr(f.code))) return null;
+  const [files, filesDone, bytes, bytesDone, skipped, failed] = n as number[];
+  return {
+    id: v.id,
+    state: v.state as JobState,
+    info: { names: i.names as string[], receive: i.receive, host: i.host, dir: i.dir, peerHost: (i.peer_host as string | undefined) ?? '', peerDir: i.peer_dir },
+    files,
+    filesDone,
+    bytes,
+    bytesDone,
+    skipped,
+    failed,
+    failures: v.failures as Job['failures'],
+    current: (v.current as string | undefined) ?? '',
+    code: (v.code as string | undefined) ?? '',
+  };
+}
+
+export type Peer = { host: string; endpoint: string; dir: string } | { folder: string; dir: string };
+
+export interface TransferRequest {
+  dir: string;
+  names: string[];
+  peer: Peer;
+  receive: boolean;
+  conflict: Conflict;
+}
+
+const transfersPath = (workspace: string) => `/api/workspaces/${enc(workspace)}/transfers`;
+
+export const startTransfer = (api: Api, t: FilesTarget, body: TransferRequest) =>
+  api.send('POST', `${sftpBase(t)}/transfers`, body, (d): d is unknown => jobOf(d) !== null);
+
+export async function listTransfers(api: Api, workspace: string): Promise<ApiResult<Job[]>> {
+  const res = await api.send('GET', transfersPath(workspace), undefined, (d): d is { transfers: unknown[] } =>
+    isObj(d) && Array.isArray(d.transfers) && d.transfers.every((j) => jobOf(j) !== null),
+  );
+  return res.ok ? { ...res, data: res.data.transfers.map((j) => jobOf(j)!) } : res;
+}
+
+export const clearTransfers = (api: Api, workspace: string) => api.send('DELETE', transfersPath(workspace));
+export const cancelTransfer = (api: Api, workspace: string, id: string) => api.send('DELETE', `${transfersPath(workspace)}/${enc(id)}`);
+
+const localBase = '/api/desktop/files';
+
+function folderOf(v: unknown): LocalFolder | null {
+  return isObj(v) && isStr(v.id) && isStr(v.name) && isStr(v.path) ? { id: v.id, name: v.name, path: v.path } : null;
+}
+
+export async function openFolders(api: Api): Promise<ApiResult<LocalFolder[]>> {
+  const res = await api.send('GET', `${localBase}/folders`, undefined, (d): d is { folders: unknown[] | null } =>
+    isObj(d) && (d.folders === null || (Array.isArray(d.folders) && d.folders.every((f) => folderOf(f) !== null))),
+  );
+  return res.ok ? { ...res, data: (res.data.folders ?? []).map((f) => folderOf(f)!) } : res;
+}
+
+/** Opens the system's folder dialog; data is null when nothing was chosen. Only on a user's click. */
+export async function chooseFolder(api: Api): Promise<ApiResult<LocalFolder | null>> {
+  const res = await api.chooseFolder();
+  if (!res.ok) return res;
+  if (res.status === 204) return { ...res, data: null };
+  const folder = folderOf(res.data);
+  return folder ? { ...res, data: folder } : { ok: false, kind: 'error', status: res.status, message: 'The app sent an answer the page does not understand.' };
+}
+
+export const forgetFolder = (api: Api, id: string) => api.send('DELETE', `${localBase}/folders/${enc(id)}`);
+
+function localRow(v: unknown): Row | null {
+  if (!isObj(v) || !isStr(v.name) || !isStr(v.kind) || !kinds.includes(v.kind) || typeof v.size !== 'number' || !isStr(v.modified)) return null;
+  return { name: v.name, kind: v.kind as EntryKind, size: v.size, modified: v.modified, hidden: v.hidden === true, unsafe: v.unsafe === true, mode: '', target: '', targetKind: '' };
+}
+
+export async function listLocal(api: Api, folder: string, dir: string): Promise<ApiResult<{ rows: Row[]; truncated: boolean }>> {
+  const res = await api.send('POST', `${localBase}/list`, { folder, dir }, (d): d is { entries: unknown[] | null; truncated: boolean } =>
+    isObj(d) && typeof d.truncated === 'boolean' && (d.entries === null || (Array.isArray(d.entries) && d.entries.every((e) => localRow(e) !== null))),
+  );
+  return res.ok ? { ...res, data: { rows: (res.data.entries ?? []).map((e) => localRow(e)!), truncated: res.data.truncated } } : res;
+}
+
+export const localMkdir = (api: Api, folder: string, dir: string, name: string) => api.send('POST', `${localBase}/mkdir`, { folder, dir, name });
+export const localRename = (api: Api, folder: string, dir: string, name: string, to: string) => api.send('POST', `${localBase}/rename`, { folder, dir, name, to });
+export const localDelete = (api: Api, folder: string, dir: string, name: string, recursive: boolean) =>
+  api.send('POST', `${localBase}/delete`, { folder, dir, name, recursive });
+
+/** The app's words for the codes of a transfer job, which carry no message of their own. */
+const codeText: Record<string, string> = {
+  exists: 'A file or folder with that name is there already.',
+  no_such_file: 'The file or folder is no longer there.',
+  no_folder: 'The folder of this computer is no longer open.',
+  permission_denied: 'Access was denied.',
+  too_many: 'Too much for one copy: at most 10,000 files and folders, 32 deep, 64 GiB.',
+  too_large: 'The file is larger than 2 GiB.',
+  timeout: 'No data moved for a while, so it was stopped.',
+  changed: 'The file changed while it was copied.',
+  owner: 'The file belongs to another user, and replacing it would change its owner.',
+  left_behind: 'The change did not finish. A copy was left on the host next to the file; nothing was deleted.',
+  protected: "Lumarack's own folder cannot be read or changed here.",
+  bad_name: 'The name is not allowed at the destination.',
+  bad_path: 'The path is not valid.',
+  not_regular: 'Only regular files can be copied.',
+  not_directory: 'That is not a folder.',
+  short: 'The file ended before all of it arrived.',
+  remote_failure: 'The host could not complete the operation.',
+  sftp_refused: 'The host refused SFTP.',
+  limit: 'Too many connections or transfers. Wait for some to finish.',
+  rate: 'Too many connections opened. Wait and try again.',
+  closed: 'The connection was closed.',
+  session_ended: 'You were signed out.',
+  sealed: 'The vault is sealed.',
+  forbidden: 'You may not use that host.',
+  not_found: 'The host or endpoint no longer exists.',
+  unreachable: 'The host cannot be reached.',
+  handshake: 'The SSH handshake failed.',
+  auth_failed: 'The host rejected the login.',
+  no_credential: 'No credential profile is assigned.',
+  host_key_unconfirmed: 'The host key is not confirmed.',
+  host_key_changed: 'The host key changed.',
+  host_key_type: 'The host key type is not accepted.',
+  denied_address: 'That address may not be used.',
+  jump_chain: 'The jump host chain cannot be used.',
+};
+
+export const codeWords = (code: string) => (Object.hasOwn(codeText, code) ? codeText[code] : 'It could not be done.');
+
+/** "name (2).ext", the server's rule for keeping both (transfer.freeName). */
+export function freeName(taken: ReadonlySet<string>, name: string): string | null {
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot) : '';
+  const stem = name.slice(0, name.length - ext.length);
+  for (let n = 2; n < 102; n++) {
+    const c = `${stem} (${n})${ext}`;
+    if (!taken.has(c)) return c;
+  }
+  return null;
 }

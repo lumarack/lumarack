@@ -66,6 +66,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// What a local shell inherits on Linux: the environment before the app
+	// changes it.
+	launchEnv := os.Environ()
 	// Per-platform environment, before the toolkit starts (application.New).
 	if err := prepareEnvironment(dir); err != nil {
 		return err
@@ -121,7 +124,8 @@ func run() error {
 
 	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
-		OpenRelease: desktop.OpenReleasePage, Windows: windows}
+		OpenRelease: desktop.OpenReleasePage, Windows: windows, LaunchEnv: launchEnv}
+	opts.ChooseFolder = chooseFolder(app)
 	platformCore(app, &opts)
 	// The WebView's isolation beyond the window options (T59, T91); the app
 	// does not run without it.
@@ -144,6 +148,33 @@ func run() error {
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// The native confirmation for turning local terminals on (R0.11).
+const (
+	localTerminalTitle    = "Turn on the local terminal?"
+	localTerminalQuestion = "Lumarack will be able to open shells on this computer, with your rights: " +
+		"PowerShell, Command Prompt and the others it finds. Whoever can use this Lumarack window can then " +
+		"run commands here.\n\nAccept only if you just asked for this in Settings."
+	localTerminalCheckbox = "Let Lumarack open shells on this computer"
+)
+
+// chooseFolder is the native folder dialog of the file view (R0.11, T126):
+// what the user picks in it is the only way a folder of this computer
+// becomes visible to the app's page.
+func chooseFolder(app *application.App) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		dir, err := app.Dialog.OpenFile().SetTitle("Choose a folder to show in Lumarack").
+			CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
+		// Windows reports a closed dialog as an error.
+		if err != nil && strings.Contains(err.Error(), "cancelled by user") {
+			return "", nil
+		}
+		return dir, err
+	}
 }
 
 // removeDefaultData is the uninstaller's "Delete my data" (T8.D5 Decision

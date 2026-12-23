@@ -122,7 +122,7 @@ const issueText: Record<string, string> = {
   invalid_folder: 'The folder path is not valid, or too deep.',
   invalid_address: 'The address is not a valid IP address or DNS name.',
   invalid_port: 'The port must be 1 to 65535.',
-  invalid_kind: 'The endpoint kind must be ssh, bmc or https.',
+  invalid_kind: 'The endpoint kind must be ssh, bmc, https, vnc or rdp.',
   invalid_driver: 'The BMC driver is not one Lumarack knows.',
   invalid_notes: 'The notes are too long or hold characters that are not allowed.',
   invalid_tags: 'A tag is not valid, or there are too many.',
@@ -159,6 +159,9 @@ const hostConflictSkipped = 'A host with this name already exists; it is skipped
 /** The message for an issue; warnings and errors may share a code. */
 export function issueMessage(issue: Issue, warning: boolean): string {
   if (warning && issue.code === 'host_conflict') return hostConflictSkipped;
+  // The server reuses two codes for a VNC or RDP endpoint's own fields.
+  if (issue.field === 'via') return 'The connection path (via) or a VNC or RDP field does not fit this endpoint: via is empty, network or ssh.';
+  if (issue.field === 'username' && issue.code === 'invalid_ssh_user') return 'The user name or domain of the VNC or RDP endpoint is not valid; only RDP has them.';
   return Object.hasOwn(issueText, issue.code) ? issueText[issue.code] : 'The entry has a problem the app cannot describe.';
 }
 

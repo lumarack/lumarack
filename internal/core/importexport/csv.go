@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lumarack/lumarack/internal/core/inventory"
 )
 
 // csvHeader is the fixed first row of a CSV file. One row is one endpoint;
@@ -135,6 +137,9 @@ func WriteCSV(w io.Writer, d Doc) error {
 		}
 		for _, e := range eps {
 			row[colKind], row[colAddress], row[colPort], row[colDriver] = e.Kind, e.Address, portCell(e.Port), e.Driver
+			if inventory.IsRemoteKind(e.Kind) {
+				row[colDriver] = e.Via
+			}
 			out := make([]string, csvColumns)
 			for i, c := range row {
 				out[i] = neutralise(c)
@@ -304,7 +309,11 @@ func readCSVRow(d *Doc, rec []string, line int, byName map[string]int, first map
 		d.addError(line, "port", CodeInvalidPort)
 		return
 	}
-	d.Hosts[idx].Endpoints = append(d.Hosts[idx].Endpoints, Endpoint{Kind: kind, Address: addr, Port: p, Driver: driver})
+	e := Endpoint{Kind: kind, Address: addr, Port: p, Driver: driver}
+	if inventory.IsRemoteKind(kind) {
+		e.Via, e.Driver = driver, ""
+	}
+	d.Hosts[idx].Endpoints = append(d.Hosts[idx].Endpoints, e)
 }
 
 // csvHost builds a host from its first row. ok is false when the row was

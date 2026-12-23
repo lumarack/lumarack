@@ -146,6 +146,11 @@ type Endpoint struct {
 	Address string `json:"address"`
 	Port    int    `json:"port,omitempty"`
 	Driver  string `json:"driver,omitempty"`
+	// Via, Username and Domain are a VNC or RDP target's (R0.11). Via is
+	// "ssh" or empty; a CSV file carries it in the driver column.
+	Via      string `json:"via,omitempty"`
+	Username string `json:"username,omitempty"`
+	Domain   string `json:"domain,omitempty"`
 }
 
 // JumpHop is one hop of an ssh_config ProxyJump, resolved by T6.1b. Alias
@@ -292,7 +297,26 @@ func checkEndpoint(e *Endpoint, d *Doc, line int) {
 		d.addError(line, "kind", CodeInvalidKind)
 		return
 	}
-	addr, err := inventory.CleanAddress(e.Address)
+	var addr string
+	var err error
+	if inventory.IsRemoteKind(e.Kind) {
+		if e.Via == inventory.ViaNetwork {
+			e.Via = ""
+		}
+		if e.Via != "" && e.Via != inventory.ViaSSH {
+			d.addError(line, "via", CodeInvalidDriver)
+		}
+		if e.Kind != inventory.KindRDP && (e.Username != "" || e.Domain != "") ||
+			!inventory.ValidRemoteUsername(e.Username) || !inventory.ValidRemoteDomain(e.Domain) {
+			d.addError(line, "username", CodeInvalidSSHUser)
+		}
+		addr, err = inventory.CleanRemoteAddress(e.Address, e.Via)
+	} else {
+		if e.Via != "" || e.Username != "" || e.Domain != "" {
+			d.addError(line, "via", CodeInvalidDriver)
+		}
+		addr, err = inventory.CleanAddress(e.Address)
+	}
 	if err != nil {
 		d.addError(line, "address", CodeInvalidAddress)
 	} else {

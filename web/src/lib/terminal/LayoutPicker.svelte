@@ -8,6 +8,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
   import { gridSizes, type GridSize } from './grid';
   import HostChooser from './HostChooser.svelte';
   import type { HostOption, PaneHosts } from './pane-hosts';
@@ -93,8 +94,12 @@
             <label>
               <input type="checkbox" checked={moved.includes(p.id)} onchange={(e) => toggle(p.id, e.currentTarget.checked)} />
               <span class="name">{p.hostName}{p.kind === 'sftp' ? ' (files)' : ''}</span>
-              <EnvironmentTag environment={p.environment} />
-              <span class="mono-small muted">{p.endpoint}</span>
+              {#if p.kind === 'local'}
+                <LocalBadges elevated={p.local?.elevated} />
+              {:else}
+                <EnvironmentTag environment={p.environment} />
+                <span class="mono-small muted">{p.endpoint}</span>
+              {/if}
             </label>
           </li>
         {/each}

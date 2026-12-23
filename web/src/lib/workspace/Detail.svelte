@@ -11,6 +11,9 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import AppWindow from '@lucide/svelte/icons/app-window';
+  import ScreenShare from '@lucide/svelte/icons/screen-share';
+  import { isRemoteKind, sharedText } from '../remote/remote';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import { tick } from 'svelte';
   import Trash from '@lucide/svelte/icons/trash-2';
@@ -78,6 +81,8 @@
     onOpenFiles?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens a BMC or HTTPS endpoint's panel; only for roles with connect. */
     onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** Opens a VNC screen or Remote Desktop (R0.11); only for roles with connect. */
+    onOpenRemote?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** The host's endpoints and resolved environment, each time they load or change. */
     onEndpoints?: (hostId: string, endpoints: Endpoint[], environment: Environment | null) => void;
     /** An endpoint whose host key or certificate section takes the focus once loaded. */
@@ -109,6 +114,7 @@
     onOpenTerminal,
     onOpenFiles,
     onOpenPanel,
+    onOpenRemote,
     onEndpoints,
     focusEndpoint = null,
     addEndpoint = false,
@@ -372,7 +378,7 @@
           {#each host.endpoints as e (e.id)}
             <li class="endpoint">
               <div class="endpoint-main">
-                <span class="label">{e.kind}{e.driver ? ` · ${e.driver}` : ''}</span>
+                <span class="label">{e.kind}{e.driver ? ` · ${e.driver}` : ''}{e.via === 'ssh' ? ' · through SSH' : ''}</span>
                 <span class="mono-small value">{addr(e)}</span>
                 {#if e.kind === 'ssh'}
                   {#if onOpenTerminal}
@@ -395,6 +401,20 @@
                   {/key}
                   {#if desktop && onOpenTerminal}
                     <PortForwards {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                  {/if}
+                {:else if isRemoteKind(e.kind)}
+                  {#if e.kind === 'rdp'}
+                    <span class="small muted">
+                      {e.username ? `User ${e.domain ? `${e.domain}\\` : ''}${e.username}. ` : ''}Shared: {sharedText(e.share) || 'nothing'}.
+                    </span>
+                  {/if}
+                  {#if onOpenRemote}
+                    {@const label = e.kind === 'vnc' ? 'Open VNC' : 'Open Remote Desktop'}
+                    <span>
+                      <Button aria-label="{label} on {addr(e)}" onclick={() => onOpenRemote(e, environment)}>
+                        {#snippet icon()}{#if e.kind === 'vnc'}<ScreenShare />{:else}<AppWindow />{/if}{/snippet}{label}
+                      </Button>
+                    </span>
                   {/if}
                 {:else}
                   <!-- A new address or port removes the pin on the server; read it again. -->
@@ -529,7 +549,16 @@
     </form>
   </Dialog>
 {:else if open?.kind === 'endpoint'}
-  <EndpointDialog hostName={row.label} endpoint={open.endpoint} {busy} error={formError} onSave={saveEndpoint} onClose={close} />
+  <EndpointDialog
+    hostName={row.label}
+    endpoint={open.endpoint}
+    hasSsh={!!host?.endpoints.some((e) => e.kind === 'ssh')}
+    hasJump={!!settings?.resolved.jump_host.value || !!settings?.resolved.jump_host.valueHidden}
+    {busy}
+    error={formError}
+    onSave={saveEndpoint}
+    onClose={close}
+  />
 {:else if open?.kind === 'delete-endpoint'}
   {@const e = open.endpoint}
   <Dialog title="Delete the {e.kind} endpoint {addr(e)}?" onClose={close}>

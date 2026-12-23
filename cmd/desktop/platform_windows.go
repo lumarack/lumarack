@@ -60,7 +60,9 @@ func startURL(rel string) string { return rel }
 
 // platformCore leaves the Windows defaults: origin http://wails.localhost,
 // the terminal's socket through the host mapping, the WebView's own Save As.
-func platformCore(*application.App, *desktopapp.Options) {}
+func platformCore(_ *application.App, o *desktopapp.Options) {
+	o.ConfirmLocalTerminal = confirmLocalTerminal
+}
 
 // platformMiddleware: WebView2 sends the Origin header itself.
 func platformMiddleware(next http.Handler) http.Handler { return next }

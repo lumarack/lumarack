@@ -4,15 +4,13 @@
 // address, ticket or terminal ID. Restoring one never connects anything:
 // every pane comes back disconnected, with Connect (G11, T72).
 import type { Api, ApiResult } from '../api';
+import { disabledText, goneText, isShellId, localPane, listShells, type LocalShells } from '../local/local';
 import type { Environment } from '../types';
 import { enc, getHost, resolvedSettings } from '../workspace/api';
-import { maxPanes, minRatio, maxRatio, type Layout, type PaneKind, type TerminalTabs, type TerminalTarget, type Tree } from './tabs.svelte';
+import { maxPanes, minRatio, maxRatio, type Layout, type PaneKind, type RestoreTarget, type TerminalTabs, type Tree } from './tabs.svelte';
 
-export interface SavedPane {
-  host: string;
-  endpoint: string;
-  kind: PaneKind;
-}
+/** A pane by host and endpoint, or for a local terminal (R0.11) by shell ID alone. */
+export type SavedPane = { host: string; endpoint: string; kind: PaneKind } | { kind: 'local'; shell: string };
 export type SavedNode = { pane: SavedPane } | { dir: 'row' | 'column'; ratio: number; a: SavedNode; b: SavedNode };
 export interface SavedTab {
   root: SavedNode;
@@ -51,7 +49,7 @@ const maxCoord = 100_000;
 
 const refPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const layoutIdPattern = /^[0-9a-f]{16}$/;
-const kinds: PaneKind[] = ['terminal', 'sftp'];
+const kinds: PaneKind[] = ['terminal', 'sftp', 'vnc'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** v has exactly these keys, so nothing else (a ticket, say) rides along. */
 const exactKeys = (v: Record<string, unknown>, ...keys: string[]) =>
@@ -63,7 +61,11 @@ function nodeOf(v: unknown, depth: number): [SavedNode, number] | null {
   if (!isObj(v)) return null;
   if ('pane' in v) {
     const p = v.pane;
-    if (!exactKeys(v, 'pane') || !isObj(p) || !exactKeys(p, 'host', 'endpoint', 'kind')) return null;
+    if (!exactKeys(v, 'pane') || !isObj(p)) return null;
+    if (p.kind === 'local') {
+      return exactKeys(p, 'kind', 'shell') && isShellId(p.shell) ? [{ pane: { kind: 'local', shell: p.shell } }, 1] : null;
+    }
+    if (!exactKeys(p, 'host', 'endpoint', 'kind')) return null;
     if (typeof p.host !== 'string' || !refPattern.test(p.host) || typeof p.endpoint !== 'string' || !refPattern.test(p.endpoint)) return null;
     if (!kinds.includes(p.kind as PaneKind)) return null;
     return [{ pane: { host: p.host, endpoint: p.endpoint, kind: p.kind as PaneKind } }, 1];
@@ -137,6 +139,8 @@ export function snapshot(tabs: TerminalTabs, workspace: string): SavedTab[] {
       // Telnet panes are left out (T9.7): a restore resolves SSH endpoints
       // only, and a saved Telnet pane would need its own prod confirmation.
       // Serial panes too (T10.5b2): a port ID is only good until the next listing.
+      // A local terminal keeps its shell's ID and nothing else (R0.11).
+      if (p?.kind === 'local') return p.workspace === workspace && p.local ? { pane: { kind: 'local', shell: p.local.shellId } } : null;
       return p && p.workspace === workspace && p.kind !== 'telnet' && p.kind !== 'serial' && p.kind !== 'empty'
         ? { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind } }
         : null;
@@ -156,11 +160,11 @@ export function countPanes(n: SavedNode): number {
   return 'pane' in n ? 1 : countPanes(n.a) + countPanes(n.b);
 }
 
-/** A host as the server says it is now: its name, environment and SSH endpoints. */
+/** A host as the server says it is now: its name, environment and SSH and VNC endpoints. */
 interface Resolved {
   name: string;
   environment: Environment | null;
-  endpoints: Map<string, string>;
+  endpoints: Map<string, { kind: string; addr: string }>;
 }
 
 const addr = (a: string, port: number) => (a.includes(':') ? `[${a}]:${port}` : `${a}:${port}`);
@@ -172,8 +176,9 @@ const addr = (a: string, port: number) => (a.includes(':') ? `[${a}]:${port}` : 
 async function resolveHosts(api: Api, workspace: string, saved: SavedTab[]): Promise<Map<string, Resolved>> {
   const ids = new Set<string>();
   const collect = (n: SavedNode): void => {
-    if ('pane' in n) ids.add(n.pane.host);
-    else {
+    if ('pane' in n) {
+      if ('host' in n.pane) ids.add(n.pane.host);
+    } else {
       collect(n.a);
       collect(n.b);
     }
@@ -185,7 +190,11 @@ async function resolveHosts(api: Api, workspace: string, saved: SavedTab[]): Pro
       try {
         const [detail, settings] = await Promise.all([getHost(api, workspace, id), resolvedSettings(api, workspace, { host: id })]);
         if (!detail.ok || !settings.ok) return;
-        const endpoints = new Map(detail.data.endpoints.filter((e) => e.kind === 'ssh').map((e) => [e.id, addr(e.address, e.port)]));
+        const endpoints = new Map(
+          detail.data.endpoints
+            .filter((e) => e.kind === 'ssh' || e.kind === 'vnc')
+            .map((e) => [e.id, { kind: e.kind, addr: addr(e.address, e.port) }]),
+        );
         out.set(id, {
           name: detail.data.host.name,
           environment: (settings.data.environment.value as Environment | null) ?? null,
@@ -203,22 +212,48 @@ async function resolveHosts(api: Api, workspace: string, saved: SavedTab[]): Pro
 export interface Restored {
   tabs: number;
   dropped: number;
+  /** Local panes (R0.11) left out, each with why. */
+  notes: string[];
 }
+
+/** Whether any pane of the tabs is a local terminal. */
+const hasLocal = (n: SavedNode): boolean => ('pane' in n ? n.pane.kind === 'local' : hasLocal(n.a) || hasLocal(n.b));
 
 /**
  * Opens the saved tabs in tabs, every pane disconnected with Connect,
  * with the names and environments the server resolves now. Panes on hosts
  * or endpoints that are gone or no longer permitted are dropped. Nothing
- * connects (G11, T72).
+ * connects (G11, T72). Local terminals come back only with local, which the
+ * desktop main window sets; elsewhere they are left out without asking
+ * anything.
  */
-export async function restoreTabs(api: Api, tabs: TerminalTabs, workspace: string, saved: SavedTab[]): Promise<Restored> {
+export async function restoreTabs(api: Api, tabs: TerminalTabs, workspace: string, saved: SavedTab[], local = false): Promise<Restored> {
   const hosts = await resolveHosts(api, workspace, saved);
+  let shells: LocalShells | null = null;
+  if (local && saved.some((t) => hasLocal(t.root))) {
+    const res = await listShells(api, workspace);
+    if (res.ok) shells = res.data;
+  }
+  const notes = new Set<string>();
   let dropped = 0;
   let opened = 0;
-  const build = (n: SavedNode): Tree<TerminalTarget & { kind: PaneKind }> | null => {
+  const build = (n: SavedNode): Tree<RestoreTarget> | null => {
     if ('pane' in n) {
+      if (!('host' in n.pane)) {
+        if (!local) return null;
+        const id = n.pane.shell;
+        const shell = shells?.shells.find((s) => s.id === id);
+        if (!shells || !shell) {
+          notes.add(!shells ? 'The shells of this computer could not be listed.' : shells.enabled ? goneText(id) : disabledText);
+          return null;
+        }
+        const made = localPane(workspace, shell, shells.elevated);
+        return { pane: { ...made.target, kind: 'local', local: made.local } };
+      }
       const h = hosts.get(n.pane.host);
-      const endpoint = h?.endpoints.get(n.pane.endpoint);
+      const found = h?.endpoints.get(n.pane.endpoint);
+      // A terminal or files pane needs an SSH endpoint, a screen a VNC one.
+      const endpoint = found && found.kind === (n.pane.kind === 'vnc' ? 'vnc' : 'ssh') ? found.addr : undefined;
       if (!h || !endpoint) {
         dropped++;
         return null;
@@ -250,7 +285,7 @@ export async function restoreTabs(api: Api, tabs: TerminalTabs, workspace: strin
     }
   }
   if (first !== null) tabs.active = first;
-  return { tabs: opened, dropped };
+  return { tabs: opened, dropped, notes: [...notes] };
 }
 
 /** "2 panes were left out: …", or '' when nothing was. */

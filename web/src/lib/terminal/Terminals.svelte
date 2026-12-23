@@ -3,7 +3,8 @@
   tab shows its hosts, the environment words and the top edge of its most
   critical environment; every pane repeats its own host, word and edge.
   A tab with a Telnet pane says "Telnet, unencrypted" beside its
-  environments (T9.7); one with a serial pane says "Serial" (T10.5b2). Each tab, close control and divider is a real button. Hidden tabs keep
+  environments (T9.7); one with a serial pane says "Serial" (T10.5b2), one
+  with a local terminal "This computer" (R0.11), one with a VNC screen "VNC". Each tab, close control and divider is a real button. Hidden tabs keep
   their terminals running. A one-pane tab dragged onto a pane edge moves
   there still connected; a host dragged from the tree opens there.
 -->
@@ -16,6 +17,10 @@
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import type { MenuItem } from '../components/Menu.svelte';
+  import MenuButton from '../components/MenuButton.svelte';
+  import LocalBadges from '../local/LocalBadges.svelte';
+  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import HostIcon from '../workspace/HostIcon.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
@@ -37,6 +42,7 @@
   import StatsBar from './StatsBar.svelte';
   import { loadPrefs, savePrefs, type BarPrefs } from './stats';
   import TerminalPane from './TerminalPane.svelte';
+  import VncPane from '../remote/VncPane.svelte';
 
   interface Props {
     tabs: TerminalTabs;
@@ -70,6 +76,15 @@
      * a serial pane offers no reconnect at all.
      */
     onReconnectSerial?: (pane: Pane) => void;
+    /** Opens a local terminal again (R0.11), after reading the shells; only on a click. */
+    onReconnectLocal?: (pane: Pane) => void;
+    /**
+     * The shells of this computer (R0.11), for a new tab or the empty pane
+     * fill; absent on the web and while local terminals are off.
+     */
+    localItems?: (fill: number | null) => MenuItem[];
+    /** Moves a VNC pane to another window, where it waits disconnected (R0.11). */
+    onVncWindow?: (pane: Pane) => void;
     /** The hosts a new pane can open on; absent where none can be chosen. */
     hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
@@ -78,13 +93,14 @@
     iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, hosts, tools, iconOf }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, onVncWindow, hosts, tools, iconOf }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
   function reconnect(p: Pane) {
     if (p.kind === 'telnet') onReconnectTelnet?.(p);
     else if (p.kind === 'serial') onReconnectSerial?.(p);
+    else if (p.kind === 'local') onReconnectLocal?.(p);
     else tabs.reconnect(p.id);
   }
 
@@ -92,6 +108,9 @@
   const recorder = $derived(tabs.recorder);
   /** The connected terminal panes of this window: what a group can hold. */
   const connected = $derived(tabs.panes.filter((p) => p.kind === 'terminal' && sessions.get(p.id)?.phase === 'connected'));
+  /** Connected local terminals (R0.11): a group takes one only when the user picks it. */
+  const connectedLocals = $derived(tabs.panes.filter((p) => p.kind === 'local' && sessions.get(p.id)?.phase === 'connected'));
+  const elevatedOf = (p: Pane) => !!(sessions.get(p.id)?.elevated || p.local?.elevated);
   /** MultiExec (T9.4) with the front tab's connected terminals chosen; the picker keeps every safeguard. */
   function startMultiExec() {
     const here = new Set(front ? paneIds(front.layout) : []);
@@ -207,7 +226,7 @@
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
   const envsOf = (t: TerminalTab) => {
-    const present = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.environment));
+    const present = new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty' && p.kind !== 'local').map((p) => p.environment));
     return order.filter((e) => present.has(e));
   };
   /** The host of a tab whose panes are all on one, else ''. */
@@ -351,6 +370,11 @@
         {#snippet icon()}<LayoutDashboard />{/snippet}Layout
       </Button>
     {/if}
+    {#if localItems}
+      <MenuButton label="Local terminal" variant="ghost" items={() => localItems(null)}>
+        {#snippet icon()}<SquareTerminal />{/snippet}
+      </MenuButton>
+    {/if}
     {@render tools?.()}
     {#if screenMode.supported}
       <span class="push"></span>
@@ -366,13 +390,14 @@
       {@const envs = envsOf(t)}
       {@const names = namesOf(t)}
       {@const single = paneIds(t.layout).length === 1}
-      <li class="lr-tab lr-tab--{envs[0] ?? 'none'}" class:current>
+      {@const locals = tabs.panesOf(t).filter((p) => p.kind === 'local')}
+      <li class="lr-tab lr-tab--{envs[0] ?? 'none'}" class:current class:local={locals.length > 0 && !envs.some((e) => e !== null)}>
         <button
           type="button"
           class="pick"
           data-tab={t.id}
           aria-current={current ? 'true' : undefined}
-          title={single ? `${names} (${tabs.panesOf(t)[0]?.endpoint})` : names}
+          title={single ? `${names} (${locals.length ? 'this computer' : tabs.panesOf(t)[0]?.endpoint})` : names}
           draggable={single ? 'true' : undefined}
           onclick={() => (tabs.active = t.id)}
           ondragstart={(e) => dragTabStart(e, t)}
@@ -394,6 +419,12 @@
           {/if}
           {#if tabs.panesOf(t).some((p) => p.kind === 'serial')}
             <Badge status="unknown" label="Serial" />
+          {/if}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'vnc')}
+            <Badge status="unknown" label="VNC" />
+          {/if}
+          {#if locals.length}
+            <LocalBadges elevated={locals.some(elevatedOf)} />
           {/if}
           {#if tabs.panesOf(t).some((p) => recorded.includes(p.id))}
             <span class="rec small">Recording</span>
@@ -424,7 +455,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close {single ? (tabs.panesOf(t)[0]?.kind === 'sftp' ? 'files' : 'terminal') : 'panes'} on {names}"
+          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
           title="Close"
           onclick={() => tabs.close(t.id)}
         >
@@ -481,7 +512,11 @@
             </div>
           {/if}
           {#if p.kind === 'empty'}
-            <EmptyPane onChoose={hosts ? () => (layout = { fill: p.id }) : undefined} onClose={() => tabs.closePane(p.id)} />
+            <EmptyPane
+              onChoose={hosts ? () => (layout = { fill: p.id }) : undefined}
+              onClose={() => tabs.closePane(p.id)}
+              localItems={localItems ? () => localItems(p.id) : undefined}
+            />
           {:else if p.kind === 'sftp'}
           {#key p.generation}
             <FilesPane
@@ -492,6 +527,23 @@
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               onShowHostKey={() => onShowHostKey(p)}
               onReconnect={() => tabs.reconnect(p.id)}
+              {hosts}
+            />
+          {/key}
+          {:else if p.kind === 'vnc'}
+          {#key p.generation}
+            <VncPane
+              pane={p}
+              {visible}
+              focused={multi && tab.focused === p.id}
+              focusAsk={tab.focused === p.id ? tabs.focusAsks : 0}
+              {isShortcut}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              onReconnect={() => tabs.reconnect(p.id)}
+              onShowHostKey={() => onShowHostKey(p)}
+              onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
+              onNewWindow={onVncWindow ? () => onVncWindow(p) : undefined}
             />
           {/key}
           {:else}
@@ -515,7 +567,7 @@
               onInserter={(f) => (f ? tabs.inserters.set(p.id, f) : tabs.inserters.delete(p.id))}
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}
-              onTyped={p.kind === 'terminal' ? (d) => broadcast.mirror(p.id, d) : undefined}
+              onTyped={p.kind === 'terminal' || p.kind === 'local' ? (d) => broadcast.mirror(p.id, d) : undefined}
               onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
               recorder={tabs.recorder}
             />
@@ -568,6 +620,7 @@
 {#if broadcast.picking !== null}
   <BroadcastPicker
     panes={connected}
+    locals={connectedLocals}
     chosen={broadcast.picking}
     onStart={(ids, ws, prodTyped) => broadcast.start(ids, ws, prodTyped)}
     onClose={() => (broadcast.picking = null)}
@@ -689,6 +742,11 @@
   .close:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
+  }
+
+  /* A tab of this computer only (R0.11): a neutral edge, no environment colour. */
+  .lr-tab.local {
+    box-shadow: inset 0 3px 0 var(--ink-100);
   }
 
   .rec {

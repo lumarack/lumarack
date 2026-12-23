@@ -122,8 +122,9 @@ export class SavedLayouts {
       const [main, ...rest] = res.data.windows;
       this.pending = [];
       this.pendingTotal = 0;
-      const { dropped } = await restoreTabs(this.#api, this.#tabs, ws, main.tabs);
-      this.notice = droppedNote(dropped);
+      // Only the desktop's main window brings local terminals back (R0.11).
+      const { dropped, notes } = await restoreTabs(this.#api, this.#tabs, ws, main.tabs, this.#desktop);
+      this.notice = [droppedNote(dropped), ...notes].filter(Boolean).join(' ');
       if (this.#desktop) {
         const windows = this.#windows as DesktopWindows;
         for (const w of rest) if (!(await windows.openRestored(ws, w.tabs, w.place))) break;

@@ -1,20 +1,25 @@
 <!-- An empty pane of a layout (R0.10): choose a host for it, or close it. It is never saved. -->
 <script lang="ts">
   import Button from '../components/Button.svelte';
+  import type { MenuItem } from '../components/Menu.svelte';
+  import MenuButton from '../components/MenuButton.svelte';
 
   interface Props {
     /** Absent where no host can be chosen (a pop-out). */
     onChoose?: () => void;
     onClose: () => void;
+    /** The shells of this computer (R0.11); absent unless local terminals are on. */
+    localItems?: () => MenuItem[];
   }
 
-  let { onChoose, onClose }: Props = $props();
+  let { onChoose, onClose, localItems }: Props = $props();
 </script>
 
 <section class="empty" aria-label="Empty pane">
   <p class="small">Empty pane</p>
   <div>
     {#if onChoose}<Button variant="primary" onclick={onChoose}>Choose host</Button>{/if}
+    {#if localItems}<MenuButton label="Local terminal" items={localItems} />{/if}
     <Button onclick={onClose}>Close</Button>
   </div>
 </section>

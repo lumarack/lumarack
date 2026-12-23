@@ -2,10 +2,11 @@
 // pane kinds, serial port labels and arrangement. Never a name, an address,
 // a ticket, output or a secret. The server checks the same bounds; what it
 // answers is checked again here, and anything else is dropped.
+import { isShellId } from '../local/local';
 import { maxPanes, maxRatio, minRatio, type Layout, type TerminalTabs } from './tabs.svelte';
 import type { Placement } from './layouts';
 
-export type SessionKind = 'terminal' | 'sftp' | 'telnet' | 'serial';
+export type SessionKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc';
 
 export interface SessionPane {
   workspace: string;
@@ -13,6 +14,8 @@ export interface SessionPane {
   endpoint?: string;
   kind: SessionKind;
   port?: string;
+  /** A local terminal's shell ID (R0.11). */
+  shell?: string;
 }
 export type SessionNode = { pane: SessionPane } | { dir: 'row' | 'column'; ratio: number; a: SessionNode; b: SessionNode };
 export interface SessionTab {
@@ -41,13 +44,15 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const only = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).every((k) => keys.includes(k));
 
 export function sessionPaneOf(v: unknown): SessionPane | null {
-  if (!isObj(v) || !only(v, ['workspace', 'host', 'endpoint', 'kind', 'port']) || !isRef(v.workspace)) return null;
-  const { workspace, host, endpoint, kind, port } = v;
+  if (!isObj(v) || !only(v, ['workspace', 'host', 'endpoint', 'kind', 'port', 'shell']) || !isRef(v.workspace)) return null;
+  const { workspace, host, endpoint, kind, port, shell } = v;
+  if (kind === 'local') return isShellId(shell) && !host && !endpoint && !port ? { workspace, kind, shell } : null;
+  if (shell) return null;
   if (kind === 'serial') {
     if (!isPort(port) || endpoint || (host && !isRef(host))) return null;
     return { workspace, kind, port, ...(host ? { host: host as string } : {}) };
   }
-  if (kind !== 'terminal' && kind !== 'sftp' && kind !== 'telnet') return null;
+  if (kind !== 'terminal' && kind !== 'sftp' && kind !== 'telnet' && kind !== 'vnc') return null;
   return isRef(host) && isRef(endpoint) && !port ? { workspace, host, endpoint, kind } : null;
 }
 
@@ -109,7 +114,9 @@ export function sessionTabs(tabs: TerminalTabs): SessionTab[] {
       const p = tabs.pane(l.pane);
       if (!p || p.kind === 'empty') return null;
       const pane = sessionPaneOf(
-        p.kind === 'serial'
+        p.kind === 'local'
+          ? { workspace: p.workspace, kind: p.kind, shell: p.local?.shellId }
+          : p.kind === 'serial'
           ? { workspace: p.workspace, kind: p.kind, port: p.serial?.label, ...(p.serial?.hostTied ? { host: p.hostId } : {}) }
           : { workspace: p.workspace, host: p.hostId, endpoint: p.endpointId, kind: p.kind },
       );

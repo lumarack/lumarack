@@ -141,6 +141,11 @@ type endpointJSON struct {
 	Address string `json:"address"`
 	Port    int    `json:"port"`
 	Driver  string `json:"driver"`
+	// Via, Username, Domain and Share are a VNC or RDP endpoint's (R0.11).
+	Via      string           `json:"via,omitempty"`
+	Username string           `json:"username,omitempty"`
+	Domain   string           `json:"domain,omitempty"`
+	Share    *inventory.Share `json:"share,omitempty"`
 }
 
 // toHostJSON returns a host with its notes; the host list leaves them out
@@ -176,8 +181,12 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 }
 
 func toEndpointJSON(e inventory.Endpoint) endpointJSON {
-	return endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
-		Driver: e.Driver}
+	out := endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
+		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain}
+	if e.Kind == inventory.KindRDP {
+		out.Share = &e.Share
+	}
+	return out
 }
 
 func toEndpointsJSON(eps []inventory.Endpoint) []endpointJSON {
@@ -367,10 +376,16 @@ type endpointBody struct {
 	Address string `json:"address"`
 	Port    int    `json:"port"`
 	Driver  string `json:"driver"`
+	// Via, Username, Domain and Share are for VNC and RDP only.
+	Via      string          `json:"via"`
+	Username string          `json:"username"`
+	Domain   string          `json:"domain"`
+	Share    inventory.Share `json:"share"`
 }
 
 func (b endpointBody) newEndpoint() inventory.NewEndpoint {
-	return inventory.NewEndpoint{Kind: b.Kind, Address: b.Address, Port: b.Port, Driver: b.Driver}
+	return inventory.NewEndpoint{Kind: b.Kind, Address: b.Address, Port: b.Port, Driver: b.Driver,
+		Remote: inventory.Remote{Via: b.Via, Username: b.Username, Domain: b.Domain, Share: b.Share}}
 }
 
 // createHost creates a host. With any of endpoints, tags or settings it
@@ -494,12 +509,14 @@ func (h *inventoryHandlers) duplicateHost(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusCreated, duplicateHostJSON{
 		createdHostJSON: createdHostJSON{hostJSON: toHostJSON(d.Host), Endpoints: toEndpointsJSON(d.Endpoints), Tags: d.Tags},
-		SkippedProfiles: d.SkippedProfiles})
+		SkippedProfiles: d.SkippedProfiles,
+		SkippedJumpHost: d.SkippedJumpHost})
 }
 
 type duplicateHostJSON struct {
 	createdHostJSON
 	SkippedProfiles bool `json:"skippedProfiles,omitempty"`
+	SkippedJumpHost bool `json:"skippedJumpHost,omitempty"`
 }
 
 func (h *inventoryHandlers) moveHost(w http.ResponseWriter, r *http.Request) {
@@ -643,15 +660,20 @@ func (h *inventoryHandlers) updateEndpoint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		Address *string `json:"address"`
-		Port    *int    `json:"port"`
-		Driver  *string `json:"driver"`
+		Address  *string          `json:"address"`
+		Port     *int             `json:"port"`
+		Driver   *string          `json:"driver"`
+		Via      *string          `json:"via"`
+		Username *string          `json:"username"`
+		Domain   *string          `json:"domain"`
+		Share    *inventory.Share `json:"share"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	e, err := h.inv.UpdateEndpoint(r.Context(), actor(r), ws, id, eid,
-		inventory.EndpointUpdate{Address: body.Address, Port: body.Port, Driver: body.Driver})
+		inventory.EndpointUpdate{Address: body.Address, Port: body.Port, Driver: body.Driver,
+			Via: body.Via, Username: body.Username, Domain: body.Domain, Share: body.Share})
 	if err != nil {
 		h.inventoryError(w, "updating endpoint", err)
 		return
@@ -709,7 +731,7 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 	case errors.Is(err, inventory.ErrInUse):
 		fail(http.StatusConflict, "This host is the jump host of folders or other hosts. Change those settings first.")
 	case errors.Is(err, inventory.ErrInvalidKind):
-		fail(http.StatusBadRequest, "The endpoint kind must be ssh, bmc or https.")
+		fail(http.StatusBadRequest, "The endpoint kind must be ssh, bmc, https, vnc or rdp.")
 	case errors.Is(err, inventory.ErrInvalidAddress):
 		fail(http.StatusBadRequest, "The address must be an IP address or DNS name, not loopback, link-local or multicast.")
 	case errors.Is(err, inventory.ErrInvalidPort):
@@ -718,6 +740,12 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		fail(http.StatusBadRequest, "Tags are at most 64 distinct key:value tags: a key of letters, digits, '.', '_' or '-', and a value of text.")
 	case errors.Is(err, inventory.ErrTooManyTags):
 		fail(http.StatusConflict, "This workspace already holds the maximum number of tags.")
+	case errors.Is(err, inventory.ErrInvalidVia):
+		fail(http.StatusBadRequest, "That connection path, or a VNC or RDP setting, does not fit this kind of endpoint.")
+	case errors.Is(err, inventory.ErrInvalidUsername):
+		fail(http.StatusBadRequest, "The user name holds characters that are not allowed.")
+	case errors.Is(err, inventory.ErrInvalidDomain):
+		fail(http.StatusBadRequest, "The domain may hold letters, digits, dots, hyphens and underscores only.")
 	case errors.Is(err, inventory.ErrInvalidDriver):
 		fail(http.StatusBadRequest, "That driver is not valid for this endpoint kind.")
 	case errors.Is(err, inventory.ErrSmartFolderNotFound):

@@ -40,6 +40,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/desktop"
+	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/internal/update"
 )
@@ -99,6 +100,16 @@ type Options struct {
 	// SaveDialog opens the native Save panel for exports where the
 	// WebView has no showSaveFilePicker; nil leaves the route at 503.
 	SaveDialog api.SaveDialog
+	// ConfirmLocalTerminal asks the user, in a dialog of the operating
+	// system, whether to turn local terminals on; nil refuses.
+	ConfirmLocalTerminal func(ctx context.Context) (bool, error)
+	// ChooseFolder asks the user for a folder of this computer in the
+	// operating system's dialog, for the file view; "" means none. Without
+	// it, the app shows no local files.
+	ChooseFolder func(ctx context.Context) (string, error)
+	// LaunchEnv is the environment the app was started with, before it set
+	// anything of its own: a local shell on Linux gets it.
+	LaunchEnv []string
 }
 
 // App is the assembled desktop app.
@@ -275,8 +286,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	userPrefs := prefs.New(db.DB)
 	// The desktop listens on loopback only, which Telnet refuses anyway;
 	// its interface addresses are refused as the server's are.
-	telnet := compose.Telnet(compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
-		Vault: vlt})
+	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+		Vault: vlt}
+	telnet := compose.Telnet(telnetCfg)
+	remote := compose.Remote(telnetCfg, auditLog)
+	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
+		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
+	a.closers = append(a.closers, rdp.CloseAll)
 	serial, err := compose.Serial(compose.SerialConfig{Audit: auditLog, Authz: authz, Backend: desktop.NewSerialBackend()})
 	if err != nil {
 		return nil, fmt.Errorf("building serial service: %w", err)
@@ -288,7 +304,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			logger.Error("closing serial ports", "err", err)
 		}
 	})
-	srv := api.NewServer(api.Config{
+	cfg := api.Config{
 		Logger:       logger,
 		UI:           opts.UI,
 		Auth:         users,
@@ -306,6 +322,8 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:       ssh,
 		Telnet:          telnet,
+		Remote:          remote,
+		RDPClient:       rdp,
 		Recordings:      recordings,
 		Runs:            runs,
 		Layouts:         userPrefs,
@@ -331,7 +349,14 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		DesktopListen: func(ctx context.Context, port int) (net.Listener, error) {
 			return desktop.ListenLoopback(ctx, port, logger)
 		},
-	})
+	}
+	closeLocal, err := addLocalTerminal(&cfg, opts, auditLog)
+	if err != nil {
+		return nil, err
+	}
+	a.closers = append(a.closers, closeLocal)
+	a.closers = append(a.closers, addLocalFiles(&cfg, opts, auditLog))
+	srv := api.NewServer(cfg)
 	a.handler = srv.Handler()
 	if opts.Listener != nil {
 		// Serve's shutdown ends the terminals, SFTP connections, BMC
