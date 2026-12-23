@@ -107,8 +107,13 @@ const (
 	sep    = "\ue0b0" // the powerline separator
 	branch = "\ue0a0" // the powerline branch mark
 
-	black, white, blueBG, yellowBG, redBG, grayBG = 30, 97, 44, 43, 41, 100
+	blueBG, yellowBG, redBG = 44, 43, 41
 )
+
+// filled is a segment in the colour of the background bg: reverse video, so
+// that its text takes the terminal's background colour. A scheme's colours are
+// readable on that; its black and white need not be readable on them.
+func filled(bg int) string { return sgr(0, 7, bg-10) }
 
 // BashRC is the file bash reads instead of ~/.bashrc: it reads the login
 // files a login shell would, then sets the prompt, unless the user already
@@ -130,7 +135,7 @@ func BashRC(l Look) string {
 		// separator into the next one.
 		next := func(from, to int) string {
 			if l.Style == Powerline {
-				return "${__lr_sep:+" + sgr(from-10, to) + "}${__lr_sep}"
+				return "${__lr_sep:+" + sgr(0, from-10, to) + "}${__lr_sep}"
 			}
 			return ""
 		}
@@ -143,18 +148,15 @@ func BashRC(l Look) string {
 		// Root stands out whatever the environment is.
 		ps1.WriteString(`\[\e[${__lr_whocolor}m\] ` + who + " ")
 		if l.Style == Powerline {
-			ps1.WriteString(`\[\e[${__lr_whoedge};44m\]${__lr_sep}`)
+			ps1.WriteString(`\[\e[0;${__lr_whoedge};44m\]${__lr_sep}`)
 		}
-		ps1.WriteString(sgr(white, blueBG) + " ${__lr_dir} ")
-		ps1.WriteString("${__lr_git:+" + next(blueBG, yellowBG) + sgr(black, yellowBG) + " }${__lr_git:+${__lr_mark}}${__lr_git}${__lr_git:+ }")
+		ps1.WriteString(filled(blueBG) + " ${__lr_dir} ")
+		ps1.WriteString("${__lr_git:+" + next(blueBG, yellowBG) + filled(yellowBG) + " }${__lr_git:+${__lr_mark}}${__lr_git}${__lr_git:+ }")
 		ps1.WriteString("${__lr_git:+" + end(yellowBG) + "}${__lr_nogit:+" + end(blueBG) + "}")
-		ps1.WriteString("${__lr_code:+ " + sgr(white, redBG) + " exit }${__lr_code}${__lr_code:+ " + sgr(0) + "}")
+		ps1.WriteString("${__lr_code:+ " + filled(redBG) + " exit }${__lr_code}${__lr_code:+ " + sgr(0) + "}")
 		ps1.WriteString(" ${__lr_sign} ")
 	}
-	whoColor, whoEdge := strconv.Itoa(black)+";"+strconv.Itoa(bg), strconv.Itoa(bg-10)
-	if bg == 41 {
-		whoColor = strconv.Itoa(white) + ";41"
-	}
+	whoColor, whoEdge := "0;7;"+strconv.Itoa(bg-10), strconv.Itoa(bg-10)
 	// The glyphs need a UTF-8 locale, else readline counts their bytes.
 	glyphs := ""
 	if l.Style == Powerline {
@@ -210,7 +212,7 @@ __lr_prompt() {
   local code=$?
   __lr_code= __lr_sign='$' __lr_whocolor=` + quote(whoColor) + ` __lr_whoedge=` + whoEdge + `
   [ "$code" -eq 0 ] || __lr_code=$code
-  if [ "${EUID:-1}" -eq 0 ]; then __lr_sign='#' __lr_whocolor='97;41' __lr_whoedge=31; fi
+  if [ "${EUID:-1}" -eq 0 ]; then __lr_sign='#' __lr_whocolor='0;7;31' __lr_whoedge=31; fi
   __lr_clean __lr_who "${__lr_user}@${HOSTNAME%%.*}"
   __lr_clean __lr_dir "${PWD/#$HOME/\~}"
   __lr_gitinfo
@@ -251,11 +253,11 @@ func ZshPrompt(l Look) string {
 	case Plain:
 		return "%B%F{" + color + "}" + who + "%f%b:%F{blue}" + dir + "%f" + git + "%(?.. %F{red}exit %?%f) %# "
 	case Powerline:
-		return "%(!.%K{red}%F{white}.%K{" + color + "}%F{black}) " + who + " %(!.%F{red}.%F{" + color + "})%K{blue}" + sep +
-			"%F{white} " + dir + " %k%F{blue}" + sep + "%f" + "%F{yellow}" + mark + git + "%f%(?.. %K{red}%F{white} exit %? %k%f) %# "
+		return "%(!.%F{red}.%F{" + color + "})%S " + who + " %s%K{blue}" + sep + "%k%F{blue}%S " + dir + " %s" + sep + "%f" +
+			"%F{yellow}" + mark + git + "%f%(?.. %F{red}%S exit %? %s%f) %# "
 	}
-	return "%(!.%K{red}%F{white}.%K{" + color + "}%F{black}) " + who + " %K{blue}%F{white} " + dir + " %k%f%F{yellow}" +
-		git + "%f%(?.. %K{red}%F{white} exit %? %k%f) %# "
+	return "%(!.%F{red}.%F{" + color + "})%S " + who + " %s%F{blue}%S " + dir + " %s%f%F{yellow}" +
+		git + "%f%(?.. %F{red}%S exit %? %s%f) %# "
 }
 
 // PowerShell is the command PowerShell runs after the user's profile. It
@@ -269,10 +271,7 @@ func PowerShell(l Look) string {
 	if word != "" {
 		who = `"` + word + ` $([Environment]::UserName)@$([Environment]::MachineName)"`
 	}
-	whoColor := "30;" + strconv.Itoa(bg)
-	if bg == 41 {
-		whoColor = "97;41"
-	}
+	whoColor := "0;7;" + strconv.Itoa(bg-10)
 	sepExpr, markExpr := "''", "''"
 	if l.Style == Powerline {
 		sepExpr, markExpr = "[string][char]0xE0B0", "[string][char]0xE0A0 + ' '"
@@ -322,16 +321,16 @@ function global:prompt {
     if (-not $ok) { $out += " $e[31mfailed$e[0m" }
   } else {
     $out += "$e[` + whoColor + `m $who "
-    if ($sep) { $out += "$e[` + strconv.Itoa(bg-10) + `;44m$sep" }
-    $out += "$e[97;44m $dir "
+    if ($sep) { $out += "$e[0;` + strconv.Itoa(bg-10) + `;44m$sep" }
+    $out += "$e[0;7;34m $dir "
     $last = 34
     if ($git) {
-      if ($sep) { $out += "$e[34;43m$sep" }
-      $out += "$e[30;43m $mark$git "; $last = 33
+      if ($sep) { $out += "$e[0;34;43m$sep" }
+      $out += "$e[0;7;33m $mark$git "; $last = 33
     }
     $out += "$e[0m"
     if ($sep) { $out += "$e[$($last)m$sep$e[0m" }
-    if (-not $ok) { $out += " $e[97;41m failed $e[0m" }
+    if (-not $ok) { $out += " $e[0;7;31m failed $e[0m" }
   }
   $global:LASTEXITCODE = $code
   "$out $sign "
