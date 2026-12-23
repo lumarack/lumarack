@@ -38,9 +38,9 @@ var (
 // grant is one approval waiting to be redeemed, kept in memory only.
 type grant struct {
 	challenge string
-	// session is the reference of the session that approved.
-	session string
-	expires time.Time
+	// session is the reference of the session that approved, userID whose.
+	session, userID string
+	expires         time.Time
 }
 
 // IssueDesktopGrant returns a code for the session sessionRef (the hex
@@ -54,10 +54,6 @@ func (s *Service) IssueDesktopGrant(ctx context.Context, sessionRef, userID, cha
 	raw := make([]byte, tokenSize)
 	_, _ = rand.Read(raw)
 	code := base64.RawURLEncoding.EncodeToString(raw)
-	// Recorded first: an approval that cannot be recorded does not exist.
-	if err := s.auditGrant(ctx, userID, "approved", ip); err != nil {
-		return "", err
-	}
 	s.grantMu.Lock()
 	defer s.grantMu.Unlock()
 	now := s.now()
@@ -69,23 +65,33 @@ func (s *Service) IssueDesktopGrant(ctx context.Context, sessionRef, userID, cha
 	if len(s.grants) >= maxGrants {
 		return "", ErrGrantBusy
 	}
+	// Recorded first: an approval that cannot be recorded does not exist.
+	if err := s.auditGrant(ctx, userID, "approved", "success", ip); err != nil {
+		return "", err
+	}
 	if s.grants == nil {
 		s.grants = map[string]grant{}
 	}
-	s.grants[tokenHash(code)] = grant{challenge: challenge, session: sessionRef, expires: now.Add(grantLife)}
+	s.grants[tokenHash(code)] = grant{challenge: challenge, session: sessionRef, userID: userID, expires: now.Add(grantLife)}
 	return code, nil
 }
 
 // RedeemDesktopGrant starts the app's session. It works once, while the
 // approving session still lives, and the new session ends no later than
 // that one would, so that a stolen session cannot lengthen itself this way.
-func (s *Service) RedeemDesktopGrant(ctx context.Context, code, verifier, ip string) (string, Session, error) {
+func (s *Service) RedeemDesktopGrant(ctx context.Context, code, verifier, ip string) (token string, sess Session, err error) {
 	s.grantMu.Lock()
 	key := tokenHash(code)
 	g, ok := s.grants[key]
 	delete(s.grants, key)
 	s.grantMu.Unlock()
 	sum := sha256.Sum256([]byte(verifier))
+	defer func() {
+		// A known code that bought nothing is what a stolen one looks like.
+		if ok && err != nil {
+			_ = s.auditGrant(ctx, g.userID, "redeemed", "failure", ip)
+		}
+	}()
 	if !ok || !s.now().Before(g.expires) ||
 		subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(g.challenge)) != 1 {
 		return "", Session{}, ErrGrantInvalid
@@ -119,7 +125,7 @@ func (s *Service) RedeemDesktopGrant(ctx context.Context, code, verifier, ip str
 	if err != nil {
 		return "", Session{}, fmt.Errorf("reading session: %w", err)
 	}
-	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	token, sess, err = s.insertSession(ctx, tx, policy, user, ip)
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -131,18 +137,18 @@ func (s *Service) RedeemDesktopGrant(ctx context.Context, code, verifier, ip str
 	if err := tx.Commit(); err != nil {
 		return "", Session{}, fmt.Errorf("starting session: %w", err)
 	}
-	if err := s.auditGrant(ctx, user.ID, "redeemed", ip); err != nil {
+	if err := s.auditGrant(ctx, user.ID, "redeemed", "success", ip); err != nil {
 		_ = s.Revoke(context.WithoutCancel(ctx), token)
 		return "", Session{}, err
 	}
 	return token, sess, nil
 }
 
-func (s *Service) auditGrant(ctx context.Context, userID, stage, ip string) error {
+func (s *Service) auditGrant(ctx context.Context, userID, stage, result, ip string) error {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSessionTimeout)
 	defer cancel()
 	if err := s.audit.Append(actx, audit.Event{UserID: userID, Target: "user:" + userID, Action: ActionDesktopGrant,
-		Result: "success", Details: map[string]any{"stage": stage, "ip": truncate(ip, 64)}}); err != nil {
+		Result: result, Details: map[string]any{"stage": stage, "ip": truncate(ip, 64)}}); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotAudited, err)
 	}
 	return nil

@@ -153,6 +153,11 @@ func (h *desktopHandlers) socketTicket(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	// A team window opens sockets on its own server only.
+	if id := teamWindowFrom(r.Context()); id != "" && !strings.HasPrefix(body.Path, "/api/desktop/team/"+id+"/socket/") {
+		writeError(w, http.StatusForbidden, "This window works with a team server only.")
+		return
+	}
 	probe := r.Clone(r.Context())
 	probe.Method, probe.URL = http.MethodGet, &url.URL{Path: body.Path}
 	if !strings.HasPrefix(body.Path, "/api/") || h.isWebSocketRoute == nil || !h.isWebSocketRoute(probe) {

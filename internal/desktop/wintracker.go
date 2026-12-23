@@ -95,6 +95,9 @@ type Windows struct {
 
 	mu   sync.Mutex
 	wins map[string]*slot
+	// team holds every ID that ever named a team window: a window still
+	// closing stays one.
+	team map[string]bool
 	done bool
 }
 
@@ -108,7 +111,7 @@ type slot struct {
 
 // NewWindows returns a tracker that opens windows with open.
 func NewWindows(open OpenWindowFunc) *Windows {
-	return &Windows{open: open, wins: map[string]*slot{}}
+	return &Windows{open: open, wins: map[string]*slot{}, team: map[string]bool{}}
 }
 
 // Open opens a window of view under id, at place when it is set (a
@@ -123,12 +126,15 @@ func (w *Windows) Open(view, id string, place *Placement) error {
 	case w.done:
 		w.mu.Unlock()
 		return ErrWindowsClosed
-	case taken:
+	case taken, view != ViewTeam && w.team[id]:
 		w.mu.Unlock()
 		return ErrWindowExists
 	case len(w.wins) >= MaxWindows-1:
 		w.mu.Unlock()
 		return ErrTooManyWindows
+	}
+	if view == ViewTeam {
+		w.team[id] = true
 	}
 	sl := &slot{} // held while the shell opens it
 	w.wins[id] = sl
@@ -161,12 +167,20 @@ func (w *Windows) Open(view, id string, place *Placement) error {
 	return ErrWindowsClosed
 }
 
-// Has reports whether a secondary window id is open.
+// IsTeam reports whether the window named id is a team server's.
+func (w *Windows) IsTeam(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.team[id]
+}
+
+// Has reports whether a secondary window of this app's own, which may take
+// terminals, is open under id.
 func (w *Windows) Has(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	sl, ok := w.wins[id]
-	return ok && sl.win != nil
+	return ok && sl.win != nil && !w.team[id]
 }
 
 // Placements reports where each open secondary window is, by ID. The
@@ -175,7 +189,7 @@ func (w *Windows) Placements() map[string]Placement {
 	w.mu.Lock()
 	wins := make(map[string]Window, len(w.wins))
 	for id, sl := range w.wins {
-		if sl.win != nil {
+		if sl.win != nil && !w.team[id] {
 			wins[id] = sl.win
 		}
 	}

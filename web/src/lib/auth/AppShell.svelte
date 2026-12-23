@@ -463,7 +463,8 @@
     out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
     out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void userSettings.update({ theme: toggleTheme() }) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members'), separator: true });
-    if (s.user.instanceAdmin) {
+    // A server's administration is its own web app's (R0.12).
+    if (s.user.instanceAdmin && !teamId) {
       out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin'), separator: !(canManageMembers && !desktop) });
     }
     return out;

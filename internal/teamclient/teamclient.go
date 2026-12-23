@@ -126,6 +126,9 @@ type entry struct {
 	client *http.Client
 	// browser cancels the sign-in in the browser.
 	browser context.CancelFunc
+	// ended counts sign-outs: a sign-in that began before one starts no
+	// session here (Lock is final for work in flight).
+	ended int
 }
 
 // Auditor appends audit events to the desktop's own log.
@@ -151,6 +154,8 @@ type Service struct {
 
 	mu      sync.Mutex
 	servers []*entry
+	// leaving are the sign-outs under way, which quitting waits for.
+	leaving sync.WaitGroup
 }
 
 // New reads the list.
@@ -442,11 +447,15 @@ func (s *Service) URL(serverID string) (string, error) {
 }
 
 func (s *Service) event(ctx context.Context, actorID, action string, v Server, details map[string]any) error {
+	return s.record(ctx, actorID, action, v, "success", details)
+}
+
+func (s *Service) record(ctx context.Context, actorID, action string, v Server, result string, details map[string]any) error {
 	details["url"] = v.URL
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.cfg.Audit.Append(actx, audit.Event{UserID: actorID, Target: "team-server:" + v.ID, Action: action,
-		Result: "success", Details: details}); err != nil {
+		Result: result, Details: details}); err != nil {
 		return fmt.Errorf("writing audit event: %w", err)
 	}
 	return nil
@@ -476,6 +485,20 @@ func (s *Service) Do(ctx context.Context, serverID string, in Request) (*http.Re
 	if sess == nil {
 		return nil, ErrSignedOut
 	}
+	// Signing out ends what is under way, an upload or a download too. The
+	// context lives until the answer's body is closed.
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(sess.done, cancel)
+	release := func() {
+		stop()
+		cancel()
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			release()
+		}
+	}()
 	target := origin + (&url.URL{Path: in.Path}).EscapedPath()
 	if in.Query != "" {
 		target += "?" + in.Query
@@ -502,7 +525,20 @@ func (s *Service) Do(ctx context.Context, serverID string, in Request) (*http.Re
 	if res.StatusCode == http.StatusUnauthorized {
 		s.drop(serverID, sess)
 	}
+	kept = true
+	res.Body = &released{ReadCloser: res.Body, release: release}
 	return res, nil
+}
+
+// released ends a request's context when its answer is closed.
+type released struct {
+	io.ReadCloser
+	release func()
+}
+
+func (r *released) Close() error {
+	defer r.release()
+	return r.ReadCloser.Close()
 }
 
 // sign puts the session on a request, as the server's own page would send it.

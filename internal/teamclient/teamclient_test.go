@@ -38,6 +38,9 @@ type server struct {
 	api  int
 	seen []string // Cookie headers of authenticated calls
 	gone bool     // the session no longer counts
+	// hold, when set, keeps the second step's answer back.
+	hold, holding chan struct{}
+	logouts       int
 }
 
 func newServer(t *testing.T) *server {
@@ -52,6 +55,19 @@ func newServer(t *testing.T) *server {
 		answer(w, map[string]any{"user": map[string]any{"username": "ada"}, "csrfToken": "csrf"})
 	}
 	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		hold, holding := s.hold, s.holding
+		s.mu.Unlock()
+		if r.URL.Path == "/api/login/totp" && hold != nil {
+			holding <- struct{}{}
+			<-hold
+		}
+		if r.URL.Path == "/api/slow" {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var body map[string]string
@@ -80,6 +96,8 @@ func newServer(t *testing.T) *server {
 				return
 			}
 			session(w)
+		case "/api/logout":
+			s.logouts++
 		case "/api/redirect":
 			http.Redirect(w, r, "https://elsewhere.invalid/", http.StatusFound)
 		default:
@@ -316,5 +334,69 @@ func TestAddRefusals(t *testing.T) {
 	}
 	if err := s.Remove(t.Context(), "u", got.ID); err != nil || len(s.List()) != 0 {
 		t.Errorf("remove: %v", err)
+	}
+}
+
+// Lock is final: a sign-in answered after it starts no session, and ends the
+// one the server made; what is under way ends (T143).
+func TestLockEndsWorkInFlight(t *testing.T) {
+	t.Parallel()
+	v := newServer(t)
+	s := newService(t, t.TempDir(), nil)
+	got := add(t, s, v)
+	second := func() {
+		t.Helper()
+		if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Held between the password and the answer.
+	second()
+	v.mu.Lock()
+	v.hold = make(chan struct{})
+	v.holding = make(chan struct{}, 1)
+	hold, holding := v.hold, v.holding
+	v.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- s.SecondStep(t.Context(), "u", got.ID, "123456") }()
+	<-holding
+	s.CloseAll()
+	close(hold)
+	if err := <-done; !errors.Is(err, ErrSignedOut) {
+		t.Fatalf("a sign-in answered after Lock: %v", err)
+	}
+	if s.List()[0].User != "" {
+		t.Fatal("signed in on a locked app")
+	}
+	v.mu.Lock()
+	logouts := v.logouts
+	v.mu.Unlock()
+	if logouts != 1 {
+		t.Errorf("%d sessions ended on the server", logouts)
+	}
+
+	// A download under way.
+	second()
+	if err := s.SecondStep(t.Context(), "u", got.ID, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Do(t.Context(), got.ID, Request{Method: http.MethodGet, Path: "/api/slow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(res.Body)
+		read <- err
+	}()
+	s.CloseAll()
+	select {
+	case err := <-read:
+		if err == nil {
+			t.Error("the download ended as if whole")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download went on")
 	}
 }

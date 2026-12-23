@@ -56,6 +56,10 @@ const (
 	// server.
 	maxTeamUp   = 4 << 20
 	maxTeamDown = 16 << 20
+	// The largest answers passed on. The desktop holds an answer in memory
+	// until it is whole (T146).
+	maxTeamAnswer   = 32 << 20
+	maxTeamDownload = 256 << 20
 )
 
 type teamHandlers struct {
@@ -63,9 +67,32 @@ type teamHandlers struct {
 	windows DesktopWindows
 	open    func(url string) error
 	logger  *slog.Logger
+	// The answer's limits, lower in tests.
+	maxAnswer, maxDownload int64
+	stall                  time.Duration
+}
+
+// teamList matches a request against a list of patterns, "{name}" standing
+// for one segment. It registers no handler: it only answers yes or no.
+type teamList []string
+
+func (l teamList) has(method, path string) bool {
+	got := strings.Split(path, "/")
+	return slices.ContainsFunc(l, func(pattern string) bool {
+		m, at, _ := strings.Cut(pattern, " ")
+		if m != method {
+			return false
+		}
+		return slices.EqualFunc(strings.Split(at, "/"), got, func(want, is string) bool {
+			return want == is || is != "" && strings.HasPrefix(want, "{")
+		})
+	})
 }
 
 func (h *teamHandlers) register(rt *router) {
+	if h.maxAnswer == 0 {
+		h.maxAnswer, h.maxDownload, h.stall = maxTeamAnswer, maxTeamDownload, streamIdle
+	}
 	manage := instance(rbac.PermManageVault)
 	rt.handle("GET /api/desktop/servers", manage, h.list)
 	rt.handle("POST /api/desktop/servers", manage, h.add)
@@ -283,9 +310,8 @@ func (h *teamHandlers) web(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// teamPath checks the path asked of a server and returns it with its leading
-// slash. Signing in, the server's own accounts' secrets and a file that
-// starts a program here are not passed on.
+// teamPath checks the form of the path asked of a server and returns it with
+// its leading slash. Which routes are passed on is in team_routes.go.
 func teamPath(rest string) (string, bool) {
 	seg := strings.Split(rest, "/")
 	if len(seg) < 2 || seg[0] != "api" || len(rest) > 2048 || strings.ContainsAny(rest, "\\%?#") ||
@@ -297,15 +323,10 @@ func teamPath(rest string) (string, bool) {
 			return "", false
 		}
 	}
-	switch seg[1] {
-	case "desktop", "login", "setup", "password", "totp", "desktop-grant", "client-info", "auth":
-		return "", false
-	}
-	if seg[len(seg)-1] == "rdp-file" {
-		return "", false
-	}
 	return "/" + rest, true
 }
+
+const teamWithheldMsg = "Do this in the server’s own web app."
 
 func (h *teamHandlers) proxy(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("server")
@@ -314,8 +335,12 @@ func (h *teamHandlers) proxy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "No such API endpoint.")
 		return
 	}
-	if path == "/api/logout" {
+	if path == "/api/logout" && r.Method == http.MethodPost {
 		h.signOut(w, r)
+		return
+	}
+	if !teamList(teamForwarded).has(r.Method, path) {
+		writeError(w, http.StatusForbidden, teamWithheldMsg)
 		return
 	}
 	in := teamclient.Request{Method: r.Method, Path: path, Query: r.URL.RawQuery}
@@ -343,13 +368,41 @@ func (h *teamHandlers) proxy(w http.ResponseWriter, r *http.Request) {
 			in.Body = http.NoBody
 		}
 	}
-	res, err := h.team.Do(r.Context(), id, in)
+	// A server that stops answering, or trickles, is given up.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	slow := time.AfterFunc(h.stall, cancel)
+	defer slow.Stop()
+	if in.Body != nil && in.Body != http.NoBody {
+		in.Body = &moving{r: in.Body, slow: slow, stall: h.stall}
+	}
+	res, err := h.team.Do(ctx, id, in)
 	if err != nil {
 		h.fail(w, "asking a team server", err)
 		return
 	}
 	defer func() { _ = res.Body.Close() }()
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{&moving{r: res.Body, slow: slow, stall: h.stall}, res.Body}
 	h.answer(w, r, path, res)
+}
+
+// moving puts off giving a server up while bytes move.
+type moving struct {
+	r     io.Reader
+	slow  *time.Timer
+	stall time.Duration
+}
+
+func (m *moving) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	// A slow trickle is no movement: only a real piece puts it off.
+	if n >= 512 || n == len(p) {
+		m.slow.Reset(m.stall)
+	}
+	return n, err
 }
 
 // answer passes a server's answer to the page: its status and body, and of
@@ -401,11 +454,24 @@ func (h *teamHandlers) answer(w http.ResponseWriter, r *http.Request, path strin
 	} else {
 		out.Set("Content-Type", "application/octet-stream")
 	}
+	limit := h.maxDownload
+	if isJSON {
+		limit = h.maxAnswer
+	}
+	if res.ContentLength > limit {
+		h.logger.Warn("a team server's answer is too large", "path", path)
+		writeError(w, http.StatusBadGateway, "The server’s answer is too large for the desktop app. Use its web app.")
+		return
+	}
 	if res.ContentLength >= 0 {
 		out.Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
 	}
 	w.WriteHeader(res.StatusCode)
-	_, _ = io.Copy(w, &extending{r: res.Body, w: w})
+	n, err := io.Copy(w, &extending{r: io.LimitReader(res.Body, limit+1), w: w})
+	if err != nil || n > limit {
+		// Never a short answer that looks whole.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // extending moves the connection's deadlines on while bytes move, as every
@@ -428,6 +494,10 @@ func (h *teamHandlers) socket(w http.ResponseWriter, r *http.Request) {
 	path, ok := teamPath(r.PathValue("rest"))
 	if !ok || len(r.URL.RawQuery) > maxTeamQuery {
 		writeError(w, http.StatusNotFound, "No such API endpoint.")
+		return
+	}
+	if !teamList(teamSockets).has(http.MethodGet, path) {
+		writeError(w, http.StatusForbidden, teamWithheldMsg)
 		return
 	}
 	live, _ := liveFrom(r.Context())

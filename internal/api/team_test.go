@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -22,35 +26,97 @@ import (
 func TestTeamPath(t *testing.T) {
 	t.Parallel()
 	for rest, want := range map[string]bool{
-		"api/session":           true,
-		"api/workspaces":        true,
-		"api/workspaces/w/x":    true,
-		"api/logout":            true,
-		"session":               false,
-		"api":                   false,
-		"api/":                  false,
-		"api//session":          false,
-		"api/../healthz":        false,
-		"api/x/..":              false,
-		"api/./x":               false,
-		`api/x\y`:               false,
-		"api/x%2f..":            false,
-		"api/x?y":               false,
-		"api/x\ny":              false,
-		"api/desktop":           false,
-		"api/desktop/servers":   false,
-		"api/login":             false,
-		"api/login/totp":        false,
-		"api/password":          false,
-		"api/setup":             false,
-		"api/totp/enrol":        false,
-		"api/desktop-grant":     false,
-		"api/auth/oidc/x":       false,
-		"api/w/h/e/e/rdp-file":  false,
-		"api/w/h/e/e/rdp-files": true,
+		"api/session":        true,
+		"api/workspaces/w/x": true,
+		"session":            false,
+		"api":                false,
+		"api/":               false,
+		"api//session":       false,
+		"api/../healthz":     false,
+		"api/x/..":           false,
+		"api/./x":            false,
+		`api/x\y`:            false,
+		"api/x%2f..":         false,
+		"api/x?y":            false,
+		"api/x\ny":           false,
 	} {
 		if _, ok := teamPath(rest); ok != want {
 			t.Errorf("%q: %v", rest, ok)
+		}
+	}
+}
+
+// Every route of a server is either passed on to it or left to its web app,
+// by name: a new one is withheld until someone decides (T141).
+func TestEveryServerRouteIsDecided(t *testing.T) {
+	t.Parallel()
+	decided := map[string]int{}
+	for _, list := range [][]string{teamForwarded, teamSockets, teamWithheld} {
+		for _, p := range list {
+			decided[p]++
+		}
+	}
+	s := NewServer(testConfig(fstest.MapFS{}))
+	seen := map[string]bool{}
+	for _, rt := range s.apiRoutes {
+		seen[rt.pattern] = true
+		if decided[rt.pattern] != 1 {
+			t.Errorf("%s is in %d of the lists of team_routes.go; it must be in one", rt.pattern, decided[rt.pattern])
+		}
+	}
+	for p := range decided {
+		if !seen[p] {
+			t.Errorf("team_routes.go names %s, which no server has", p)
+		}
+	}
+	forwarded, sockets := teamList(teamForwarded), teamList(teamSockets)
+	for path, want := range map[string]bool{
+		"GET /api/session":                                      true,
+		"GET /api/workspaces/w/x":                               false,
+		"POST /api/workspaces/w/hosts":                          true,
+		"GET /api/admin/users":                                  false,
+		"POST /api/vault/unseal":                                false,
+		"POST /api/workspaces/w/credential-profiles/p/reveal":   false,
+		"POST /api/workspaces/w/hosts/h/endpoints/e/bmc-ticket": false,
+		"GET /api/workspaces/w/hosts/h/endpoints/e/rdp-file":    false,
+	} {
+		method, at, _ := strings.Cut(path, " ")
+		if forwarded.has(method, at) != want {
+			t.Errorf("%s: forwarded %v", path, !want)
+		}
+	}
+	if !sockets.has("GET", "/api/workspaces/w/hosts/h/endpoints/e/terminal") {
+		t.Error("no terminal socket")
+	}
+}
+
+// Go holds a team window to its own server, whatever its page does.
+func TestTeamWindowMay(t *testing.T) {
+	t.Parallel()
+	const id = "a0b1c2d3e4f50617"
+	for req, want := range map[string]bool{
+		"GET /":                                  true,
+		"GET /_app/x.js":                         true,
+		"GET /api/desktop/team/" + id + "/api/x": true,
+		"DELETE /api/desktop/team/" + id + "/api/x":           true,
+		"GET /api/desktop/servers":                            true,
+		"POST /api/desktop/servers/" + id + "/web":            true,
+		"POST /api/desktop/open-link":                         true,
+		"GET /api/desktop/team/0000000000000000/api/x":        false,
+		"POST /api/desktop/servers/" + id + "/sign-in":        false,
+		"POST /api/desktop/servers/0000000000000000/web":      false,
+		"POST /api/desktop/servers":                           false,
+		"GET /api/session":                                    false,
+		"GET /api/desktop":                                    false,
+		"POST /api/desktop/lock":                              false,
+		"GET /api/workspaces":                                 false,
+		"POST /api/desktop/windows":                           false,
+		"POST /api/desktop/local/folders":                     false,
+		"POST /api/workspaces/w/credential-profiles/p/reveal": false,
+	} {
+		method, path, _ := strings.Cut(req, " ")
+		if teamWindowMay(method, path, id) != want {
+			t.Errorf("%s: %v", req, !want)
 		}
 	}
 }
@@ -143,7 +209,8 @@ func TestTeamServerThroughTheDesktop(t *testing.T) {
 	if rec := do("GET", base+"api/workspaces", "", http.StatusOK); !strings.Contains(rec.Body.String(), rig.a.ID) {
 		t.Errorf("workspaces: %s", rec.Body)
 	}
-	do("GET", base+"api/desktop", "", http.StatusNotFound)
+	do("GET", base+"api/desktop", "", http.StatusForbidden)
+	do("GET", base+"api/admin/users", "", http.StatusForbidden)
 	// The server still decides: a write it refuses is refused.
 	do("POST", base+"api/workspaces/"+rig.b.ID+"/folders", `{"name":"mine"}`, http.StatusNotFound)
 
@@ -199,4 +266,74 @@ func TestTeamServerThroughTheDesktop(t *testing.T) {
 		t.Fatalf("after sign-out: %q", m)
 	}
 	do("GET", base+"api/session", "", http.StatusConflict)
+}
+
+// fakeTeam answers Do with what a test says.
+type fakeTeam struct {
+	Team
+	do func(ctx context.Context) (*http.Response, error)
+}
+
+func (f fakeTeam) Do(ctx context.Context, _ string, _ teamclient.Request) (*http.Response, error) {
+	return f.do(ctx)
+}
+
+type endless struct{ ctx context.Context }
+
+func (e endless) Read(p []byte) (int, error) {
+	if e.ctx.Err() != nil {
+		return 0, e.ctx.Err()
+	}
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
+}
+
+type stalled struct{ ctx context.Context }
+
+func (s stalled) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
+}
+
+// A server's answer is bounded in size and in time, and never passed on short
+// (T146).
+func TestTeamAnswersAreBounded(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body   func(context.Context) io.Reader
+		length int64
+	}{
+		"a declared size over the limit": {func(context.Context) io.Reader { return strings.NewReader("{}") }, 1 << 20},
+		"an endless body":                {func(ctx context.Context) io.Reader { return endless{ctx} }, -1},
+		"a stalled body":                 {func(ctx context.Context) io.Reader { return stalled{ctx} }, -1},
+	} {
+		h := &teamHandlers{logger: discardLogger(), maxAnswer: 4 << 10, maxDownload: 4 << 10, stall: 50 * time.Millisecond,
+			team: fakeTeam{do: func(ctx context.Context) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: tc.length,
+					Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(tc.body(ctx))}, nil
+			}}}
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil)
+		r.SetPathValue("rest", "api/workspaces")
+		aborted := func() (aborted bool) {
+			defer func() {
+				p := recover()
+				err, _ := p.(error)
+				aborted = errors.Is(err, http.ErrAbortHandler)
+				if p != nil && !aborted {
+					panic(p)
+				}
+			}()
+			h.proxy(rec, r)
+			return false
+		}()
+		if !aborted && rec.Code != http.StatusBadGateway {
+			t.Errorf("%s: passed on as %d, %d bytes", name, rec.Code, rec.Body.Len())
+		}
+		if rec.Body.Len() > 5<<10 {
+			t.Errorf("%s: %d bytes held", name, rec.Body.Len())
+		}
+	}
 }

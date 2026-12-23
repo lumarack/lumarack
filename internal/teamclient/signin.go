@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -29,10 +28,10 @@ const browserWait = 3 * time.Minute
 
 type sessionBody struct {
 	User struct {
-		Username               string `json:"username"`
-		PasswordChangeRequired bool   `json:"passwordChangeRequired"`
+		Username string `json:"username"`
 	} `json:"user"`
-	CSRFToken string `json:"csrfToken"`
+	PasswordChangeRequired bool   `json:"passwordChangeRequired"`
+	CSRFToken              string `json:"csrfToken"`
 }
 
 // reply is what a sign-in request answered.
@@ -89,18 +88,31 @@ func (s *Service) entry(serverID string) (*entry, error) {
 }
 
 // start keeps the session an accepted sign-in returned, after recording it.
-func (s *Service) start(ctx context.Context, actorID string, e *entry, r reply, how string) error {
+// since is the server's sign-out count when the sign-in began. A session that
+// is not kept is ended on the server.
+func (s *Service) start(ctx context.Context, actorID string, e *entry, since int, r reply, how string) (err error) {
 	var body sessionBody
 	token := r.cookie(sessionCookie)
 	if r.status != http.StatusOK || token == "" || json.Unmarshal(r.body, &body) != nil || body.CSRFToken == "" ||
 		len(body.CSRFToken) > 256 {
 		return ErrRefused
 	}
-	if body.User.PasswordChangeRequired {
+	made := &session{cookie: token, csrf: body.CSRFToken, user: clean(body.User.Username), actor: actorID}
+	made.done, made.end = context.WithCancel(context.Background())
+	var replaced *session
+	defer func() {
+		if err != nil {
+			made.end()
+			s.logout(ctx, e, made)
+		} else if replaced != nil {
+			replaced.end()
+			s.logout(ctx, e, replaced)
+		}
+	}()
+	if body.PasswordChangeRequired {
 		return ErrPasswordChange
 	}
-	user := clean(body.User.Username)
-	if err := s.event(ctx, actorID, ActionSignIn, e.Server, map[string]any{"user": user, "how": how}); err != nil {
+	if err := s.event(ctx, actorID, ActionSignIn, e.Server, map[string]any{"user": made.user, "how": how}); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -108,12 +120,55 @@ func (s *Service) start(ctx context.Context, actorID string, e *entry, r reply, 
 	if _, err := s.find(e.ID); err != nil {
 		return err
 	}
-	if e.session != nil {
-		e.session.end()
+	if e.ended != since {
+		return ErrSignedOut
 	}
-	done, end := context.WithCancel(context.Background())
-	e.session, e.totp = &session{cookie: token, csrf: body.CSRFToken, user: user, actor: actorID, done: done, end: end}, ""
+	replaced, e.session, e.totp = e.session, made, ""
 	return nil
+}
+
+// logout ends sess on the server and reports whether the server said so.
+func (s *Service) logout(ctx context.Context, e *entry, sess *session) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/api/logout", strings.NewReader("{}"))
+	if err != nil {
+		return false
+	}
+	sign(req.Header, e.URL, sess)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", sess.csrf)
+	res, err := e.client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = res.Body.Close()
+	return res.StatusCode >= 200 && res.StatusCode < 300
+}
+
+// begin starts a sign-in: the server must still speak this app's API level
+// (T146), and a sign-out from now on cancels it. A failure is recorded.
+func (s *Service) begin(ctx context.Context, actorID, serverID string) (*entry, int, error) {
+	s.mu.Lock()
+	e, err := s.find(serverID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, 0, err
+	}
+	since := e.ended
+	s.mu.Unlock()
+	if err := checkServer(ctx, e.client, e.URL); err != nil {
+		s.failed(ctx, actorID, e, err)
+		return nil, 0, err
+	}
+	return e, since, nil
+}
+
+// failed records a sign-in that did not happen (G4); err is one of this
+// package's constants.
+func (s *Service) failed(ctx context.Context, actorID string, e *entry, err error) {
+	// The sign-in has failed whatever the log says.
+	_ = s.record(ctx, actorID, ActionSignIn, e.Server, "failure", map[string]any{"reason": err.Error()})
 }
 
 // ErrPasswordChange says that the account has to set a new password on the
@@ -123,38 +178,51 @@ var ErrPasswordChange = errors.New("change your password on the server first")
 // SignIn signs in with a password. secondStep is true when the server also
 // wants a code: give it to SecondStep.
 func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string, password []byte) (secondStep bool, err error) {
-	e, err := s.entry(serverID)
+	e, since, err := s.begin(ctx, actorID, serverID)
 	if err != nil {
 		return false, err
 	}
+	defer func() {
+		if err != nil {
+			s.failed(ctx, actorID, e, err)
+		}
+	}()
 	r, err := s.post(ctx, e, "/api/login", "", map[string]string{"username": username, "password": string(password)})
 	if err != nil {
 		return false, err
 	}
 	if pending := r.cookie(totpCookie); pending != "" {
 		s.mu.Lock()
+		defer s.mu.Unlock()
+		if e.ended != since {
+			return false, ErrSignedOut
+		}
 		e.totp = pending
-		s.mu.Unlock()
 		return true, nil
 	}
 	if r.status == http.StatusTooManyRequests {
 		return false, ErrBusy
 	}
-	return false, s.start(ctx, actorID, e, r, "password")
+	return false, s.start(ctx, actorID, e, since, r, "password")
 }
 
 // SecondStep finishes a sign-in with a code.
-func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string) error {
+func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string) (err error) {
 	e, err := s.entry(serverID)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	pending := e.totp
+	pending, since := e.totp, e.ended
 	s.mu.Unlock()
 	if pending == "" {
 		return ErrSignedOut
 	}
+	defer func() {
+		if err != nil {
+			s.failed(ctx, actorID, e, err)
+		}
+	}()
 	r, err := s.post(ctx, e, "/api/login/totp", totpCookie+"="+pending, map[string]string{"code": code})
 	if err != nil {
 		return err
@@ -162,7 +230,7 @@ func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string
 	if r.status == http.StatusTooManyRequests {
 		return ErrBusy
 	}
-	return s.start(ctx, actorID, e, r, "password and code")
+	return s.start(ctx, actorID, e, since, r, "password and code")
 }
 
 func random() string {
@@ -174,7 +242,7 @@ func random() string {
 // SignInWithBrowser opens the server's page in the default browser and waits,
 // in the background, for the browser to come back with a code.
 func (s *Service) SignInWithBrowser(ctx context.Context, actorID, serverID string) error {
-	e, err := s.entry(serverID)
+	e, since, err := s.begin(ctx, actorID, serverID)
 	if err != nil {
 		return err
 	}
@@ -214,6 +282,12 @@ func (s *Service) SignInWithBrowser(ctx context.Context, actorID, serverID strin
 			}
 		})}
 	s.mu.Lock()
+	if e.ended != since {
+		s.mu.Unlock()
+		cancel()
+		_ = ln.Close()
+		return ErrSignedOut
+	}
 	if e.browser != nil {
 		e.browser()
 	}
@@ -243,12 +317,20 @@ func (s *Service) SignInWithBrowser(ctx context.Context, actorID, serverID strin
 			time.Sleep(200 * time.Millisecond)
 			r, err := s.post(wctx, e, "/api/desktop-grant/redeem", "", map[string]string{"code": c, "verifier": verifier})
 			if err == nil {
-				_ = s.start(wctx, actorID, e, r, "browser")
+				err = s.start(wctx, actorID, e, since, r, "browser")
+			}
+			if err != nil {
+				s.failed(wctx, actorID, e, err)
 			}
 		}
 	}()
 	q := url.Values{"port": {port}, "state": {state}, "challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}
 	if err := s.cfg.OpenURL(e.URL + "/desktop-signin?" + q.Encode()); err != nil {
+		s.mu.Lock()
+		if wctx.Err() == nil {
+			e.browser = nil
+		}
+		s.mu.Unlock()
 		cancel()
 		return ErrRefused
 	}
@@ -274,49 +356,60 @@ func (s *Service) SignOut(ctx context.Context, actorID, serverID string) error {
 		s.mu.Unlock()
 		return err
 	}
-	sess := e.session
-	e.session, e.totp = nil, ""
-	if e.browser != nil {
-		e.browser()
-		e.browser = nil
-	}
+	sess := s.leave(e)
 	s.mu.Unlock()
 	if sess == nil {
 		return nil
 	}
-	sess.end()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/api/logout", strings.NewReader("{}"))
-	if err == nil {
-		sign(req.Header, e.URL, sess)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CSRF-Token", sess.csrf)
-		var res *http.Response
-		if res, err = e.client.Do(req); err == nil {
-			_ = res.Body.Close()
-		}
-	}
+	defer s.leaving.Done()
+	reached := s.logout(ctx, e, sess)
 	e.client.CloseIdleConnections()
 	return s.event(ctx, actorID, ActionSignIn, e.Server, map[string]any{"user": sess.user, "how": "signed out",
-		"reached": err == nil})
+		"reached": reached})
 }
 
-// CloseAll signs out of every server: Lock and quit.
+// leave drops everything of e's session here, at once. A session it returns is
+// counted in s.leaving until the caller has told the server. s.mu is held.
+func (s *Service) leave(e *entry) *session {
+	sess := e.session
+	e.session, e.totp = nil, ""
+	e.ended++
+	if e.browser != nil {
+		e.browser()
+		e.browser = nil
+	}
+	if sess != nil {
+		sess.end()
+		s.leaving.Add(1)
+	}
+	return sess
+}
+
+// CloseAll signs out of every server: Lock and quit. It returns once every
+// sign-out, one that began earlier too, has been told and recorded.
 func (s *Service) CloseAll() {
+	type out struct {
+		e    *entry
+		sess *session
+	}
 	s.mu.Lock()
-	ids := make(map[string]string, len(s.servers))
+	var ended []out
 	for _, e := range s.servers {
-		actor := ""
-		if e.session != nil {
-			actor = e.session.actor
+		if sess := s.leave(e); sess != nil {
+			ended = append(ended, out{e, sess})
 		}
-		ids[e.ID] = actor
 	}
 	s.mu.Unlock()
-	var wg sync.WaitGroup
-	for serverID, actor := range ids {
-		wg.Go(func() { _ = s.SignOut(context.Background(), actor, serverID) })
+	for _, o := range ended {
+		go func() {
+			defer s.leaving.Done()
+			ctx := context.Background()
+			reached := s.logout(ctx, o.e, o.sess)
+			o.e.client.CloseIdleConnections()
+			// Recorded or not, the session is gone.
+			_ = s.event(ctx, o.sess.actor, ActionSignIn, o.e.Server,
+				map[string]any{"user": o.sess.user, "how": "signed out", "reached": reached})
+		}()
 	}
-	wg.Wait()
+	s.leaving.Wait()
 }

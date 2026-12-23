@@ -556,7 +556,11 @@ func (s *Server) routes() http.Handler {
 		mux.Handle(p, rt)
 	}
 	mux.Handle("/", staticHandler(s.cfg.UI))
-	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(mux))))
+	var local http.Handler = mux
+	if s.cfg.Desktop != nil && s.cfg.DesktopWindows != nil {
+		local = teamWindowGuard(s.cfg.DesktopWindows, mux)
+	}
+	app := securityHeaders(hsts(originGuard(s.origins, fetchSiteGuard(local))))
 	if s.cfg.Desktop != nil {
 		app = desktopSession(s.cfg.Desktop, s.logger, app)
 	}
