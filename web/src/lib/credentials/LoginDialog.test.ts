@@ -82,6 +82,8 @@ describe('LoginDialog', () => {
   it('starts with a login for this host only when others share the current one', async () => {
     const { in: d, server, onDone } = await show({ [`PUT ${ws}/hosts/h1/login`]: settings({ value: 'p9', source: 'host', name: 'root on web-01' }) });
     expect(d.getByRole('radio', { name: 'Enter another login for this host only' })).toBeChecked();
+    // The login in use is not offered as another one.
+    expect(d.queryByRole('button', { name: 'Use root login' })).toBeNull();
     await type(d.getByLabelText('Password'), 'n3w');
     await fireEvent.click(d.getByRole('button', { name: 'Save login' }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());

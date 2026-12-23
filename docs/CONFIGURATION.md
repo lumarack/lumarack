@@ -278,6 +278,19 @@ Add hosts, folders or an import with **Add** above the host tree. Click a host, 
 
 To change several hosts at once, choose them with Ctrl or Cmd click (Ctrl+Space by keyboard) and use **Edit**: move, tags, environment, credential profiles (admins) or delete. A preview shows what each host would meet; deleting prod hosts asks you to type `prod`.
 
+## Logins of hosts
+
+An admin of the workspace can type a host's login where it is needed: in **New host**, under **Logins** in the host's details, and in a terminal, files pane, VNC screen or BMC status whose login was refused. It is a user name with a password, an SSH key you paste or load from a file, or a new SSH key made by Lumarack, whose public half is then shown for the server. It is stored in the vault as a credential profile, and no form shows it again. **Use it for the whole folder** makes it the login of every host below that has none of its own.
+
+- **Test login** tries what you typed once, when you click it, and saves nothing. It needs a confirmed host key or certificate; without one, nothing is sent. Lumarack never repeats a refused login by itself, because a few wrong passwords lock accounts on many devices.
+- **One host or all of them:** a shared login can be changed for every host that uses it, after showing which ones, or replaced for this host only.
+- **Undo:** for 72 hours after a change, **Undo change** under **Credential profiles** puts the earlier user name and password or key back. It is stored encrypted, cannot be shown, and is deleted after that time.
+- **Same user name:** if a login with that user name is stored already, it is offered, so that a later change is made in one place. Lumarack compares names only and never says whether a password is the same.
+
+**A new address or port** may lead to another device. The confirmed host key or certificate is removed, open terminals and panels are closed, and the login, which stays assigned, is sent only after an admin confirms the identity at the new address. The host's details then say whether the device offers the same key as at the old address. A stored VNC password has to be chosen again. Recordings and the audit log keep the address that was used.
+
+**A changed host key or certificate** stops every connection until an admin decides. Compare the fingerprint with the one on the device itself before confirming.
+
 ## Settings
 
 **Settings**, in the menu under your user name, holds what is yours alone: themes and terminal colours, font, cursor and scrollback, copy and paste, what a click on a host does, the folder and environment of a new host, session recovery, reconnect, the macro bar and statistics. A rule of a workspace or of the instance always wins.

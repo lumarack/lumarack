@@ -58,7 +58,7 @@
 </script>
 
 <div class="test">
-  <Button onclick={test} disabled={busy}>Test login{on ? ` on ${on}` : ''}</Button>
+  <Button onclick={test} aria-disabled={busy}>Test login{on ? ` on ${on}` : ''}</Button>
   <div role="status" class="small">
     {#if busy}Trying it once…
     {:else if answer}<span class={answer.result === 'refused' ? 'lr-field__error' : ''}>{answer.message}</span>

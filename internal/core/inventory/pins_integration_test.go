@@ -74,8 +74,13 @@ func TestEndpointMoveRealPinReaders(t *testing.T) {
 		{bmc, "10.0.1.2", `["SHA256:tls-p"]`, ``, "tls_pins"},
 	}
 	for _, tc := range tests {
-		if _, err := s.UpdateEndpoint(ctx, "u", "w", h.ID, tc.ep.ID, inventory.EndpointUpdate{Address: &tc.addr}); err != nil {
+		got, err := s.UpdateEndpoint(ctx, "u", "w", h.ID, tc.ep.ID, inventory.EndpointUpdate{Address: &tc.addr})
+		if err != nil {
 			t.Fatal(err)
+		}
+		// The answer carries it, so that the page need not be read again.
+		if got.Former == nil || got.Former.Address != tc.ep.Address || got.Former.RemovedAt.IsZero() {
+			t.Errorf("%s: former pin %+v", tc.table, got.Former)
 		}
 		var raw string
 		if err := db.QueryRowContext(ctx, `SELECT details FROM audit_events WHERE action = ? ORDER BY seq DESC LIMIT 1`,

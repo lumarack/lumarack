@@ -413,12 +413,14 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			if len(removed) > 0 {
 				ev.Details["removed_pins"] = removed
 				// An endpoint has one kind of pin.
+				now := time.Now().UTC().Truncate(time.Second)
 				if _, err := tx.ExecContext(ctx, `INSERT INTO endpoint_former_pins (endpoint_id, fingerprint, address, port, removed_at)
-					VALUES (?, ?, ?, ?, unixepoch()) ON CONFLICT (endpoint_id) DO UPDATE SET fingerprint = excluded.fingerprint,
+					VALUES (?, ?, ?, ?, ?) ON CONFLICT (endpoint_id) DO UPDATE SET fingerprint = excluded.fingerprint,
 					address = excluded.address, port = excluded.port, removed_at = excluded.removed_at`,
-					e.ID, removed[0], oldAddress, oldPort); err != nil {
+					e.ID, removed[0], oldAddress, oldPort, now.Unix()); err != nil {
 					return fmt.Errorf("remembering the former pin: %w", err)
 				}
+				e.Former = &FormerPin{Fingerprint: removed[0], Address: oldAddress, Port: oldPort, RemovedAt: now}
 			}
 			if len(pending) > 0 {
 				ev.Details["removed_pending"] = pending

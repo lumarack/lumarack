@@ -170,7 +170,7 @@
     {/if}
     {#if testable}
       <div class="test">
-        <Button onclick={test} disabled={testing || busy}>Test connection</Button>
+        <Button onclick={test} aria-disabled={testing}>Test connection</Button>
         <span role="status" class="small">
           {#if testing}Connecting…{:else if answer}<span class={answer.bad ? 'lr-field__error' : ''}>{answer.text}</span>{/if}
         </span>

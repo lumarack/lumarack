@@ -49,7 +49,7 @@ const endTexts: Record<string, string> = {
   expired: 'Your session expired. Log in again to reconnect.',
   keepalive: 'The host stopped answering.',
   shutdown: 'The server is shutting down.',
-  pin_revoked: 'The host key pin was reset or removed.',
+  pin_revoked: 'Closed: the address or the confirmed host key of this host, or of a jump host, changed. Check the host key, then reconnect.',
   error: 'The connection was lost or the server failed. If it happens again, check the server log.',
   recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',

@@ -178,7 +178,7 @@
       return;
     }
     draft.secret = '';
-    onDone(`${res.data.name} is changed.${res.data.previous ? ' The earlier login can be put back for 72 hours on the Credentials page.' : ''}`);
+    onDone(`${res.data.name} is changed.${res.data.previous ? ' The earlier login can be put back for 72 hours under Credential profiles.' : ''}`);
   }
 
   function close() {
@@ -253,13 +253,10 @@
           <LoginFields
             {kind}
             bind:draft
-            {profiles}
+            profiles={others}
             onUse={(id) => {
-              if (id === currentId) choose('change');
-              else {
-                choose('stored');
-                storedId = id;
-              }
+              choose('stored');
+              storedId = id;
             }}
           />
         {:else if mode === 'stored'}

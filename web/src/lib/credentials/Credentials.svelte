@@ -318,8 +318,8 @@
       <form class="lr-dialog__form" onsubmit={restore}>
         <p class="lr-dialog__body">
           The {p.secretType === 'private_key' ? 'key' : 'password'} used until {new Date(old.replacedAt).toLocaleString()}{#if p.kind !== 'vnc'},
-            with the user <span class="mono-small">{old.username}</span>,{/if} is used again by every host with this login. The one of
-          now can be put back in turn. This is possible until {new Date(old.expiresAt).toLocaleString()}.
+            with the user <span class="mono-small">{old.username}</span>,{/if} is used again by every host with this login. The present one can be put
+          back in turn. This is possible until {new Date(old.expiresAt).toLocaleString()}.
         </p>
         {#if dialogError}<p class="lr-field__error" role="alert">{dialogError}</p>{/if}
         <div class="lr-dialog__actions">
