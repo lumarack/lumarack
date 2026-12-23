@@ -27,6 +27,7 @@ var teamForwarded = []string{
 	"PATCH /api/workspaces/{workspace}/credential-profiles/{profile}",
 	"DELETE /api/workspaces/{workspace}/credential-profiles/{profile}",
 	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/public-key",
+	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/restore",
 	"GET /api/workspaces/{workspace}/credential-profiles/{profile}/usage",
 	"GET /api/workspaces/{workspace}/discovery/ranges",
 	"POST /api/workspaces/{workspace}/discovery/ranges",
@@ -102,6 +103,10 @@ var teamForwarded = []string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/move",
 	"GET /api/workspaces/{workspace}/hosts/{host}/settings",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/settings",
+	// Logins entered on a host (R0.13): as creating a profile, the secret
+	// goes one way.
+	"PUT /api/workspaces/{workspace}/hosts/{host}/login",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/login-test",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/tags",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet",
 	"POST /api/workspaces/{workspace}/hosts/{host}/telnet",

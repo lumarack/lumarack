@@ -113,7 +113,7 @@ func TestCreateHostWithSetup(t *testing.T) {
 
 	// Too large a body is refused before the service.
 	rec = oh.do(t, req{method: "POST", path: ws + "/hosts", cookie: oh.ops,
-		body: `{"name":"x","notes":"` + strings.Repeat("a", maxCreateHostBodyBytes) + `"}`})
+		body: `{"name":"x","notes":"` + strings.Repeat("a", maxCreateHostLoginBytes) + `"}`})
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize: %d", rec.Code)
 	}

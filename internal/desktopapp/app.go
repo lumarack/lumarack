@@ -198,6 +198,11 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	expired := make(chan struct{})
+	go func() {
+		defer close(expired)
+		creds.RunExpiry(bg, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
+	}()
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds, Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
@@ -233,6 +238,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		stopCollector()
 		stopBG()
 		<-purged
+		<-expired
 	}, func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
 		defer cancel()
@@ -315,6 +321,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Inventory:    inv,
 		Credentials:  creds,
 		HostKeys:     ssh,
+		Logins:       compose.Logins(creds, inv, ssh, redfish, remote),
 		TLSPins:      pins,
 		Redfish:      redfish,
 		Discovery:    disc,

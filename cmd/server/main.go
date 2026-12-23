@@ -200,6 +200,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	go creds.RunExpiry(ctx, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
@@ -319,6 +320,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt, Self: self}
 	telnet := compose.Telnet(telnetCfg)
+	remote := compose.Remote(telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
 	var ssoIssuers api.SSOProviders
 	if cfg.oidc.enabled() {
@@ -349,6 +351,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		Logins:         compose.Logins(creds, inv, ssh, redfish, remote),
 		TLSPins:        pins,
 		Redfish:        redfish,
 		Discovery:      disc,
@@ -357,7 +360,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
 		Telnet:         telnet,
-		Remote:         compose.Remote(telnetCfg, auditLog),
+		Remote:         remote,
 		Assistant:      compose.Assistant(telnetCfg),
 		Recordings:     recordings,
 		Runs:           runs,

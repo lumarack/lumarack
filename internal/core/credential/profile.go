@@ -8,8 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/id"
 )
 
@@ -27,6 +31,11 @@ type Profile struct {
 	Comment   string
 	CreatedAt time.Time
 	RotatedAt *time.Time
+	// Revision counts the changes of the user name or secret.
+	Revision int
+	// Previous is the login before the last change while it can still be
+	// restored, without its secret.
+	Previous *Previous
 	// LastUsedAt is when the profile last authenticated a connection, or
 	// nil if it never did.
 	LastUsedAt *time.Time
@@ -46,6 +55,31 @@ type NewProfile struct {
 	Generate string
 	// Comment is the key's comment, for private key profiles.
 	Comment string
+	// FreeName takes the next free copy name when the name is taken.
+	FreeName bool
+
+	// generated is the key Prepare made.
+	generated []byte
+}
+
+// Prepare makes the key that Generate asks for, before any transaction, so
+// that the database is not locked while it is computed. Clear removes it.
+func (p *NewProfile) Prepare() error {
+	if p.Generate == "" || p.generated != nil {
+		return nil
+	}
+	if p.Kind != KindSSH || p.SecretType != SecretPrivateKey || len(p.Secret) != 0 {
+		return ErrInvalidGenerate
+	}
+	var err error
+	p.generated, err = generateKey(p.Generate)
+	return err
+}
+
+// Clear overwrites the secret and the generated key.
+func (p *NewProfile) Clear() {
+	clear(p.Secret)
+	clear(p.generated)
 }
 
 func (p NewProfile) String() string {
@@ -76,6 +110,9 @@ type ProfileUpdate struct {
 	Username *string
 	Secret   []byte
 	Comment  *string
+	// Revision, if set, is the profile's revision the change was made for:
+	// any other refuses it (ErrChanged).
+	Revision *int
 }
 
 func (u ProfileUpdate) String() string {
@@ -128,82 +165,115 @@ func target(profileID string) string { return "credential:" + auditID(profileID)
 func (s *Service) CreateProfile(ctx context.Context, actorID, workspaceID string, in NewProfile) (Profile, error) {
 	p := Profile{ID: id.New(), WorkspaceID: workspaceID, Kind: in.Kind, SecretType: in.SecretType}
 	ev := newEvent(ActionCreate, actorID, workspaceID, target(p.ID))
-	// A key is generated before the transaction, so that the database is
-	// not locked while it is computed.
-	var generated []byte
-	var genErr error
-	if in.Generate != "" {
-		if in.Kind == KindSSH && in.SecretType == SecretPrivateKey && len(in.Secret) == 0 {
-			generated, genErr = generateKey(in.Generate)
-		} else {
-			genErr = ErrInvalidGenerate
-		}
-		defer clear(generated)
-	}
+	genErr := in.Prepare()
+	defer clear(in.generated)
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
-		var err error
-		if p.Name, err = cleanName(in.Name); err != nil {
-			return err
-		}
-		ev.Details["name"] = p.Name
-		if !validKind(in.Kind, in.SecretType) {
-			return ErrInvalidKind
-		}
-		ev.Details["kind"], ev.Details["secret_type"] = string(p.Kind), string(p.SecretType)
-		if !validUsername(in.Kind, in.Username) {
-			return ErrInvalidUsername
-		}
-		p.Username = in.Username
-		ev.Details["username"] = p.Username
-		if !validComment(in.Comment) || (in.Comment != "" && in.SecretType != SecretPrivateKey) {
-			return ErrInvalidComment
-		}
-		p.Comment = in.Comment
-		var secret []byte
-		if in.Generate != "" {
-			if genErr != nil {
-				return genErr
-			}
-			secret, ev.Details["generated"] = generated, in.Generate
-		} else {
-			if secret, err = checkSecret(in.SecretType, in.Secret); err != nil {
-				return err
-			}
-			if in.SecretType == SecretPrivateKey {
-				defer clear(secret)
-			}
-		}
-		if err := workspaceExists(ctx, tx, workspaceID); err != nil {
-			return err
-		}
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM credential_profiles WHERE workspace_id = ?`,
-			workspaceID).Scan(&count); err != nil {
-			return fmt.Errorf("counting profiles: %w", err)
-		}
-		if count >= MaxProfiles {
-			return ErrTooMany
-		}
-		if err := nameFree(ctx, tx, workspaceID, p.ID, p.Name); err != nil {
-			return err
-		}
-		secretID, err := s.vault.PutBoundSecretTx(ctx, tx, binding(workspaceID, p.ID, p.Kind, p.SecretType), secret)
-		if err != nil {
-			return fmt.Errorf("storing secret: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO credential_profiles
-			(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment); err != nil {
-			return fmt.Errorf("creating profile: %w", err)
-		}
-		p, err = profile(ctx, tx, workspaceID, p.ID)
-		return err
+		return s.createProfile(ctx, tx, &p, in, genErr, ev.Details)
 	})
 	if err != nil {
 		return Profile{}, err
 	}
 	return p, nil
+}
+
+// CreateProfileTx is CreateProfile inside tx, for a login entered with its
+// host (R0.13, T154): it checks manage_credentials itself, and appends its
+// event in tx with details added. The caller called Prepare. A refusal is
+// returned, not audited.
+func (s *Service) CreateProfileTx(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, in NewProfile,
+	details map[string]any) (Profile, error) {
+	if err := s.authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID); err != nil {
+		return Profile{}, err
+	}
+	p := Profile{ID: id.New(), WorkspaceID: workspaceID, Kind: in.Kind, SecretType: in.SecretType}
+	ev := newEvent(ActionCreate, actorID, workspaceID, target(p.ID))
+	maps.Copy(ev.Details, details)
+	var genErr error
+	if in.Generate != "" && in.generated == nil {
+		genErr = ErrInvalidGenerate
+	}
+	if err := s.createProfile(ctx, tx, &p, in, genErr, ev.Details); err != nil {
+		return Profile{}, err
+	}
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return Profile{}, err
+	}
+	return p, nil
+}
+
+// createProfile checks in and inserts it as p, recording it in details.
+func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in NewProfile, genErr error,
+	details map[string]any) error {
+	workspaceID := p.WorkspaceID
+	var err error
+	if p.Name, err = cleanName(in.Name); err != nil {
+		return err
+	}
+	details["name"] = p.Name
+	if !validKind(in.Kind, in.SecretType) {
+		return ErrInvalidKind
+	}
+	details["kind"], details["secret_type"] = string(p.Kind), string(p.SecretType)
+	if !validUsername(in.Kind, in.Username) {
+		return ErrInvalidUsername
+	}
+	p.Username = in.Username
+	details["username"] = p.Username
+	if !validComment(in.Comment) || (in.Comment != "" && in.SecretType != SecretPrivateKey) {
+		return ErrInvalidComment
+	}
+	p.Comment = in.Comment
+	var secret []byte
+	if in.Generate != "" {
+		if genErr != nil {
+			return genErr
+		}
+		secret, details["generated"] = in.generated, in.Generate
+	} else {
+		if secret, err = checkSecret(in.SecretType, in.Secret); err != nil {
+			return err
+		}
+		if in.SecretType == SecretPrivateKey {
+			defer clear(secret)
+		}
+	}
+	if err := workspaceExists(ctx, tx, workspaceID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM credential_profiles WHERE workspace_id = ?`,
+		workspaceID).Scan(&count); err != nil {
+		return fmt.Errorf("counting profiles: %w", err)
+	}
+	if count >= MaxProfiles {
+		return ErrTooMany
+	}
+	err = nameFree(ctx, tx, workspaceID, p.ID, p.Name)
+	if errors.Is(err, ErrNameTaken) && in.FreeName {
+		p.Name, err = org.CopyName(p.Name, func(n string) (bool, error) {
+			err := nameFree(ctx, tx, workspaceID, p.ID, n)
+			if errors.Is(err, ErrNameTaken) {
+				return true, nil
+			}
+			return false, err
+		})
+		details["name"] = p.Name
+	}
+	if err != nil {
+		return err
+	}
+	secretID, err := s.vault.PutBoundSecretTx(ctx, tx, binding(workspaceID, p.ID, p.Kind, p.SecretType), secret)
+	if err != nil {
+		return fmt.Errorf("storing secret: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO credential_profiles
+		(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment); err != nil {
+		return fmt.Errorf("creating profile: %w", err)
+	}
+	*p, err = profile(ctx, tx, workspaceID, p.ID)
+	return err
 }
 
 // UpdateProfile renames a profile, changes its username, or replaces its
@@ -218,6 +288,10 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			return err
 		}
 		ev.Details["name"], ev.Details["kind"], ev.Details["secret_type"] = cur.Name, string(cur.Kind), string(cur.SecretType)
+		if u.Revision != nil && *u.Revision != cur.Revision {
+			return ErrChanged
+		}
+		oldUsername := cur.Username
 		changed := []string{}
 		if u.Name != nil {
 			name, err := cleanName(*u.Name)
@@ -261,6 +335,15 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			if cur.SecretType == SecretPrivateKey {
 				defer clear(secret)
 			}
+			// The old login stays restorable for a while (T160).
+			kept, err := true, error(nil)
+			if !cur.unproven() {
+				kept, err = s.keepPrevious(ctx, tx, cur, secretRef, oldUsername)
+			}
+			if err != nil {
+				return err
+			}
+			ev.Details["previous_kept"] = kept
 			bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
 			if secretRef.Valid {
 				// Also binds a secret written before T2.3b.
@@ -276,8 +359,15 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			changed = append(changed, "secret")
 		}
 		ev.Details["changed"] = changed
-		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET name = ?, username = ?, secret_ref = ?, key_comment = ?
-			WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, workspaceID, cur.ID); err != nil {
+		if slices.Contains(changed, "username") || slices.Contains(changed, "secret") {
+			cur.Revision++
+			if ev.Details["used_by_folders"], ev.Details["used_by_hosts"], err = references(ctx, tx, workspaceID, cur.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET name = ?, username = ?, secret_ref = ?, key_comment = ?,
+			revision = ? WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, cur.Revision,
+			workspaceID, cur.ID); err != nil {
 			return fmt.Errorf("updating profile: %w", err)
 		}
 		p, err = profile(ctx, tx, workspaceID, cur.ID)
@@ -308,6 +398,9 @@ func (s *Service) DeleteProfile(ctx context.Context, actorID, workspaceID, profi
 		if folders > 0 || hosts > 0 {
 			ev.Details["used_by_folders"], ev.Details["used_by_hosts"] = folders, hosts
 			return ErrInUse
+		}
+		if err := s.dropPrevious(ctx, tx, workspaceID, p.ID); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM credential_profiles WHERE workspace_id = ? AND id = ?`,
 			workspaceID, p.ID); err != nil {
@@ -373,8 +466,11 @@ type queryRower interface {
 // is joined for created_at and rotated_at only; ciphertext and nonce stay
 // with the vault.
 const profileSelect = `SELECT p.id, p.name, p.kind, p.secret_type, p.username, p.secret_ref,
-	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment
-	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref`
+	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision,
+	o.username, o.replaced_at, o.expires_at
+	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref
+	LEFT JOIN credential_previous o ON o.profile_id = p.id AND o.workspace_id = p.workspace_id
+		AND o.expires_at > unixepoch()`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -383,12 +479,18 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 	var (
 		kind, secretType, created string
 		secretRef, rotated, used  sql.NullString
+		oldUser                   sql.NullString
+		replaced, expires         sql.NullInt64
 	)
 	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated,
-		&used, &p.Comment); err != nil {
+		&used, &p.Comment, &p.Revision, &oldUser, &replaced, &expires); err != nil {
 		return Profile{}, sql.NullString{}, err
 	}
 	p.Kind, p.SecretType = Kind(kind), SecretType(secretType)
+	if expires.Valid {
+		p.Previous = &Previous{Username: oldUser.String, ReplacedAt: time.Unix(replaced.Int64, 0).UTC(),
+			ExpiresAt: time.Unix(expires.Int64, 0).UTC()}
+	}
 	if created != "" {
 		t, err := time.Parse(time.RFC3339Nano, created)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/id"
@@ -26,7 +27,19 @@ type Endpoint struct {
 	Port           int
 	Driver         string
 	TLSFingerprint string
+	// Former is the pin the endpoint had before its address or port changed.
+	Former *FormerPin
 	Remote
+}
+
+// FormerPin is the confirmed key or certificate of an endpoint's earlier
+// address. It is information for whoever confirms the new one and is never
+// trusted by itself (R0.13, T161).
+type FormerPin struct {
+	Fingerprint string
+	Address     string
+	Port        int
+	RemovedAt   time.Time
 }
 
 // NewEndpoint describes an endpoint to create. Port 0 means the kind's
@@ -399,6 +412,13 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			ev.Details["fingerprint_cleared"] = len(removed) > 0 || hadColumn
 			if len(removed) > 0 {
 				ev.Details["removed_pins"] = removed
+				// An endpoint has one kind of pin.
+				if _, err := tx.ExecContext(ctx, `INSERT INTO endpoint_former_pins (endpoint_id, fingerprint, address, port, removed_at)
+					VALUES (?, ?, ?, ?, unixepoch()) ON CONFLICT (endpoint_id) DO UPDATE SET fingerprint = excluded.fingerprint,
+					address = excluded.address, port = excluded.port, removed_at = excluded.removed_at`,
+					e.ID, removed[0], oldAddress, oldPort); err != nil {
+					return fmt.Errorf("remembering the former pin: %w", err)
+				}
 			}
 			if len(pending) > 0 {
 				ev.Details["removed_pending"] = pending
@@ -519,8 +539,9 @@ type querier interface {
 // endpoints lists a host's endpoints. endpoints has no workspace_id, so
 // every query joins hosts and filters there (T12).
 func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]Endpoint, error) {
-	rows, err := q.QueryContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint
-		FROM endpoints e JOIN hosts h ON h.id = e.host_id
+	rows, err := q.QueryContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint,
+		f.fingerprint, f.address, f.port, f.removed_at
+		FROM endpoints e JOIN hosts h ON h.id = e.host_id LEFT JOIN endpoint_former_pins f ON f.endpoint_id = e.id
 		WHERE h.workspace_id = ? AND e.host_id = ? ORDER BY e.kind, e.address, e.id`, workspaceID, hostID)
 	if err != nil {
 		return nil, fmt.Errorf("listing endpoints: %w", err)
@@ -529,8 +550,15 @@ func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]En
 	out := []Endpoint{}
 	for rows.Next() {
 		var e Endpoint
-		if err := rows.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint); err != nil {
+		var former, address sql.NullString
+		var port, removed sql.NullInt64
+		if err := rows.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint,
+			&former, &address, &port, &removed); err != nil {
 			return nil, fmt.Errorf("listing endpoints: %w", err)
+		}
+		if former.Valid {
+			e.Former = &FormerPin{Fingerprint: former.String, Address: address.String, Port: int(port.Int64),
+				RemovedAt: time.Unix(removed.Int64, 0).UTC()}
 		}
 		out = append(out, e)
 	}

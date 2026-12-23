@@ -1,0 +1,237 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/login"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/sshx"
+	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/store"
+)
+
+// fakeTester answers login tests with err and keeps what it was given.
+type fakeTester struct {
+	err   error
+	tries int
+	last  string
+}
+
+func (f *fakeTester) TestLogin(_ context.Context, _, _, _, _ string, l credential.Credential) error {
+	f.tries, f.last = f.tries+1, l.Username+":"+string(l.Secret)
+	return f.err
+}
+
+func newLoginHarness(t *testing.T) (credentialHarness, *fakeTester, *fakeTester) {
+	t.Helper()
+	ssh, bmc := &fakeTester{}, &fakeTester{}
+	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service, v *vault.Service) {
+		cfg.Logins = &login.Service{Creds: credential.New(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz),
+			SSH: ssh, BMC: bmc}
+	})
+	return ch, ssh, bmc
+}
+
+const typedSecret = "typed-Secret-4711"
+
+// noSecret fails when the typed secret is in an answer, an event or the log.
+func (ch credentialHarness) noSecret(t *testing.T, bodies ...string) {
+	t.Helper()
+	var events string
+	if err := ch.db.QueryRowContext(t.Context(), `SELECT coalesce(group_concat(details || target), '') FROM audit_events`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(bodies, events, ch.logs.String()) {
+		if strings.Contains(s, typedSecret) {
+			t.Fatal("the secret got out")
+		}
+	}
+}
+
+// TestHostWithLogin: a host is created with typed logins, which are stored
+// as credentials named after user and host, and the answers never hold a
+// secret (T154, T10).
+func TestHostWithLogin(t *testing.T) {
+	t.Parallel()
+	ch, _, _ := newLoginHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID
+	body := `{"name":"web-01","endpoints":[{"kind":"ssh","address":"10.0.0.5"},{"kind":"bmc","address":"10.0.1.5"}],"logins":[` +
+		`{"kind":"ssh","username":"root","secret":"` + typedSecret + `"},{"kind":"bmc","username":"ADMIN","secret":"` + typedSecret + `"}]}`
+	rec := ch.do(t, req{method: "POST", path: ws + "/hosts", cookie: ch.ops, body: body})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "logins[0]") {
+		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
+	}
+	rec = ch.do(t, req{method: "POST", path: ws + "/hosts", cookie: ch.root, body: body})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	host := decodeInto[createdJSON](t, rec.Body.Bytes())
+	list := ch.do(t, req{method: "GET", path: ws + "/credential-profiles", cookie: ch.root}).Body.String()
+	for _, want := range []string{`"root on web-01"`, `"ADMIN on web-01"`} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("no profile %s in %s", want, list)
+		}
+	}
+	ch.noSecret(t, rec.Body.String(), list)
+
+	// The same host name in another folder takes a free credential name.
+	f := ch.mkFolder(t, ch.a.ID, `{"name":"DC2"}`)
+	rec = ch.do(t, req{method: "POST", path: ws + "/hosts/" + host.ID + "/move", cookie: ch.root, body: `{"folderId":"` + f.ID + `"}`})
+	if rec.Code >= 300 {
+		t.Fatalf("move: %d %s", rec.Code, rec.Body)
+	}
+	set := func(cookie, body string) (int, string) {
+		t.Helper()
+		rec := ch.do(t, req{method: "PUT", path: ws + "/hosts/" + host.ID + "/login", cookie: cookie, body: body})
+		return rec.Code, rec.Body.String()
+	}
+	code, got := set(ch.root, `{"kind":"ssh","username":"root","secret":"`+typedSecret+`"}`)
+	if code != http.StatusOK || !strings.Contains(got, "ssh_credential_profile") {
+		t.Fatalf("own login: %d %s", code, got)
+	}
+	ch.noSecret(t, got)
+	if code, got = set(ch.root, `{"kind":"ssh","username":"deploy","generate":"ed25519","forFolder":true}`); code != http.StatusOK {
+		t.Fatalf("generated key for the folder: %d %s", code, got)
+	}
+	if code, got = set(ch.root, `{"kind":"bmc","inherit":true}`); code != http.StatusOK {
+		t.Fatalf("inherit: %d %s", code, got)
+	}
+	for name, b := range map[string]string{
+		"nothing":         `{"kind":"ssh"}`,
+		"both":            `{"kind":"ssh","profileId":"x","secret":"` + typedSecret + `"}`,
+		"both ways":       `{"kind":"ssh","inherit":true,"secret":"` + typedSecret + `"}`,
+		"unknown profile": `{"kind":"ssh","profileId":"nope"}`,
+		"unknown kind":    `{"kind":"telnet","username":"root","secret":"` + typedSecret + `"}`,
+		"bad user":        `{"kind":"ssh","username":"-x","secret":"` + typedSecret + `"}`,
+		"unknown field":   `{"kind":"ssh","username":"x","password":"` + typedSecret + `"}`,
+	} {
+		if code, got := set(ch.root, b); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, code, got)
+		}
+	}
+	for name, cookie := range map[string]string{"operator": ch.ops, "viewer": ch.viewer, "another team": ch.otherTeam} {
+		if code, got := set(cookie, `{"kind":"ssh","username":"x","secret":"`+typedSecret+`"}`); code < 400 {
+			t.Errorf("%s: %d %s", name, code, got)
+		}
+	}
+	ch.noSecret(t)
+}
+
+// TestLoginTestRoute: each outcome of a test in plain words, one try for each
+// request, bounded for each user (T157).
+func TestLoginTestRoute(t *testing.T) {
+	t.Parallel()
+	ch, ssh, bmc := newLoginHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID
+	rec := ch.do(t, req{method: "POST", path: ws + "/hosts", cookie: ch.root,
+		body: `{"name":"web-01","endpoints":[{"kind":"ssh","address":"10.0.0.5"}]}`})
+	host := decodeInto[createdJSON](t, rec.Body.Bytes())
+	try := func(cookie, kind string) (int, string) {
+		t.Helper()
+		rec := ch.do(t, req{method: "POST", path: ws + "/hosts/" + host.ID + "/endpoints/" + host.Endpoints[0].ID + "/login-test",
+			cookie: cookie, body: `{"kind":"` + kind + `","username":"root","secret":"` + typedSecret + `"}`})
+		return rec.Code, rec.Body.String()
+	}
+	if code, got := try(ch.ops, "ssh"); code != http.StatusForbidden || ssh.tries != 0 {
+		t.Fatalf("operator: %d %s", code, got)
+	}
+	for _, tc := range []struct {
+		f    *fakeTester
+		kind string
+		err  error
+		code int
+		want string
+	}{
+		{ssh, "ssh", nil, 200, `"accepted"`},
+		{ssh, "ssh", sshx.ErrAuthFailed, 200, `"refused"`},
+		{ssh, "ssh", sshx.ErrUnasked, 200, `"unclear"`},
+		{ssh, "ssh", &sshx.JumpHopError{Err: sshx.ErrAuthFailed}, 502, "jump host"},
+		{ssh, "ssh", sshx.ErrHostKeyChanged, 409, "nothing was sent"},
+		{bmc, "bmc", redfish.ErrAuth, 200, `"refused"`},
+		{bmc, "bmc", redfish.ErrNoRedfish, 200, `"unclear"`},
+		{bmc, "bmc", redfish.ErrPin, 409, "nothing was sent"},
+		{bmc, "bmc", redfish.ErrRateLimited, 429, "ten seconds"},
+		{nil, "vnc", nil, 400, ""}, // a VNC password has no user name
+	} {
+		before := 0
+		if tc.f != nil {
+			before, tc.f.err = tc.f.tries, tc.err
+		}
+		code, got := try(ch.root, tc.kind)
+		if code != tc.code || !strings.Contains(got, tc.want) {
+			t.Errorf("%s %v: %d %s", tc.kind, tc.err, code, got)
+		}
+		if tc.f != nil && (tc.f.tries != before+1 || tc.f.last != "root:"+typedSecret) {
+			t.Errorf("%s %v: tried %d times", tc.kind, tc.err, tc.f.tries-before)
+		}
+		ch.noSecret(t, got)
+	}
+	if code, got := try(ch.root, "ssh"); code != http.StatusTooManyRequests || !strings.Contains(got, "lock an account") {
+		t.Fatalf("the user's limit: %d %s", code, got)
+	}
+}
+
+// TestRestoreRoute: the login before a change is offered with the profile and
+// put back; a stale revision is refused (T158, T160).
+func TestRestoreRoute(t *testing.T) {
+	t.Parallel()
+	ch, _, _ := newLoginHarness(t)
+	ws := "/api/workspaces/" + ch.a.ID + "/credential-profiles/"
+	p := ch.mkProfile(t, ch.root, ch.a.ID, `{"name":"web","kind":"ssh","username":"root","secret":"`+typedSecret+`"}`)
+	patch := `{"username":"ops","secret":"another-secret-1","revision":1}`
+	rec := ch.do(t, req{method: "PATCH", path: ws + p.ID, cookie: ch.root, body: patch})
+	got := decodeInto[profileJSON](t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || got.Revision != 2 || got.Previous == nil || got.Previous.Username != "root" {
+		t.Fatalf("change: %d %s", rec.Code, rec.Body)
+	}
+	if rec = ch.do(t, req{method: "PATCH", path: ws + p.ID, cookie: ch.root, body: patch}); rec.Code != http.StatusConflict {
+		t.Fatalf("stale change: %d %s", rec.Code, rec.Body)
+	}
+	if rec = ch.do(t, req{method: "POST", path: ws + p.ID + "/restore", cookie: ch.ops, body: `{"revision":2}`}); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
+	}
+	rec = ch.do(t, req{method: "POST", path: ws + p.ID + "/restore", cookie: ch.root, body: `{"revision":2}`})
+	if got = decodeInto[profileJSON](t, rec.Body.Bytes()); rec.Code != http.StatusOK || got.Username != "root" || got.Revision != 3 {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+	}
+	if rec = ch.do(t, req{method: "POST", path: ws + p.ID + "/restore", cookie: ch.root, body: `{"revision":2}`}); rec.Code != http.StatusConflict {
+		t.Fatalf("stale restore: %d %s", rec.Code, rec.Body)
+	}
+	ch.noSecret(t, rec.Body.String())
+}
+
+// TestVNCLoginTest: a VNC password is tried only on a path that proves the
+// server or that the admin allows, and ends after the answer (T138, T157).
+func TestVNCLoginTest(t *testing.T) {
+	t.Parallel()
+	r := newRemoteRig(t, rfb)
+	r.f.challenge = true
+	svc, ok := r.srv.cfg.Remote.(*lazyRemote)
+	if !ok {
+		t.Fatal("no remote service")
+	}
+	try := func(user string, unverified bool) error {
+		return svc.TestLogin(t.Context(), user, r.a.ID, r.host.ID, r.vnc.ID, []byte("s3cretpw"), unverified, vncHandshakeTimeout)
+	}
+	if err := try("u-ops", true); err == nil {
+		t.Fatal("an operator tried a password")
+	}
+	if err := try("u-root", false); err == nil || r.f.received() != "" {
+		t.Fatalf("unverified path: %v, server received %q", err, r.f.received())
+	}
+	if err := try("u-root", true); err != nil {
+		t.Fatal(err)
+	}
+	var ok1, failed int
+	if err := r.db.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE result = 'success'), count(*) FILTER (WHERE result = 'failure')
+		FROM audit_events WHERE action = 'vnc.login.test'`).Scan(&ok1, &failed); err != nil || ok1 != 1 || failed != 2 {
+		t.Fatalf("events: %d ok, %d failed, %v", ok1, failed, err)
+	}
+}

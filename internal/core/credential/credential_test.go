@@ -405,8 +405,8 @@ func TestUpdateProfile(t *testing.T) {
 	if got, _ := e.vault.BoundSecret(t.Context(), e.db, ref, binding(p.WorkspaceID, p.ID, p.Kind, p.SecretType)); string(got) != "new-password" {
 		t.Fatal("secret not replaced")
 	}
-	if n := e.count(t, `SELECT count(*) FROM secrets`); n != 2 {
-		t.Fatalf("secrets = %d, want 2 (replaced in place)", n)
+	if n := e.count(t, `SELECT count(*) FROM secrets`); n != 3 {
+		t.Fatalf("secrets = %d, want 3 (replaced in place, the earlier one kept)", n)
 	}
 
 	tests := []struct {

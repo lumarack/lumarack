@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -158,6 +159,9 @@ type hop struct {
 	target
 	profile credential.Profile
 	user    string
+	// typed is a login being tried on the target (TestLogin): it is offered
+	// instead of a stored one, which is then not looked up.
+	typed *credential.Credential
 	// used is true once the hop's credential was offered.
 	used bool
 	// addrs are the checked addresses of the first hop; later hops are
@@ -361,9 +365,13 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, kc: kc}
+			profileID: h.profile.ID, typed: h.typed, kc: kc}
+		secretType := h.profile.SecretType
+		if h.typed != nil {
+			secretType = h.typed.SecretType
+		}
 		var b banner
-		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(h.profile.SecretType), HostKeyCallback: kc.callback,
+		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(secretType), HostKeyCallback: kc.callback,
 			HostKeyAlgorithms: hostKeyAlgorithms(p.pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
 		// The handshake's own error is not returned: it may hold server text.
 		// Closing a channel through a jump host does not stop a read
@@ -409,6 +417,7 @@ type hopAuth struct {
 	// forHostID is the host the connection is for: every hop's credential
 	// is used on the user's connect permission there (T10.1b2).
 	actorID, workspaceID, forHostID, profileID string
+	typed                                      *credential.Credential
 	kc                                         *keyCheck
 	used                                       bool
 	err                                        error
@@ -432,6 +441,12 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		return credential.Credential{}, a.err
 	}
 	a.used = true
+	if a.typed != nil {
+		// A copy: the caller clears what the handshake used.
+		c := *a.typed
+		c.Secret = bytes.Clone(c.Secret)
+		return c, nil
+	}
 	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH)
 	switch {
 	case err == nil:

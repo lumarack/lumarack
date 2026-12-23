@@ -95,4 +95,19 @@ func TestEndpointMoveRealPinReaders(t *testing.T) {
 			t.Errorf("%s: %d rows left, %v", tc.table, left, err)
 		}
 	}
+	// What was trusted before stays known, as information for whoever
+	// confirms the new device (T161).
+	_, eps, err := s.Host(ctx, "w", h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]inventory.FormerPin{
+		ssh.ID: {Fingerprint: "SHA256:ssh-p", Address: "10.0.0.1", Port: 22},
+		bmc.ID: {Fingerprint: "SHA256:tls-p", Address: "10.0.0.2", Port: 443}}
+	for _, ep := range eps {
+		w := want[ep.ID]
+		if f := ep.Former; f == nil || f.Fingerprint != w.Fingerprint || f.Address != w.Address || f.Port != w.Port || f.RemovedAt.IsZero() {
+			t.Errorf("former pin of %s: %+v", ep.Kind, ep.Former)
+		}
+	}
 }

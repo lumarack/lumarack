@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
@@ -26,6 +27,13 @@ type Credentials interface {
 	Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error)
 	// PublicKey returns a key profile's public half, never the private one.
 	PublicKey(ctx context.Context, actorID, workspaceID, profileID string) (string, error)
+	// RestorePrevious puts back the login before the last change.
+	RestorePrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) (credential.Profile, error)
+}
+
+// loginUsers lists the hosts that log in with a profile, inherited or not.
+type loginUsers interface {
+	LoginHosts(ctx context.Context, workspaceID, profileID string) ([]inventory.LoginHost, int, error)
 }
 
 // maxCredentialBody bounds a profile request: a private key of at most
@@ -37,6 +45,7 @@ const msgNoProfile = "No such credential profile."
 // credentialHandlers serves credential profiles.
 type credentialHandlers struct {
 	creds  Credentials
+	users  loginUsers // nil: usage lists no inheriting hosts
 	logger *slog.Logger
 }
 
@@ -60,6 +69,7 @@ func (h *credentialHandlers) register(rt *router) {
 	// credential.reveal naming the profile, never collapsed with others.
 	rt.handle("POST "+base+"/{profile}/reveal", view, h.with(h.reveal))
 	rt.handle("POST "+base+"/{profile}/public-key", manage, h.with(h.publicKey))
+	rt.handle("POST "+base+"/{profile}/restore", manage, h.with(h.restore))
 }
 
 // with answers 500 when the server was built without a credential service
@@ -86,11 +96,26 @@ type profileJSON struct {
 	CreatedAt  *time.Time `json:"createdAt"`
 	RotatedAt  *time.Time `json:"rotatedAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
+	// Revision goes back with a change, so that it applies only to the
+	// login the user saw (T158).
+	Revision int `json:"revision"`
+	// Previous is the login before the last change while it can be put back.
+	Previous *previousJSON `json:"previous"`
+}
+
+type previousJSON struct {
+	Username   string    `json:"username"`
+	ReplacedAt time.Time `json:"replacedAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
 }
 
 func toProfileJSON(p credential.Profile) profileJSON {
 	out := profileJSON{ID: p.ID, Name: p.Name, Kind: string(p.Kind), SecretType: string(p.SecretType),
-		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt}
+		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt, Revision: p.Revision}
+	if p.Previous != nil {
+		v := previousJSON(*p.Previous)
+		out.Previous = &v
+	}
 	if !p.CreatedAt.IsZero() {
 		out.CreatedAt = &p.CreatedAt
 	}
@@ -174,6 +199,7 @@ func (h *credentialHandlers) updateProfile(w http.ResponseWriter, r *http.Reques
 		Username *string `json:"username"`
 		Secret   *string `json:"secret"`
 		Comment  *string `json:"comment"`
+		Revision *int    `json:"revision"`
 	}
 	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
 		return
@@ -183,7 +209,7 @@ func (h *credentialHandlers) updateProfile(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	u := credential.ProfileUpdate{Name: body.Name, Username: body.Username, Secret: secretBytes(body.Secret),
-		Comment: body.Comment}
+		Comment: body.Comment, Revision: body.Revision}
 	defer clear(u.Secret)
 	p, err := h.creds.UpdateProfile(r.Context(), actor(r), ws, id, u)
 	if err != nil {
@@ -230,8 +256,48 @@ func (h *credentialHandlers) usage(w http.ResponseWriter, r *http.Request) {
 		h.credentialError(w, "reading credential profile usage", err)
 		return
 	}
+	logins, total := []loginHostJSON{}, 0
+	if h.users != nil {
+		list, n, err := h.users.LoginHosts(r.Context(), ws, id)
+		if err != nil {
+			h.internalError(w, "reading who uses a login", err)
+			return
+		}
+		total = n
+		for _, x := range list {
+			logins = append(logins, loginHostJSON(x))
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"folders": toUsageItemsJSON(u.Folders), "hosts": toUsageItemsJSON(u.Hosts),
-		"folderTotal": u.FolderTotal, "hostTotal": u.HostTotal})
+		"folderTotal": u.FolderTotal, "hostTotal": u.HostTotal, "loginHosts": logins, "loginTotal": total})
+}
+
+// loginHostJSON is a host that logs in with a profile, its own or one its
+// folder names.
+type loginHostJSON struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Inherited bool   `json:"inherited"`
+}
+
+// restore puts back the login before the last change.
+func (h *credentialHandlers) restore(w http.ResponseWriter, r *http.Request) {
+	ws, id, ok := profilePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int `json:"revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	p, err := h.creds.RestorePrevious(r.Context(), actor(r), ws, id, body.Revision)
+	if err != nil {
+		h.credentialError(w, "restoring a login", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toProfileJSON(p))
 }
 
 // publicKey answers the authorized_keys line of a key profile. A POST,
@@ -271,42 +337,55 @@ func (h *credentialHandlers) credentialError(w http.ResponseWriter, doing string
 	if errors.Is(err, credential.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", doing, "err", err)
 	}
+	if status, msg, ok := credentialRefusal(err); ok {
+		writeError(w, status, msg)
+		return
+	}
+	h.internalError(w, doing, err)
+}
+
+// credentialRefusal returns the status and constant message of a refused
+// change, or false for any other error.
+func credentialRefusal(err error) (status int, msg string, ok bool) {
 	switch {
 	case errors.Is(err, credential.ErrNotFound):
-		writeError(w, http.StatusNotFound, msgNoProfile)
+		return http.StatusNotFound, msgNoProfile, true
 	case errors.Is(err, credential.ErrInvalidName):
-		writeError(w, http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.")
+		return http.StatusBadRequest, "Names are 1 to 128 characters, without control characters.", true
 	case errors.Is(err, credential.ErrNameTaken):
-		writeError(w, http.StatusConflict, "A credential profile with that name already exists in this workspace.")
+		return http.StatusConflict, "A credential profile with that name already exists in this workspace.", true
 	case errors.Is(err, credential.ErrInvalidKind):
-		writeError(w, http.StatusBadRequest, "The kind must be ssh or bmc, the secret type password or private_key; BMC profiles hold a password.")
+		return http.StatusBadRequest, "The kind must be ssh or bmc, the secret type password or private_key; BMC profiles hold a password.", true
 	case errors.Is(err, credential.ErrInvalidUsername):
-		writeError(w, http.StatusBadRequest, "The username is not valid for this kind of profile.")
+		return http.StatusBadRequest, "The username is not valid for this kind of profile.", true
 	case errors.Is(err, credential.ErrInvalidPassword):
-		writeError(w, http.StatusBadRequest, "The password must be 1 to 1024 bytes of text without control characters.")
+		return http.StatusBadRequest, "The password must be 1 to 1024 bytes of text without control characters.", true
 	case errors.Is(err, credential.ErrInvalidPrivateKey):
-		writeError(w, http.StatusBadRequest, "The private key must be an unencrypted Ed25519 key, or an RSA key of 2048 to 8192 bits, in PEM form.")
+		return http.StatusBadRequest, "The private key must be an unencrypted Ed25519 key, or an RSA key of 2048 to 8192 bits, in PEM form.", true
 	case errors.Is(err, credential.ErrInvalidGenerate):
-		writeError(w, http.StatusBadRequest, "A key can be generated for an SSH profile only, as ed25519, rsa3072 or rsa4096, without a secret.")
+		return http.StatusBadRequest, "A key can be generated for an SSH profile only, as ed25519, rsa3072 or rsa4096, without a secret.", true
 	case errors.Is(err, credential.ErrInvalidComment):
-		writeError(w, http.StatusBadRequest, "A key comment is one line of up to 128 bytes, on a private key profile.")
+		return http.StatusBadRequest, "A key comment is one line of up to 128 bytes, on a private key profile.", true
 	case errors.Is(err, credential.ErrWrongKind):
-		writeError(w, http.StatusConflict, "This credential profile does not hold a private key.")
+		return http.StatusConflict, "This credential profile does not hold a private key.", true
 	case errors.Is(err, credential.ErrTooMany):
-		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of credential profiles.")
+		return http.StatusConflict, "This workspace already holds the maximum number of credential profiles.", true
 	case errors.Is(err, credential.ErrInUse):
-		writeError(w, http.StatusConflict, "This credential profile is used by folders or hosts. Change those settings first.")
+		return http.StatusConflict, "This credential profile is used by folders or hosts. Change those settings first.", true
+	case errors.Is(err, credential.ErrChanged):
+		return http.StatusConflict, "Someone changed this login meanwhile. Close this, look at it again and repeat your change.", true
+	case errors.Is(err, credential.ErrNoPrevious):
+		return http.StatusConflict, "There is no earlier login to go back to. It is kept for 72 hours after a change.", true
 	case errors.Is(err, credential.ErrUnreadable):
-		writeError(w, http.StatusConflict, "The stored secret cannot be read. Replace it.")
+		return http.StatusConflict, "The stored secret cannot be read. Replace it.", true
 	case errors.Is(err, rbac.ErrForbidden):
-		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
+		return http.StatusForbidden, "You do not have permission to do this.", true
 	case errors.Is(err, rbac.ErrNotMember):
-		writeError(w, http.StatusNotFound, msgNoProfile)
+		return http.StatusNotFound, msgNoProfile, true
 	case errors.Is(err, vault.ErrSealed):
-		writeError(w, http.StatusServiceUnavailable, "The vault is sealed.")
-	default:
-		h.internalError(w, doing, err)
+		return http.StatusServiceUnavailable, "The vault is sealed.", true
 	}
+	return 0, "", false
 }
 
 func (h *credentialHandlers) internalError(w http.ResponseWriter, doing string, err error) {

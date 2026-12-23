@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/login"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
@@ -36,6 +39,7 @@ type Inventory interface {
 	CreateEndpoint(ctx context.Context, actorID, workspaceID, hostID string, in inventory.NewEndpoint) (inventory.Endpoint, error)
 	UpdateEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string, u inventory.EndpointUpdate) (inventory.Endpoint, error)
 	DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
+	LoginHosts(ctx context.Context, workspaceID, profileID string) ([]inventory.LoginHost, int, error)
 	Endpoints(ctx context.Context, workspaceID, hostID string) ([]inventory.Endpoint, error)
 	CreateSmartFolder(ctx context.Context, actorID, workspaceID, name string, f inventory.Filter) (inventory.SmartFolder, error)
 	UpdateSmartFolder(ctx context.Context, actorID, workspaceID, smartID string, u inventory.SmartFolderUpdate) (inventory.SmartFolder, error)
@@ -46,8 +50,10 @@ type Inventory interface {
 
 // inventoryHandlers serves hosts and their endpoints.
 type inventoryHandlers struct {
-	inv   Inventory
-	names ProfileNamer // nil: settings show no profile names
+	inv Inventory
+	// logins creates a host together with its logins; nil refuses them.
+	logins Logins
+	names  ProfileNamer // nil: settings show no profile names
 	// folders and objects redact answers to a folder-scoped member
 	// (T10.1); without folders their host reads fail, without objects
 	// every jump host is hidden from them.
@@ -152,6 +158,15 @@ type endpointJSON struct {
 	// CredentialPath is the path that consent was given for, so that a form
 	// can say when it no longer applies.
 	CredentialPath string `json:"credentialPath,omitempty"`
+	// Former is the pin before the address or port changed (R0.13).
+	Former *formerPinJSON `json:"former,omitempty"`
+}
+
+type formerPinJSON struct {
+	Fingerprint string    `json:"fingerprint"`
+	Address     string    `json:"address"`
+	Port        int       `json:"port"`
+	RemovedAt   time.Time `json:"removedAt"`
 }
 
 // toHostJSON returns a host with its notes; the host list leaves them out
@@ -190,6 +205,10 @@ func toEndpointJSON(e inventory.Endpoint) endpointJSON {
 	out := endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
 		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain, Credential: e.Credential,
 		CredentialUnverified: e.CredentialUnverified, CredentialPath: e.CredentialPath}
+	if e.Former != nil {
+		v := formerPinJSON(*e.Former)
+		out.Former = &v
+	}
 	if e.Kind == inventory.KindRDP {
 		out.Share = &e.Share
 	}
@@ -370,6 +389,10 @@ func (h *inventoryHandlers) tags(w http.ResponseWriter, r *http.Request) {
 // endpoints, with room for JSON escapes.
 const maxCreateHostBodyBytes = 64 << 10
 
+// maxCreateHostLoginBytes is that bound with logins (R0.13), which may hold
+// private keys.
+const maxCreateHostLoginBytes = maxCreateHostBodyBytes + 4*maxCredentialBody
+
 // createdHostJSON is a host created with its endpoints and own tags.
 type createdHostJSON struct {
 	hostJSON
@@ -416,16 +439,35 @@ func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 		Icon      string          `json:"icon"`
 		// AsCopy takes "name (copy)" when the name is taken.
 		AsCopy bool `json:"asCopy"`
+		// Logins are stored and assigned with the host (R0.13).
+		Logins []struct {
+			hostLoginBody
+			// Endpoint is the index of the VNC endpoint it is for.
+			Endpoint int `json:"endpoint"`
+		} `json:"logins"`
 	}
-	if !decodeJSONMax(w, r, &body, maxCreateHostBodyBytes) {
+	if !decodeJSONMax(w, r, &body, maxCreateHostLoginBytes) {
 		return
+	}
+	if len(body.Logins) > maxHostLogins || len(body.Logins) > 0 && h.logins == nil {
+		writeError(w, http.StatusBadRequest, "A host can be created with at most 8 logins.")
+		return
+	}
+	logins := make([]login.Setup, 0, len(body.Logins))
+	for _, l := range body.Logins {
+		if !l.valid() {
+			writeError(w, http.StatusBadRequest, msgLoginForm)
+			return
+		}
+		logins = append(logins, login.Setup{Login: l.login(), Kind: credential.Kind(l.Kind), ForFolder: l.ForFolder,
+			Endpoint: l.Endpoint})
 	}
 	folder, ok := folderRef(w, body.FolderID)
 	if !ok {
 		return
 	}
 	in := inventory.NewHost{FolderID: folder, Name: body.Name, Notes: body.Notes, Icon: body.Icon}
-	if !body.AsCopy && body.Endpoints == nil && body.Tags == nil && (body.Settings == nil || string(body.Settings) == "null") {
+	if !body.AsCopy && len(logins) == 0 && body.Endpoints == nil && body.Tags == nil && (body.Settings == nil || string(body.Settings) == "null") {
 		x, err := h.inv.CreateHost(r.Context(), actor(r), ws, in)
 		if err != nil {
 			h.inventoryError(w, "creating host", err)
@@ -454,7 +496,13 @@ func (h *inventoryHandlers) createHost(w http.ResponseWriter, r *http.Request) {
 			setup.Endpoints = append(setup.Endpoints, e.newEndpoint())
 		}
 	}
-	created, err := h.inv.CreateHostSetup(r.Context(), actor(r), ws, setup)
+	var created inventory.CreatedHost
+	var err error
+	if len(logins) > 0 {
+		created, err = h.logins.CreateHost(r.Context(), actor(r), ws, setup, logins)
+	} else {
+		created, err = h.inv.CreateHostSetup(r.Context(), actor(r), ws, setup)
+	}
 	if err != nil {
 		h.inventoryError(w, "creating host", err)
 		return
@@ -783,7 +831,13 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		fail(http.StatusForbidden, msgFolderPermission)
 	case errors.Is(err, org.ErrJumpHostPermission):
 		fail(http.StatusForbidden, msgJumpHostPermission)
+	case errors.Is(err, inventory.ErrInvalidLogin), errors.Is(err, login.ErrInvalid):
+		fail(http.StatusBadRequest, "This login does not fit here: a VNC login needs its endpoint, and a folder login a host in a folder.")
 	default:
+		if status, msg, ok := credentialRefusal(err); ok {
+			fail(status, msg)
+			return
+		}
 		h.internalError(w, doing, err)
 	}
 }
@@ -801,6 +855,8 @@ func partOf(err error) (part, prefix string) {
 		return pe.Part, "Settings: "
 	case pe.Part == "tags":
 		return pe.Part, "Tags: "
+	case strings.HasPrefix(pe.Part, "logins["):
+		return pe.Part, "Login: "
 	case strings.HasPrefix(pe.Part, "endpoints["):
 		n, convErr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(pe.Part, "endpoints["), "]"))
 		if convErr == nil {

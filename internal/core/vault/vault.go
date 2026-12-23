@@ -727,6 +727,12 @@ func (s *Service) DeleteSecret(ctx context.Context, secretID string) error {
 	return s.repo.deleteSecret(ctx, secretID)
 }
 
+// ExpireSecretTx is DeleteSecretTx for a secret whose time is over: it needs
+// no key, so that a sealed vault does not keep it longer than promised.
+func (s *Service) ExpireSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error {
+	return secretStore{q: tx}.deleteSecret(ctx, secretID)
+}
+
 // DeleteSecretTx is DeleteSecret inside the caller's transaction.
 func (s *Service) DeleteSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error {
 	if !s.unsealed() {
