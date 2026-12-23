@@ -128,3 +128,44 @@ func TestFileView(t *testing.T) {
 	do("POST", "/delete", map[string]any{"path": "/home/root", "name": "dst"}, http.StatusConflict)
 	do("POST", "/delete", map[string]any{"path": "/home/root", "name": "dst", "recursive": true}, http.StatusNoContent)
 }
+
+// A folder-scoped member copies only between hosts they may connect to. A
+// host outside the grant answers as one that does not exist, and nothing is
+// copied (T129).
+func TestTransferPeerOutsideTheGrant(t *testing.T) {
+	t.Parallel()
+	fh := newFilesHarness(t, nil)
+	a := fh.a.ID
+	for _, q := range []string{
+		`INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`,
+		`INSERT INTO folders (id, workspace_id, name) VALUES ('f-a', '` + a + `', 'FA'), ('f-b', '` + a + `', 'FB')`,
+		`UPDATE hosts SET folder_id = 'f-a' WHERE id = '` + fh.host.ID + `'`,
+		`INSERT INTO hosts (id, workspace_id, folder_id, name) VALUES ('h-b', '` + a + `', 'f-b', 'hidden')`,
+		`INSERT INTO endpoints (id, host_id, kind, address, port) VALUES ('e-b', 'h-b', 'ssh', '192.0.2.1', 22)`,
+	} {
+		if _, err := fh.db.ExecContext(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	fh.setScoped(t, a, true)
+	scoped, _ := fh.auth.newSession("scoped", false)
+	fh.put(t, "/home/root/a", "alpha")
+	send := func(host, ep string, receive bool) sftpResult {
+		return fh.call(t, scoped, "POST", fh.base(a)+"/transfers", map[string]any{"dir": "/home/root", "names": []string{"a"},
+			"conflict": "skip", "receive": receive, "peer": map[string]any{"host": host, "endpoint": ep, "dir": "/home/root/x"}})
+	}
+	for _, receive := range []bool{false, true} {
+		hidden, missing := send("h-b", "e-b", receive), send("h-none", "e-none", receive)
+		if hidden.status < 400 || hidden.status >= 500 || hidden.status != missing.status || string(hidden.body) != string(missing.body) {
+			t.Errorf("receive %v: hidden %d %s, missing %d %s", receive, hidden.status, hidden.body, missing.status, missing.body)
+		}
+	}
+	if jobs := fh.finished(t, scoped); len(jobs) != 0 {
+		t.Errorf("jobs: %+v", jobs)
+	}
+	// The grant itself works: a copy within their own host starts.
+	if res := send(fh.host.ID, fh.ep.ID, false); res.status != http.StatusAccepted {
+		t.Errorf("own host: %d %s", res.status, res.body)
+	}
+	fh.finished(t, scoped)
+}

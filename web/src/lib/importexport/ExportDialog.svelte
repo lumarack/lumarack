@@ -16,7 +16,8 @@
   import Dialog from '../components/Dialog.svelte';
   import Button from '../components/Button.svelte';
   import { getShell } from '../shell';
-  import { exportFileName, exportHref, exportWithDialog, saveFilePicker, type ExportFormat } from './api';
+  import { saveInGo, savesInGo } from '../save/save';
+  import { exportFileName, exportHref, saveFilePicker, type ExportFormat } from './api';
 
   interface Props {
     workspace: { id: string; name: string };
@@ -30,7 +31,7 @@
   const picker = shell?.desktop?.() || shell?.webview?.() ? saveFilePicker() : null;
   // macOS and Linux (T10.4): the WebView has no picker, so Go opens the
   // native Save panel and writes the file; the page sees only its name.
-  const native = !!shell?.desktop?.() && !picker;
+  const native = savesInGo(shell);
 
   let format = $state<ExportFormat>('json');
   let busy = $state(false);
@@ -53,7 +54,7 @@
     error = '';
     saved = '';
     busy = true;
-    const res = await exportWithDialog(api, workspace.id, format);
+    const res = await saveInGo(api, exportHref(workspace.id, format), exportFileName(workspace.name, format));
     busy = false;
     if (!res.ok) error = errorText(res);
     else if (res.data.saved) saved = res.data.name || 'the file';

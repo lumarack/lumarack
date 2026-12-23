@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -266,12 +268,12 @@ func TestAdminResetPassword(t *testing.T) {
 	if _, _, err := users.Login(ctx, "admin", []byte(cliPassword), "127.0.0.1"); !errors.Is(err, auth.ErrInvalidCredentials) {
 		t.Fatalf("old password: %v", err)
 	}
-	_, sess, err := users.Login(ctx, "admin", []byte(otp), "127.0.0.1")
+	token, sess, err := users.Login(ctx, "admin", []byte(otp), "127.0.0.1")
 	if err != nil || !sess.User.PasswordChangeRequired {
 		t.Fatalf("one-time login: %+v, %v", sess, err)
 	}
 	const newPW = "the admin's new password" // #nosec G101 -- test password
-	if _, _, err := users.ChangePassword(ctx, sess.User.ID, []byte(otp), []byte(newPW), "127.0.0.1"); err != nil {
+	if _, _, err := users.ChangePassword(ctx, sess.User.ID, refOf(token), []byte(otp), []byte(newPW), "127.0.0.1"); err != nil {
 		t.Fatalf("change: %v", err)
 	}
 	if _, _, err := users.Login(ctx, "admin", []byte(otp), "127.0.0.1"); !errors.Is(err, auth.ErrInvalidCredentials) {
@@ -449,4 +451,10 @@ func TestAdminResetTOTP(t *testing.T) {
 	if code, _, _ := runAdmin(t, &fakeConsole{}, "reset-totp", "--data-dir", dir); code != exitUsage {
 		t.Errorf("no user: %d", code)
 	}
+}
+
+// refOf names a session as the API does: the SHA-256 of its token.
+func refOf(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

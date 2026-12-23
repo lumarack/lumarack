@@ -5,6 +5,8 @@ go 1.27.5
 require (
 	github.com/coder/websocket v1.8.16
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-asn1-ber/asn1-ber v1.5.8
+	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/pkg/sftp v1.13.13
 	github.com/wailsapp/wails/v3 v3.1.0
@@ -17,6 +19,7 @@ require (
 )
 
 require (
+	github.com/Azure/go-ntlmssp v0.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.8 // indirect

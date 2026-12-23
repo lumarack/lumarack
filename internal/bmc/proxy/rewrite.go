@@ -32,6 +32,9 @@ var dropUp = map[string]bool{
 	"Host": true, "Origin": true, "Referer": true, "Content-Length": true, "Expect": true, "Http2-Settings": true,
 	"Service-Worker": true, "True-Client-Ip": true, "X-Client-Ip": true, "Client-Ip": true,
 	"X-Cluster-Client-Ip": true, "X-Original-Forwarded-For": true, "Fastly-Client-Ip": true,
+	// A card that follows one would take a request for another than the
+	// driver matched (T47).
+	"X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
 }
 
 // dropUpPrefix are request header prefixes never sent to a BMC.
@@ -70,7 +73,13 @@ func upHeader(in http.Header, proxyOrigin, bmcOrigin string) (http.Header, bool)
 			add(k, v)
 		}
 	}
-	add("Accept-Encoding", "identity")
+	// Packed pages pass as they are: an iDRAC8 has its pages in no other
+	// form. No other coding is taken, since downHeader names only this one.
+	if acceptsGzip(in) {
+		add("Accept-Encoding", "gzip")
+	} else {
+		add("Accept-Encoding", "identity")
+	}
 	if len(in.Values("Origin")) > 0 {
 		add("Origin", bmcOrigin)
 	}
@@ -80,6 +89,18 @@ func upHeader(in http.Header, proxyOrigin, bmcOrigin string) (http.Header, bool)
 		}
 	}
 	return out, size <= maxUpHeaderBytes && fields <= maxUpHeaderFields
+}
+
+// acceptsGzip reports whether the browser takes gzip.
+func acceptsGzip(in http.Header) bool {
+	for _, v := range in.Values("Accept-Encoding") {
+		for _, t := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), "gzip") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasPrefix(k string, prefixes []string) bool {
@@ -205,6 +226,9 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 		if vs := resp.Header.Values(k); len(vs) > 0 && k != "Set-Cookie" {
 			out[k] = append([]string(nil), vs...)
 		}
+	}
+	if vs := resp.Header.Values("Content-Encoding"); len(vs) == 1 && strings.EqualFold(strings.TrimSpace(vs[0]), "gzip") {
+		out.Set("Content-Encoding", "gzip")
 	}
 	if !head && resp.ContentLength >= 0 {
 		out.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))

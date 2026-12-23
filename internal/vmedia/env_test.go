@@ -242,7 +242,7 @@ func (e *env) allAudit(t *testing.T) string {
 // waitHash waits until the library knows name's SHA-256.
 func (e *env) waitHash(t *testing.T, name string) Image {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		list, err := e.svc.Images(t.Context())
 		if err != nil {

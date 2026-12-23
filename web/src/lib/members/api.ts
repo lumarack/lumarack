@@ -19,7 +19,8 @@ export interface Grant {
 export interface Member {
   userId: string;
   username: string;
-  role: MemberRole;
+  /** What was given by hand; empty for a member only through groups. */
+  role: MemberRole | '';
   /** The run_fleet grant; only a workspace-wide operator ever holds it (T9.3a). */
   fleet: boolean;
   /** "folders" for a folder-scoped member; absent for a workspace-wide one (T10.1c). */
@@ -27,6 +28,16 @@ export interface Member {
   grants: Grant[];
   /** The single sign-on provider the account is linked to or was provisioned from; absent for a local account (T10.3 review M3). */
   provider?: string;
+  /** Rights through groups, in addition to what was given by hand. */
+  groups: GroupRight[];
+}
+
+export interface GroupRight {
+  group: string;
+  /** Empty for the whole workspace. */
+  folderId: string;
+  role: Role;
+  fleet: boolean;
 }
 
 const roles: readonly Role[] = ['admin', 'operator', 'viewer'];
@@ -44,11 +55,19 @@ function grantOf(v: unknown): Grant | null {
   return { folderId: v.folderId, role: v.role as GrantRole, fleet: v.fleet === true && v.role === 'operator' };
 }
 
+function groupOf(v: unknown): GroupRight | null {
+  if (!isObj(v) || !isStr(v.group) || !roles.includes(v.role as Role)) return null;
+  return { group: clean(v.group, 255), folderId: isStr(v.folderId) ? v.folderId : '', role: v.role as Role, fleet: v.fleet === true };
+}
+
 function memberOf(v: unknown, grants: unknown): Member | null {
   if (!isObj(v) || !isStr(v.userId) || !isStr(v.username)) return null;
   const scoped = v.scope === 'folders';
   if (v.scope !== undefined && !scoped) return null;
-  if (!(scoped ? scopedRoles : (roles as readonly MemberRole[])).includes(v.role as MemberRole)) return null;
+  const groups = Array.isArray(v.groups) ? v.groups.map(groupOf) : [];
+  if (!groups.every((g) => g !== null)) return null;
+  const onlyGroups = !scoped && v.role === '' && groups.length > 0;
+  if (!onlyGroups && !(scoped ? scopedRoles : (roles as readonly MemberRole[])).includes(v.role as MemberRole)) return null;
   const username = clean(v.username, maxUsername);
   if (username === '' || username !== v.username || v.userId === '') return null;
   const list = scoped && Array.isArray(grants) ? grants.map(grantOf) : [];
@@ -56,7 +75,8 @@ function memberOf(v: unknown, grants: unknown): Member | null {
   const m: Member = {
     userId: v.userId,
     username,
-    role: v.role as MemberRole,
+    role: v.role as Member['role'],
+    groups: groups as GroupRight[],
     fleet: !scoped && v.fleet === true && v.role === 'operator',
     grants: list as Grant[],
   };

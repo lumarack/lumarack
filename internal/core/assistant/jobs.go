@@ -44,11 +44,18 @@ type Job struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
+// Session is the login session a request belongs to.
+type Session struct {
+	Ref string
+	// Valid says whether it still is: not expired, its user not disabled.
+	Valid func(context.Context) bool
+}
+
 type job struct {
 	Job
 	userID, workspaceID string
 	// session is the session that asked; its end stops the request.
-	session  string
+	session  Session
 	text     strings.Builder
 	finished time.Time
 	cancel   context.CancelFunc
@@ -143,7 +150,7 @@ func (s *Service) EndSession(ref string) {
 	s.jobs.mu.Lock()
 	defer s.jobs.mu.Unlock()
 	for id, j := range s.jobs.byID {
-		if j.session == ref {
+		if j.session.Ref == ref {
 			s.jobs.stop(j)
 			delete(s.jobs.byID, id)
 		}
@@ -196,8 +203,8 @@ func (s *Service) refusal(ctx context.Context, userID, workspaceID string, err e
 }
 
 // Start sends what Preview showed, named by its hash, and returns at once.
-// The answer is read with Job. session names the caller's session.
-func (s *Service) Start(ctx context.Context, userID, workspaceID, session string, in Input, hash string) (Job, error) {
+// The answer is read with Job. session is the caller's.
+func (s *Service) Start(ctx context.Context, userID, workspaceID string, session Session, in Input, hash string) (Job, error) {
 	s.jobs.mu.Lock()
 	generation := s.jobs.generation
 	s.jobs.mu.Unlock()
@@ -274,8 +281,9 @@ func (s *Service) run(ctx context.Context, j *job, cfg Config, p Preview, key []
 	s.record(context.WithoutCancel(ctx), j, s.finish(ctx, j, truncated, err))
 }
 
-// watch stops a running request when the vault seals or its owner loses the
-// right to connect, neither of which the request would notice itself.
+// watch stops a running request when the vault seals, its session ends or its
+// owner loses the right to connect, none of which the request would notice
+// itself.
 func (s *Service) watch(ctx context.Context, j *job, done <-chan struct{}) {
 	t := time.NewTicker(s.recheck)
 	defer t.Stop()
@@ -285,7 +293,7 @@ func (s *Service) watch(ctx context.Context, j *job, done <-chan struct{}) {
 			return
 		case <-t.C:
 		}
-		if s.unsealed(ctx) != nil || s.Authz.AuthorizeSomeHost(ctx, j.userID, rbac.PermConnect, j.workspaceID) != nil {
+		if s.unsealed(ctx) != nil || !j.session.Valid(ctx) || s.Authz.AuthorizeSomeHost(ctx, j.userID, rbac.PermConnect, j.workspaceID) != nil {
 			s.jobs.mu.Lock()
 			s.jobs.stop(j)
 			s.jobs.mu.Unlock()

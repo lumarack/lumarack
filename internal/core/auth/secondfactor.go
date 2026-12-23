@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -70,7 +69,8 @@ var (
 	ErrTOTPEnabled = errors.New("two-factor login is already enabled")
 	// ErrTOTPNotEnabled means the account is not enrolled.
 	ErrTOTPNotEnabled = errors.New("two-factor login is not enabled")
-	// ErrNoPassword means the account has no password, so it has no second factor.
+	// ErrNoPassword means the account has no password, here or in the
+	// directory, so it has no second factor.
 	ErrNoPassword = errors.New("the account has no password")
 	// ErrEnrolmentExpired means no enrolment of this session is waiting.
 	ErrEnrolmentExpired = errors.New("the enrolment is invalid or expired")
@@ -105,6 +105,9 @@ type pendingLogin struct {
 	username                        string
 	expires                         time.Time
 	failures                        int
+	// open is how the session will start. For one through the directory,
+	// passwordHash names the directory account.
+	open opening
 }
 
 type enrolment struct {
@@ -225,8 +228,13 @@ func (f *secondFactor) purge(now time.Time) {
 // --- Pending logins ---
 
 // addPending creates the pending login of an enrolled user whose password
-// was just verified.
-func (s *Service) addPending(ctx context.Context, user User, hash string) (*Challenge, error) {
+// was just verified, here or, with directory, by the directory.
+func (s *Service) addPending(ctx context.Context, user User, hash string, directory *opening) (*Challenge, error) {
+	open := opening{via: ViaPassword}
+	if directory != nil {
+		open = *directory
+		hash = credential(user, "")
+	}
 	var ref sql.NullString
 	if err := s.db.QueryRowContext(ctx, `SELECT totp_secret_ref FROM users WHERE id = ?`, user.ID).Scan(&ref); err != nil {
 		return nil, fmt.Errorf("starting second factor: %w", err)
@@ -268,7 +276,7 @@ func (s *Service) addPending(ctx context.Context, user User, hash string) (*Chal
 		return nil, ErrTooManyPending
 	}
 	f.pending[tokenHash(token)] = &pendingLogin{userID: user.ID, username: user.Username, instanceAdmin: user.InstanceAdmin,
-		passwordHash: hash, secretRef: ref.String, expires: now.Add(PendingLoginLifetime)}
+		passwordHash: hash, secretRef: ref.String, expires: now.Add(PendingLoginLifetime), open: open}
 	return &Challenge{Token: token, UserID: user.ID, InstanceAdmin: user.InstanceAdmin,
 		PasswordChangeRequired: user.PasswordChangeRequired}, nil
 }
@@ -322,9 +330,11 @@ func (s *Service) pendingState(ctx context.Context, q queryRower, key string, p 
 	if merr != nil {
 		return factorState{}, merr
 	}
-	if err != nil || state.user.Disabled || state.secretRef != p.secretRef ||
-		subtle.ConstantTimeCompare([]byte(state.hash), []byte(p.passwordHash)) != 1 ||
-		(mode == PasswordLoginAdminsOnly && !state.user.InstanceAdmin) {
+	proof, refused := state.hash, mode == PasswordLoginAdminsOnly && !state.user.InstanceAdmin
+	if p.open.via == ViaDirectory {
+		proof, refused = credential(state.user, ""), false
+	}
+	if err != nil || state.user.Disabled || state.secretRef != p.secretRef || !sameCredential(proof, p.passwordHash) || refused {
 		s.dropPending(key)
 		return factorState{}, ErrPendingLogin
 	}
@@ -378,7 +388,7 @@ func (s *Service) CompleteLogin(ctx context.Context, token, code, ip string) (st
 	if err != nil {
 		return "", Session{}, CodeResult{}, err
 	}
-	sessionToken, sess, err := s.insertSession(ctx, tx, policy, state.user, ip)
+	sessionToken, sess, err := s.insertSession(ctx, tx, policy, state.user, ip, p.open)
 	if err != nil {
 		return "", Session{}, CodeResult{}, err
 	}
@@ -494,6 +504,8 @@ type TOTPStatus struct {
 	Enabled      bool
 	HasPassword  bool
 	RecoveryLeft int
+	// DirectoryPassword: the password asked for is the directory's.
+	DirectoryPassword bool
 }
 
 // TOTPStatus returns userID's status.
@@ -510,11 +522,21 @@ func (s *Service) TOTPStatus(ctx context.Context, userID string) (TOTPStatus, er
 		return TOTPStatus{}, fmt.Errorf("reading two-factor status: %w", err)
 	}
 	st.Enabled, st.HasPassword = enabled == 1, password == 1
+	if !st.HasPassword && s.directory != nil {
+		user, _, err := s.userWhere(ctx, `id = ?`, userID)
+		if err != nil {
+			return TOTPStatus{}, err
+		}
+		st.HasPassword = isDirectory(user.External)
+		st.DirectoryPassword = st.HasPassword
+	}
 	return st, nil
 }
 
 // reauthenticate checks userID's current password and returns the hash it
-// matched, so that the change can require it to be unchanged.
+// matched, so that the change can require it to be unchanged. For an account
+// that has only the directory's password it asks the directory, and returns
+// what names the account there.
 func (s *Service) reauthenticate(ctx context.Context, userID string, password []byte) (User, string, error) {
 	user, hash, err := s.userWhere(ctx, `id = ?`, userID)
 	if errors.Is(err, ErrNotFound) {
@@ -524,7 +546,13 @@ func (s *Service) reauthenticate(ctx context.Context, userID string, password []
 		return User{}, "", err
 	}
 	if !user.HasPassword {
-		return User{}, "", ErrNoPassword
+		if s.directory == nil || !isDirectory(user.External) {
+			return User{}, "", ErrNoPassword
+		}
+		if err := s.directory(ctx, user, password); err != nil {
+			return User{}, "", err
+		}
+		return user, credential(user, ""), nil
 	}
 	if len(password) > MaxPasswordLen {
 		return User{}, "", ErrInvalidCredentials
@@ -681,17 +709,16 @@ func (s *Service) ConfirmTOTPEnrolment(ctx context.Context, userID, sessionRef, 
 	if st.secretRef != "" {
 		return Enrolled{}, ErrTOTPEnabled
 	}
-	if st.user.Disabled || subtle.ConstantTimeCompare([]byte(st.hash), []byte(cur.passwordHash)) != 1 {
+	if st.user.Disabled || !sameCredential(credential(st.user, st.hash), cur.passwordHash) {
 		return Enrolled{}, ErrEnrolmentExpired
 	}
 	// The session that asks must still exist: a logout that committed since
 	// the request was let in must not be answered with a new session (T4).
-	var live int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ? AND user_id = ?`,
-		sessionRef, userID).Scan(&live); err != nil {
-		return Enrolled{}, fmt.Errorf("enabling two-factor login: %w", err)
+	open, live, err := sessionOpening(ctx, tx, sessionRef, userID)
+	if err != nil {
+		return Enrolled{}, err
 	}
-	if live == 0 {
+	if !live {
 		return Enrolled{}, ErrEnrolmentExpired
 	}
 	ref, err := s.vault.PutBoundSecretTx(ctx, tx, totpBinding(userID), cur.secret)
@@ -712,7 +739,7 @@ func (s *Service) ConfirmTOTPEnrolment(ctx context.Context, userID, sessionRef, 
 		return Enrolled{}, err
 	}
 	st.user.TOTPEnabled = true
-	token, sess, err := s.insertSession(ctx, tx, policy, st.user, ip)
+	token, sess, err := s.insertSession(ctx, tx, policy, st.user, ip, open)
 	if err != nil {
 		return Enrolled{}, err
 	}
@@ -776,7 +803,7 @@ func (s *Service) withSecondFactor(ctx context.Context, userID string, password 
 	if err != nil {
 		return err
 	}
-	if st.user.Disabled || subtle.ConstantTimeCompare([]byte(st.hash), []byte(hash)) != 1 {
+	if st.user.Disabled || !sameCredential(credential(st.user, st.hash), hash) {
 		return ErrInvalidCredentials
 	}
 	if st.secretRef == "" {

@@ -73,6 +73,16 @@ jobs:
             go.sum
             Makefile
 
+      # The prompt with hostile branch names runs in the real zsh (T135).
+      - name: zsh prompt test
+        if: matrix.shard == 'rest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh
+          set -o pipefail
+          go test -race -count=1 -v -run 'TestZsh' ./internal/shellprompt/ | tee /tmp/zsh.log
+          grep -q -- '--- PASS: TestZshPromptWithHostileNames' /tmp/zsh.log
+
       - name: make test-${{ matrix.shard }}
         run: make test-${{ matrix.shard }}
 
@@ -173,8 +183,8 @@ jobs:
             go test -race ./internal/desktop/... ./internal/desktopapp/...'
 
   # The Linux shell (T10.4b1): WebKitGTK and GTK 3 dev libraries, cgo, the
-  # gtk3 tag. Tests and lint run here; the isolation itself is checked by
-  # hand on a desktop (docs/tasks/T10.4-desktop-macos-linux.md).
+  # gtk3 tag. Tests, lint and the isolation probe run here; the window itself is
+  # tried by hand on a desktop (docs/tasks/T10.4-desktop-macos-linux.md).
   desktop-linux-shell:
     name: desktop shell (linux)
     runs-on: ubuntu-24.04
@@ -193,7 +203,7 @@ jobs:
       - name: Install GTK 3 and WebKitGTK
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config xvfb dbus
 
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -206,6 +216,13 @@ jobs:
 
       - name: Lint the Linux desktop code
         run: golangci-lint run --build-tags desktop,production,gtk3 ./internal/desktop/... ./cmd/desktop/...
+
+      # The isolation list of T59 in a real WebKitGTK window: every way out of
+      # the page must fail (T10.4).
+      - name: Isolation probe
+        run: |
+          go build -tags gtk3 -o bin/probe ./internal/desktop/webkitguard/probe
+          timeout 120 xvfb-run -a dbus-run-session -- bin/probe
 
       - name: Build the desktop app
         run: make desktop-linux

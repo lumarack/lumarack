@@ -113,10 +113,13 @@ func (s *Service) resetFailed(ctx context.Context, reason string, cause error) e
 // ChangePassword replaces userID's password after checking the current one,
 // for the user themself. In one transaction it sets the new hash, clears
 // "password change required", ends every session of the user, starts a new
-// one and writes the success event; it returns the new session's token. A
-// wrong current password returns ErrInvalidCredentials and is not audited
+// one and writes the success event; it returns the new session's token. The
+// new session takes the place of the one that asks (sessionRef): it keeps how
+// that one signed in, the directory's recheck and its end, so that a password
+// change never makes a session last longer (T169). ErrSessionInvalid if that
+// one has ended meanwhile. A wrong current password returns ErrInvalidCredentials and is not audited
 // here: the HTTP layer throttles and reports failed attempts.
-func (s *Service) ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, Session, error) {
+func (s *Service) ChangePassword(ctx context.Context, userID, sessionRef string, current, next []byte, ip string) (string, Session, error) {
 	if err := checkPassword(next); err != nil {
 		return "", Session{}, err
 	}
@@ -177,14 +180,37 @@ func (s *Service) ChangePassword(ctx context.Context, userID string, current, ne
 	} else if n == 0 {
 		return "", Session{}, ErrPasswordChanged
 	}
+	open, live, err := sessionOpening(ctx, tx, sessionRef, userID)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if !live {
+		return "", Session{}, ErrSessionInvalid
+	}
+	var begun, end string
+	if err := tx.QueryRowContext(ctx, `SELECT created_at, expires_at FROM sessions WHERE id = ?`, sessionRef).Scan(&begun, &end); err != nil {
+		return "", Session{}, fmt.Errorf("reading session: %w", err)
+	}
+	if open.until, err = parseTime(end); err != nil {
+		return "", Session{}, fmt.Errorf("reading session: %w", err)
+	}
+	createdAt, err := parseTime(begun)
+	if err != nil {
+		return "", Session{}, fmt.Errorf("reading session: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
 		return "", Session{}, fmt.Errorf("ending sessions: %w", err)
 	}
 	user.PasswordChangeRequired = false
-	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip, open)
 	if err != nil {
 		return "", Session{}, err
 	}
+	// The maximum counts from the sign-in, also one shortened since.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET created_at = ? WHERE id = ?`, begun, tokenHash(token)); err != nil {
+		return "", Session{}, fmt.Errorf("starting session: %w", err)
+	}
+	sess.CreatedAt = createdAt
 	if err := s.audit.AppendTx(ctx, tx, audit.Event{UserID: userID, Target: "user:" + userID,
 		Action: ActionPasswordChange, Result: "success", Details: map[string]any{"ip": truncate(ip, 64)}}); err != nil {
 		return "", Session{}, err

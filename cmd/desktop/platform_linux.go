@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -51,6 +53,9 @@ func webviewDir(dir string) string { return filepath.Join(dir, desktopapp.WebVie
 // WebKit, GTK or Mesa write then lands in a shared or world-readable cache
 // (T92). Child processes get their own minimal environment (open_unix.go).
 func prepareEnvironment(dir string) error {
+	if !sessionBus() {
+		return errors.New("no D-Bus session bus was found. Start Lumarack from a desktop session, or with dbus-run-session")
+	}
 	env, err := webkitguard.Environment(webviewDir(dir))
 	if err != nil {
 		return err
@@ -61,6 +66,21 @@ func prepareEnvironment(dir string) error {
 		}
 	}
 	return nil
+}
+
+// sessionBus reports whether GTK can find a session bus. Without one the
+// toolkit ends the program without a word.
+func sessionBus() bool {
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") != "" {
+		return true
+	}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		if _, err := os.Stat(filepath.Join(dir, "bus")); err == nil { // #nosec G703 -- the user's own environment
+			return true
+		}
+	}
+	_, err := exec.LookPath("dbus-launch")
+	return err == nil && os.Getenv("DISPLAY") != ""
 }
 
 // prepareWebViewDir creates the directories the variables name, mode 0700,
@@ -113,15 +133,22 @@ type savePanel struct {
 // Wails builds it, does not ask before replacing a file, so a chosen file
 // that exists is confirmed here.
 func saveDialog(app *application.App) api.SaveDialog {
+	// One panel is open at a time (the API), so last needs no lock.
+	last := ""
 	return savePanel{
 		pick: func(name string) (string, error) {
-			return app.Dialog.SaveFile().SetFilename(name).CanCreateDirectories(true).PromptForSingleSelection()
+			path, err := app.Dialog.SaveFile().SetFilename(name).SetDirectory(saveFolder(last)).
+				CanCreateDirectories(true).PromptForSingleSelection()
+			if err == nil && path != "" {
+				last = filepath.Dir(path)
+			}
+			return path, err
 		},
 		exists: func(p string) bool { _, err := os.Lstat(p); return err == nil },
 		confirm: func(p string) bool {
 			answer := make(chan bool, 1)
 			d := app.Dialog.Question().SetTitle("Replace file?").
-				SetMessage(fmt.Sprintf("%q already exists. Replace it with the export?", filepath.Base(p)))
+				SetMessage(fmt.Sprintf("%q already exists. Replace it?", filepath.Base(p)))
 			yes := d.AddButton("Replace")
 			yes.OnClick(func() { answer <- true })
 			no := d.AddButton("Cancel")
@@ -131,6 +158,22 @@ func saveDialog(app *application.App) api.SaveDialog {
 			return <-answer // GTK always answers: a closed dialog maps to Cancel
 		},
 	}.dialog
+}
+
+// saveFolder is where the panel opens: the folder used last, else the
+// user's Downloads or home. Left alone, GTK opens where the app was
+// started, which is "/" for most launchers.
+func saveFolder(last string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return last
+	}
+	for _, d := range []string{last, filepath.Join(home, "Downloads")} {
+		if fi, err := os.Stat(d); d != "" && err == nil && fi.IsDir() {
+			return d
+		}
+	}
+	return home
 }
 
 func (p savePanel) dialog(ctx context.Context, name string) (string, error) {

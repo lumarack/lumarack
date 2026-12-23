@@ -309,7 +309,7 @@ func (h *totpHandlers) login(w http.ResponseWriter, r *http.Request) {
 		h.auth.endHeldSession(r, sessionToken)
 		setSessionCookie(w, sessionToken)
 		clearPendingCookie(w)
-		out := loginDoneJSON{sessionJSON: toSessionJSON(sess, csrfToken(sessionToken))}
+		out := loginDoneJSON{sessionJSON: h.auth.sessionBody(ctx, sess, csrfToken(sessionToken))}
 		if res.Method == auth.MethodRecovery {
 			out.RecoveryCodesLeft = &res.RecoveryLeft
 		}
@@ -360,6 +360,8 @@ func (h *totpHandlers) unseal(w http.ResponseWriter, r *http.Request) {
 // --- the user's own second factor ---
 
 type totpStatusJSON struct {
+	// DirectoryPassword: the password asked for is the directory's.
+	DirectoryPassword bool            `json:"directoryPassword,omitempty"`
 	Enabled           bool            `json:"enabled"`
 	Available         bool            `json:"available"`
 	RecoveryCodesLeft int             `json:"recoveryCodesLeft"`
@@ -379,6 +381,7 @@ func (h *totpHandlers) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := totpStatusJSON{Enabled: st.Enabled, Available: h.enrolment && st.HasPassword,
+		DirectoryPassword: st.DirectoryPassword,
 		RecoveryCodesLeft: st.RecoveryLeft, RequiredBy: []requiringJSON{}}
 	if h.policy != nil {
 		list, err := h.policy.TOTPRequiredBy(r.Context(), sess.User.ID)
@@ -400,6 +403,20 @@ func (h *totpHandlers) event(r *http.Request, action string) (auth.Session, Auth
 		UserID: sess.User.ID}
 }
 
+// leaveFor gives the place of a password check back: at once for a user whose
+// password the directory checks, since a slow one must not hold the places of
+// the password login, and otherwise when the returned function runs.
+func (h *totpHandlers) leaveFor(ctx context.Context, userID string) func() {
+	if h.tf == nil {
+		return h.auth.leave
+	}
+	if st, err := h.tf.TOTPStatus(ctx, userID); err == nil && st.DirectoryPassword {
+		h.auth.leave()
+		return func() {}
+	}
+	return h.auth.leave
+}
+
 func (h *totpHandlers) enrol(w http.ResponseWriter, r *http.Request) {
 	if !h.enrolment {
 		writeErrorCode(w, http.StatusNotFound, codeTOTPUnavailable, totpUnavailableMsg)
@@ -417,7 +434,7 @@ func (h *totpHandlers) enrol(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer h.auth.leave()
+	defer h.leaveFor(ctx, sess.User.ID)()
 
 	secret, err := h.tf.BeginTOTPEnrolment(ctx, sess.User.ID, live.key, []byte(req.Password))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
@@ -476,7 +493,7 @@ func (h *totpHandlers) confirm(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	setSessionCookie(w, done.Token)
 	writeJSON(w, http.StatusOK, enrolledJSON{RecoveryCodes: done.RecoveryCodes,
-		Session: toSessionJSON(done.Session, csrfToken(done.Token))})
+		Session: h.auth.sessionBody(ctx, done.Session, csrfToken(done.Token))})
 }
 
 // reauthenticated runs do for a request carrying the password and a code,
@@ -497,7 +514,7 @@ func (h *totpHandlers) reauthenticated(w http.ResponseWriter, r *http.Request, a
 	if !ok {
 		return false
 	}
-	defer h.auth.leave()
+	defer h.leaveFor(ctx, sess.User.ID)()
 	passwordOK := func() {
 		h.auth.giveBack(pairTry, userTry)
 		h.auth.byIP.refund(ev.IP)
@@ -609,6 +626,8 @@ func (h *totpHandlers) fail(w http.ResponseWriter, doing string, err error) {
 		writeErrorCode(w, http.StatusConflict, codeNoPassword, "Your account has no password; your sign-in provider handles the second factor.")
 	case errors.Is(err, auth.ErrEnrolmentExpired):
 		writeErrorCode(w, http.StatusConflict, codeEnrolmentExpired, "Start setting up two-factor login again.")
+	case errors.Is(err, auth.ErrDirectoryUnavailable):
+		writeError(w, http.StatusBadGateway, "The directory cannot check your password now. Try again later.")
 	case errors.Is(err, vault.ErrSealed):
 		writeErrorCode(w, http.StatusLocked, codeVaultSealed, codeSealedMsg)
 	default:

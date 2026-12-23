@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import { errorText, getApi } from '../api';
+  import IdentityHelp from './IdentityHelp.svelte';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -21,6 +22,7 @@
     getTLSPin,
     resetTLSPin,
     type CertInfo,
+    type Endpoint,
     type KeyState,
     type TLSPin,
     type Workspace,
@@ -32,11 +34,13 @@
     hostName: string;
     endpointId: string;
     environment: Environment | null;
+    /** What was confirmed before the address or port changed. */
+    former?: Endpoint['former'];
     /** Opens the endpoint's panel; only for roles with connect, shown once the pin is confirmed. */
     onOpenPanel?: () => void;
   }
 
-  let { workspace, hostId, hostName, endpointId, environment, onOpenPanel }: Props = $props();
+  let { workspace, hostId, hostName, endpointId, environment, former, onOpenPanel }: Props = $props();
 
   const api = getApi();
   const canFetch = $derived(canEdit(workspace.role));
@@ -150,6 +154,7 @@
       <span class="small muted">Pinned: <span class="mono-small value">{pin.pinned.fingerprint}</span></span>
       <span class="small muted">Offered: <span class="mono-small value">{pin.pending.fingerprint}</span></span>
     {:else if shown}<span class="mono-small value" aria-label="Fingerprint">{shown.fingerprint}</span>{/if}
+    <IdentityHelp what="certificate" state={pin.state} offered={pin.pending?.fingerprint} {former} />
     {#if (onOpenPanel && pin.state === 'pinned') || canFetch || (isAdmin && pin.state !== 'none')}
       <div class="actions">
         {#if onOpenPanel && pin.state === 'pinned'}

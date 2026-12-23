@@ -172,6 +172,13 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 			}
 		}
 		ev.Details["memberships_removed"] = len(removed)
+		var mapped int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM group_mappings WHERE workspace_id = ?`, w.ID).Scan(&mapped); err != nil {
+			return fmt.Errorf("counting group mappings: %w", err)
+		}
+		if mapped > 0 {
+			ev.Details["group_mappings_removed"] = mapped
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, w.ID); err != nil {
 			return fmt.Errorf("deleting workspace: %w", err)
 		}
@@ -210,7 +217,7 @@ func (s *Service) AllWorkspaces(ctx context.Context) ([]Workspace, error) {
 // user's role, ordered by name.
 func (s *Service) WorkspacesOf(ctx context.Context, userID string) ([]MemberWorkspace, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.name, w.color, m.role, m.scope
-		FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+		FROM effective_memberships m JOIN workspaces w ON w.id = m.workspace_id
 		WHERE m.user_id = ? ORDER BY w.name COLLATE NOCASE, w.id`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing workspaces: %w", err)

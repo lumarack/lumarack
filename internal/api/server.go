@@ -71,6 +71,9 @@ type Config struct {
 	// Credentials manages credential profiles; nil answers 500 on its
 	// routes (tests).
 	Credentials Credentials
+	// Logins enters and tries the logins of hosts (R0.13); nil answers 500
+	// on its routes and refuses logins with a new host (tests).
+	Logins Logins
 	// HostKeys manages SSH host keys; nil answers 500 on its routes
 	// (tests).
 	HostKeys HostKeys
@@ -153,6 +156,10 @@ type Config struct {
 	// OIDC serves OpenID Connect sign-in (T10.3b); nil means none is
 	// configured and its routes are absent. Never set in desktop mode.
 	OIDC OIDC
+	// Directory signs users in with an LDAP directory (R0.13); nil answers
+	// 503 on its routes, as does nil GroupMappings.
+	Directory     Directory
+	GroupMappings GroupMappings
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -192,7 +199,7 @@ type Config struct {
 	// with a socket ticket bound to the session, the path and DesktopOrigin
 	// (T91).
 	DesktopDirectSockets bool
-	// DesktopSaveDialog opens the native Save panel for exports on macOS
+	// DesktopSaveDialog opens the native Save panel for downloads on macOS
 	// and Linux, where the WebView has no showSaveFilePicker (T10.4); nil
 	// answers 503 on the route.
 	DesktopSaveDialog SaveDialog
@@ -236,6 +243,9 @@ type Config struct {
 	terminalCheckInterval, terminalPingInterval time.Duration
 	// terminalAttachTimeout shortens the detached terminals' deadline.
 	terminalAttachTimeout time.Duration
+	// terminalAttachOver, once closed, is that deadline for every detached
+	// terminal, so that a test need not race a clock.
+	terminalAttachOver <-chan struct{}
 	// filesCheckInterval, filesIdle and transferStall shorten the SFTP
 	// connections' checks, idle time and stall limit in tests.
 	filesCheckInterval, filesIdle, transferStall time.Duration
@@ -269,6 +279,8 @@ type Server struct {
 	// handoffs hold reattach tickets moving between desktop windows
 	// (T9.2c).
 	handoffs *handoffs
+	// saves are the desktop's open Save panels.
+	saves saveHandlers
 	// loopback is the loopback listener's address once Serve runs.
 	loopback atomic.Pointer[string]
 }
@@ -420,6 +432,7 @@ func (s *Server) routes() http.Handler {
 		wait()
 		s.files.closeSession(ref)
 	}
+	ah.authz = s.cfg.RBAC
 	ah.register(rt)
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
 	vh.register(rt)
@@ -431,6 +444,8 @@ func (s *Server) routes() http.Handler {
 		oidcH.totp = tf
 		oidcH.register(rt)
 	}
+	(&directoryHandlers{d: s.cfg.Directory, groups: s.cfg.GroupMappings, sso: s.cfg.OIDC, auth: ah, totp: tf,
+		logger: s.logger}).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	objects, _ := s.cfg.RBAC.(objectAuthorizer)
 	oh := newOrgHandlers(s.cfg.Org, s.logger)
@@ -444,14 +459,22 @@ func (s *Server) routes() http.Handler {
 		ih.folders = s.cfg.Org
 	}
 	ih.objects = objects
+	ih.logins = s.cfg.Logins
 	ih.register(rt)
-	newCredentialHandlers(s.cfg.Credentials, s.logger).register(rt)
+	ch := newCredentialHandlers(s.cfg.Credentials, s.logger)
+	if s.cfg.Inventory != nil {
+		ch.users = s.cfg.Inventory
+	}
+	ch.register(rt)
+	newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
-	newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger).register(rt)
+	uh := newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger)
+	uh.groups = s.cfg.GroupMappings
+	uh.register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
-	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)
+	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.icons = s.cfg.Inventory
@@ -480,6 +503,7 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.terminalAttachTimeout > 0 {
 		th.attachIn = s.cfg.terminalAttachTimeout
 	}
+	th.attachOver = s.cfg.terminalAttachOver
 	th.register(rt)
 	(&telnetHandlers{t: s.cfg.Telnet, th: th, logger: s.logger}).register(rt)
 	(&assistantHandlers{s: s.cfg.Assistant, logger: s.logger}).register(rt)
@@ -518,6 +542,8 @@ func (s *Server) routes() http.Handler {
 			}
 		}
 		dh.register(rt)
+		s.saves.dialog, s.saves.logger = s.cfg.DesktopSaveDialog, s.logger
+		s.saves.register(rt)
 		(&forwardHandlers{fw: s.cfg.Forwards, listen: s.cfg.DesktopListen, reg: s.forwards, logger: s.logger,
 			checkIn: s.cfg.forwardCheckInterval}).register(rt)
 		(&desktopWindowHandlers{windows: s.cfg.DesktopWindows, handoffs: s.handoffs, logger: s.logger}).register(rt)
@@ -604,6 +630,7 @@ func (s *Server) endLocal(ref string) {
 		s.tickets.clear()
 	}
 	s.handoffs.clear()
+	placed := s.saves.lock()
 	s.endAssistant(ref)
 	if s.cfg.Team != nil {
 		// No session on another server outlives the lock. Beside the rest, so
@@ -634,6 +661,7 @@ func (s *Server) endLocal(ref string) {
 	}
 	// Last, so that a transfer's cleanup holds nothing else open.
 	wait()
+	placed()
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()

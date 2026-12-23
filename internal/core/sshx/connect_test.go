@@ -63,6 +63,9 @@ type device struct {
 	// noPTY refuses PTY requests; deaf leaves global requests such as
 	// keepalives unanswered.
 	noPTY, deaf bool
+	// drop ends the connection when a password arrives, and second takes
+	// the right one as the first of two factors.
+	drop, second bool
 	// files, when set, serves the "sftp" subsystem from it, starting in
 	// home.
 	files *sftp.Handlers
@@ -108,7 +111,17 @@ func (d *device) serve(raw net.Conn) {
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 			d.tried()
+			if d.drop {
+				_ = raw.Close()
+				return nil, errors.New("gone")
+			}
 			if d.password != "" && m.User() == d.user && string(p) == d.password {
+				if d.second {
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+						KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+							return nil, errors.New("denied")
+						}}}
+				}
 				return nil, nil
 			}
 			return nil, errors.New("denied")
@@ -713,6 +726,34 @@ func (e *env) chain(t *testing.T, n int) {
 	}
 }
 
+func isJump(err error) bool {
+	_, ok := errors.AsType[*JumpHopError](err)
+	return ok
+}
+
+// A jump host's missing or refused login is told apart from the host's own.
+func TestConnectJumpHostLogin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	good := e.profile(t, "root", "root", credential.SecretPassword, []byte("right"))
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &good})
+	j, jep := e.mkHost(t, e.ws, "jump", "198.51.100.21")
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &good, JumpHost: &j.ID})
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !isJump(err) || !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("jump host without a login: %v", err)
+	}
+	bad := e.profile(t, "jump", "root", credential.SecretPassword, []byte("wrong"))
+	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &bad})
+	e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "right"})
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !errors.Is(err, ErrHostKeyUnconfirmed) {
+		t.Fatalf("jump host's key: %v", err)
+	}
+	e.confirmPending(t, j.ID, jep.ID)
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !isJump(err) || !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("jump host refused: %v", err)
+	}
+}
+
 func TestConnectAuthFailed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -728,6 +769,9 @@ func TestConnectAuthFailed(t *testing.T) {
 		t.Errorf("tries %d", d.authTries())
 	}
 	e.wantEvent(t, ActionConnect, "failure")
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); err == nil || isJump(err) {
+		t.Errorf("the host's own refusal is reported as a jump host's: %v", err)
+	}
 
 	// The right password connects with the profile's username.
 	if _, err := e.creds.UpdateProfile(t.Context(), e.admin, e.ws, p,
@@ -776,18 +820,34 @@ func TestHandshakeBoundBehindJumpHost(t *testing.T) {
 	j, jEP := e.mkHost(t, e.ws, "jump", "198.51.100.21")
 	e.override(t, tgt.ID, org.Settings{SSHCredentialProfile: &p, JumpHost: &j.ID})
 	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &p})
-	e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "pw", stall: true})
+	jump := e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", password: "pw", stall: true})
 	if _, err := e.connect(t, e.oper, tgt.ID, tgtEP.ID); !errors.Is(err, ErrHostKeyUnconfirmed) {
 		t.Fatalf("connect: %v", err)
 	}
 	e.confirmPending(t, j.ID, jEP.ID)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	// The caller gives up once the link is dead, however long the way there
+	// took.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
+	var gaveUp atomic.Int64
+	go func() {
+		for ctx.Err() == nil {
+			jump.mu.Lock()
+			dead := jump.hole != nil && jump.hole.stopped.Load()
+			jump.mu.Unlock()
+			if dead {
+				time.Sleep(100 * time.Millisecond)
+				gaveUp.Store(time.Now().UnixNano())
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 	if _, err := e.s.Connect(ctx, e.oper, e.ws, tgt.ID, tgtEP.ID); !errors.Is(err, ErrHandshake) {
 		t.Fatalf("connect: %v", err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(time.Unix(0, gaveUp.Load())); d > 5*time.Second {
 		t.Errorf("took %v", d)
 	}
 	e.wantEvent(t, ActionConnect, "failure")

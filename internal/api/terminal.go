@@ -84,7 +84,9 @@ type terminalHandlers struct {
 	pingIn  time.Duration
 	// attachIn ends a detached terminal nobody attached (T9.2a).
 	attachIn time.Duration
-	tickets  *reattachTickets
+	// attachOver is a test's deadline; nil, so never, in the app.
+	attachOver <-chan struct{}
+	tickets    *reattachTickets
 	// mx serves MultiExec groups (T9.4).
 	mx *multiExec
 }
@@ -460,7 +462,12 @@ func queryPrompt(r *http.Request) sshx.Prompt {
 // terminalRefusal maps an OpenTerminal error to a code and a constant
 // message for the browser.
 func terminalRefusal(err error) (code, msg string) {
+	_, jump := errors.AsType[*sshx.JumpHopError](err)
 	switch {
+	case jump && errors.Is(err, sshx.ErrAuthFailed):
+		return "jump_auth_failed", "A jump host in front of this host refused its own login. This host was not asked."
+	case jump && errors.Is(err, sshx.ErrNoCredential):
+		return "jump_no_credential", "A jump host in front of this host has no usable SSH login."
 	case errors.Is(err, sshx.ErrHostKeyUnconfirmed):
 		return "host_key_unconfirmed", "The host key is not confirmed. A workspace admin must confirm it in the host's detail panel, for this host or a jump host."
 	case errors.Is(err, sshx.ErrHostKeyChanged):
@@ -474,11 +481,11 @@ func terminalRefusal(err error) (code, msg string) {
 	case errors.Is(err, sshx.ErrHandshake):
 		return "handshake", msgHandshake
 	case errors.Is(err, sshx.ErrAuthFailed):
-		return "auth_failed", "The host or a jump host refused its credential."
+		return "auth_failed", "The host refused the stored login."
 	case errors.Is(err, sshx.ErrJumpChain):
 		return "jump_chain", msgJumpChain
 	case errors.Is(err, sshx.ErrNoCredential):
-		return "no_credential", "The host or a jump host has no usable SSH credential profile."
+		return "no_credential", "No usable SSH login is stored for this host."
 	case errors.Is(err, sshx.ErrSealed):
 		return "sealed", "The vault is sealed. An admin must unseal it first."
 	case errors.Is(err, sshx.ErrSessionRefused):

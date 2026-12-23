@@ -17,7 +17,8 @@
   import { teamId } from '../team/team';
   import { pages } from '../pages';
   import Highlighter from '@lucide/svelte/icons/highlighter';
-  import SunMoon from '@lucide/svelte/icons/sun-moon';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Sun from '@lucide/svelte/icons/sun';
   import RectangleEllipsis from '@lucide/svelte/icons/rectangle-ellipsis';
   import LogOut from '@lucide/svelte/icons/log-out';
   import Lock from '@lucide/svelte/icons/lock';
@@ -35,7 +36,7 @@
   import { setTeamName } from '../team/name.svelte';
   import { setChannelUser } from '../terminal/windows';
   import { sessionChannel } from './session-channel';
-  import { applyStoredTheme, applyTerminalTheme, applyTheme, setShell, toggleTheme } from '../shell';
+  import { applyStoredTheme, applyTerminalTheme, applyTheme, currentScheme, setShell, themeSwitchLabel, toggleTheme } from '../shell';
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
@@ -66,7 +67,7 @@
   type View = 'loading' | 'failed' | 'setup' | 'desktop-setup' | 'login' | 'password' | 'workspace';
 
   let view = $state<View>('loading');
-  const path = $derived(page.url?.pathname ?? '/');
+  const path = $derived(page.url?.pathname || '/');
   let session = $state<Session | null>(null);
   let vault = $state<VaultState | null>(null);
   let error = $state('');
@@ -168,12 +169,29 @@
   });
   applyStoredTheme();
   keepGrant();
+  /** The light or dark on screen now, for the theme button. */
+  let scheme = $state(currentScheme());
   // The user's own choice wins over what this device last showed.
   $effect(() => {
     const { theme, terminalTheme } = userSettings.values;
     if (theme) applyTheme(theme);
     if (terminalTheme) applyTerminalTheme(terminalTheme);
+    scheme = currentScheme();
   });
+
+  const toScheme = $derived(scheme === 'dark' ? 'light' : 'dark');
+  function switchTheme() {
+    const theme = toggleTheme();
+    scheme = currentScheme();
+    // Before the sign-in the choice is this device's only.
+    if (session && !session.passwordChangeRequired) void userSettings.update({ theme });
+  }
+  // The system may change its theme, and Settings the page's.
+  const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const onScheme = () => (scheme = currentScheme());
+  systemDark?.addEventListener?.('change', onScheme);
+  const themeWatch = new MutationObserver(onScheme);
+  themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   /**
    * A session that must change its password gets only the password form:
@@ -447,6 +465,8 @@
     clearTimeout(expiryTimer);
     clearInterval(badgeTimer);
     window.removeEventListener('lumarack:discovery-seen', onSeen);
+    systemDark?.removeEventListener?.('change', onScheme);
+    themeWatch.disconnect();
   });
 
   /** The signed-in user's menu: everything about them, and administration. */
@@ -463,14 +483,20 @@
     }
     out.push({ id: 'settings', label: pages.settings.label, icon: pages.settings.icon, href: link('/settings'), separator: out.length > 0 });
     out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
-    out.push({ id: 'theme', label: 'Toggle light and dark theme', icon: SunMoon, run: () => void userSettings.update({ theme: toggleTheme() }) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members'), separator: true });
     // A server's administration is its own web app's (R0.12).
     if (s.user.instanceAdmin && !teamId) {
       out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin'), separator: !(canManageMembers && !desktop) });
     }
-    return out;
+    return out.map((i) => (i.href?.split('?')[0] === path ? { ...i, current: true } : i));
   }
+
+  /** The sections of the top bar; a page opened from a menu joins them while it is on screen. */
+  const sections = $derived.by(() => {
+    const out: (typeof pages)[keyof typeof pages][] = [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings];
+    const here = Object.values(pages).find((p) => p.href === path);
+    return here && !out.includes(here) ? [...out, here] : out;
+  });
 
   /** Keeps the open workspace (?w=, an ID only) when following a top-bar link. */
   function keepWorkspace(event: Event) {
@@ -492,10 +518,10 @@
     <img class="lockup lockup--dark" src={lockupDark} alt="Lumarack" />
     {#if session && view === 'workspace' && !popout}
       <nav class="sections" aria-label="Sections">
-        {#each [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings] as { href, label, icon: Icon } (href)}
-          <a class="lr-btn lr-btn--ghost" {href} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
+        {#each sections as { href, label, icon: Icon } (href)}
+          <a class="lr-btn lr-btn--ghost lr-navlink" {href} aria-current={href === path ? 'page' : undefined} title={label} onclick={keepWorkspace} onfocus={keepWorkspace} onpointerenter={keepWorkspace}
             >
-            <Icon size={16} aria-hidden="true" />{label}{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
+            <Icon size={16} aria-hidden="true" /><span class="word">{label}</span>{#if href === '/' && openTerminals > 0 && path !== '/'}{' '}<Badge
                 status="ok"
                 label="{openTerminals} terminal{openTerminals === 1 ? '' : 's'} open"
               />{/if}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
@@ -503,8 +529,11 @@
         {/each}
       </nav>
     {/if}
-    {#if session}
-      <div class="account">
+    <div class="account">
+      <Button variant="ghost" aria-label={themeSwitchLabel(toScheme)} title={themeSwitchLabel(toScheme)} onclick={switchTheme}
+        >{#snippet icon()}{#if toScheme === 'light'}<Sun />{:else}<Moon />{/if}{/snippet}</Button
+      >
+      {#if session}
         {#if teamId}
           <span class="team-server" title="Everything in this window is on the server {teamName}">Server: {teamName || 'team server'}</span>
         {/if}
@@ -514,12 +543,12 @@
           <span class="small">{session.user.username}</span>
         {/if}
         {#if desktop}
-          <Button variant="ghost" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>{#snippet icon()}<Lock />{/snippet}Lock</Button>
+          <Button variant="ghost" title="Lock" disabled={loggingOut || vault !== 'unsealed'} onclick={lock}>{#snippet icon()}<Lock />{/snippet}<span class="word">Lock</span></Button>
         {:else}
-          <Button variant="ghost" disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}{teamId ? 'Sign out of server' : 'Log out'}</Button>
+          <Button variant="ghost" title={teamId ? 'Sign out of server' : 'Log out'} disabled={loggingOut} onclick={logout}>{#snippet icon()}<LogOut />{/snippet}<span class="word">{teamId ? 'Sign out of server' : 'Log out'}</span></Button>
         {/if}
-      </div>
-    {/if}
+      {/if}
+    </div>
   </header>
 
   {#if (view === 'workspace' || view === 'password') && error}
@@ -664,6 +693,27 @@
 
   .account:has(.team-server) {
     max-width: 55%;
+  }
+
+  /* A narrow window, or a large scale: icons, with the word of the page on screen. */
+  @media (max-width: 60rem) {
+    .topbar {
+      gap: var(--space-2);
+      padding: var(--space-1) var(--space-2);
+    }
+
+    .sections a:not([aria-current]) .word,
+    .account .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .account {
+      gap: 0;
+    }
   }
 
   .screens {

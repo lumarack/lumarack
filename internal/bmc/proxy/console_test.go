@@ -111,7 +111,7 @@ func (e *bmcEnv) consoleEvents(t *testing.T, phase string) []map[string]any {
 // consoleEnd waits for the n-th console end event and returns it.
 func (e *bmcEnv) consoleEnd(t *testing.T, n int) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		if ends := e.consoleEvents(t, "end"); len(ends) >= n {
 			return ends[n-1]

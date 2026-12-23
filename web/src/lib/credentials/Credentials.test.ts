@@ -221,7 +221,7 @@ describe('credential profiles', () => {
   it('lists usage as text links into the workspace, with totals', async () => {
     const hosts = [{ id: 'h1', name: '<b>db-01</b>' }];
     routes('viewer', {
-      [`GET ${base}/p1/usage`]: { status: 200, body: { folders: [], hosts, folderTotal: 0, hostTotal: 1500 } },
+      [`GET ${base}/p1/usage`]: { status: 200, body: { folders: [], hosts, folderTotal: 0, hostTotal: 1500, loginHosts: [{ id: 'h7', name: 'inherits-it', inherited: true }], loginTotal: 1 } },
     });
     start();
     const toggle = await screen.findByRole('button', { name: /DC1 iDRAC root/ });
@@ -231,8 +231,39 @@ describe('credential profiles', () => {
     expect(link).toHaveAttribute('href', '/?w=w1&host=h1');
     expect(document.querySelector('b')).toBeNull();
     expect(screen.getByText('Showing the first 1 of 1500.')).toBeInTheDocument();
-    expect(screen.getByText(/those that inherit it are not listed/)).toBeInTheDocument();
+    // Hosts that get it from their folder are named as well.
+    expect(screen.getByRole('link', { name: 'inherits-it' })).toHaveAttribute('href', '/?w=w1&host=h7');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('puts the earlier login back, for the change that is shown', async () => {
+    const previous = { username: 'admin', replacedAt: '2026-12-22T10:00:00Z', expiresAt: '2026-12-25T10:00:00Z' };
+    const server = routes('admin', {
+      [`GET ${base}`]: { status: 200, body: { profiles: [{ ...profile, revision: 4, previous }] } },
+      [`POST ${base}/p1/restore`]: { status: 200, body: { ...profile, username: 'admin', revision: 5, previous: null } },
+    });
+    start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Undo change' }));
+    const dialog = screen.getByRole('dialog', { name: 'Put back the earlier login of DC1 iDRAC root?' });
+    expect(dialog).toHaveTextContent('admin');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Put it back' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.bodyOf('POST', `${base}/p1/restore`)).toEqual({ revision: 4 });
+  });
+
+  it('forgets the earlier login after asking', async () => {
+    const previous = { username: 'admin', replacedAt: '2026-12-22T10:00:00Z', expiresAt: '2026-12-25T10:00:00Z' };
+    const server = routes('admin', {
+      [`GET ${base}`]: { status: 200, body: { profiles: [{ ...profile, revision: 4, previous }] } },
+      [`POST ${base}/p1/forget-previous`]: { status: 204 },
+    });
+    start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Undo change' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Forget the old one now…' }));
+    expect(server.writes()).toHaveLength(0);
+    await fireEvent.click(screen.getByRole('button', { name: 'Forget it' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.bodyOf('POST', `${base}/p1/forget-previous`)).toEqual({ revision: 4 });
   });
 
   /** Holds back the reveal answer until release() is called. */

@@ -37,7 +37,7 @@ type Team interface {
 	URL(serverID string) (string, error)
 	Do(ctx context.Context, serverID string, r teamclient.Request) (*http.Response, error)
 	Dial(ctx context.Context, serverID, path, query string, protocols []string) (*websocket.Conn, <-chan struct{}, error)
-	SignIn(ctx context.Context, actorID, serverID, username string, password []byte) (bool, error)
+	SignIn(ctx context.Context, actorID, serverID, username string, password []byte, directory bool) (bool, error)
 	SecondStep(ctx context.Context, actorID, serverID, code string) error
 	SignInWithBrowser(ctx context.Context, actorID, serverID string) error
 	SignOut(ctx context.Context, actorID, serverID string) error
@@ -125,6 +125,8 @@ func (h *teamHandlers) fail(w http.ResponseWriter, what string, err error) {
 	case errors.Is(err, teamclient.ErrSignedOut):
 		// Not 401: that is this app's own session.
 		status, code = http.StatusConflict, "team_signed_out"
+	case errors.Is(err, teamclient.ErrDirectory):
+		status = http.StatusBadGateway
 	case errors.Is(err, teamclient.ErrRefused):
 		status, code = http.StatusForbidden, "team_refused"
 	case errors.Is(err, teamclient.ErrBusy):
@@ -199,6 +201,8 @@ func (h *teamHandlers) remove(w http.ResponseWriter, r *http.Request) {
 type teamSignInBody struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Directory: the password is that of the server's LDAP directory.
+	Directory bool `json:"directory"`
 }
 
 func (b teamSignInBody) String() string {
@@ -228,7 +232,7 @@ func (h *teamHandlers) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	password := []byte(body.Password)
 	defer clear(password)
-	second, err := h.team.SignIn(r.Context(), actorOf(r), r.PathValue("server"), body.Username, password)
+	second, err := h.team.SignIn(r.Context(), actorOf(r), r.PathValue("server"), body.Username, password, body.Directory)
 	if err != nil {
 		h.fail(w, "signing in to a team server", err)
 		return
@@ -454,15 +458,7 @@ func (h *teamHandlers) answer(w http.ResponseWriter, r *http.Request, path strin
 	}
 	disposition, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition"))
 	if !isJSON || err == nil && disposition == "attachment" {
-		name := strings.Map(func(c rune) rune {
-			if unicode.IsControl(c) || unicode.In(c, unicode.Cf) || strings.ContainsRune(`/\:*?"<>|`, c) {
-				return '_'
-			}
-			return c
-		}, params["filename"])
-		if name = strings.TrimLeft(name, ". "); name == "" || len(name) > 200 {
-			name = "download"
-		}
+		name := safeFileName(params["filename"])
 		out.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
 	if path == "/api/session" && r.Method == http.MethodGet && res.StatusCode == http.StatusOK {

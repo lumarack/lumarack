@@ -52,7 +52,7 @@ const hostDetail: Reply = {
     },
     endpoints: [
       { id: 'e1', hostId: 'h1', kind: 'ssh', address: '10.0.0.5', port: 22, driver: '' },
-      { id: 'e2', hostId: 'h1', kind: 'bmc', address: '10.0.1.5', port: 443, driver: 'idrac' },
+      { id: 'e2', hostId: 'h1', kind: 'bmc', address: '10.0.1.5', port: 443, driver: 'idrac', experimentalLogin: true },
     ],
   },
 };

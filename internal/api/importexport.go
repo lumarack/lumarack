@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
@@ -32,28 +31,13 @@ var maxImportBody = ie.DefaultLimits.MaxBytes
 type importExportHandlers struct {
 	s      ImportExport
 	logger *slog.Logger
-	// dialog opens the desktop's native Save panel (desktop mode only).
-	dialog SaveDialog
-	// dialogOpen is set while a Save panel is open.
-	dialogOpen atomic.Bool
 }
-
-// SaveDialog opens the desktop's native Save panel with a suggested file
-// name and returns the path the user chose, or "" when they cancelled. The
-// path comes from the operating system's panel, never from the page.
-type SaveDialog func(ctx context.Context, name string) (string, error)
 
 func (h *importExportHandlers) register(rt *router) {
 	const base = "/api/workspaces/{workspace}"
 	// Viewers may export: the file holds nothing the host list does not
 	// show (T6.1 Decision 9).
 	rt.stream("GET "+base+"/export", workspace(rbac.PermView), h.with(h.export))
-	if rt.desktop {
-		// The Save panel for WebViews without showSaveFilePicker (macOS
-		// and Linux, T10.4): a stream route because the answer waits for
-		// the user, longer than the API's request timeout.
-		rt.stream("POST "+base+"/export/dialog", workspace(rbac.PermView), h.with(h.exportDialog))
-	}
 	rt.handle("POST "+base+"/import/preview", workspace(rbac.PermEdit), h.with(h.preview))
 	rt.handle("POST "+base+"/import", workspace(rbac.PermEdit), h.with(h.importFile))
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -40,7 +41,7 @@ type Auth interface {
 	LogoutReplacedRef(ctx context.Context, ref, ip string) error
 	// ChangePassword checks current and sets next for userID, ends the
 	// user's sessions and returns a new one.
-	ChangePassword(ctx context.Context, userID string, current, next []byte, ip string) (string, auth.Session, error)
+	ChangePassword(ctx context.Context, userID, sessionRef string, current, next []byte, ip string) (string, auth.Session, error)
 	SessionPolicy(ctx context.Context) (auth.SessionPolicy, error)
 	SetSessionPolicy(ctx context.Context, actorID string, p auth.SessionPolicy) error
 	// IssueDesktopGrant and RedeemDesktopGrant sign a desktop app in
@@ -103,19 +104,21 @@ type authHandlers struct {
 	onLogout func(sessionRef string)
 	// secondFactor answers a login that needs its second step.
 	secondFactor func(ctx context.Context, w http.ResponseWriter, c *auth.Challenge)
-	logger       authLogger
-	events       AuthEvents
-	gate         *refusalGate // limits refusal events per client and username
-	failGate     *refusalGate // limits failure events per client and username
-	users        userHasher
-	byPair       *backoff // failed logins per IP and username
-	byUser       *backoff // failed logins per username, all IPs
-	byIP         *limiter // login attempts per IP
-	setupIP      *limiter // wrong setup tokens per IP
-	setupTry     *limiter // setup attempts with a valid token, per IP
-	setupBad     *backoff // wrong setup tokens per IP
-	setupAll     *backoff // wrong setup tokens from all IPs
-	inFlight     chan struct{}
+	// authz tells the page whether to show administration.
+	authz    Authorizer
+	logger   authLogger
+	events   AuthEvents
+	gate     *refusalGate // limits refusal events per client and username
+	failGate *refusalGate // limits failure events per client and username
+	users    userHasher
+	byPair   *backoff // failed logins per IP and username
+	byUser   *backoff // failed logins per username, all IPs
+	byIP     *limiter // login attempts per IP
+	setupIP  *limiter // wrong setup tokens per IP
+	setupTry *limiter // setup attempts with a valid token, per IP
+	setupBad *backoff // wrong setup tokens per IP
+	setupAll *backoff // wrong setup tokens from all IPs
+	inFlight chan struct{}
 }
 
 // authLogger is the log the auth handlers write to.
@@ -185,6 +188,16 @@ type sessionJSON struct {
 	PasswordChangeRequired bool `json:"passwordChangeRequired"`
 	// CSRFToken goes in the X-CSRF-Token header of every write (T19).
 	CSRFToken string `json:"csrfToken"`
+}
+
+// sessionBody is toSessionJSON with an instance admin through a group shown
+// as one. It decides only what the page offers; every route checks again.
+func (h *authHandlers) sessionBody(ctx context.Context, s auth.Session, csrf string) sessionJSON {
+	out := toSessionJSON(s, csrf)
+	if h.authz != nil && !out.User.InstanceAdmin {
+		out.User.InstanceAdmin = h.authz.Authorize(ctx, s.User.ID, rbac.PermManageSettings, "") == nil
+	}
+	return out
 }
 
 // toSessionJSON is the session body; csrf is the session's CSRF token.
@@ -333,7 +346,7 @@ func (h *authHandlers) setup(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		h.setupTry.reset(ip)
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
+		writeJSON(w, http.StatusOK, h.sessionBody(ctx, sess, csrfToken(token)))
 	case errors.Is(err, auth.ErrSetupDone):
 		http.NotFound(w, r)
 	case errors.Is(err, auth.ErrInvalidSetupCode):
@@ -442,7 +455,7 @@ func (h *authHandlers) login(w http.ResponseWriter, r *http.Request) {
 		}
 		h.endHeldSession(r, token)
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
+		writeJSON(w, http.StatusOK, h.sessionBody(ctx, sess, csrfToken(token)))
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		h.reportFailure(ctx, ev)
 		// Exactly the attempt that reached the threshold reports the lockout.
@@ -589,7 +602,7 @@ func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *authHandlers) session(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
-	writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfFrom(r.Context())))
+	writeJSON(w, http.StatusOK, h.sessionBody(r.Context(), sess, csrfFrom(r.Context())))
 }
 
 // internalError logs err (which never carries secrets) and answers 500.

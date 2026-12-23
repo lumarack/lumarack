@@ -17,6 +17,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/oidc"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/internal/store/storetest"
 )
@@ -82,7 +83,7 @@ func newFixture(t *testing.T, mods ...func(*oidc.ProviderConfig)) *fixture {
 	logs := &bytes.Buffer{}
 	svc, err := oidc.New(oidc.Config{RedirectBase: "https://lumarack.example.com", Providers: []oidc.ProviderConfig{pc}},
 		accounts{users}, log, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		oidc.WithClock(clk.now))
+		oidc.WithClock(clk.now), oidc.WithGroups(rbac.New(db.DB, log)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +234,9 @@ func TestHostileTokens(t *testing.T) {
 func TestRequiredACRAndAMR(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, func(p *oidc.ProviderConfig) { p.RequiredACR, p.RequiredAMR = "mfa", "otp" })
+	if u, _, err := f.svc.Start(t.Context(), "corp", ""); err != nil || !strings.Contains(u, "acr_values=mfa") {
+		t.Fatalf("the level is not asked for: %v", err)
+	}
 	f.addUser("alice", "sub-alice")
 	_, err := f.login(tokenSpec{sub: "sub-alice"})
 	f.wantRefusal(err, oidc.ReasonTokenInvalid)
@@ -607,6 +611,42 @@ func TestRequiredClaim(t *testing.T) {
 	for name, v := range map[string]any{"string": "ops", "array": []string{"x", "lumarack"}} {
 		if _, err := f.login(tokenSpec{sub: "sub-alice", mut: func(c map[string]any) { c["groups"] = v }}); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Every sign-in applies the groups its token names, and only those (R0.13).
+func TestGroupsClaim(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []string{"groups", ""} {
+		f := newFixture(t, func(p *oidc.ProviderConfig) { p.GroupsClaim = claim })
+		id := f.addUser("alice", "sub-alice")
+		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspaces (id, name) VALUES ('w', 'w')`); err != nil {
+			t.Fatal(err)
+		}
+		authz := rbac.New(f.db.DB, f.audit)
+		if _, err := authz.CreateMapping(t.Context(), "admin", rbac.Mapping{Provider: "corp", Issuer: f.idp.srv.URL, GroupKey: "/ops", GroupName: "/ops",
+			WorkspaceID: "w", Role: rbac.RoleOperator}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			value any
+			want  bool
+		}{
+			{[]any{"/staff", "/ops"}, true}, {"/ops", true}, {[]any{"/ops/linux", 7}, false}, {[]any{"/ops"}, true}, {nil, false},
+			{map[string]any{"/ops": true}, false},
+		} {
+			_, err := f.login(tokenSpec{sub: "sub-alice", mut: func(c map[string]any) {
+				if tc.value != nil {
+					c["groups"] = tc.value
+				}
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := authz.Authorize(t.Context(), id, rbac.PermConnect, "w") == nil; got != (tc.want && claim != "") {
+				t.Errorf("claim %q = %v gives %t", claim, tc.value, got)
+			}
 		}
 	}
 }

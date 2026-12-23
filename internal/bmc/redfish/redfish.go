@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,6 +67,8 @@ type Reader struct {
 var (
 	_ rf.Reader    = (*Reader)(nil)
 	_ rf.PinReader = (*Reader)(nil)
+
+	_ rf.LoginTester = (*Reader)(nil)
 )
 
 // PinState returns the fingerprint of the endpoint's confirmed pin, for
@@ -100,21 +103,9 @@ func (r *Reader) config() tlslegacy.ClientConfig {
 // endpoint returns the BMC endpoint's base URL and the host's resolved
 // BMC profile, read fresh: the profile is never one a caller chose.
 func (r *Reader) endpoint(ctx context.Context, t rf.Target) (url.URL, string, error) {
-	_, eps, err := r.inv.Host(ctx, t.WorkspaceID, t.HostID)
-	if errors.Is(err, inventory.ErrNotFound) {
-		return url.URL{}, "", rf.ErrNotBMC
-	}
+	base, err := r.base(ctx, t)
 	if err != nil {
 		return url.URL{}, "", err
-	}
-	var base url.URL
-	for _, e := range eps {
-		if e.ID == t.EndpointID && e.Kind == "bmc" {
-			base = url.URL{Scheme: "https", Host: hostPort(e.Address, e.Port)}
-		}
-	}
-	if base.Host == "" {
-		return url.URL{}, "", rf.ErrNotBMC
 	}
 	_, res, err := r.inv.HostSettings(ctx, t.WorkspaceID, t.HostID)
 	if err != nil {
@@ -124,6 +115,23 @@ func (r *Reader) endpoint(ctx context.Context, t rf.Target) (url.URL, string, er
 		return url.URL{}, "", rf.ErrNoProfile
 	}
 	return base, *res.BMCCredentialProfile.Value, nil
+}
+
+// base returns the BMC endpoint's base URL.
+func (r *Reader) base(ctx context.Context, t rf.Target) (url.URL, error) {
+	_, eps, err := r.inv.Host(ctx, t.WorkspaceID, t.HostID)
+	if errors.Is(err, inventory.ErrNotFound) {
+		return url.URL{}, rf.ErrNotBMC
+	}
+	if err != nil {
+		return url.URL{}, err
+	}
+	for _, e := range eps {
+		if e.ID == t.EndpointID && e.Kind == "bmc" {
+			return url.URL{Scheme: "https", Host: hostPort(e.Address, e.Port)}, nil
+		}
+	}
+	return url.URL{}, rf.ErrNotBMC
 }
 
 func hostPort(addr string, port int) string { return net.JoinHostPort(addr, strconv.Itoa(port)) }
@@ -361,6 +369,64 @@ func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system,
 	defer cred.Clear()
 	cn := &conn{c: c, base: base, cred: &cred, left: maxRequests, timeout: r.request}
 	return profile, cn.reset(ctx, system, resetType)
+}
+
+// TestLogin tries login on the BMC over actorID's own pinned client, which
+// checks connect, the seal and the pin before anything is sent (G7, T157).
+// The service root may answer anyone, so the systems collection decides. A
+// refusal ends it at once: a wrong password is sent once.
+func (r *Reader) TestLogin(ctx context.Context, actorID string, t rf.Target, login credential.Credential) error {
+	ctx, cancel := context.WithTimeout(ctx, r.reset)
+	defer cancel()
+	base, err := r.base(ctx, t)
+	if err != nil {
+		return err
+	}
+	if _, err := r.pins.Ready(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID); err != nil {
+		return mapErr(err)
+	}
+	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.config())
+	if err != nil {
+		return mapErr(err)
+	}
+	defer c.CloseIdleConnections()
+	cn := &conn{c: c, base: base, left: 3, timeout: r.request}
+	// The root is read without the login: a BMC may check it there, refuse
+	// it only at the next path, and count two failures. A BMC that hides its
+	// root from strangers has its systems at the usual path.
+	sysPath, _, err := cn.root(ctx)
+	switch {
+	case errors.Is(err, rf.ErrAuth):
+		sysPath = rootPath + "/Systems"
+	case err != nil:
+		return err
+	case sysPath == "":
+		return rf.ErrNoRedfish
+	}
+	// One that shows its systems to strangers says nothing about a login.
+	var col collection
+	switch err := cn.get(ctx, sysPath, &col); {
+	case err == nil:
+		return rf.ErrUnasked
+	case errors.Is(err, errNotFound):
+		return rf.ErrNoRedfish
+	case !errors.Is(err, rf.ErrAuth):
+		return err
+	}
+	// On a connection of its own: Go sends a GET again when a kept one turns
+	// out to be dead, which would be a second attempt.
+	c.CloseIdleConnections()
+	cn.cred = &login
+	if err := cn.get(ctx, sysPath, &col); err != nil {
+		if errors.Is(err, errNotFound) {
+			return rf.ErrNoRedfish
+		}
+		if !errors.Is(err, rf.ErrAuth) {
+			return fmt.Errorf("%w: %w", rf.ErrTestUnclear, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *conn) reset(ctx context.Context, systemID, resetType string) error {

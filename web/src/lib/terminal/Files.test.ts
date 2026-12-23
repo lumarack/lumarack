@@ -266,7 +266,7 @@ describe('files pane', () => {
     await start('viewer');
     expect(within(aside()).queryByRole('button', { name: /Open files/ })).not.toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(await screen.findByRole('option', { name: /Toggle light/ })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: /Switch to (light|dark) theme/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Open files/ })).not.toBeInTheDocument();
   });
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -24,6 +25,23 @@ type HostSetup struct {
 	// the audit event.
 	AsCopy bool
 	From   string
+	// Logins are assigned with the host (R0.13).
+	Logins []SetupLogin
+}
+
+// MakeLogin returns, inside the transaction, the credential profile to
+// assign and its user name: a new one, or one that exists.
+type MakeLogin func(ctx context.Context, tx *sql.Tx, hostID, hostName string) (profileID, username string, err error)
+
+// SetupLogin is a login entered with a new host.
+type SetupLogin struct {
+	// Kind is org.ProfileKindSSH, ProfileKindBMC or ProfileKindVNC.
+	Kind string
+	// ForFolder assigns it to the host's folder instead of the host.
+	ForFolder bool
+	// Endpoint is the index of the VNC endpoint it is for.
+	Endpoint int
+	Make     MakeLogin
 }
 
 // CreatedHost is what CreateHostSetup created.
@@ -66,8 +84,11 @@ func (s *Service) CreateHostSetup(ctx context.Context, actorID, workspaceID stri
 	if in.Tags != nil {
 		ev.Details["tags"] = len(in.Tags)
 	}
+	if len(in.Logins) > 0 {
+		ev.Details["logins"] = len(in.Logins)
+	}
 	// Bounded before any work: the 17th endpoint would be refused anyway.
-	if len(in.Endpoints) > MaxEndpoints {
+	if len(in.Endpoints) > MaxEndpoints || len(in.Logins) > MaxEndpoints {
 		return CreatedHost{}, s.auditFailure(ctx, ev, &PartError{Part: "endpoints", Err: ErrTooManyEndpoints})
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -114,6 +135,17 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 			return &PartError{Part: "settings", Err: err}
 		}
 	}
+	// The same for logins entered here: refused before anything is made.
+	for i, l := range in.Logins {
+		if slices.ContainsFunc(in.Logins[:i], func(o SetupLogin) bool {
+			return o.Kind == l.Kind && (l.Kind != org.ProfileKindVNC || o.Endpoint == l.Endpoint)
+		}) {
+			return &PartError{Part: fmt.Sprintf("logins[%d]", i), Err: ErrInvalidLogin}
+		}
+		if err := s.checkSetupLogin(ctx, actorID, workspaceID, in, l, ev.Details); err != nil {
+			return &PartError{Part: fmt.Sprintf("logins[%d]", i), Err: err}
+		}
+	}
 	name := in.Host.Name
 	if in.AsCopy {
 		var err error
@@ -129,6 +161,11 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 		return err
 	}
 	hostID := out.Host.ID
+	for i, l := range in.Logins {
+		if err := s.setupLogin(ctx, tx, actorID, workspaceID, &in, l, out.Host); err != nil {
+			return &PartError{Part: fmt.Sprintf("logins[%d]", i), Err: err}
+		}
+	}
 	if in.Settings != nil {
 		if err := s.SetHostSettingsTx(ctx, tx, actorID, workspaceID, hostID, *in.Settings, nil); err != nil {
 			// The T45 refusal's keys go into the failure event.

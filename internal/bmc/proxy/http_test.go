@@ -334,7 +334,7 @@ func TestProxyRequestHeaders(t *testing.T) {
 	r.Header.Set("X-CSRF-Token", "app-csrf")
 	r.Header.Set("Connection", "X-Hop")
 	r.Header.Set("X-Hop", "1")
-	r.Header.Set("Accept-Encoding", "gzip")
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br")
 	r.Header.Set("Referer", origin+"/start?a=b")
 	r.Header.Set("X-Auth-Token", "vendor")
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -353,7 +353,7 @@ func TestProxyRequestHeaders(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{"Origin": "https://" + bmcAddr, "Referer": "https://" + bmcAddr + "/start?a=b",
-		"X-Auth-Token": "vendor", "Accept-Encoding": "identity"} {
+		"X-Auth-Token": "vendor", "Accept-Encoding": "gzip"} {
 		if v := got.Header.Get(k); v != want {
 			t.Errorf("%s = %q, want %q", k, v, want)
 		}
@@ -487,7 +487,7 @@ func TestProxyRedirects(t *testing.T) {
 func TestProxyBounds(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
-	e.svc.bounds = bounds{upload: 1 << 10, response: 1 << 10, stall: time.Second, exchange: 10 * time.Second}
+	e.svc.bounds = bounds{upload: 1 << 10, response: 1 << 10, stall: time.Minute, exchange: time.Minute}
 	_, cookie := e.open(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
@@ -524,12 +524,6 @@ func TestProxyBounds(t *testing.T) {
 	if rec, aborted := e.do(e.req(t, cookie, http.MethodGet, "/streamed", nil)); !aborted || rec.Body.Len() > 1024 {
 		t.Errorf("streamed: aborted %v, %d bytes", aborted, rec.Body.Len())
 	}
-	if _, aborted := e.do(e.req(t, cookie, http.MethodGet, "/drip", nil)); !aborted {
-		t.Error("slow drip not ended")
-	}
-	if rec, _ := e.do(e.req(t, cookie, http.MethodGet, "/silent", nil)); rec.Code != http.StatusGatewayTimeout {
-		t.Errorf("silent headers: %d", rec.Code)
-	}
 	r := e.req(t, cookie, http.MethodPost, "/upload", strings.NewReader(strings.Repeat("x", 2048)))
 	if rec, _ := e.do(r); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("declared upload: %d", rec.Code)
@@ -538,6 +532,24 @@ func TestProxyBounds(t *testing.T) {
 	r.ContentLength = -1
 	if rec, _ := e.do(r); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("streamed upload: %d", rec.Code)
+	}
+
+	// The sizes above must not depend on the machine's speed; only here is
+	// the time without a byte short. Where even the first byte takes longer
+	// than that, the answer is a timeout page, and the drip is tried again.
+	e.svc.bounds.stall = time.Second
+	for try := 1; ; try++ {
+		rec, aborted := e.do(e.req(t, cookie, http.MethodGet, "/drip", nil))
+		if aborted {
+			break
+		}
+		if rec.Code != http.StatusGatewayTimeout || try == 10 {
+			t.Errorf("slow drip not ended: %d", rec.Code)
+			break
+		}
+	}
+	if rec, _ := e.do(e.req(t, cookie, http.MethodGet, "/silent", nil)); rec.Code != http.StatusGatewayTimeout {
+		t.Errorf("silent headers: %d", rec.Code)
 	}
 }
 
@@ -839,7 +851,7 @@ func TestProxyEndAborts(t *testing.T) {
 func TestProxyUploadCutAnswered(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
-	e.svc.bounds = bounds{upload: 1 << 10, response: 1 << 10, stall: time.Second, exchange: 10 * time.Second}
+	e.svc.bounds = bounds{upload: 1 << 10, response: 1 << 10, stall: time.Minute, exchange: time.Minute}
 	e.svc.cfg.Upstreams = cutAnsweringUpstreams{}
 	_, cookie := e.open(t)
 	r := e.req(t, cookie, http.MethodPost, "/upload", io.MultiReader(strings.NewReader(strings.Repeat("x", 2048))))

@@ -155,3 +155,50 @@ func TestBashPromptGitFile(t *testing.T) {
 		}
 	}
 }
+
+// The same for zsh, where one is here: names are shown and never run or read
+// as prompt codes, and the branch and its mark show in a repository only.
+func TestZshPromptWithHostileNames(t *testing.T) {
+	t.Parallel()
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("needs zsh")
+	}
+	root := t.TempDir()
+	const trick = "$(touch pwned)`touch pwned`%F{red}x%"
+	dir := filepath.Join(root, trick+"\x1b]0;x\a")
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/"+trick+"\x1b[2J\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []Style{Powerline, Blocks, Plain} {
+		run := func(in string) string {
+			cmd := exec.CommandContext(t.Context(), zsh, "-f", "-o", "promptsubst", "-c", `cd -- "$1"; (exit 7); print -rn -- "${(%%)PS1}"`, "zsh", in) // #nosec G204 -- the test's own script
+			cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "TERM=xterm-256color", "PS1=" + ZshPrompt(Look{s, "prod"})}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v: %s", s, err, out)
+			}
+			return string(out)
+		}
+		out := run(dir)
+		if strings.Contains(out, "\x1b]0;") || strings.Contains(out, "\x1b[2J") {
+			t.Errorf("%s: a name's escape sequence reached the prompt: %q", s, out)
+		}
+		if strings.Count(out, trick) != 2 || !strings.Contains(out, "PROD") || !strings.Contains(out, "exit 7") {
+			t.Errorf("%s: %q", s, out)
+		}
+		if s == Powerline && !strings.Contains(out, branch) {
+			t.Errorf("%s: no branch mark in a repository: %q", s, out)
+		}
+		if o := run(root); strings.Contains(o, branch) {
+			t.Errorf("%s: a branch outside a repository: %q", s, o)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+			t.Fatalf("%s: a name was run", s)
+		}
+		t.Logf("%q", out)
+	}
+}

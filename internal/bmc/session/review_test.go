@@ -22,7 +22,7 @@ func TestLoginsInFlightBound(t *testing.T) {
 	e.pool.mu.Lock()
 	e.pool.logins = e.pool.t.logins // every place taken by logins elsewhere
 	e.pool.mu.Unlock()
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
 		t.Fatalf("over the login bound: %v", err)
 	}
 	if logins, _, _, _ := e.counts(); logins != 0 {
@@ -54,7 +54,7 @@ func TestLoginsInFlightBound(t *testing.T) {
 	e.pool.mu.Lock()
 	e.pool.logins = e.pool.t.logins
 	e.pool.mu.Unlock()
-	if _, err := e.pool.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
+	if _, err := e.pool.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCSessions) {
 		t.Fatalf("over the login bound with a cached detection: %v", err)
 	}
 	e.pool.mu.Lock()
@@ -94,11 +94,11 @@ func TestDroppedOnWebSocketDial(t *testing.T) {
 	if c != nil || resp != nil || !errors.Is(err, proxy.ErrUpstreamEnded) {
 		t.Fatalf("dial on a dropped session: %v %v %v", c, resp, err)
 	}
-	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] != "skipped" {
+	if ends := e.ends(t); len(ends) != 1 || ends[0]["reason"] != "bmc_dropped" || ends[0]["logout"] == "skipped" {
 		t.Fatalf("end events %v", ends)
 	}
-	if _, _, logouts, _ := e.counts(); logouts != 0 {
-		t.Fatalf("logged out of a dropped session: %d", logouts)
+	if _, _, logouts, _ := e.counts(); logouts != 1 {
+		t.Fatalf("logouts of a dropped session: %d", logouts)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestWrongSecretType(t *testing.T) {
 	t.Cleanup(func() { p.Close(context.Background()) })
 	e := &poolEnv{Env: env, pool: p, drv: drv, clock: c, logs: &lockedBuffer{}}
 
-	if _, err := p.Open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
+	if _, err := p.open(context.Background(), e.session(t, e.Oper)); !errors.Is(err, proxy.ErrBMCLogin) {
 		t.Fatalf("private key on a BMC: %v", err)
 	}
 	if seen := drv.Seen(); len(seen) != 0 {

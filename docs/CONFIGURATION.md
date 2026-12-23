@@ -278,6 +278,19 @@ Add hosts, folders or an import with **Add** above the host tree. Click a host, 
 
 To change several hosts at once, choose them with Ctrl or Cmd click (Ctrl+Space by keyboard) and use **Edit**: move, tags, environment, credential profiles (admins) or delete. A preview shows what each host would meet; deleting prod hosts asks you to type `prod`.
 
+## Logins of hosts
+
+An admin of the workspace can type a host's login where it is needed: in **New host**, under **Logins** in the host's details, and in a terminal, files pane, VNC screen or BMC status whose login was refused. It is a user name with a password, an SSH key you paste or load from a file, or a new SSH key made by Lumarack, whose public half is then shown for the server. It is stored in the vault as a credential profile, and no form shows it again. **Use it for the whole folder** makes it the login of every host below that has none of its own.
+
+- **Test login** tries what you typed once, when you click it, and saves nothing. It needs a confirmed host key or certificate; without one, nothing is sent. Tests that the device refuses are limited, because a few wrong passwords lock accounts on many devices. For the same reason, correct a refused BMC login soon: the hourly status check tries the stored one again.
+- **One host or all of them:** a shared login can be changed for every host that uses it, after showing which ones, or replaced for this host only.
+- **Undo:** for 72 hours after a change, **Undo change** under **Credential profiles** puts the earlier user name and password or key back. It is stored encrypted, cannot be shown, and is deleted after that time, or at once with **Forget the old one now**. After several changes in a row, the last login known to work is the one kept, and its 72 hours are not extended.
+- **Same user name:** if a login with that user name is stored already, it is offered, so that a later change is made in one place. Lumarack compares names only and never says whether a password is the same.
+
+**A new address or port** may lead to another device. The confirmed host key or certificate is removed, open terminals and panels are closed, and the login, which stays assigned, is sent only after an admin confirms the identity at the new address. The host's details then say whether the device offers the same key as at the old address. A stored VNC password has to be chosen again. Recordings and the audit log keep the address that was used.
+
+**A changed host key or certificate** stops every connection until an admin decides. Compare the fingerprint with the one on the device itself before confirming.
+
 ## Settings
 
 **Settings**, in the menu under your user name, holds what is yours alone: themes and terminal colours, font, cursor and scrollback, copy and paste, what a click on a host does, the folder and environment of a new host, session recovery, reconnect, the macro bar and statistics. A rule of a workspace or of the instance always wins.
@@ -319,7 +332,7 @@ The desktop app has one local user with no password, so it has no two-factor log
 
 ## Single sign-on (OpenID Connect)
 
-Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack. Single sign-on is for the server only: the desktop app has one local user and no login.
+Users can sign in with your organisation's identity provider (IdP) through OpenID Connect. The IdP says who someone is; roles, workspace memberships and folder grants stay in Lumarack, unless you give roles to the groups it sends (`groups_claim` below). For signing in with LDAP or Active Directory directly, see `DIRECTORY.md`. Single sign-on is for the server only: the desktop app has one local user and no login.
 
 Password login stays. By default everyone may still use a password; an instance admin can set **Password sign-in** to *Instance admins only* under Administration, Users and sign-in, so that other users must use the IdP while admins keep a password as a break-glass path. Do not make every account passwordless: during an IdP outage Lumarack is the tool you need. Give the break-glass admins long passwords and have them turn on two-factor login (below). `lumarack admin reset-password` works for anyone regardless of the policy.
 
@@ -344,6 +357,7 @@ oidc:
       required_claim: ""                        # optional (required with provision): an ID token claim that limits who may sign in
       required_claim_values: []                 # the values it may have, for example [example.com]
       max_provisions_per_hour: 50               # optional: users this provider may create an hour (default 50)
+      groups_claim: ""                          # optional: an ID token claim with the user's groups, for "Roles for groups"
       ca_file: ""                               # optional PEM bundle for a private IdP (replaces the system roots for it)
 ```
 
@@ -352,6 +366,7 @@ oidc:
 - **Issuer:** exactly the `issuer` string in the IdP's `/.well-known/openid-configuration`, with no trailing slash unless the IdP has one. A different value makes the provider unavailable.
 - **Signing algorithms:** `RS256` and `ES256`. Set the IdP's ID token signature algorithm to one of them.
 - **`required_claim`** limits who may sign in at all, not only who may be created: the ID token must carry a claim of that name whose value (a string, or an array of strings with at least one match) is one of `required_claim_values`. Examples: `hd` with your Google Workspace domain, `tid` with your Entra tenant ID, `groups` with a group that holds the people who may use Lumarack. Only claims in the ID token count (not the userinfo endpoint), so make sure the IdP puts the claim there. A token without the claim, or with another value, is refused as `token_invalid`.
+- **`groups_claim`** names an ID token claim with a list of group names. An instance admin gives these groups roles under Administration, *Roles for groups* (see `DIRECTORY.md`). They are applied at each sign-in and hold until the session ends. A token without the claim counts as no groups.
 - **`provision: true` needs `required_claim`.** Without it, anyone with an account at a public IdP could create a user here; the server refuses to start with `provision` and no `required_claim` (`required_acr` and `required_amr` say how someone signed in, not who they are). Provisioning is also capped at `max_provisions_per_hour` new users per provider (default 50); above it, new sign-ins are refused as `throttled` until the hour moves on. Raise it before onboarding a large group at once.
 - The server logs the redirect base and each provider's ID, issuer, `provision`, `required_acr`, `required_amr`, `required_claim`, its values and the provisioning cap at start. It never logs a secret or its path.
 - **Sign-in start limits.** `GET /auth/oidc/<id>/start` needs no session, so it is limited to 5 starts a minute per client (IPv4 address or IPv6 /64), 30 per IPv6 /48 and 600 overall; above that it answers 429. At most 10,000 sign-ins (5,000 per provider) wait at once: when the store is full, the oldest *login* attempts, which live 5 minutes, give way to new ones, so a flood of starts can at worst make people begin their sign-in again. Link-mode attempts (a signed-in user linking their account, 10 minutes) are never evicted. A start from another site (or a same-site host such as a BMC proxy) is refused with 409 while this browser has a sign-in or link in progress.
@@ -360,9 +375,9 @@ oidc:
 
 An identity is the pair *(issuer, `sub`)*. Email addresses, usernames and names are **never** used to find an existing user, because anyone who can set them at the IdP could otherwise take over an account. Link an account in one of three ways:
 
-1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Single sign-on only* also removes the password.
+1. An instance admin links it: Administration, Users and sign-in, *Link*, with the provider and the user's `sub` (copy it from the IdP's admin console). *Remove the Lumarack password* also removes the password.
 2. The user links it: Account, *Linked sign-in*. Lumarack asks for the password, sends the user to the IdP (which must sign them in again), shows the verified identifier, and links only after the user confirms. A user whose account is already linked cannot replace the link; ask an admin.
-3. With `provision: true` (and `required_claim`), an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace.
+3. With `provision: true` (and `required_claim`), an unknown identity creates a new user with no memberships, no admin rights and no password, named from `username_claim`. A name that is already taken is refused, never linked. A workspace admin must then add the user to a workspace, unless a group gives them a role.
 
 **Provisioned usernames are chosen at the IdP.** Many IdPs let users edit `preferred_username`, so someone could create the account `alice` before the real Alice signs in, and a workspace admin who then types `alice` would add the wrong person. Pick a `username_claim` that users cannot edit, and check the provider before adding a member: the admin users list shows each SSO account's provider and subject, and the workspace member list carries a `provider` field for linked and provisioned users.
 
@@ -372,12 +387,12 @@ When a sign-in is refused, the page names a constant reason (`state_mismatch`, `
 
 ### Keycloak
 
-Only Keycloak has been tested (26.0.7, with an automated harness and an imported realm; not a login that passes a second factor). The Microsoft Entra ID, Google Workspace and Authentik steps below have **not** been tested against those services.
+Only Keycloak has been tested (26.0.7, with an automated harness and an imported realm, a login with a second factor and roles for groups included). The Microsoft Entra ID, Google Workspace and Authentik steps below have **not** been tested against those services.
 
 1. In the realm, create a client: *Client type* OpenID Connect, *Client authentication* on, *Standard flow* on, other flows off. Set *Valid redirect URIs* to the redirect URI above and *Web origins* empty. Under *Advanced*, set *Proof Key for Code Exchange Code Challenge Method* to `S256`.
 2. Copy the secret from the client's *Credentials* tab into the secret file.
 3. The issuer is `https://<keycloak>/realms/<realm>`. The `sub` is the user's ID shown on the user's page.
-4. For MFA, require the second factor in the realm's authentication flow and set `required_acr` to the level your flow maps (for example `2`), or use `required_amr: otp` if the realm adds `amr`. Test it: a login without the second factor must be refused.
+4. For MFA, require the second factor in the realm's authentication flow and set `required_acr` to the level your flow maps (for example `2`). Lumarack asks for this level when a sign-in starts (`acr_values`), so a flow with *Condition - Level of Authentication* steps asks for the second factor only here. You can also use `required_amr: otp` if the realm adds `amr`. Test it: a login without the second factor must be refused.
 
 ### Microsoft Entra ID
 

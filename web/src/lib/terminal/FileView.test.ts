@@ -294,12 +294,12 @@ describe('copies between the sides', () => {
     expect(await within(queue).findByRole('progressbar')).toHaveAttribute('value', '10');
     routes[jobs] = {
       status: 200,
-      body: { transfers: [job('failed', { failed: 1, failures: [{ name: '<i>a</i>', code: 'owner' }], code: 'left_behind' })] },
+      body: { transfers: [job('failed', { failed: 1, failures: [{ name: '<i>a</i>', code: 'owner' }], code: 'left_behind', left: 'a.txt.old' })] },
     };
     await click(queue, /^Cancel copy of/);
     expect(await within(queue).findByText('Failed')).toBeInTheDocument();
     expect(queue).toHaveTextContent('belongs to another user');
-    expect(queue).toHaveTextContent('A copy was left on the host');
+    expect(queue).toHaveTextContent('nothing was deleted. Its name: a.txt.old');
     expect(queue.querySelector('i')).toBeNull();
     await click(queue, /^Retry copy of/);
     await waitFor(() => expect(posts(server, `${sftp('h1')}/transfers`)).toHaveLength(2));
@@ -361,7 +361,7 @@ describe('this computer (desktop)', () => {
     body: { entries: [{ name: 'local.txt', kind: 'file', size: 1, modified: '2026-11-30T10:00:00Z' }, { name: 'h', kind: 'file', size: 1, modified: '2026-11-30T10:00:00Z', hidden: true }], truncated: false },
   };
 
-  it('opens a folder only on a click, copies out of it, and offers no download without a save picker', async () => {
+  it('opens a folder only on a click, copies out of it, and saves a download through Go without a save picker', async () => {
     const post = `POST ${sftp('h1')}/transfers`;
     const server = await start({
       desktop: true,
@@ -370,11 +370,19 @@ describe('this computer (desktop)', () => {
         'POST /api/desktop/files/folders': [done, { status: 201, body: folder }],
         'POST /api/desktop/files/list': localList,
         [post]: { status: 202, body: job('queued') },
+        'POST /api/desktop/save': [
+          { status: 200, body: { saved: true, name: 'mine.txt' } },
+          { status: 409, body: { error: 'The file is gone.' } },
+        ],
       },
     });
     const own = side('db-01');
     expect(within(own).queryByRole('link', { name: /Download/ })).toBeNull();
-    expect(own).toHaveTextContent('Copy into a folder of this computer instead.');
+    await click(own, 'Download a.txt');
+    expect(await within(own).findByText('Saved as mine.txt.')).toHaveAttribute('role', 'status');
+    expect(server.bodyOf('POST', '/api/desktop/save')).toEqual({ from: `${sftp('h1')}/file?path=%2Fhome%2Fa%2Fa.txt`, name: 'a.txt' });
+    await click(own, 'Download a.txt');
+    expect(await within(own).findByRole('alert')).toHaveTextContent('The file is gone.');
     await fireEvent.click(screen.getByRole('button', { name: 'Second side' }));
     const chooser = screen.getByRole('group', { name: 'Second side' });
     expect(server.calls.some((c) => c.path === '/api/desktop/files/folders' && c.init.method === 'POST')).toBe(false);

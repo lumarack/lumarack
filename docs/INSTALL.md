@@ -39,12 +39,12 @@ The compose files, the reverse-proxy example and the ACME deploy hook come from 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
 cd /opt/lumarack
-sudo git checkout v0.12.0-rc.1   # the release you verify below
+sudo git checkout v0.13.0-rc.1   # the release you verify below
 sudo cp .env.example .env
 sudo nano .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN
 ```
 
-`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.12.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
+`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.13.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
 
 `.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
 
@@ -375,7 +375,7 @@ sudo docker run --rm -it --read-only --user 65532:65532 \
   --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v lumarack-restored:/data \
   -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
-  ghcr.io/lumarack/lumarack:0.12.0-rc.1@sha256:<verified digest> \
+  ghcr.io/lumarack/lumarack:0.13.0-rc.1@sha256:<verified digest> \
   admin restore --data-dir /data /restore/lumarack.lrbk
 ```
 
@@ -398,14 +398,14 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
 
-A pre-release such as `0.12.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.12` do not move to it.
+A pre-release such as `0.13.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.13` do not move to it.
 
 Install only versions listed as published releases on the [releases page](https://github.com/lumarack/lumarack/releases). The workflow pushes and signs the image before the maintainer reviews and publishes the draft release, so the image of an abandoned draft would still verify.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `jq`; the [GitHub CLI](https://cli.github.com/) is optional, for attestations. Set the version and the exact identity every signature must carry; a pattern could also accept a branch or another workflow.
 
 ```sh
-VERSION=0.12.0-rc.1
+VERSION=0.13.0-rc.1
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
 ```
@@ -475,7 +475,7 @@ The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 co
 In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`. `winget install sigstore.cosign` installs cosign under the name `cosign-windows-amd64`: open a new terminal and run `Set-Alias cosign cosign-windows-amd64` first.
 
 ```powershell
-$Version = '0.12.0-rc.1'
+$Version = '0.13.0-rc.1'
 $File = "lumarack-desktop_${Version}_windows_amd64_setup.exe"
 $Identity = "https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$Version"
 $Issuer = 'https://token.actions.githubusercontent.com'
@@ -543,7 +543,7 @@ Only x86-64 is built. There is no AppImage, Flatpak or Snap (they would bundle a
 **The packages are not GPG-signed.** `apt` and `dnf` will say the file is not from a repository, which is true. What ties the file to this project is the release's cosign signature over `checksums.txt`, checked below; do it before you install anything as root. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `sha256sum`:
 
 ```sh
-VERSION=0.12.0-rc.1
+VERSION=0.13.0-rc.1
 FILE="lumarack-desktop_${VERSION}_linux_amd64.deb"   # or .rpm, or .tar.gz
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
@@ -578,11 +578,11 @@ The packages install `/usr/bin/lumarack-desktop`, a menu entry and an icon, and 
 
 - **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If your desktop has a Secret Service (GNOME Keyring, KWallet), the keychain unlock option keeps an unseal key there; without one only the passphrase is offered.
 - **Data:** everything is in `$XDG_DATA_HOME/lumarack` (`~/.local/share/lumarack`), mode `0700`, checked at every start: the database, `backups/`, `recordings/`, the WebView's files in `webview/` and `desktop.log`. Back it up like any folder and use encrypted backups (**Administration**, **Backups**) for copies that leave the computer. The keychain item is not in the folder, so a restored copy needs the passphrase. Other users of the computer cannot open the folder or the app's port.
-- **Export:** **Save…** opens your desktop's file dialog. The file is written beside the one you pick under a hidden temporary name and renamed when complete, so a cancelled or failed export leaves your file alone. If the app is killed or the computer loses power in the middle, a hidden `.lumarack-export-*` file can stay in the folder you chose; it holds an unfinished export, which can include credentials if you exported them, so find it with `ls -a` and delete it. SFTP and other downloads may not work in this window yet.
+- **Saving files:** every download (exports, files of a host, recordings, run output, encrypted backups) opens your desktop's file dialog. The file is written beside the one you pick under a hidden temporary name and renamed when complete, so a cancelled or failed download leaves your file alone. If the app is killed or the computer loses power in the middle, a hidden `.lumarack-save-*` file can stay in the folder you chose; it holds part of the download, so find it with `ls -a` and delete it.
 - **Browser panels and release notes** open in your default browser through `/usr/bin/xdg-open` (from `xdg-utils`); without it, Lumarack shows the address to copy.
 - **Updates:** as on Windows (see [above](#using-it)): one question after setup, then a daily check of GitHub's API when on, and **Open release page** to open the release; Lumarack installs nothing itself. Update with the same `apt` or `dnf` command on the next release's verified file.
 - **Serial console:** **Serial console…** (in the **Tools** menu) opens a port of this computer. Your account needs access to the device, on most distributions through the `dialout` group. Not yet tried with a real adapter.
-- **Two launches:** a second launch focuses the first. Both Wayland and X11 sessions are supported; X11 has not been checked on a real desktop yet.
+- **Two launches:** a second launch focuses the first. Both Wayland and X11 sessions are supported; X11 was tried on a virtual screen only.
 
 ### Uninstalling (Linux)
 

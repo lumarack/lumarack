@@ -144,8 +144,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 		if workspaceID != "" {
 			return ErrForbidden
 		}
+		// By hand or through a group mapped to it (T171).
 		var admin int
-		err := s.db.QueryRowContext(ctx, `SELECT instance_admin FROM users WHERE id = ?`, userID).Scan(&admin)
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM effective_instance_admins WHERE user_id = ?`, userID).Scan(&admin)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForbidden
 		}
@@ -164,7 +165,7 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 		var fleet int
 		var scope Scope
 		err := s.db.QueryRowContext(ctx,
-			`SELECT role, fleet, scope FROM memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
+			`SELECT role, fleet, scope FROM effective_memberships WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID,
 		).Scan(&role, &fleet, &scope)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotMember
@@ -206,6 +207,10 @@ type Membership struct {
 	// username comes from a claim the user may be able to edit, so a member
 	// list shows it (T10.3 review M3).
 	ExternalProvider string
+	// Groups are the rights the member has through groups, besides the
+	// role above, which is given by hand. A member only through groups has
+	// no role above.
+	Groups []GroupRight
 }
 
 // Audit actions for membership changes.
@@ -415,7 +420,8 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 	if errors.Is(cause, ErrInvalidRole) || errors.Is(cause, ErrNotFound) || errors.Is(cause, ErrFleetRole) ||
 		errors.Is(cause, ErrBaseRole) || errors.Is(cause, ErrGrantRole) || errors.Is(cause, ErrNotScoped) ||
 		errors.Is(cause, ErrTooManyGrants) || errors.Is(cause, ErrFolderNotFound) || errors.Is(cause, ErrGrantNotFound) ||
-		errors.Is(cause, ErrEnrolFirst) {
+		errors.Is(cause, ErrEnrolFirst) || errors.Is(cause, ErrInvalidMapping) || errors.Is(cause, ErrMappingExists) ||
+		errors.Is(cause, ErrTooManyMappings) {
 		ev.Details["error"] = cause.Error()
 	}
 	// Written even if the request is cancelled, so that a client cannot
@@ -436,13 +442,15 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 	return cause
 }
 
-// Memberships returns the user's memberships, ordered by workspace ID.
+// Memberships returns the memberships the user was given by hand, ordered
+// by workspace ID.
 func (s *Service) Memberships(ctx context.Context, userID string) ([]Membership, error) {
 	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope, COALESCE(u.external_provider, '') FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.workspace_id`, userID)
 }
 
-// Members returns the workspace's memberships, ordered by username, or
+// Members returns the workspace's members, by hand and through groups,
+// ordered by username, or
 // ErrNotFound if the workspace does not exist. WorkspaceGrants has the
 // folder grants of its scoped members.
 func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership, error) {
@@ -453,8 +461,12 @@ func (s *Service) Members(ctx context.Context, workspaceID string) ([]Membership
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope, COALESCE(u.external_provider, '') FROM memberships m
+	list, err := s.list(ctx, `SELECT m.user_id, u.username, m.workspace_id, m.role, m.fleet, m.scope, COALESCE(u.external_provider, '') FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? ORDER BY u.username`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return s.addGroupRights(ctx, workspaceID, list)
 }
 
 // usernamePattern is the auth package's username rule. A refused username

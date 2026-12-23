@@ -1,5 +1,7 @@
 # Statistics bar
 
+Two sizes, switched on the bar itself and in Settings, kept per device. **Compact**, the default, is always one line of 24px: 12px text, no borders or graphs, and the groups in order of importance (CPU, memory, disk, network, load, hardware, swap, uptime); what does not fit is left to the detail view, and a high or critical group comes first. **Comfortable** is described below.
+
 The line over or under the terminals for the focused pane's host: its name and environment tag, one bordered group per statistic, then the buttons that hide or move the bar.
 
 - Each group has its own Lucide icon, a short name, tabular numbers and, for a share of a whole, a meter (4rem); CPU, memory and the network have a sparkline (5rem) beside the value it belongs to, so no legend is needed. Network shows an arrow down with what is received and an arrow up with what is sent, both on one scale.

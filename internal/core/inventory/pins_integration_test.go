@@ -74,8 +74,13 @@ func TestEndpointMoveRealPinReaders(t *testing.T) {
 		{bmc, "10.0.1.2", `["SHA256:tls-p"]`, ``, "tls_pins"},
 	}
 	for _, tc := range tests {
-		if _, err := s.UpdateEndpoint(ctx, "u", "w", h.ID, tc.ep.ID, inventory.EndpointUpdate{Address: &tc.addr}); err != nil {
+		got, err := s.UpdateEndpoint(ctx, "u", "w", h.ID, tc.ep.ID, inventory.EndpointUpdate{Address: &tc.addr})
+		if err != nil {
 			t.Fatal(err)
+		}
+		// The answer carries it, so that the page need not be read again.
+		if got.Former == nil || got.Former.Address != tc.ep.Address || got.Former.RemovedAt.IsZero() {
+			t.Errorf("%s: former pin %+v", tc.table, got.Former)
 		}
 		var raw string
 		if err := db.QueryRowContext(ctx, `SELECT details FROM audit_events WHERE action = ? ORDER BY seq DESC LIMIT 1`,
@@ -93,6 +98,21 @@ func TestEndpointMoveRealPinReaders(t *testing.T) {
 		var left int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM `+tc.table+` WHERE endpoint_id = ?`, tc.ep.ID).Scan(&left); err != nil || left != 0 {
 			t.Errorf("%s: %d rows left, %v", tc.table, left, err)
+		}
+	}
+	// What was trusted before stays known, as information for whoever
+	// confirms the new device (T161).
+	_, eps, err := s.Host(ctx, "w", h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]inventory.FormerPin{
+		ssh.ID: {Fingerprint: "SHA256:ssh-p", Address: "10.0.0.1", Port: 22},
+		bmc.ID: {Fingerprint: "SHA256:tls-p", Address: "10.0.0.2", Port: 443}}
+	for _, ep := range eps {
+		w := want[ep.ID]
+		if f := ep.Former; f == nil || f.Fingerprint != w.Fingerprint || f.Address != w.Address || f.Port != w.Port || f.RemovedAt.IsZero() {
+			t.Errorf("former pin of %s: %+v", ep.Kind, ep.Former)
 		}
 	}
 }

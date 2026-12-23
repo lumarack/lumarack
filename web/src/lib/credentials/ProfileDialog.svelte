@@ -10,7 +10,11 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
-  import { createProfile, updateProfile, type Generate, type Kind, type Profile, type SecretType } from './api';
+  import { getHost, getSettings, testLogin } from '../workspace/api';
+  import HostsUsing from './HostsUsing.svelte';
+  import LoginTest from './LoginTest.svelte';
+  import { noManager } from './login';
+  import { createProfile, profileUsage, updateProfile, type Usage, type Generate, type Kind, type Profile, type SecretType } from './api';
 
   interface Props {
     workspace: string;
@@ -45,6 +49,39 @@
   const generating = $derived(!old && isKey && source === 'generate');
   const secretLabel = $derived(old ? `New ${isKey ? 'private key' : 'password'}` : isKey ? 'Private key' : 'Password');
 
+  /** Who a change reaches, and the host a test runs on. */
+  let usage = $state<Usage | null>(null);
+  let testHost = $state('');
+  async function readUsage(id: string) {
+    const res = await profileUsage(api, workspace, id);
+    if (!res.ok) return;
+    usage = res.data;
+    testHost = res.data.loginHosts[0]?.id ?? '';
+  }
+  if (old) void readUsage(old.id);
+
+  function test() {
+    if (!secret) return `Enter the new ${isKey ? 'key' : 'password'} first.`;
+    // What was typed at the click is tried, or nothing: never half of what comes next.
+    const at = { host: testHost, username, type, secret };
+    return (async () => {
+      const [host, settings] = await Promise.all([
+        getHost(api, workspace, at.host),
+        getSettings(api, workspace, { host: at.host }),
+      ]);
+      if (!host.ok) return host;
+      if (!settings.ok) return settings;
+      if (at.host !== testHost || at.username !== username || at.type !== type || at.secret !== secret)
+        return { ok: true as const, status: 200, data: { result: 'unclear' as const, message: 'Changed meanwhile: nothing was tried.' } };
+      const e = host.data.endpoints.find((x) => x.kind === kind && (kind !== 'vnc' || x.credential === old?.id));
+      if (!e) return { ok: true as const, status: 200, data: { result: 'unclear' as const, message: 'This host has no endpoint to try it on.' } };
+      // The setting "SSH user" replaces the user name, as when connecting. A
+      // stored consent for a VNC path is the server's to check.
+      const user = (kind === 'ssh' && String(settings.data.resolved.ssh_user.value ?? '')) || at.username;
+      return testLogin(api, workspace, at.host, e.id, { kind, username: kind === 'vnc' ? '' : user, secretType: at.type, secret: at.secret });
+    })();
+  }
+
   // Changing the kind or secret type clears what was typed, so a password
   // never shows in the key field (or a key goes out as a password).
 
@@ -57,7 +94,7 @@
     secret = '';
     let res;
     if (old) {
-      const change: { name?: string; username?: string; secret?: string; comment?: string } = {};
+      const change: { name?: string; username?: string; secret?: string; comment?: string; revision?: number } = {};
       if (isKey && comment !== old.comment) change.comment = comment;
       if (name !== old.name) change.name = name;
       if (username !== old.username) change.username = username;
@@ -67,6 +104,7 @@
         onClose();
         return;
       }
+      if (old.revision) change.revision = old.revision;
       res = await updateProfile(api, workspace, old.id, change);
     } else {
       const made = generating ? { generate } : { secret: sent };
@@ -142,6 +180,7 @@
         <label class="lr-field__label" for="{uid}-secret">{secretLabel}</label>
         {#if isKey}
           <textarea
+            {...noManager}
             id="{uid}-secret"
             class="lr-input lr-input--mono"
             rows="6"
@@ -153,6 +192,7 @@
           ></textarea>
         {:else}
           <input
+            {...noManager}
             id="{uid}-secret"
             class="lr-input"
             type="password"
@@ -170,6 +210,19 @@
     {/if}
     {#if isKey}
       <Input label="Key comment" autocomplete="off" maxlength={128} bind:value={comment} />
+    {/if}
+    {#if old && usage}
+      <HostsUsing {usage} />
+      {#if usage.loginTotal > 0}
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-test">Try the new login on</label>
+          <select id="{uid}-test" class="lr-input" data-transient bind:value={testHost}>
+            {#each usage.loginHosts as h (h.id)}<option value={h.id}>{h.name}{h.environment ? ` (${h.environment})` : ''}</option>{/each}
+          </select>
+        </div>
+        <LoginTest of={[username, secret, testHost]} run={test} />
+      {/if}
+      <p class="lr-field__help">A changed user name, password or key can be put back for up to 72 hours.</p>
     {/if}
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <div class="lr-dialog__actions">

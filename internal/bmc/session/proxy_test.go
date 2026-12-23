@@ -27,7 +27,11 @@ type proxyEnv struct {
 
 func newProxy(t *testing.T) *proxyEnv {
 	t.Helper()
-	e := newPool(t)
+	return newProxyOf(t, newPool(t))
+}
+
+func newProxyOf(t *testing.T, e *poolEnv) *proxyEnv {
+	t.Helper()
 	svc := proxy.New(proxy.Config{Domain: "bmc.example.com", Scheme: "https", Pins: e.Pins, Audit: e.Audit,
 		Upstreams: e.pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	t.Cleanup(func() { svc.Close(context.Background()) })
@@ -145,8 +149,8 @@ func TestProxySessionEnded(t *testing.T) {
 		t.Fatalf("logins %d logouts %d", logins, logouts)
 	}
 
-	// A refused credential is the login page's constant text, never the
-	// BMC's.
+	// After a refused credential the panel is the BMC's own, without a
+	// session (T173): this one answers 401.
 	e.BMC.Set(true, false, false)
 	if _, err := e.Creds.UpdateProfile(context.Background(), e.Admin, e.WS, e.Profile.ID,
 		credential.ProfileUpdate{Secret: []byte("wrong")}); err != nil {
@@ -155,8 +159,11 @@ func TestProxySessionEnded(t *testing.T) {
 	e.pool.sweep(context.Background())
 	_ = e.get(t, c, "/panel") // the ended session
 	rec = e.get(t, c, "/panel")
-	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "could not log in") {
-		t.Fatalf("refused login: %d %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusUnauthorized || len(e.logins(t, "failure")) != 1 {
+		t.Fatalf("refused login: %d %s, %v", rec.Code, rec.Body, e.logins(t, "failure"))
+	}
+	if logins, _, _, _ := e.counts(); logins != 3 {
+		t.Fatalf("%d logins for one refusal", logins-2)
 	}
 }
 

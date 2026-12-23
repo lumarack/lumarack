@@ -40,7 +40,7 @@ const msgDriver = "The BMC's response could not be passed on."
 
 // rewriteTypes are the content types RewriteResponse may see.
 var rewriteTypes = map[string]bool{"application/json": true, "text/html": true, "text/javascript": true,
-	"application/javascript": true}
+	"application/javascript": true, "application/x-javascript": true}
 
 // answerDenied are headers a panel-login answer may not set: the proxy's
 // own security headers, cookies, redirects, CORS and framing, and those
@@ -61,7 +61,8 @@ var noRewriteConditionals = []string{"Range", "If-Range", "If-Match", "If-None-M
 
 // answerTypes are the content types a panel-login answer may have.
 var answerTypes = map[string]bool{"application/json": true, "text/plain": true, "text/html": true,
-	"application/json; charset=utf-8": true, "text/plain; charset=utf-8": true, "text/html; charset=utf-8": true}
+	"application/json; charset=utf-8": true, "text/plain; charset=utf-8": true, "text/html; charset=utf-8": true,
+	"text/xml": true}
 
 // maxAnswerHeaderValue bounds a panel-login answer header's value.
 const maxAnswerHeaderValue = 256

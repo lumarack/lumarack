@@ -266,6 +266,61 @@ func SetFolderSettingsTx(ctx context.Context, tx *sql.Tx, log *audit.Log, authz 
 	return log.AppendTx(ctx, tx, ev)
 }
 
+// WithLogin returns st naming the SSH or BMC profile profileID ("" for
+// none) as its own. For SSH it also settles the user name: ssh_user, set
+// here or above, would replace the profile's, so a differing one is
+// overridden with username. inherited is what the levels above resolve.
+func (st Settings) WithLogin(kind, profileID, username string, inherited ResolvedSettings) (Settings, error) {
+	var p *string
+	if profileID != "" {
+		p = &profileID
+	}
+	switch kind {
+	case ProfileKindSSH:
+		st.SSHCredentialProfile, st.SSHUser = p, nil
+		if above := inherited.SSHUser.Value; p != nil && above != nil && *above != "" && *above != username {
+			st.SSHUser = &username
+		}
+	case ProfileKindBMC:
+		st.BMCCredentialProfile = p
+	default:
+		return Settings{}, &SettingError{Key: "kind", Err: ErrInvalidSettings}
+	}
+	return st, nil
+}
+
+// SetFolderLoginTx makes profileID the folder's own profile of kind, inside
+// tx, leaving its other settings as they are. The checks and the event are
+// SetFolderSettingsTx's; the caller checked edit on the folder.
+func SetFolderLoginTx(ctx context.Context, tx *sql.Tx, log *audit.Log, authz Authorizer, actorID, workspaceID,
+	folderID, kind, profileID, username string) error {
+	st, err := folderSettings(ctx, tx, workspaceID, folderID)
+	if err != nil {
+		return err
+	}
+	f, err := folder(ctx, tx, workspaceID, folderID)
+	if err != nil {
+		return err
+	}
+	above, err := ResolveIn(ctx, tx, workspaceID, f.ParentID, Settings{})
+	if err != nil {
+		return err
+	}
+	if st, err = st.WithLogin(kind, profileID, username, above); err != nil {
+		return err
+	}
+	// A jump host the caller may not view is not one they name.
+	if st.JumpHost != nil {
+		probe := st
+		probe.JumpHost = nil
+		KeepHiddenJumpHost(ctx, authz, actorID, workspaceID, st, &probe)
+		if probe.JumpHost != nil {
+			st.JumpHost = nil
+		}
+	}
+	return SetFolderSettingsTx(ctx, tx, log, authz, actorID, workspaceID, folderID, st, nil)
+}
+
 func setFolderSettings(ctx context.Context, tx *sql.Tx, authz Authorizer, actorID, workspaceID, folderID string,
 	st Settings, details map[string]any) error {
 	if err := st.Validate(); err != nil {

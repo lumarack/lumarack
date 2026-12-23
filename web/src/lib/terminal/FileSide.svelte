@@ -24,6 +24,8 @@
   import X from '@lucide/svelte/icons/x';
   import { tick } from 'svelte';
   import { errorText, getApi } from '../api';
+  import { getShell } from '../shell';
+  import { saveText, savesInGo } from '../save/save';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -33,8 +35,6 @@
 
   interface Props {
     side: Side;
-    /** False in a desktop window that cannot save a download. */
-    canDownload: boolean;
     /** Absent while there is no other side to copy to. */
     onCopy?: (rows: Row[]) => void;
     onEdit: (name: string) => void;
@@ -49,6 +49,8 @@
     /** Leaves this side; absent for the pane's own host. */
     onLeave?: () => void;
     onShowHostKey?: () => void;
+    /** Opens the host's login, for those who may change it. */
+    onChangeLogin?: (refused: boolean) => void;
     pathField?: HTMLInputElement;
     /** Whether the side names its host: the pane's header does for a single side. */
     titled: boolean;
@@ -56,7 +58,6 @@
 
   let {
     side,
-    canDownload,
     onCopy,
     onEdit,
     onPick,
@@ -67,11 +68,25 @@
     onDragLeave,
     onLeave,
     onShowHostKey,
+    onChangeLogin,
     pathField = $bindable(),
     titled,
   }: Props = $props();
 
   const api = getApi();
+  const native = savesInGo(getShell());
+  /** What became of a download that Go saves. */
+  let saving = $state('');
+
+  async function save(r: Row) {
+    if (!host || saving === 'Saving…') return;
+    side.notice = '';
+    saving = 'Saving…';
+    const out = await saveText(api, downloadHref(host, side.join(r.name)), r.name);
+    saving = out.failed ? '' : out.text;
+    if (out.failed) side.notice = out.text;
+  }
+
   const uid = $props.id();
   const host = $derived(side.ref.kind === 'host' ? side.ref : null);
   const shown = $derived(side.shown);
@@ -153,9 +168,8 @@
   function activate(r: Row, keys: boolean) {
     if (opens(r)) go(side.join(r.name), keys);
     else if (isFile(r) && host) {
-      const link = grid?.querySelector<HTMLAnchorElement>('tbody tr[tabindex="0"] a');
-      if (link) link.click();
-      else onEdit(r.name);
+      if (native) void save(r);
+      else grid?.querySelector<HTMLAnchorElement>('tbody tr[tabindex="0"] a')?.click();
     }
   }
 
@@ -371,9 +385,7 @@
   </div>
 
   {#if side.notice}<p class="notice small" role="alert">{side.notice}</p>{/if}
-  {#if host && !canDownload}
-    <p class="notice small">This window cannot save downloads. Copy into a folder of this computer instead.</p>
-  {/if}
+  {#if saving}<p class="notice small" role="status">{saving}</p>{/if}
 
   <div class="body">
     {#if side.failure}
@@ -383,6 +395,11 @@
         {#if onShowHostKey && failure.code && hostKeyCodes.includes(failure.code)}
           <Button onclick={onShowHostKey}>Show host key</Button>
         {:else if onShowHostKey && failure.code && credentialCodes.includes(failure.code)}
+          {#if onChangeLogin}
+            <Button variant="primary" onclick={() => onChangeLogin(failure.code === 'auth_failed')}>
+              {failure.code === 'auth_failed' ? 'Enter the new login' : 'Enter a login'}
+            </Button>
+          {/if}
           <Button onclick={onShowHostKey}>Show host settings</Button>
         {/if}
         <Button onclick={() => side.load(side.wanted)}>Retry</Button>
@@ -427,7 +444,9 @@
                 {#if r.kind === 'dir'}<Folder size={16} aria-hidden="true" />{:else if r.kind === 'link'}<Link size={16} aria-hidden="true" />{:else}<FileIcon size={16} aria-hidden="true" />{/if}
                 {#if opens(r)}
                   <button type="button" class="entry mono-small" tabindex="-1" onclick={() => go(full)}>{r.name}{link}</button>
-                {:else if isFile(r) && host && canDownload}
+                {:else if isFile(r) && host && native}
+                  <button type="button" class="entry mono-small" tabindex="-1" aria-label="Download {r.name}" onclick={() => save(r)}>{r.name}{link}</button>
+                {:else if isFile(r) && host}
                   <a class="entry mono-small" tabindex="-1" draggable="false" href={apiHref(downloadHref(host, full))} download="" aria-label="Download {r.name}">{r.name}{link}</a>
                 {:else}
                   <span class="mono-small">{r.name}{link}</span>

@@ -190,7 +190,9 @@ export interface Job {
   bytesDone: number;
   skipped: number;
   failed: number;
-  failures: { name: string; code: string }[];
+  failures: { name: string; code: string; left?: string }[];
+  /** The copy a half-done change left on the host. */
+  left?: string;
   current: string;
   code: string;
 }
@@ -204,8 +206,8 @@ function jobOf(v: unknown): Job | null {
   if (!isObj(i) || !Array.isArray(i.names) || !i.names.every(isStr) || typeof i.receive !== 'boolean') return null;
   if (!isStr(i.host) || !isStr(i.dir) || !optStr(i.peer_host) || !isStr(i.peer_dir)) return null;
   const n = [v.files, v.files_done, v.bytes, v.bytes_done, v.skipped, v.failed];
-  if (!n.every(isNum) || !Array.isArray(v.failures) || !optStr(v.current) || !optStr(v.code)) return null;
-  if (!v.failures.every((f) => isObj(f) && isStr(f.name) && isStr(f.code))) return null;
+  if (!n.every(isNum) || !Array.isArray(v.failures) || !optStr(v.current) || !optStr(v.code) || !optStr(v.left)) return null;
+  if (!v.failures.every((f) => isObj(f) && isStr(f.name) && isStr(f.code) && optStr(f.left))) return null;
   const [files, filesDone, bytes, bytesDone, skipped, failed] = n as number[];
   return {
     id: v.id,
@@ -220,6 +222,7 @@ function jobOf(v: unknown): Job | null {
     failures: v.failures as Job['failures'],
     current: (v.current as string | undefined) ?? '',
     code: (v.code as string | undefined) ?? '',
+    left: v.left as string | undefined,
   };
 }
 
@@ -318,6 +321,8 @@ const codeText: Record<string, string> = {
   not_found: 'The host or endpoint no longer exists.',
   unreachable: 'The host cannot be reached.',
   handshake: 'The SSH handshake failed.',
+  jump_auth_failed: 'A jump host rejected its login.',
+  jump_no_credential: 'A jump host has no login.',
   auth_failed: 'The host rejected the login.',
   no_credential: 'No credential profile is assigned.',
   host_key_unconfirmed: 'The host key is not confirmed.',
@@ -326,6 +331,9 @@ const codeText: Record<string, string> = {
   denied_address: 'That address may not be used.',
   jump_chain: 'The jump host chain cannot be used.',
 };
+
+/** codeWords, and the name of a copy that was left. */
+export const failureWords = (code: string, left?: string) => codeWords(code) + (left ? ` Its name: ${left}` : '');
 
 export const codeWords = (code: string) => (Object.hasOwn(codeText, code) ? codeText[code] : 'It could not be done.');
 

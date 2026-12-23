@@ -41,6 +41,7 @@
   let password = $state('');
   let code = $state('');
   let secondStep = $state(false);
+  let account = $state<'local' | 'directory'>('local');
   let removing = $state<TeamServer | null>(null);
 
   async function load() {
@@ -81,6 +82,7 @@
     username = '';
     password = '';
     code = '';
+    account = 'local';
     secondStep = false;
     error = '';
   }
@@ -100,11 +102,15 @@
     if (secondStep) {
       const res = await signInCode(api, s.id, code.trim());
       busy = false;
+      if (signing !== s) return void (await load());
       if (!res.ok) return void (error = errorText(res));
     } else {
-      const res = await signIn(api, s.id, username.trim(), password);
-      busy = false;
+      const typed = password;
       password = '';
+      const res = await signIn(api, s.id, username.trim(), typed, account === 'directory');
+      busy = false;
+      // Closed meanwhile, perhaps with another server's dialog open now: the answer is not for that one (T142).
+      if (signing !== s) return void (await load());
       if (!res.ok) return void (error = errorText(res));
       if (res.data.secondStep) return void (secondStep = true);
     }
@@ -117,6 +123,7 @@
     if (!s) return;
     error = '';
     const res = await signInBrowser(api, s.id);
+    if (signing !== s) return void (await load());
     if (!res.ok) return void (error = errorText(res));
     endSignIn();
     await load();
@@ -209,6 +216,13 @@
       {#if secondStep}
         <Input label="Two-factor code or recovery code" bind:value={code} required maxlength={64} autocomplete="one-time-code" />
       {:else}
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-account">Account</label>
+          <select id="{uid}-account" class="lr-input" bind:value={account} disabled={busy}>
+            <option value="local">Lumarack account</option>
+            <option value="directory">Account in the server’s directory (LDAP, Active Directory)</option>
+          </select>
+        </div>
         <Input label="Username" bind:value={username} required maxlength={256} autocomplete="off" />
         <Input label="Password" type="password" bind:value={password} required maxlength={1024} autocomplete="off" />
       {/if}

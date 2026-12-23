@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -283,7 +284,7 @@ func TestWorkspaceAdminMembers(t *testing.T) {
 	}
 	rec := oh.do(t, req{method: "GET", path: base, cookie: oh.otherTeam})
 	got := decodeInto[struct{ Members []memberJSON }](t, rec.Body.Bytes())
-	if len(got.Members) != 2 || got.Members[0] != (memberJSON{UserID: "u-ops", Username: "u-ops", Role: "operator"}) ||
+	if len(got.Members) != 2 || !reflect.DeepEqual(got.Members[0], memberJSON{UserID: "u-ops", Username: "u-ops", Role: "operator"}) ||
 		got.Members[1].Username != "u-other" {
 		t.Fatalf("members %+v", got.Members)
 	}

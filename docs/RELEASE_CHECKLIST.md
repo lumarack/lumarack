@@ -60,18 +60,4 @@ Desktop users who check for pre-releases are told only about a **higher** versio
 
 ## Linux desktop checks
 
-The manual checklist of [T10.4](tasks/T10.4-desktop-macos-linux.md#manual-checklist-linux-the-maintainer-runs-it-t104-stays-unticked), run with the **released** packages on Ubuntu 24.04 and Fedora 40 or newer, GNOME. Verify and install the file as in [INSTALL.md](INSTALL.md#desktop-app-linux). Write each result into the brief.
-
-- [ ] **Starts:** `lumarack-desktop --version` prints the version. Launch from the menu, set up, lock, unlock. A second launch focuses the first; a relaunch after a clean exit works.
-- [ ] **Origin:** create a host and a folder (no 403).
-- [ ] **Isolation probe** (needs the source at the tag, Go, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`): `go run -tags gtk3 ./internal/desktop/webkitguard/probe` prints `PASS`.
-- [ ] **Terminal:** opens, takes input, resizes and closes (`ss -ltnp` shows the loopback port).
-- [ ] **Other browsers get nothing:** a page on another local origin cannot open `ws://127.0.0.1:<port>/api/...`, without a ticket or with a used one.
-- [ ] **Window:** no developer tools (F12, Ctrl+Shift+I), no right-click menu, a dropped file does nothing, no swipe navigation, no permission prompts; the same in a pop-out and a saved layout.
-- [ ] **Export:** cancel, new file, overwrite (asks first), unwritable folder (clear error, no file left).
-- [ ] **Keychain:** turn it on, relaunch without a passphrase; `lumarack-desktop --remove-data` refuses while the app runs, and afterwards removes the data and the keyring item.
-- [ ] **Opener:** a BMC panel and the release page open in the default browser; with `xdg-open` removed the address is shown.
-- [ ] **Files:** nothing written outside `~/.local/share/lumarack` except GTK's file-chooser state in dconf.
-- [ ] **Downloads:** try an SFTP download and record what happens.
-- [ ] **Sessions:** starts under Wayland and X11.
-- [ ] Upgrading to the next candidate keeps the data; removing the package keeps it too.
+Run the eight steps of the [manual checklist of T10.4](tasks/T10.4-desktop-macos-linux.md#manual-checklist-linux-the-maintainer-runs-it-t104-stays-unticked) with the **released** packages on Ubuntu 24.04 and a current Fedora, GNOME. Verify and install the file as in [INSTALL.md](INSTALL.md#desktop-app-linux). `lumarack-desktop --version` prints the version. Write each result into the brief. CI runs the isolation probe on every change.

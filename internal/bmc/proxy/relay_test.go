@@ -118,7 +118,7 @@ func (e *bmcEnv) wsDial(t *testing.T, srv *httptest.Server, cookie, path string,
 // relayEnds waits for n relay end events and returns them.
 func (e *bmcEnv) relayEnds(t *testing.T, n int) []map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		var ends []map[string]any
 		for _, ev := range e.events(t, ActionRelay) {

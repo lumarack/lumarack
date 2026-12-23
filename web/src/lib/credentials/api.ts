@@ -2,6 +2,7 @@
 // create and update send one and read back the profile without it, and
 // reveal hands its answer to the caller, which holds it in local state only.
 import type { Api, ApiResult } from '../api';
+import type { Environment } from '../types';
 import { enc } from '../workspace/api';
 
 /** vnc holds a password for VNC endpoints only (R0.12); they are assigned in the endpoint, not in settings. */
@@ -18,6 +19,10 @@ export interface Profile {
   comment: string;
   createdAt: string | null;
   rotatedAt: string | null;
+  /** Goes back with a change, so that it applies only to the login shown (0 when the server sent none). */
+  revision: number;
+  /** The login before the last change, while it can be put back; never its secret. */
+  previous: { username: string; replacedAt: string; expiresAt: string } | null;
 }
 
 export interface UsageItem {
@@ -25,7 +30,16 @@ export interface UsageItem {
   name: string;
 }
 
+/** A host that logs in with a profile: its own, or one a folder names. */
+export interface LoginHost extends UsageItem {
+  inherited: boolean;
+  environment: Environment | null;
+}
+
 export interface Usage {
+  /** Every host that logs in with it, inherited or not; the first ones, and how many in all. */
+  loginHosts: LoginHost[];
+  loginTotal: number;
   folders: UsageItem[];
   hosts: UsageItem[];
   folderTotal: number;
@@ -34,6 +48,7 @@ export interface Usage {
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const isEnvironment = (v: unknown): v is Environment => v === 'prod' || v === 'staging' || v === 'lab';
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isTime = (v: unknown): v is string | null | undefined => v === null || v === undefined || isStr(v);
 
@@ -41,6 +56,11 @@ function profileOf(v: unknown): Profile | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.name) || !isStr(v.username)) return null;
   if ((v.kind !== 'ssh' && v.kind !== 'bmc' && v.kind !== 'vnc') || (v.secretType !== 'password' && v.secretType !== 'private_key')) return null;
   if (!isTime(v.createdAt) || !isTime(v.rotatedAt)) return null;
+  const old = v.previous;
+  const previous =
+    isObj(old) && isStr(old.username) && isStr(old.replacedAt) && isStr(old.expiresAt)
+      ? { username: old.username, replacedAt: old.replacedAt, expiresAt: old.expiresAt }
+      : null;
   // Only the listed fields are kept, whatever else a body carries.
   return {
     id: v.id,
@@ -51,6 +71,8 @@ function profileOf(v: unknown): Profile | null {
     comment: isStr(v.comment) ? v.comment : '',
     createdAt: v.createdAt ?? null,
     rotatedAt: v.rotatedAt ?? null,
+    revision: typeof v.revision === 'number' ? v.revision : 0,
+    previous,
   };
 }
 
@@ -63,7 +85,14 @@ function usageOf(v: unknown): Usage | null {
   if (!isObj(v) || typeof v.folderTotal !== 'number' || typeof v.hostTotal !== 'number') return null;
   const folders = itemsOf(v.folders);
   const hosts = itemsOf(v.hosts);
-  return folders && hosts ? { folders, hosts, folderTotal: v.folderTotal, hostTotal: v.hostTotal } : null;
+  const logins = itemsOf(v.loginHosts ?? []);
+  if (!folders || !hosts || !logins) return null;
+  const loginHosts = logins.map((h, i) => {
+    const raw = (v.loginHosts as Obj[])[i];
+    return { ...h, inherited: raw.inherited === true, environment: isEnvironment(raw.environment) ? raw.environment : null };
+  });
+  const loginTotal = typeof v.loginTotal === 'number' ? v.loginTotal : loginHosts.length;
+  return { folders, hosts, folderTotal: v.folderTotal, hostTotal: v.hostTotal, loginHosts, loginTotal };
 }
 
 const single =
@@ -106,9 +135,19 @@ export async function updateProfile(
   api: Api,
   ws: string,
   id: string,
-  change: { name?: string; username?: string; secret?: string; comment?: string },
+  change: { name?: string; username?: string; secret?: string; comment?: string; revision?: number },
 ) {
   return mapped(await api.send('PATCH', one(ws, id), change, single(profileOf)), (d) => profileOf(d)!);
+}
+
+/** Puts back the login before the last change; the one it replaces can be put back in turn. */
+export async function restoreProfile(api: Api, ws: string, id: string, revision: number) {
+  return mapped(await api.send('POST', `${one(ws, id)}/restore`, { revision }, single(profileOf)), (d) => profileOf(d)!);
+}
+
+/** Deletes the kept earlier login at once. */
+export function forgetPrevious(api: Api, ws: string, id: string, revision: number) {
+  return api.send<undefined>('POST', `${one(ws, id)}/forget-previous`, { revision });
 }
 
 export function deleteProfile(api: Api, ws: string, id: string) {

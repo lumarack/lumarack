@@ -12,7 +12,8 @@
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
-  import { untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
+  import { strip } from '../strip';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
@@ -35,15 +36,13 @@
   import BroadcastPicker from './BroadcastPicker.svelte';
   import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import EmptyPane from './EmptyPane.svelte';
-  import { columnsFor, type GridSize } from './grid';
-  import LayoutPicker from './LayoutPicker.svelte';
+  import PaneHostPicker from './PaneHostPicker.svelte';
   import type { PaneHosts } from './pane-hosts';
-  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Maximize from '@lucide/svelte/icons/maximize';
   import Minimize from '@lucide/svelte/icons/minimize';
   import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import { WindowFullscreen } from './fullscreen.svelte';
-  import { maxRatio, maxTabLabel, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
+  import { maxRatio, maxTabLabel, minRatio, paneIds, place, type Box, type Divider, type Edge, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
   import StatsBar from './StatsBar.svelte';
@@ -130,33 +129,30 @@
     broadcast.pick(connected.filter((p) => here.has(p.id)).map((p) => p.id));
   }
 
-  /** The Layout dialog is open, or an empty pane is choosing its host. */
-  let layout = $state<{ fill: number | null } | null>(null);
-  const movable = $derived(tabs.panes.filter((p) => p.kind !== 'empty'));
-  /** The front tab's panes, chosen to start with in the Layout dialog. */
-  const frontIds = () => (front ? tabs.panesOf(front).filter((p) => p.kind !== 'empty').map((p) => p.id) : []);
-
-  /** Opens the chosen layout; hosts are read now, and ones that cannot open leave their pane empty. */
-  async function applyLayout(choice: { size: GridSize; hosts: string[]; panes: number[] }) {
-    const fill = layout?.fill ?? null;
-    layout = null;
+  /** The empty pane that is choosing its host. */
+  let filling = $state<number | null>(null);
+  async function fill(hostId: string) {
+    const pane = filling;
+    filling = null;
+    if (pane === null) return;
     tabs.notice = '';
-    const got = await Promise.all(choice.hosts.map((id) => hosts!.target(id)));
-    const failed = got.filter((t) => typeof t === 'string');
-    const targets = got.filter((t) => typeof t !== 'string');
-    if (failed.length) tabs.notice = failed.join(' ');
-    if (fill !== null) {
-      if (targets[0]) tabs.fill(fill, targets[0]);
-      return;
-    }
-    const items: GridItem[] = [...choice.panes.map((pane) => ({ pane })), ...targets.map((target) => ({ target, kind: 'terminal' as const }))];
-    while (items.length < choice.size) items.push(null);
-    const w = area?.clientWidth ?? 0;
-    tabs.openGrid(items, columnsFor(choice.size, w, area?.clientHeight ?? 0));
+    const target = await hosts!.target(hostId);
+    if (typeof target === 'string') tabs.notice = target;
+    else tabs.fill(pane, target);
   }
 
   const screenMode = new WindowFullscreen();
   $effect(() => screenMode.watch());
+
+  // The tab in front is in sight, however it came to the front.
+  let row = $state<HTMLElement>();
+  $effect(() => {
+    const id = tabs.active;
+    void tick().then(() => {
+      const tab = [...(row?.querySelectorAll<HTMLElement>('[data-tab]') ?? [])].find((b) => b.dataset.tab === String(id));
+      tab?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  });
 
   // The maximized pane follows the focus within its tab, and ends with its tab or pane.
   $effect(() => {
@@ -435,7 +431,7 @@
 </script>
 
 <div class="terminals">
-  <div class="tools" role="group" aria-label="Terminal tools">
+  <div class="tools lr-toolbar" role="group" aria-label="Terminal tools">
     {#if canBroadcast}
       <Button
         variant="ghost"
@@ -444,12 +440,7 @@
         title="Type once into several terminals"
         onclick={startMultiExec}
       >
-        {#snippet icon()}<Radio />{/snippet}MultiExec…
-      </Button>
-    {/if}
-    {#if onSplit}
-      <Button variant="ghost" title="Split the screen into 2, 4, 6 or 8 panes" onclick={() => (layout = { fill: null })}>
-        {#snippet icon()}<LayoutDashboard />{/snippet}Layout
+        {#snippet icon()}<Radio />{/snippet}<span class="lr-toolbar__text">MultiExec…</span>
       </Button>
     {/if}
     {@render tools?.()}
@@ -462,7 +453,7 @@
     {/if}
   </div>
   <div class="strip">
-  <ul class="bar" aria-label="Terminals">
+  <ul class="bar" aria-label="Terminals" bind:this={row} use:strip>
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
       {@const envs = envsOf(t)}
@@ -602,7 +593,7 @@
           {/if}
           {#if p.kind === 'empty'}
             <EmptyPane
-              onChoose={hosts ? () => (layout = { fill: p.id }) : undefined}
+              onChoose={hosts ? () => (filling = p.id) : undefined}
               onClose={() => tabs.closePane(p.id)}
               localItems={localItems ? () => localItems(p.id) : undefined}
             />
@@ -697,15 +688,8 @@
   {/if}
 </div>
 
-{#if layout}
-  <LayoutPicker
-    {hosts}
-    panes={movable}
-    front={frontIds()}
-    only={layout.fill !== null}
-    onApply={(c) => void applyLayout(c)}
-    onClose={() => (layout = null)}
-  />
+{#if filling !== null && hosts}
+  <PaneHostPicker {hosts} onApply={(id) => void fill(id)} onClose={() => (filling = null)} />
 {/if}
 
 {#if tabMenu}
@@ -738,9 +722,9 @@
 {/if}
 
 {#snippet screenButton()}
-  <Button variant="ghost" onclick={() => void screenMode.toggle()}>
+  <Button variant="ghost" title={screenMode.active ? 'Exit window full screen' : 'Full screen window'} onclick={() => void screenMode.toggle()}>
     {#snippet icon()}{#if screenMode.active}<Minimize />{:else}<Maximize />{/if}{/snippet}
-    {screenMode.active ? 'Exit window full screen' : 'Full screen window'}
+    <span class="lr-toolbar__text">{screenMode.active ? 'Exit window full screen' : 'Full screen window'}</span>
   </Button>
 {/snippet}
 
@@ -816,6 +800,7 @@
     padding: 0;
     list-style: none;
     overflow-x: auto;
+    scrollbar-width: none; /* strip.ts */
   }
 
   .strip > :global(.lr-menubutton) {

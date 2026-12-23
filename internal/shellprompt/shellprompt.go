@@ -240,21 +240,21 @@ func ZshPrompt(l Look) string {
 	dir := `${${${PWD/#$HOME/~}//[^[:print:]]/?}//\%/%%}`
 	// The branch is read from .git without running git; the loop is one
 	// command substitution, whose output is not expanded again.
+	mark := ""
+	if l.Style == Powerline {
+		mark = branch + " "
+	}
 	git := `$(d=$PWD; while [ -n "$d" ] && [ ! -e "$d/.git" ]; do d=${d%/*}; done; g=$d/.git; ` +
 		`if [ -f "$g" ]; then read -r -u0 -k 4096 g < "$g"; g=${g%%$'\n'*}; g=${g#gitdir: }; ` +
 		`case $g in *\?* | \\* | /[/\\]*) d= ;; /*) ;; *) g=$d/$g ;; esac; fi; ` +
 		`if [ -n "$d" ] && [ -f "$g/HEAD" ]; then read -r -u0 -k 256 h < "$g/HEAD"; h=${h%%$'\n'*}; h=${h#ref: refs/heads/}; ` +
-		`h=${h//[^[:print:]]/?}; print -rn -- " ${h//\%/%%} "; fi)`
-	mark := ""
-	if l.Style == Powerline {
-		mark = branch
-	}
+		`h=${h//[^[:print:]]/?}; print -rn -- " ` + mark + `${h//\%/%%} "; fi)`
 	switch l.Style {
 	case Plain:
 		return "%B%F{" + color + "}" + who + "%f%b:%F{blue}" + dir + "%f" + git + "%(?.. %F{red}exit %?%f) %# "
 	case Powerline:
 		return "%(!.%F{red}.%F{" + color + "})%S " + who + " %s%K{blue}" + sep + "%k%F{blue}%S " + dir + " %s" + sep + "%f" +
-			"%F{yellow}" + mark + git + "%f%(?.. %F{red}%S exit %? %s%f) %# "
+			"%F{yellow}" + git + "%f%(?.. %F{red}%S exit %? %s%f) %# "
 	}
 	return "%(!.%F{red}.%F{" + color + "})%S " + who + " %s%F{blue}%S " + dir + " %s%f%F{yellow}" +
 		git + "%f%(?.. %F{red}%S exit %? %s%f) %# "

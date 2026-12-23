@@ -14,11 +14,11 @@
 
 ---
 
-> **Status: release candidate (0.12.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.13.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
-It discovers servers and management controllers on your network, keeps their credentials in an encrypted vault, and opens BMC panels, KVM consoles and terminals in your browser. Once the vendor login drivers ship, operators reach the BMC with one click and without ever seeing its password ([what works today](docs/SUPPORT.md)).
+It discovers servers and management controllers on your network, keeps their credentials in an encrypted vault, and opens BMC panels, KVM consoles and terminals in your browser. Where the experimental login works for your card, operators reach the BMC with one click and without ever seeing its password ([what works today](docs/SUPPORT.md)).
 
 ## Why
 
@@ -35,7 +35,7 @@ Lumarack is built around three ideas:
 - Encrypted vault (AES-256-GCM envelope encryption, Argon2id) unsealed with a passphrase, or a key file
 - Inventory with workspaces, folders, environments (prod, staging, lab), tags and smart folders
 - Multi-user with per-workspace roles (admin, operator, viewer), folder permissions and a hash-chained audit log of every connection, power action, credential view and change, which can be exported to a file or syslog
-- TOTP two-factor login and OpenID Connect single sign-on
+- TOTP two-factor login, OpenID Connect single sign-on, and sign-in with LDAP or Active Directory; groups can give roles
 - BMC panels in the browser through an isolating reverse proxy, on per-endpoint host names, with certificates pinned after an admin confirms them
 - Redfish health, temperatures, fans, alerts and power actions across the fleet
 - Network discovery of Redfish, IPMI, vendor web panels and SSH hosts
@@ -46,9 +46,9 @@ Lumarack is built around three ideas:
 - Prometheus metrics
 - Import and export as CSV and JSON, import from `~/.ssh/config`, plain and encrypted backups with an offline restore
 
-**Not yet:** one-click auto-login to iDRAC, iLO and Supermicro panels. The vendor drivers wait for captures from real hardware; until then users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which controller.
+**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have not been tried with a real card, and are off until you turn them on for a host. Without them, users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which card.
 
-Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: the vendor auto-login drivers, a macOS desktop app, an AI assistant that proposes (never runs) commands, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: a macOS desktop app, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Quick start
 
@@ -56,7 +56,7 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.12.0-rc.1     # a release candidate
+sudo git checkout v0.13.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d
@@ -81,10 +81,10 @@ The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 | Vendor | Controller | Panel through the proxy | Auto-login | Redfish status and power |
 | --- | --- | --- | --- | --- |
-| Dell | iDRAC9 | Yes | Planned (v1.0) | Yes |
-| Dell | iDRAC8 | Yes | Planned (v1.0) | Partial |
-| HPE | iLO 5 / iLO 6 | Yes | Planned (v1.0) | Yes |
-| Supermicro | X11 / X12 / X13 | Yes | Planned (v1.0) | Yes |
+| Dell | iDRAC9 | Yes | Experimental | Yes |
+| Dell | iDRAC8 | Yes | Experimental | Partial |
+| HPE | iLO 5 / iLO 6 | Yes | Experimental | Yes |
+| Supermicro | X11 / X12 / X13 | Yes | Experimental | Yes |
 | Generic | Any HTTPS panel | Yes | — | If available |
 
 Nothing has been verified on real hardware yet; that is the v1.0 acceptance test. Controllers that only offer a Java-based KVM (iDRAC7, older iLO 4, Supermicro X9/X10) are not supported in v1.0. Details, including HTML5 KVM: [docs/SUPPORT.md](docs/SUPPORT.md).

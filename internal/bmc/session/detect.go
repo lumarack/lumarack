@@ -22,13 +22,14 @@ const (
 // profile, because detection uses no credential.
 type detectKey struct {
 	workspaceID, hostID, endpointID string
+	driver                          string
 	address                         string
 	port                            int
 	fingerprint                     string
 }
 
 func detectKeyOf(k key) detectKey {
-	return detectKey{workspaceID: k.workspaceID, hostID: k.hostID, endpointID: k.endpointID, address: k.address,
+	return detectKey{workspaceID: k.workspaceID, hostID: k.hostID, endpointID: k.endpointID, driver: k.driver, address: k.address,
 		port: k.port, fingerprint: k.fingerprint}
 }
 

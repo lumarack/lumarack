@@ -18,7 +18,7 @@
   import TwoFactor from '../totp/TwoFactor.svelte';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
-  import { confirmLink, listProviders, pendingLink, startLink, type PendingLink, type SsoProvider } from './sso';
+  import { confirmLink, directoryName, directoryProvider, linkDirectory, listProviders, pendingLink, startLink, type PendingLink, type SsoProvider } from './sso';
 
   const api = getApi();
   const shell = getShell();
@@ -40,8 +40,13 @@
   let error = $state('');
   let notice = $state('');
 
+  /** The directory account to link to, and its password. */
+  let theirName = $state('');
+  let theirPassword = $state('');
+
   async function load() {
-    providers = await listProviders(api);
+    const [list, name] = await Promise.all([listProviders(api), directoryName(api)]);
+    providers = name ? [{ id: directoryProvider, name }, ...list] : list;
     if (!choice && providers[0]) choice = providers[0].id;
     // The callback of a link-mode attempt leaves a verified identity waiting.
     if (new URL(location.href).searchParams.get('oidc') === 'link') {
@@ -59,6 +64,17 @@
     error = notice = '';
     const [p, c] = [password, factor.trim()];
     password = factor = '';
+    if (choice === directoryProvider) {
+      const theirs = theirPassword;
+      theirPassword = '';
+      const res = await linkDirectory(api, p, status?.enabled ? c : undefined, theirName.trim(), theirs);
+      busy = false;
+      if (res.ok) {
+        theirName = '';
+        notice = `Your account is now linked to ${providers?.find((x) => x.id === directoryProvider)?.name ?? 'the directory'}. You can sign in with it.`;
+      } else error = errorText(res);
+      return;
+    }
     const res = await startLink(api, choice, p, status?.enabled ? c : undefined);
     busy = false;
     if (res.ok) location.assign(res.data.url);
@@ -129,8 +145,8 @@
       </EmptyState>
     {:else}
       <p class="body">
-        Link your account to a provider to sign in with it. This asks for your Lumarack password and then signs you in again
-        at the provider. Your roles and workspaces stay as they are. To change or remove a link, ask an instance admin.
+        Link your account to a provider to sign in with it. This asks for your Lumarack password, and then for your sign-in
+        there. Your roles and workspaces stay as they are. To change or remove a link, ask an instance admin.
       </p>
       <form class="lr-formrow" onsubmit={begin} aria-label="Link a sign-in provider">
         <div class="lr-field">
@@ -143,7 +159,11 @@
         {#if status?.enabled}
           <Input label="Code or recovery code" name="one-time-code" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength={32} required bind:value={factor} />
         {/if}
-        <Button type="submit" variant="primary" disabled={busy}>Link to provider</Button>
+        {#if choice === directoryProvider}
+          <Input label="Username in the directory" name="directory-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength={256} required bind:value={theirName} />
+          <Input label="Password in the directory" name="directory-password" type="password" autocomplete="off" maxlength={1024} required bind:value={theirPassword} />
+        {/if}
+        <Button type="submit" variant="primary" disabled={busy}>{choice === directoryProvider ? 'Link account' : 'Link to provider'}</Button>
       </form>
     {/if}
   </section>

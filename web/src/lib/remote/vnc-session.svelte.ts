@@ -25,7 +25,7 @@ const endTexts: Record<string, string> = {
   expired: 'The screen was closed after 30 minutes without traffic.',
   keepalive: 'The connection to the server stopped answering.',
   shutdown: 'The server is shutting down.',
-  pin_revoked: 'The host key pin was reset or removed.',
+  pin_revoked: 'Closed: the address or the confirmed host key of this host, or of a jump host, changed. Check the host key, then reconnect.',
   error: 'The connection was lost or the server failed. If it happens again, check the server log.',
   locked: 'The app was locked.',
   quit: 'The app was closed.',

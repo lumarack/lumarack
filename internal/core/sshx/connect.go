@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -158,8 +159,12 @@ type hop struct {
 	target
 	profile credential.Profile
 	user    string
-	// used is true once the hop's credential was offered.
-	used bool
+	// typed is a login being tried on the target (TestLogin): it is offered
+	// instead of a stored one, which is then not looked up.
+	typed *credential.Credential
+	// used is true once the hop's credential was offered, unclear that the
+	// handshake then ended without the server refusing it.
+	used, unclear bool
 	// addrs are the checked addresses of the first hop; later hops are
 	// dialed by the hop before them.
 	addrs []netip.Addr
@@ -209,7 +214,7 @@ func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, 
 		if kc != nil && kc.seen != nil && (errors.Is(err, ErrHostKeyUnconfirmed) || errors.Is(err, ErrHostKeyChanged)) {
 			return nil, s.refuseKey(wctx, ev, err, actorID, hopVia(hops, failed), hops[failed].target, kc.seen)
 		}
-		return nil, s.auditFailure(ctx, ev, err)
+		return nil, s.auditFailure(ctx, ev, atHop(err, failed < len(hops)-1 || forHostID != hostID))
 	}
 	// A hop the server let in without asking for the credential is not
 	// marked.
@@ -276,7 +281,7 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hos
 		h := hop{target: ch.target}
 		if !scan || i < len(chain)-1 {
 			if h, err = s.hop(ctx, workspaceID, ch); err != nil {
-				return nil, err
+				return nil, atHop(err, i < len(chain)-1 || forHostID != hostID)
 			}
 			details[i]["profile"] = auditID(h.profile.ID)
 		}
@@ -292,6 +297,16 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hos
 		hops[i] = h
 	}
 	return hops, nil
+}
+
+// atHop marks a missing or refused login of a jump host, so that nobody is
+// asked to change the login of the host behind it. Every hop of DialThrough
+// is a jump host.
+func atHop(err error, jump bool) error {
+	if jump && (errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrNoCredential)) {
+		return &JumpHopError{Err: err}
+	}
+	return err
 }
 
 // hop reads ch's resolved SSH profile and user.
@@ -361,9 +376,13 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, kc: kc}
+			profileID: h.profile.ID, typed: h.typed, kc: kc}
+		secretType := h.profile.SecretType
+		if h.typed != nil {
+			secretType = h.typed.SecretType
+		}
 		var b banner
-		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(h.profile.SecretType), HostKeyCallback: kc.callback,
+		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(secretType), HostKeyCallback: kc.callback,
 			HostKeyAlgorithms: hostKeyAlgorithms(p.pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
 		// The handshake's own error is not returned: it may hold server text.
 		// Closing a channel through a jump host does not stop a read
@@ -376,6 +395,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		c, herr := handshake(ctx, conn, dialed, cfg, stuck...)
 		a.clear()
 		h.used = a.used
+		h.unclear = herr != nil && a.used && !refusedLogin(herr)
 		if kc.seen != nil {
 			details[i]["fingerprint"] = ssh.FingerprintSHA256(kc.seen)
 		}
@@ -409,6 +429,7 @@ type hopAuth struct {
 	// forHostID is the host the connection is for: every hop's credential
 	// is used on the user's connect permission there (T10.1b2).
 	actorID, workspaceID, forHostID, profileID string
+	typed                                      *credential.Credential
 	kc                                         *keyCheck
 	used                                       bool
 	err                                        error
@@ -432,6 +453,12 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		return credential.Credential{}, a.err
 	}
 	a.used = true
+	if a.typed != nil {
+		// A copy: the caller clears what the handshake used.
+		c := *a.typed
+		c.Secret = bytes.Clone(c.Secret)
+		return c, nil
+	}
 	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH)
 	switch {
 	case err == nil:
@@ -500,6 +527,20 @@ func (a *hopAuth) signers() ([]ssh.Signer, error) {
 		return nil, a.err
 	}
 	return []ssh.Signer{sg}, nil
+}
+
+// refusedLogin says that err, the end of a handshake after the login was
+// sent, is the server refusing it, and not a lost connection.
+func refusedLogin(err error) bool {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "unable to authenticate"):
+		// A method the server accepted as a first factor is not listed.
+		return !strings.Contains(msg, "attempted methods [none]")
+	case strings.Contains(msg, "ssh: disconnect, reason 2:"), strings.Contains(msg, "ssh: disconnect, reason 14:"):
+		return true // too many failures
+	}
+	return false
 }
 
 // clear overwrites a parsed Ed25519 key; the signer shares its bytes.

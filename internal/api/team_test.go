@@ -103,6 +103,7 @@ func TestTeamWindowMay(t *testing.T) {
 		"GET /api/desktop/servers":                            true,
 		"POST /api/desktop/servers/" + id + "/web":            true,
 		"POST /api/desktop/open-link":                         true,
+		"POST /api/desktop/save":                              true,
 		"GET /api/desktop/team/0000000000000000/api/x":        false,
 		"POST /api/desktop/servers/" + id + "/sign-in":        false,
 		"POST /api/desktop/servers/0000000000000000/web":      false,

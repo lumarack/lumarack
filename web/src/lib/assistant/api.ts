@@ -4,16 +4,18 @@ import type { Api, ApiResult } from '../api';
 import { isObj, isStr } from '../runs/api';
 import { enc } from '../workspace/api';
 
-export type Provider = 'claude' | 'openai' | 'local';
+export type Provider = 'claude' | 'gemini' | 'openai' | 'local';
 
 export const providerNames: Record<Provider, string> = {
   claude: 'Claude API',
+  gemini: 'Gemini API',
   openai: 'OpenAI-compatible',
   local: 'Local model',
 };
 
 export const providerDefaults: Record<Provider, { address: string; model: string }> = {
   claude: { address: 'https://api.anthropic.com', model: 'claude-opus-5-6' },
+  gemini: { address: 'https://generativelanguage.googleapis.com/v1beta/openai', model: '' },
   openai: { address: 'https://api.openai.com/v1', model: '' },
   local: { address: 'http://127.0.0.1:11434/v1', model: '' },
 };
@@ -109,10 +111,10 @@ const at = (ws: string) => `/api/workspaces/${enc(ws)}/assistant`;
 export const getConfig = (api: Api) => api.send('GET', admin, undefined, isConfig);
 export const saveConfig = (api: Api, change: Change) => api.send('PUT', admin, change, isConfig);
 
-/** Whether the workspace's users may ask; false on any refusal. */
-export async function assistantEnabled(api: Api, ws: string): Promise<boolean> {
+/** Whether the workspace's users may ask; null when the server did not say. */
+export async function assistantEnabled(api: Api, ws: string): Promise<boolean | null> {
   const res = await api.send<unknown>('GET', at(ws));
-  return res.ok && isObj(res.data) && res.data.enabled === true;
+  return res.ok && isObj(res.data) && typeof res.data.enabled === 'boolean' ? res.data.enabled : null;
 }
 
 export const previewRequest = (api: Api, ws: string, input: Input): Promise<ApiResult<Preview>> =>

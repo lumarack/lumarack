@@ -3,8 +3,9 @@
   pane's host, with its environment word, a group each for CPU, memory, swap,
   disk, load, uptime and network rates from the pane's own terminal, and a
   hardware group from the Redfish cache. Clicking the values opens the detail
-  view. A narrow bar drops the least important groups first, never one that is
-  high or critical. Every value is a number the client checked again, shown as
+  view. Compact (the default) is one line at any width; comfortable has
+  bordered groups, graphs and may wrap. A narrow bar drops the least
+  important groups first; one that is high or critical leaves last. Every value is a number the client checked again, shown as
   text; anything else reads "unavailable". The bar never makes a BMC poll
   or an SSH command happen by itself: the terminal's server decides.
 -->
@@ -15,6 +16,8 @@
   import Activity from '@lucide/svelte/icons/activity';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import FoldVertical from '@lucide/svelte/icons/fold-vertical';
+  import UnfoldVertical from '@lucide/svelte/icons/unfold-vertical';
   import { getApi } from '../api';
   import Badge from '../components/Badge.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -28,6 +31,7 @@
   import Sparkline from './Sparkline.svelte';
   import { statIcons } from './stat-icons';
   import StatsDetail from './StatsDetail.svelte';
+  import { statsSize } from './stats-size.svelte';
   import { historyText, levelOf, loadHidden, percent, rateText, saveHidden, sizeText, stateTexts, statNames, uptimeText, type Hardware, type Level, type Place, type StatKey } from './stats';
   import type { Pane } from './tabs.svelte';
 
@@ -115,6 +119,7 @@
   }
   const shows = (key: StatKey) => !hidden.includes(key);
   let detail = $state(false);
+  const compact = $derived(statsSize.value === 'compact');
   const live = $derived(!!pane && on && !session?.statsState && !!st);
   // The view ends with what it shows.
   $effect(() => {
@@ -138,7 +143,7 @@
   </span>
 {/snippet}
 
-<section class="bar bar--{place}" aria-label="Host statistics{pane ? ` for ${pane.hostName}` : ''}">
+<section class="bar bar--{place}" class:compact aria-label="Host statistics{pane ? ` for ${pane.hostName}` : ''}">
   {#if pane}
     <span class="host label">{pane.hostName}</span>
     <EnvironmentTag environment={pane.environment} />
@@ -266,6 +271,17 @@
     >
       <Activity size={14} aria-hidden="true" />
     </button>
+    {#if on}
+      <button
+        type="button"
+        class="act"
+        aria-label={compact ? 'Make the statistics bar larger' : 'Make the statistics bar one compact line'}
+        title={compact ? 'Larger, with graphs' : 'Compact, one line'}
+        onclick={() => statsSize.set(compact ? 'comfortable' : 'compact')}
+      >
+        {#if compact}<UnfoldVertical size={14} aria-hidden="true" />{:else}<FoldVertical size={14} aria-hidden="true" />{/if}
+      </button>
+    {/if}
     <button
       type="button"
       class="act"
@@ -504,5 +520,98 @@
     .share {
       display: inline;
     }
+  }
+
+  /*
+   * Compact: always one line. The groups stand in order of importance, what
+   * is high first, and those that would wrap fall below the line's fixed
+   * height, where they are not drawn. The detail view has them all.
+   */
+  .compact {
+    padding-block: 0;
+  }
+
+  .compact .values {
+    --line: 1.5rem;
+    flex-wrap: wrap;
+    height: var(--line);
+    gap: 0 var(--space-3);
+    overflow: hidden;
+  }
+
+  .compact .stat {
+    height: var(--line);
+    gap: var(--space-1);
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .compact .msg {
+    line-height: var(--line);
+  }
+
+  .compact .stat > :global(svg:not(.meter)) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .compact .values :global(.spark) {
+    display: none;
+  }
+
+  .compact .values :global(.meter) {
+    width: 2.5rem;
+    height: var(--space-1);
+  }
+
+  .compact .rate {
+    min-width: 7ch;
+  }
+
+  /* In less room numbers go before meters. */
+  @container (max-width: 60rem) {
+    .compact .values {
+      column-gap: var(--space-2);
+    }
+
+    .compact .values :global(.meter) {
+      display: none;
+    }
+  }
+
+  .compact .stat--disk {
+    order: 1;
+  }
+
+  .compact .stat--network {
+    order: 2;
+  }
+
+  .compact .stat--load {
+    order: 3;
+  }
+
+  .compact .stat--hardware {
+    order: 4;
+  }
+
+  .compact .stat--swap {
+    order: 5;
+  }
+
+  .compact .stat--uptime {
+    order: 6;
+  }
+
+  .compact .stat.alert {
+    order: -1;
+  }
+
+  .compact .act {
+    padding-block: 0;
+    align-items: center;
   }
 </style>

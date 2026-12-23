@@ -27,6 +27,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/directory"
 	"github.com/lumarack/lumarack/internal/core/discovery"
 	"github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
@@ -66,6 +67,9 @@ func main() {
 		code := auditCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		stop()
 		os.Exit(code)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "capture" {
+		os.Exit(captureCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		// Secrets pass through memory; keep them out of core dumps.
@@ -178,7 +182,6 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			return err
 		}
 	}
-	go compose.PurgeSessions(ctx, users, logger)
 	heads := &headPublisher{log: auditLog, logger: logger}
 	headCtx, stopHeads := context.WithCancel(ctx)
 	headsDone := make(chan struct{})
@@ -197,9 +200,11 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
+	go compose.PurgeSessions(ctx, users, authz, logger)
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	go creds.RunExpiry(ctx, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
@@ -319,23 +324,47 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt, Self: self}
 	telnet := compose.Telnet(telnetCfg)
+	remote := compose.Remote(telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
-	var ssoIssuers api.SSOProviders
+	dir := directory.New(directory.Deps{DB: db.DB, Accounts: users, Groups: authz, Vault: vlt, Audit: auditLog, Log: logger})
+	users.SetDirectoryVerifier(dir.Verify)
+	issuers := signInIssuers{directory: dir}
+	checkCtx, stopChecks := context.WithCancel(ctx)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		dir.Run(checkCtx)
+	}()
+	defer func() { // before the database closes
+		stopChecks()
+		<-checked
+	}()
+	groupIssuers := map[string]string{}
 	if cfg.oidc.enabled() {
 		oc, err := cfg.oidc.build()
 		if err != nil {
 			return err
 		}
-		svc, err := oidc.New(oc, users, auditLog, logger)
+		svc, err := oidc.New(oc, users, auditLog, logger, oidc.WithGroups(authz))
 		if err != nil {
 			return err
 		}
-		sso, ssoIssuers = svc, svc
+		sso, issuers.oidc = svc, svc
+		for _, p := range svc.Providers() {
+			if p.Groups {
+				groupIssuers[p.ID] = p.Issuer
+			}
+		}
 		logger.Info("OIDC sign-in on", "providers", len(oc.Providers))
+	}
+	if err := authz.DropOldIssuers(ctx, groupIssuers); err != nil {
+		return err
 	}
 	return api.NewServer(api.Config{
 		OIDC:           sso,
-		SSOProviders:   ssoIssuers,
+		SSOProviders:   issuers,
+		Directory:      dir,
+		GroupMappings:  authz,
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
 		TrustedProxies: cfg.trustedProxies,
@@ -349,6 +378,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote),
 		TLSPins:        pins,
 		Redfish:        redfish,
 		Discovery:      disc,
@@ -357,7 +387,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			Vault: vlt, AppVersion: appVersion()}),
 		Terminals:      ssh,
 		Telnet:         telnet,
-		Remote:         compose.Remote(telnetCfg, auditLog),
+		Remote:         remote,
 		Assistant:      compose.Assistant(telnetCfg),
 		Recordings:     recordings,
 		Runs:           runs,

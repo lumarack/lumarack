@@ -25,6 +25,9 @@ import (
 const (
 	// ProviderClaude is the Claude API (or a gateway speaking it).
 	ProviderClaude = "claude"
+	// ProviderGemini is the Gemini API, through its OpenAI-compatible
+	// endpoint at one fixed address.
+	ProviderGemini = "gemini"
 	// ProviderOpenAI is any OpenAI-compatible address.
 	ProviderOpenAI = "openai"
 	// ProviderLocal is a model on this computer or its private network,
@@ -36,6 +39,7 @@ const (
 const (
 	DefaultClaudeURL   = "https://api.anthropic.com"
 	DefaultClaudeModel = "claude-opus-5-6"
+	GeminiURL          = "https://generativelanguage.googleapis.com/v1beta/openai"
 	DefaultOpenAIURL   = "https://api.openai.com/v1"
 	DefaultLocalURL    = "http://127.0.0.1:11434/v1"
 	DefaultDailyLimit  = 200
@@ -54,6 +58,11 @@ const (
 // for: an edited row or a restored one cannot send it anywhere else (T150).
 func keyBinding(provider, base string) []byte {
 	return []byte("assistant/api-key\x00" + provider + "\x00" + base)
+}
+
+// known reports whether provider is one of the four.
+func known(provider string) bool {
+	return slices.Contains([]string{ProviderClaude, ProviderGemini, ProviderOpenAI, ProviderLocal}, provider)
 }
 
 // Audit actions.
@@ -249,7 +258,7 @@ func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Con
 	cfg, err := s.configure(ctx, actorID, ch)
 	if err != nil {
 		provider := ch.Provider
-		if !slices.Contains([]string{ProviderClaude, ProviderOpenAI, ProviderLocal}, provider) {
+		if !known(provider) {
 			provider = "unknown"
 		}
 		reason := "failed"
@@ -270,10 +279,11 @@ func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Con
 }
 
 func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Config, error) {
-	switch ch.Provider {
-	case ProviderClaude, ProviderOpenAI, ProviderLocal:
-	default:
+	if !known(ch.Provider) {
 		return Config{}, invalid("provider")
+	}
+	if ch.Provider == ProviderGemini {
+		ch.BaseURL = GeminiURL
 	}
 	ep, err := parseEndpoint(ch.Provider, ch.BaseURL)
 	if err != nil {
@@ -322,7 +332,7 @@ func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Con
 			return Config{}, fmt.Errorf("storing the key: %w", err)
 		}
 	}
-	if ch.Enabled && ch.Provider == ProviderClaude && secretID == "" {
+	if ch.Enabled && (ch.Provider == ProviderClaude || ch.Provider == ProviderGemini) && secretID == "" {
 		return Config{}, invalid("API key")
 	}
 	// A key never crosses a network unencrypted (T150).

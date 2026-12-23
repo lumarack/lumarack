@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lumarack/lumarack/internal/api"
+	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/oidc"
 )
 
@@ -29,10 +31,13 @@ type oidcFile struct {
 		RequiredAMR      string   `yaml:"required_amr"`
 		// RequiredClaim limits who may sign in to tokens whose claim of that
 		// name is one of RequiredClaimValues; provision needs it.
-		RequiredClaim        string   `yaml:"required_claim"`
-		RequiredClaimValues  []string `yaml:"required_claim_values"`
-		MaxProvisionsPerHour int      `yaml:"max_provisions_per_hour"`
-		CAFile               string   `yaml:"ca_file"`
+		RequiredClaim       string   `yaml:"required_claim"`
+		RequiredClaimValues []string `yaml:"required_claim_values"`
+		// GroupsClaim names the claim with the user's groups, for the group
+		// roles an instance admin sets.
+		GroupsClaim          string `yaml:"groups_claim"`
+		MaxProvisionsPerHour int    `yaml:"max_provisions_per_hour"`
+		CAFile               string `yaml:"ca_file"`
 	} `yaml:"providers"`
 }
 
@@ -80,7 +85,7 @@ func (o oidcFile) build() (oidc.Config, error) {
 			ClientSecret: strings.TrimSpace(string(secret)), Scopes: p.Scopes, UsernameClaim: p.UsernameClaim,
 			Provision: p.Provision, RequiredACR: p.RequiredACR, RequiredAMR: p.RequiredAMR,
 			RequiredClaim: p.RequiredClaim, RequiredClaimValues: p.RequiredClaimValues,
-			MaxProvisionsPerHour: p.MaxProvisionsPerHour}
+			GroupsClaim: p.GroupsClaim, MaxProvisionsPerHour: p.MaxProvisionsPerHour}
 		clear(secret)
 		if p.CAFile != "" {
 			pem, err := readFile(p.CAFile, maxPEMBytes, false)
@@ -111,9 +116,23 @@ func (c config) oidcDetails(details map[string]any) {
 	details["oidc_redirect_base"] = c.oidc.RedirectBase
 	var parts []string
 	for _, p := range c.oidc.Providers {
-		parts = append(parts, fmt.Sprintf("%s=%s provision=%t acr=%q amr=%q claim=%q claim_values=%q max_provisions_per_hour=%d",
+		parts = append(parts, fmt.Sprintf("%s=%s provision=%t acr=%q amr=%q claim=%q claim_values=%q groups_claim=%q max_provisions_per_hour=%d",
 			p.ID, p.Issuer, p.Provision, p.RequiredACR, p.RequiredAMR, p.RequiredClaim,
-			strings.Join(p.RequiredClaimValues, ","), p.MaxProvisionsPerHour))
+			strings.Join(p.RequiredClaimValues, ","), p.GroupsClaim, p.MaxProvisionsPerHour))
 	}
 	details["oidc_providers"] = strings.Join(parts, "; ")
+}
+
+// signInIssuers resolves the providers an admin can link an account to: the
+// directory and, when configured, the single sign-on providers.
+type signInIssuers struct{ directory, oidc api.SSOProviders }
+
+func (s signInIssuers) Issuer(provider string) (string, bool) {
+	if provider == auth.ProviderDirectory {
+		return s.directory.Issuer(provider)
+	}
+	if s.oidc == nil {
+		return "", false
+	}
+	return s.oidc.Issuer(provider)
 }

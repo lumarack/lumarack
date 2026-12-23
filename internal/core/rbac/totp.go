@@ -25,11 +25,11 @@ var (
 // ActionRequireTOTP is the audit action for changing the requirement.
 const ActionRequireTOTP = "workspace.require_totp"
 
-// lacksFactor is true for an account with a password and no second factor
-// (u is the users table). An account without a password signs in only
-// through its identity provider, which owns the second factor, or not at
-// all (the desktop's local user).
-const lacksFactor = `u.password_hash <> '' AND u.totp_secret_ref IS NULL`
+// lacksFactor is true for an account with a password, here or in the
+// directory, and no second factor (u is the users table). A single sign-on
+// provider owns the second factor of an account without a password; the
+// desktop's local user signs in nowhere.
+const lacksFactor = `(u.password_hash <> '' OR u.external_provider IS 'directory') AND u.totp_secret_ref IS NULL`
 
 // secondFactor refuses a member of workspaceID who must enrol first. Callers
 // have established the membership, so it tells a stranger nothing.
@@ -119,7 +119,7 @@ type RequiringWorkspace struct {
 
 // TOTPRequiredBy returns userID's workspaces that require two-factor login.
 func (s *Service) TOTPRequiredBy(ctx context.Context, userID string) ([]RequiringWorkspace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.name FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.name FROM effective_memberships m JOIN workspaces w ON w.id = m.workspace_id
 		WHERE m.user_id = ? AND w.require_totp = 1 ORDER BY w.name`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing workspaces: %w", err)

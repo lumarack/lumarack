@@ -20,6 +20,7 @@ type bulkBody struct {
 	Remove   []string `json:"removeTags"`
 	Value    string   `json:"value"`
 	Confirm  string   `json:"confirm"`
+	Prod     []string `json:"prod"`
 }
 
 type bulkHostJSON struct {
@@ -37,7 +38,7 @@ func (h *inventoryHandlers) bulk(apply bool) http.HandlerFunc {
 		if !decodeJSONMax(w, r, &body, maxBulkBody) {
 			return
 		}
-		e := inventory.BulkEdit{Action: body.Action, Add: body.Add, Remove: body.Remove, Value: body.Value, Confirm: body.Confirm}
+		e := inventory.BulkEdit{Action: body.Action, Add: body.Add, Remove: body.Remove, Value: body.Value, Confirm: body.Confirm, Prod: body.Prod}
 		if body.Action == inventory.BulkMove {
 			folder, ok := folderRef(w, body.FolderID)
 			if !ok {
@@ -55,7 +56,7 @@ func (h *inventoryHandlers) bulk(apply bool) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "Choose one change and 1 to 500 hosts.")
 			return
 		case errors.Is(err, inventory.ErrBulkConfirm):
-			writeError(w, http.StatusConflict, "Type prod to delete prod hosts.")
+			writeError(w, http.StatusConflict, "Prod hosts are among them that were not confirmed. Look at the list again and type prod.")
 			return
 		case err != nil:
 			h.inventoryError(w, "editing hosts", err)

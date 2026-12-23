@@ -232,6 +232,49 @@ export interface HostSetup {
   asCopy?: boolean;
   /** An ID of host-icons.ts; absent for the detected or default icon. */
   icon?: string;
+  /** Logins stored and assigned with the host; their secrets go out once and never come back. */
+  logins?: (LoginInput & { endpoint?: number })[];
+}
+
+/** A login to store: a password or key typed here, or a key the server makes. */
+export interface LoginInput {
+  kind: 'ssh' | 'bmc' | 'vnc';
+  username?: string;
+  secretType?: 'password' | 'private_key';
+  secret?: string;
+  generate?: string;
+  /** Assign it to the host's folder instead of the host. */
+  forFolder?: boolean;
+}
+
+/** What assigns a login to a host: a new one, a stored one, or none of its own (inherit). */
+export type LoginChange = (LoginInput | { kind: LoginInput['kind']; profileId: string; forFolder?: boolean } | { kind: LoginInput['kind']; inherit: true }) & {
+  /** The VNC endpoint, and the consent to use its password on a path that does not prove the server. */
+  endpointId?: string;
+  unverified?: boolean;
+};
+
+export async function setHostLogin(api: Api, ws: string, host: string, change: LoginChange): Promise<ApiResult<Settings>> {
+  return mapped(await api.send('PUT', `${base(ws)}/hosts/${enc(host)}/login`, change, single(settingsOf)), (d) => settingsOf(d)!);
+}
+
+/** accepted and refused are the device's answer; unclear says nothing about the login. */
+export interface LoginTest {
+  result: 'accepted' | 'refused' | 'unclear';
+  message: string;
+}
+
+/** Tries a login on an endpoint, once, and saves nothing. */
+export function testLogin(
+  api: Api,
+  ws: string,
+  host: string,
+  endpoint: string,
+  input: { kind: LoginInput['kind']; username: string; secretType: 'password' | 'private_key'; secret: string; unverified?: boolean },
+): Promise<ApiResult<LoginTest>> {
+  const ok = (d: unknown): d is LoginTest =>
+    isObj(d) && (d.result === 'accepted' || d.result === 'refused' || d.result === 'unclear') && isStr(d.message);
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(endpoint)}/login-test`, input, ok);
 }
 
 export interface CreatedHost {
@@ -263,6 +306,7 @@ export async function createHostSetup(api: Api, ws: string, s: HostSetup) {
   if (s.endpoints.length > 0) body.endpoints = s.endpoints;
   if (s.tags.length > 0) body.tags = s.tags;
   if (Object.keys(s.settings).length > 0) body.settings = s.settings;
+  if (s.logins?.length) body.logins = s.logins;
   return mapped(await api.send('POST', `${base(ws)}/hosts`, body, single(createdHostOf)), (d) => createdHostOf(d)!);
 }
 
@@ -313,8 +357,9 @@ export interface BulkRequest {
   removeTags?: string[];
   /** environment and profiles: '' inherits. */
   value?: string;
-  /** "prod" when prod hosts are deleted. */
+  /** "prod" when prod hosts are deleted, and the hosts it was typed for. */
   confirm?: string;
+  prod?: string[];
 }
 
 /** One host of a preview or a result; name is '' for a host the caller cannot see. */
@@ -506,6 +551,9 @@ export const endpointKinds: readonly EndpointKind[] = ['ssh', 'bmc', 'https', 'v
 /** BMC drivers; '' lets discovery choose. Other kinds have no driver. */
 export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const;
 
+/** The drivers that can log in to a panel, each behind a switch per endpoint. */
+export const loginDrivers: Record<string, string> = { idrac: 'iDRAC 8 and 9', ilo: 'iLO 5 and 6', supermicro: 'Supermicro X11 to X13' };
+
 /** What only VNC and RDP endpoints have (R0.11): the path, and RDP's login name and sharing. */
 export interface RemoteSettings {
   via?: 'network' | 'ssh';
@@ -523,8 +571,12 @@ export interface Endpoint extends RemoteSettings {
   address: string;
   port: number;
   driver: string;
+  /** An untried driver may log in to this BMC with the stored login. */
+  experimentalLogin?: true;
   /** The path a VNC endpoint's consent was given for: "ssh", "direct" or "jump:<host ID>". */
   credentialPath?: string;
+  /** The key or certificate confirmed before the address or port changed: information, never trust. */
+  former?: { fingerprint: string; address: string; port: number };
 }
 
 function remoteOf(v: Obj, kind: string): RemoteSettings | null {
@@ -545,6 +597,11 @@ function remoteOf(v: Obj, kind: string): RemoteSettings | null {
   return out;
 }
 
+function formerOf(f: unknown): Pick<Endpoint, 'former'> {
+  if (!isObj(f) || !isStr(f.fingerprint) || !isStr(f.address) || typeof f.port !== 'number') return {};
+  return { former: { fingerprint: f.fingerprint, address: f.address, port: f.port } };
+}
+
 function endpointOf(v: unknown): Endpoint | null {
   if (!isObj(v) || !isStr(v.id) || !isStr(v.kind) || !(endpointKinds as readonly string[]).includes(v.kind)) return null;
   const driver = v.driver ?? '';
@@ -552,7 +609,7 @@ function endpointOf(v: unknown): Endpoint | null {
   const remote = remoteOf(v, v.kind);
   if (!remote) return null;
   const path = v.kind === 'vnc' && isStr(v.credentialPath) && v.credentialPath ? { credentialPath: v.credentialPath } : {};
-  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...remote, ...path };
+  return { id: v.id, kind: v.kind as EndpointKind, address: v.address, port: v.port, driver, ...(v.experimentalLogin === true ? { experimentalLogin: true as const } : {}), ...remote, ...path, ...formerOf(v.former) };
 }
 
 function endpointRefOf(v: unknown): EndpointRef | null {
@@ -606,6 +663,8 @@ export interface EndpointInput extends RemoteSettings {
   address: string;
   port: number;
   driver: string;
+  /** Only when editing, and only for those who may change it. */
+  experimentalLogin?: boolean;
 }
 
 export async function createEndpoint(api: Api, ws: string, host: string, kind: EndpointKind, input: EndpointInput) {

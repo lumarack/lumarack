@@ -50,7 +50,8 @@ func refusedOnDesktop(pattern string) bool {
 	}
 	_, path, _ := strings.Cut(pattern, " ")
 	return strings.HasPrefix(path, "/api/admin/users") || strings.HasPrefix(path, navigationPrefix) ||
-		strings.HasPrefix(path, "/api/auth/oidc/") || strings.HasSuffix(path, "/members") ||
+		strings.HasPrefix(path, "/api/auth/") || strings.HasPrefix(path, "/api/admin/directory") ||
+		strings.HasPrefix(path, "/api/admin/group-mappings") || strings.HasSuffix(path, "/members") ||
 		strings.Contains(path, "/members/") ||
 		// The desktop's user has no password, so no second factor (T1.8).
 		strings.HasPrefix(path, "/api/totp") || strings.HasPrefix(path, "/api/login/") ||

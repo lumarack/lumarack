@@ -34,9 +34,11 @@ func teamWindowMay(method, path, id string) bool {
 	case method == http.MethodGet && path == "/api/desktop/servers":
 		return true
 	case method == http.MethodPost:
-		// The socket ticket's own path is checked by its handler.
+		// The paths in a socket ticket and in a save are checked by their
+		// handlers.
 		return path == "/api/desktop/servers/"+id+"/web" || path == "/api/desktop/open-link" ||
-			path == "/api/desktop/socket-ticket"
+			path == "/api/desktop/socket-ticket" ||
+			path == "/api/desktop/save"
 	}
 	return false
 }

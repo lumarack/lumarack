@@ -230,3 +230,16 @@ func pathMatch(reqPath, cookiePath string) bool {
 	}
 	return len(reqPath) == len(cookiePath) || strings.HasSuffix(cookiePath, "/") || reqPath[len(cookiePath)] == '/'
 }
+
+// ValuesOf are the values of the cookies in names.
+func (j *Jar) ValuesOf(names map[string]bool) []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []string
+	for _, c := range j.cookies {
+		if names[c.Name] {
+			out = append(out, c.Value)
+		}
+	}
+	return out
+}

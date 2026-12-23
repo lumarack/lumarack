@@ -34,6 +34,10 @@ export interface Ended {
 export const hostKeyCodes = ['host_key_unconfirmed', 'host_key_changed', 'host_key_type'];
 /** Codes of a missing or refused credential, which the host's settings name. */
 export const credentialCodes = ['no_credential', 'auth_failed'];
+/** The same of a jump host in front of the host, whose own login is not at fault. */
+export const jumpLoginCodes = ['jump_no_credential', 'jump_auth_failed'];
+/** The same for a VNC endpoint's stored password. */
+export const vncPasswordCodes = ['password_rejected', 'credential_unusable', 'no_stored_password'];
 
 /** The end reasons the server sends as the close reason (T3.2a item 2). */
 const endTexts: Record<string, string> = {
@@ -45,7 +49,7 @@ const endTexts: Record<string, string> = {
   expired: 'Your session expired. Log in again to reconnect.',
   keepalive: 'The host stopped answering.',
   shutdown: 'The server is shutting down.',
-  pin_revoked: 'The host key pin was reset or removed.',
+  pin_revoked: 'Closed: the address or the confirmed host key of this host, or of a jump host, changed. Check the host key, then reconnect.',
   error: 'The connection was lost or the server failed. If it happens again, check the server log.',
   recording_failed: 'The terminal had to be recorded and its recording stopped (a limit or disk space). It was closed.',
   recording_unavailable: 'This terminal must be recorded, but recording is unavailable. Ask an admin.',

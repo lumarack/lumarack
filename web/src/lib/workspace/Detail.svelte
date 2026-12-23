@@ -34,6 +34,7 @@
     setHostNotes,
     setHostTags,
     settingKeys,
+    testConnection,
     updateEndpoint,
     type Endpoint,
     type EndpointInput,
@@ -47,6 +48,8 @@
     type Workspace,
   } from './api';
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
+  import LoginDialog from '../credentials/LoginDialog.svelte';
+  import type { Kind } from '../credentials/api';
   import EndpointDialog from './EndpointDialog.svelte';
   import HostIcon from './HostIcon.svelte';
   import { hostIcon } from './host-icons';
@@ -135,7 +138,8 @@
     | { kind: 'tags' }
     | { kind: 'settings' }
     | { kind: 'endpoint'; endpoint: Endpoint | null }
-    | { kind: 'delete-endpoint'; endpoint: Endpoint };
+    | { kind: 'delete-endpoint'; endpoint: Endpoint }
+    | { kind: 'login'; of: Kind; endpointId?: string; refused?: boolean };
 
   const api = getApi();
   const subject: Subject = $derived(row.kind === 'host' ? { host: row.host!.id } : { folder: row.folder!.id });
@@ -143,15 +147,23 @@
   const editable = $derived(canEdit(workspace.role));
   const isAdmin = $derived(workspace.role === 'admin');
 
+  /** Changing a login takes a right only workspace-wide admins hold (T45). */
+  const canLogins = $derived(isAdmin && !workspace.limited);
+
   let host = $state<HostDetail | null>(null);
   let settings = $state<Settings | null>(null);
   let loadError = $state('');
   let open = $state<Open | null>(null);
+  /** Leaving the page: nothing typed stays behind on a hidden one. */
+  export function closeDialogs() {
+    open = null;
+  }
   let busy = $state(false);
   let formError = $state('');
   let text = $state('');
   let profiles = $state<ProfileName[] | null>(null);
   let profilesError = $state('');
+  let loginMessage = $state('');
 
   const hostName = (id: string) => model.hostName(id);
   const environment = $derived(
@@ -198,6 +210,33 @@
     }
     host = h?.ok ? h.data : null;
     settings = st.data;
+    // A VNC endpoint names its login by ID only.
+    if (host?.endpoints.some((e) => e.credential)) void loadProfiles();
+  }
+
+  /** The logins the host's endpoints use: what each is and where it comes from. */
+  const logins = $derived.by(() => {
+    const out: { of: Kind; label: string; name: string; from: string; endpointId?: string }[] = [];
+    if (!host || !settings) return out;
+    for (const of of ['ssh', 'bmc'] as const) {
+      const key = `${of}_credential_profile` as const;
+      const r = settings.resolved[key];
+      if (!host.endpoints.some((e) => e.kind === of)) continue;
+      out.push({ of, label: of.toUpperCase(), name: r.value ? valueText(key, r, hostName) : 'None stored', from: r.value ? sourceText(r, subject) : '' });
+    }
+    const vnc = host.endpoints.filter((e) => e.kind === 'vnc');
+    for (const e of vnc) {
+      const name = e.credential ? (profiles?.find((p) => p.id === e.credential)?.name ?? 'A stored password') : 'None stored';
+      out.push({ of: 'vnc', label: vnc.length > 1 ? `VNC ${addr(e)}` : 'VNC', name, from: '', endpointId: e.id });
+    }
+    return out;
+  });
+
+  async function loginSaved(message: string) {
+    open = null;
+    loginMessage = message;
+    await load();
+    onChanged();
   }
 
   function begin(o: Open) {
@@ -398,7 +437,7 @@
                   {/if}
                   <!-- A new address or port removes the pin on the server; read it again. -->
                   {#key addr(e)}
-                    <HostKey {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
+                    <HostKey {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} former={e.former} />
                   {/key}
                   {#if desktop && onOpenTerminal}
                     <PortForwards {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
@@ -426,10 +465,11 @@
                       hostName={row.label}
                       endpointId={e.id}
                       {environment}
+                      former={e.former}
                       onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
                     />
                   {/key}
-                  {#if onOpenPanel && e.driver}
+                  {#if onOpenPanel && e.experimentalLogin}
                     <!-- Only a driver's shared session has a console lock (T4.3b). -->
                     <ConsoleLock {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
                   {/if}
@@ -444,6 +484,7 @@
                         {environment}
                         address={addr(e)}
                         refreshList={onRedfishChanged}
+                        onChangeLogin={canLogins ? (refused) => begin({ kind: 'login', of: 'bmc', endpointId: e.id, refused }) : undefined}
                       />
                     {/key}
                   {/if}
@@ -462,6 +503,28 @@
         </ul>
       {/if}
     </section>
+    {#if logins.length}
+      <section class="section" aria-labelledby="detail-logins">
+        <div class="section-head"><h3 id="detail-logins" class="label section-title">Logins</h3></div>
+        <ul class="list">
+          {#each logins as l (`${l.of}${l.endpointId ?? ''}`)}
+            <li class="endpoint">
+              <div class="endpoint-main">
+                <span class="small muted">{l.label}</span>
+                <span class="body value">{l.name}</span>
+                {#if l.from}<span class="small muted">{l.from}</span>{/if}
+              </div>
+              {#if canLogins}
+                <Button aria-label="Change {l.label} login" onclick={() => begin({ kind: 'login', of: l.of, endpointId: l.endpointId })}>
+                  {l.name === 'None stored' ? 'Enter login' : 'Change login'}
+                </Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if loginMessage}<p class="small muted" role="status">{loginMessage}</p>{/if}
+      </section>
+    {/if}
     <TelnetTargets
       {workspace}
       hostId={host.host.id}
@@ -538,6 +601,18 @@
     onSave={saveSettings}
     onClose={close}
   />
+{:else if open?.kind === 'login' && host}
+  <LoginDialog
+    workspace={workspace.id}
+    hostId={host.host.id}
+    hostName={row.label}
+    kind={open.of}
+    endpointId={open.endpointId}
+    folder={parent ? model.pathOf(parent).join(' / ') : ''}
+    refused={open.refused}
+    onDone={loginSaved}
+    onClose={close}
+  />
 {:else if open?.kind === 'icon'}
   <Dialog title="Icon of {row.label}" onClose={close}>
     <form class="lr-dialog__form" onsubmit={saveIcon}>
@@ -561,6 +636,7 @@
     jumpHost={!settings || settings.resolved.jump_host.valueHidden ? null : String(settings.resolved.jump_host.value ?? '')}
     {busy}
     error={formError}
+    onTest={(input) => testConnection(api, workspace.id, input)}
     onSave={saveEndpoint}
     onClose={close}
   />

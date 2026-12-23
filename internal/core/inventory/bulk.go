@@ -33,7 +33,7 @@ const BulkConfirmProd = "prod"
 var (
 	ErrInvalidBulk = errors.New("bulk edit is not valid")
 	// ErrBulkConfirm means prod hosts would be deleted and the
-	// confirmation was not typed.
+	// confirmation was not typed, or not for these.
 	ErrBulkConfirm = errors.New("deleting prod hosts needs the confirmation")
 )
 
@@ -49,6 +49,8 @@ type BulkEdit struct {
 	Value string
 	// Confirm is BulkConfirmProd when prod hosts are deleted.
 	Confirm string
+	// Prod are the hosts it was typed for: those the preview showed as prod.
+	Prod []string
 }
 
 func (e BulkEdit) valid() bool {
@@ -62,7 +64,7 @@ func (e BulkEdit) valid() bool {
 	case BulkSSHProfile, BulkBMCProfile:
 		return len(e.Value) <= 64
 	case BulkDelete:
-		return true
+		return len(e.Prod) <= MaxBulkHosts
 	}
 	return false
 }
@@ -155,7 +157,8 @@ func (s *Service) BulkPreview(ctx context.Context, actorID, workspaceID string, 
 }
 
 // BulkApply makes the change host by host. Deleting prod hosts needs
-// Confirm, judged by the environments at the time of the call.
+// Confirm and each of them in Prod, judged by the environments at the time
+// of the call: one that became prod after the preview is not covered.
 func (s *Service) BulkApply(ctx context.Context, actorID, workspaceID string, hostIDs []string, e BulkEdit) ([]BulkHost, error) {
 	ids, err := checkBulk(hostIDs, e)
 	if err != nil {
@@ -164,16 +167,17 @@ func (s *Service) BulkApply(ctx context.Context, actorID, workspaceID string, ho
 	out := make([]BulkHost, len(ids))
 	hosts := make([]Host, len(ids))
 	owns := make([]org.Settings, len(ids))
-	prod := false
+	unconfirmed := false
 	for i, hostID := range ids {
 		b, h, own, err := s.bulkHost(ctx, actorID, workspaceID, hostID)
 		b.Error = err
 		out[i], hosts[i], owns[i] = b, h, own
 		// A host whose environment cannot be read may be prod.
-		prod = prod || (err == nil && b.Environment == BulkConfirmProd) || (err != nil && !noAccess(err))
+		prod := (err == nil && b.Environment == BulkConfirmProd) || (err != nil && !noAccess(err))
+		unconfirmed = unconfirmed || prod && (e.Confirm != BulkConfirmProd || !slices.Contains(e.Prod, hostID))
 	}
 	if e.Action == BulkDelete {
-		if prod && e.Confirm != BulkConfirmProd {
+		if unconfirmed {
 			return nil, ErrBulkConfirm
 		}
 		s.bulkDelete(ctx, actorID, workspaceID, out, owns)

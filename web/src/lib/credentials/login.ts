@@ -1,0 +1,71 @@
+// A login being typed: a password, a pasted or loaded key, or a key for the
+// server to make. It lives in the open form only and is never kept.
+import type { Endpoint, LoginInput } from '../workspace/api';
+import type { Generate, Kind, Profile, SecretType } from './api';
+
+export interface LoginDraft {
+  username: string;
+  secretType: SecretType;
+  source: 'paste' | 'generate';
+  generate: Generate;
+  secret: string;
+}
+
+export const emptyDraft = (username = ''): LoginDraft => ({
+  username,
+  secretType: 'password',
+  source: 'paste',
+  generate: 'ed25519',
+  secret: '',
+});
+
+/** The largest key file that is read; a real key is far smaller. */
+export const maxKeyFile = 64 << 10;
+
+const isKey = (kind: Kind, d: LoginDraft) => kind === 'ssh' && d.secretType === 'private_key';
+export const generating = (kind: Kind, d: LoginDraft) => isKey(kind, d) && d.source === 'generate';
+
+/** What stops the draft, or ''. The server checks it fully. */
+export function draftError(kind: Kind, d: LoginDraft): string {
+  if (kind !== 'vnc' && d.username.trim() === '') return 'Enter the user name.';
+  if (!generating(kind, d) && d.secret === '') return isKey(kind, d) ? 'Paste or load the private key.' : 'Enter the password.';
+  return '';
+}
+
+/** The draft as the server takes it. */
+export function loginInput(kind: Kind, d: LoginDraft, forFolder = false): LoginInput {
+  const secret = generating(kind, d) ? { generate: d.generate } : { secret: d.secret };
+  return {
+    kind,
+    ...(kind === 'vnc' ? {} : { username: d.username.trim() }),
+    secretType: isKey(kind, d) ? 'private_key' : 'password',
+    ...secret,
+    ...(forFolder ? { forFolder } : {}),
+  };
+}
+
+/**
+ * Stored logins with the same kind and user name, to use instead of storing
+ * another one. Only names are compared: whether a password is the same is
+ * never said.
+ */
+export function sameUser(profiles: readonly Profile[] | null, kind: Kind, username: string): Profile[] {
+  const u = username.trim();
+  if (kind === 'vnc' || u === '') return [];
+  return (profiles ?? []).filter((p) => p.kind === kind && p.username === u);
+}
+
+export const profileText = (p: Profile) =>
+  p.username && !p.name.toLowerCase().includes(p.username.toLowerCase()) ? `${p.name} (user ${p.username})` : p.name;
+
+const loopback = (a: string) => /^(localhost|::1|127(\.\d{1,3}){3})$/i.test(a.trim());
+
+/** Password managers leave a field with these alone: it is another device's login. */
+export const noManager = { 'data-1p-ignore': '', 'data-lpignore': 'true', 'data-bwignore': '' } as const;
+
+/** Whether an admin's stored consent is for the path the endpoint takes now (inventory.CredentialPath). */
+export const consentHolds = (e: Endpoint, jumpHost: string) =>
+  !!e.credentialUnverified && e.credentialPath === (e.via === 'ssh' ? 'ssh' : jumpHost ? `jump:${jumpHost}` : 'direct');
+
+/** Through SSH to the host itself, the confirmed SSH connection proves who answers VNC. */
+export const provenPath = (e: Pick<Endpoint, 'via' | 'address'>) => e.via === 'ssh' && loopback(e.address);

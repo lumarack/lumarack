@@ -7,6 +7,7 @@
   replaced unless the user chose so. Each side shows its environment.
 -->
 <script lang="ts">
+  import { getChangeLogin } from '../credentials/change-login';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import PanelRight from '@lucide/svelte/icons/panel-right';
@@ -18,7 +19,6 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import { saveFilePicker } from '../importexport/api';
   import { getShell } from '../shell';
   import type { Environment } from '../types';
   import { resolvedSettings } from '../workspace/api';
@@ -50,12 +50,10 @@
   }
 
   let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect, hosts }: Props = $props();
+  const changeLogin = getChangeLogin();
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
-  // The same test as the export dialog: WebKitGTK has no Save As picker and
-  // no download handler.
-  const canDownload = !desktop || !!saveFilePicker();
   const env = $derived(pane.environment ?? 'none');
 
   const own = untrack(
@@ -461,7 +459,6 @@
       {#snippet view(side: Side)}
         <FileSide
           {side}
-          {canDownload}
           titled={side !== own || two}
           onCopy={two && other ? (rows) => void copy(side, rows) : undefined}
           onEdit={(name) => void edit(side, name)}
@@ -473,6 +470,17 @@
           dropping={over === side}
           onLeave={side === own ? undefined : () => (other = null)}
           onShowHostKey={side === own ? onShowHostKey : undefined}
+          onChangeLogin={side === own && changeLogin?.can(pane.workspace)
+            ? (refused) =>
+                changeLogin.open({
+                  workspace: pane.workspace,
+                  hostId: pane.hostId,
+                  hostName: pane.hostName,
+                  endpointId: pane.endpointId,
+                  kind: 'ssh',
+                  refused,
+                })
+            : undefined}
           bind:pathField={() => (side === own ? pathField : undefined), (v) => side === own && (pathField = v)}
         />
       {/snippet}

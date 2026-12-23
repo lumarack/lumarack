@@ -45,6 +45,12 @@ var (
 	ErrInUse             = errors.New("the credential profile is used by folders or hosts")
 	ErrWrongKind         = errors.New("the credential profile is of another kind")
 	ErrUnreadable        = errors.New("the stored secret cannot be read; replace it")
+	// ErrChanged refuses a change made for a login that someone changed
+	// meanwhile (T158).
+	ErrChanged = errors.New("the credential profile changed since it was read")
+	// ErrNoPrevious means that nothing can be undone: no earlier login is
+	// kept, or its time is over.
+	ErrNoPrevious = errors.New("no earlier login is kept for this credential profile")
 )
 
 // ErrNotAudited is joined to a returned error when its failure event could
@@ -54,7 +60,7 @@ var ErrNotAudited = errors.New("failure event not written")
 // refusals are the errors audited with their text. vault.ErrSealed is one:
 // a write while sealed is a refusal, not a fault.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrNameTaken, ErrInvalidKind, ErrInvalidUsername,
-	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable,
+	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable, ErrChanged, ErrNoPrevious,
 	ErrInvalidGenerate, ErrInvalidComment, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 func refused(err error) bool {
@@ -104,6 +110,7 @@ type Vault interface {
 	PutBoundSecretTx(ctx context.Context, tx *sql.Tx, binding, plaintext []byte) (string, error)
 	ReplaceBoundSecretTx(ctx context.Context, tx *sql.Tx, secretID string, binding, plaintext []byte) error
 	DeleteSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error
+	ExpireSecretTx(ctx context.Context, tx *sql.Tx, secretID string) error
 	BoundSecret(ctx context.Context, q vault.Querier, secretID string, binding []byte) ([]byte, error)
 }
 
@@ -120,12 +127,13 @@ type Service struct {
 	audit *audit.Log
 	vault Vault
 	authz Authorizer
+	now   func() time.Time
 }
 
 // New returns a service on db that encrypts secrets with v, checks reveal
 // and use with authz, and writes its audit events to log.
 func New(db *sql.DB, log *audit.Log, v Vault, authz Authorizer) *Service {
-	return &Service{db: db, audit: log, vault: v, authz: authz}
+	return &Service{db: db, audit: log, vault: v, authz: authz, now: time.Now}
 }
 
 // binding is the associated data that ties a profile's secret to the
@@ -185,6 +193,17 @@ func (s *Service) auditFailure(ctx context.Context, ev audit.Event, cause error)
 		return fmt.Errorf("%w (%w: %w)", cause, ErrNotAudited, err)
 	}
 	return cause
+}
+
+// Refusal returns the sentinel that a refused change wraps, or nil for any
+// other error. Its text never holds a submitted value.
+func Refusal(err error) error {
+	for _, r := range refusals {
+		if errors.Is(err, r) {
+			return r
+		}
+	}
+	return nil
 }
 
 // refusalText is the constant text of the refusal err wraps, never a

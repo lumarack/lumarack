@@ -50,11 +50,11 @@ export function certificateOf(data: unknown): Certificate | null {
 
 export const removeServer = (api: Api, server: string) => api.send<undefined>('DELETE', at(server));
 
-export const signIn = (api: Api, server: string, username: string, password: string) =>
+export const signIn = (api: Api, server: string, username: string, password: string, directory: boolean) =>
   api.send(
     'POST',
     at(server, '/sign-in'),
-    { username, password },
+    { username, password, directory },
     (v): v is { secondStep: boolean } => isObj(v) && typeof v.secondStep === 'boolean',
   );
 

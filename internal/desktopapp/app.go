@@ -98,7 +98,7 @@ type Options struct {
 	// DirectSockets is set on macOS and Linux: terminal sockets open on
 	// ws://127.0.0.1:<port> with a bound socket ticket.
 	DirectSockets bool
-	// SaveDialog opens the native Save panel for exports where the
+	// SaveDialog opens the native Save panel for downloads where the
 	// WebView has no showSaveFilePicker; nil leaves the route at 503.
 	SaveDialog api.SaveDialog
 	// ConfirmLocalTerminal asks the user, in a dialog of the operating
@@ -193,11 +193,16 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	purged := make(chan struct{})
 	go func() {
 		defer close(purged)
-		compose.PurgeSessions(bg, users, logger)
+		compose.PurgeSessions(bg, users, authz, logger)
 	}()
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	expired := make(chan struct{})
+	go func() {
+		defer close(expired)
+		creds.RunExpiry(bg, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
+	}()
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds, Vault: vlt})
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
@@ -233,6 +238,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		stopCollector()
 		stopBG()
 		<-purged
+		<-expired
 	}, func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
 		defer cancel()
@@ -315,6 +321,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Inventory:    inv,
 		Credentials:  creds,
 		HostKeys:     ssh,
+		Logins:       compose.Logins(creds, inv, authz, ssh, redfish, remote),
 		TLSPins:      pins,
 		Redfish:      redfish,
 		Discovery:    disc,

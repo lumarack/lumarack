@@ -24,7 +24,7 @@
 .lr-badge--unknown .lr-badge__dot { background: var(--status-unknown); }
 
 /* Environment tag */
-.lr-env { display: inline-flex; align-items: center; padding: 1px var(--space-2); border-radius: var(--radius-sm); border: 1px solid currentColor; font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.02em; background: var(--bg-100); }
+.lr-env { display: inline-flex; align-items: center; padding: 1px var(--space-2); border-radius: var(--radius-sm); border: 1px solid currentColor; font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: 0.02em; white-space: nowrap; background: var(--bg-100); }
 .lr-env--prod { color: var(--env-prod); }
 .lr-env--staging { color: var(--env-staging); }
 .lr-env--lab { color: var(--env-lab); }
@@ -37,8 +37,8 @@
 /* Input */
 .lr-field { display: flex; flex-direction: column; gap: var(--space-1); }
 .lr-field__label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-100); }
-.lr-field__help { font-size: 12px; line-height: 16px; color: var(--ink-200); }
-.lr-field__error { font-size: 12px; line-height: 16px; color: var(--status-crit); }
+.lr-field__help { font-size: 12px; line-height: 16px; color: var(--ink-200); margin: 0; }
+.lr-field__error { font-size: 12px; line-height: 16px; color: var(--status-crit); margin: 0; }
 .lr-input { min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--border-200); background: var(--bg-100); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-input::placeholder { color: var(--ink-200); }
 .lr-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -140,6 +140,10 @@
 .lr-setting .lr-input:disabled { background: var(--bg-200); color: var(--ink-200); cursor: not-allowed; }
 .lr-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
+/* Toolbar: a row of icon buttons whose words leave a narrow column to the icons; each needs a title */
+.lr-toolbar { container: lr-toolbar / inline-size; }
+@container lr-toolbar (max-width: 24rem) { .lr-toolbar__text { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; } }
+
 /* Command palette: a search field over a listbox of grouped results, in a dialog panel. */
 .lr-palette { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; max-width: 36rem; padding: var(--space-3); background: var(--bg-100); color: var(--ink-100); border: 1px solid var(--border-100); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); font-family: var(--font-sans); box-sizing: border-box; }
 .lr-palette__input { width: 100%; }
@@ -188,6 +192,14 @@
 .lr-menu__item { gap: var(--space-2); }
 .lr-menu__item svg, .lr-palette__option svg { flex: none; width: 16px; height: 16px; color: var(--ink-200); }
 .lr-menu__item--danger svg { color: inherit; }
+.lr-menu__item[aria-current] { background: var(--accent-subtle); font-weight: 600; }
+.lr-menu__item .lr-menu__current { margin-left: auto; color: var(--ink-100); }
+
+/* The page on screen, in the top bar: a line below, a raised ground and full-strength text; the others stay quieter. */
+.lr-navlink { position: relative; color: var(--ink-200); }
+.lr-navlink:hover { color: var(--ink-100); }
+.lr-navlink[aria-current] { background: var(--bg-200); color: var(--ink-100); }
+.lr-navlink[aria-current]::after { content: ''; position: absolute; inset: auto var(--space-2) 0; border-bottom: 3px solid var(--accent-text); border-radius: var(--radius-sm); }
 
 /* Nothing in the palette is cut off: long names wrap. */
 .lr-palette__option { flex-wrap: wrap; padding-block: var(--space-1); }
@@ -195,7 +207,7 @@
 .lr-palette__detail { white-space: normal; overflow-wrap: anywhere; }
 
 /* Page: a screen with a header and sections. It scrolls at the window's edge; its content keeps a readable width on the left, and running text wraps. --page-max narrows a page of forms. */
-.lr-page { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.lr-page { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .lr-page > * { box-sizing: border-box; min-width: 0; max-width: var(--page-max, 80rem); }
 .lr-page p { max-width: 48rem; overflow-wrap: anywhere; }
 .lr-page .lr-empty { align-items: flex-start; padding: var(--space-3) 0; text-align: left; }

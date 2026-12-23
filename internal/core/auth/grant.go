@@ -125,7 +125,14 @@ func (s *Service) RedeemDesktopGrant(ctx context.Context, code, verifier, ip str
 	if err != nil {
 		return "", Session{}, fmt.Errorf("reading session: %w", err)
 	}
-	token, sess, err = s.insertSession(ctx, tx, policy, user, ip)
+	open, ok, err := sessionOpening(ctx, tx, g.session, user.ID)
+	if err != nil {
+		return "", Session{}, err
+	}
+	if !ok || !open.recheckBy.IsZero() && !s.now().Before(open.recheckBy) {
+		return "", Session{}, ErrGrantInvalid
+	}
+	token, sess, err = s.insertSession(ctx, tx, policy, user, ip, open)
 	if err != nil {
 		return "", Session{}, err
 	}

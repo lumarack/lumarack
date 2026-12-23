@@ -132,11 +132,11 @@ const objectQuery = `WITH RECURSIVE up (id, parent_id, depth) AS (
 		UNION ALL
 		SELECT f.id, f.parent_id, up.depth + 1 FROM folders f JOIN up ON f.id = up.parent_id
 		WHERE f.workspace_id = ?2 AND up.depth <= ?4)
-	SELECT 'm', role, fleet, scope, '', 0 FROM memberships WHERE user_id = ?1 AND workspace_id = ?2
+	SELECT 'm', role, fleet, scope, '', 0 FROM effective_memberships WHERE user_id = ?1 AND workspace_id = ?2
 	%s
 	UNION ALL
 	SELECT 'f', coalesce(g.role, ''), coalesce(g.fleet, 0), coalesce(up.parent_id, ''), up.id, up.depth
-	FROM up LEFT JOIN folder_grants g ON g.workspace_id = ?2 AND g.user_id = ?1 AND g.folder_id = up.id`
+	FROM up LEFT JOIN effective_grants g ON g.workspace_id = ?2 AND g.user_id = ?1 AND g.folder_id = up.id`
 
 var (
 	hostQuery = fmt.Sprintf(objectQuery, `(SELECT folder_id FROM hosts WHERE workspace_id = ?2 AND id = ?3)`,
@@ -177,7 +177,7 @@ func (s *Service) AuthorizeSomeHost(ctx context.Context, userID string, perm Per
 		return ErrForbidden
 	}
 	var scope Scope
-	err := s.db.QueryRowContext(ctx, `SELECT scope FROM memberships WHERE user_id = ?1 AND workspace_id = ?2`,
+	err := s.db.QueryRowContext(ctx, `SELECT scope FROM effective_memberships WHERE user_id = ?1 AND workspace_id = ?2`,
 		userID, workspaceID).Scan(&scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotMember
@@ -196,7 +196,7 @@ func (s *Service) AuthorizeSomeHost(ctx context.Context, userID string, perm Per
 	}
 	var found bool
 	err = s.db.QueryRowContext(ctx, `WITH RECURSIVE down (id) AS (
-			SELECT folder_id FROM folder_grants WHERE workspace_id = ?2 AND user_id = ?1 AND role = ?3
+			SELECT folder_id FROM effective_grants WHERE workspace_id = ?2 AND user_id = ?1 AND role = ?3
 			UNION
 			SELECT f.id FROM folders f JOIN down d ON f.parent_id = d.id WHERE f.workspace_id = ?2)
 		SELECT EXISTS (SELECT 1 FROM hosts h JOIN down d ON d.id = h.folder_id WHERE h.workspace_id = ?2)`,
@@ -244,7 +244,16 @@ func (s *Service) authorizeObject(ctx context.Context, kind objectKind, userID s
 		case "h":
 			hostFound = true
 		case "f":
-			chain = append(chain, chainRow{id: d, parentID: c, depth: depth, grant: Grant{FolderID: d, Role: Role(a), Fleet: b == 1}})
+			row := chainRow{id: d, parentID: c, depth: depth}
+			if a != "" {
+				row.grants = []Grant{{FolderID: d, Role: Role(a), Fleet: b == 1}}
+			}
+			// A folder with a grant by hand and one from a group comes twice.
+			if i := slices.IndexFunc(chain, func(o chainRow) bool { return o.id == d && o.depth == depth }); i >= 0 {
+				chain[i].grants = append(chain[i].grants, row.grants...)
+				continue
+			}
+			chain = append(chain, row)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -283,12 +292,11 @@ func (s *Service) authorizeObject(ctx context.Context, kind objectKind, userID s
 	return ErrNotVisible
 }
 
-// chainRow is one folder of an ancestor walk with the member's grant on it
-// (Role empty when there is none).
+// chainRow is one folder of an ancestor walk with the member's grants on it.
 type chainRow struct {
 	id, parentID string
 	depth        int
-	grant        Grant
+	grants       []Grant
 }
 
 // chainGrants checks that chain is one path from the object's folder up to
@@ -306,9 +314,7 @@ func chainGrants(chain []chainRow) ([]Grant, error) {
 			return nil, errCorrupt
 		}
 		seen[r.id] = true
-		if r.grant.Role != "" {
-			grants = append(grants, r.grant)
-		}
+		grants = append(grants, r.grants...)
 	}
 	if len(chain) > 0 && chain[len(chain)-1].parentID != "" {
 		return nil, errCorrupt
@@ -373,9 +379,9 @@ func (s *Service) Visible(ctx context.Context, userID, workspaceID string) (Visi
 		return VisibleSet{}, ErrForbidden
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT 'm', role, scope FROM memberships WHERE user_id = ?1 AND workspace_id = ?2
+		SELECT 'm', role, scope FROM effective_memberships WHERE user_id = ?1 AND workspace_id = ?2
 		UNION ALL
-		SELECT 'g', folder_id, '' FROM folder_grants WHERE user_id = ?1 AND workspace_id = ?2`, userID, workspaceID)
+		SELECT DISTINCT 'g', folder_id, '' FROM effective_grants WHERE user_id = ?1 AND workspace_id = ?2`, userID, workspaceID)
 	if err != nil {
 		return VisibleSet{}, fmt.Errorf("reading membership and grants: %w", err)
 	}

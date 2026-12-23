@@ -34,9 +34,11 @@
     address?: string;
     /** Reads the workspace's status list again, after a power action. */
     refreshList?: () => void;
+    /** Opens the host's BMC login; only for those who may change it. */
+    onChangeLogin?: (refused: boolean) => void;
   }
 
-  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList }: Props = $props();
+  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin }: Props = $props();
 
   /** The cache changes in the background; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -216,6 +218,10 @@
       {polled}{#if status.stale}{' '}<Badge status="unknown" label="Stale" />{/if}
     </p>
     {#if help}<p class="small help">{help}</p>{/if}
+    {#if onChangeLogin && (status.state === 'auth_failed' || status.state === 'no_profile')}
+      {@const refused = status.state === 'auth_failed'}
+      <div><Button onclick={() => onChangeLogin(refused)}>{refused ? 'Enter the new login' : 'Enter a login'}</Button></div>
+    {/if}
     {#if status.snapshot}
       {@const snap = status.snapshot}
       {#each snap.systems as s, i (i)}

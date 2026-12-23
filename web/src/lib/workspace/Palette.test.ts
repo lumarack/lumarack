@@ -309,7 +309,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     const labels = options().map((o) => o.textContent?.trim());
-    expect(labels).toEqual(['Open credential profiles', 'Export workspace Client A…', 'Toggle light and dark theme', 'Switch to workspace Client B (viewer)']);
+    expect(labels).toEqual(['Open credential profiles', 'Export workspace Client A…', 'Switch to dark theme', 'Switch to workspace Client B (viewer)']);
   });
 
   it('opens the new host dialog from its action', async () => {
@@ -329,10 +329,11 @@ describe('command palette', () => {
     start();
     await openPalette();
     await type('theme');
-    await fireEvent.click(await screen.findByRole('option', { name: 'Toggle light and dark theme' }));
+    await fireEvent.click(await screen.findByRole('option', { name: 'Switch to dark theme' }));
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     expect(localStorage.getItem(themeKey)).toBe('dark');
-    expect(localStorage.length).toBe(1);
+    // The theme, the dark one to come back to, and that the system was followed.
+    expect(localStorage.length).toBe(3);
   });
 
   it('opens the credential profiles of the current workspace', async () => {

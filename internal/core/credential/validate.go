@@ -50,6 +50,26 @@ func validUsername(k Kind, u string) bool {
 	return true
 }
 
+// TypedLogin checks a login that a user typed to try it (R0.13, T157), as
+// creating a profile would, and returns it for one connection. The secret is
+// a copy, a key in the form it would be stored in; the caller calls Clear.
+func TypedLogin(k Kind, t SecretType, username string, secret []byte) (Credential, error) {
+	if !validKind(k, t) {
+		return Credential{}, ErrInvalidKind
+	}
+	if !validUsername(k, username) {
+		return Credential{}, ErrInvalidUsername
+	}
+	checked, err := checkSecret(t, secret)
+	if err != nil {
+		return Credential{}, err
+	}
+	if t == SecretPassword {
+		checked = bytes.Clone(checked)
+	}
+	return Credential{Username: username, SecretType: t, Secret: checked}, nil
+}
+
 // checkSecret validates a secret of type t. Its errors are constants that
 // never quote the secret. It returns the form to store: a password as
 // given, a private key re-encoded canonically (see canonicalPrivateKey).

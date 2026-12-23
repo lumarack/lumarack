@@ -40,6 +40,8 @@
   /** A request that answers with recovery codes is in flight. */
   let producing = $state(false);
 
+  const passwordLabel = $derived(status?.directoryPassword ? 'Your directory password' : 'Your Lumarack password');
+
   /** The key in groups of four, as authenticator apps show it. */
   const grouped = $derived(enrolment?.secret.replace(/(.{4})(?=.)/g, '$1 ') ?? '');
 
@@ -170,7 +172,7 @@
       </form>
     {:else if step === 'password'}
       <form class="lr-formrow" onsubmit={start} aria-label="Set up two-factor login">
-        <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
+        <Input label={passwordLabel} name="password" type="password" autocomplete="current-password" required bind:value={password} />
         <Button type="submit" variant="primary" disabled={busy}>Continue</Button>
         <Button disabled={busy} onclick={() => go('idle')}>Cancel</Button>
       </form>
@@ -181,7 +183,7 @@
           : 'The codes you have now stop working.'}
       </p>
       <form class="lr-formrow" onsubmit={change} aria-label={step === 'disable' ? 'Turn off two-factor login' : 'Make new recovery codes'}>
-        <Input label="Your Lumarack password" name="password" type="password" autocomplete="current-password" required bind:value={password} />
+        <Input label={passwordLabel} name="password" type="password" autocomplete="current-password" required bind:value={password} />
         <Input label="Code or recovery code" name="one-time-code" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength={32} required bind:value={code} />
         <Button type="submit" variant={step === 'disable' ? 'danger' : 'primary'} disabled={busy}>
           {step === 'disable' ? 'Turn off two-factor login' : 'Make new codes'}

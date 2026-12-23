@@ -20,7 +20,7 @@ type Assistant interface {
 	Status(ctx context.Context, userID, workspaceID string) (assistant.Config, error)
 	EndSession(ref string)
 	Preview(ctx context.Context, userID, workspaceID string, in assistant.Input) (assistant.Preview, error)
-	Start(ctx context.Context, userID, workspaceID, session string, in assistant.Input, hash string) (assistant.Job, error)
+	Start(ctx context.Context, userID, workspaceID string, session assistant.Session, in assistant.Input, hash string) (assistant.Job, error)
 	Job(userID, workspaceID, id string) (assistant.Job, error)
 	Cancel(userID, workspaceID, id string) error
 }
@@ -164,13 +164,17 @@ func (h *assistantHandlers) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
-	c, err := r.Cookie(SessionCookie)
-	if err != nil {
+	live, ok := liveFrom(r.Context())
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "Log in to continue.")
 		return
 	}
-	job, err := h.s.Start(r.Context(), sess.User.ID, r.PathValue(workspacePathValue), sessionRef(c.Value),
-		body.Input, body.Hash)
+	valid := func(ctx context.Context) bool {
+		s, err := live.check(ctx, false)
+		return err == nil && !s.User.PasswordChangeRequired
+	}
+	job, err := h.s.Start(r.Context(), sess.User.ID, r.PathValue(workspacePathValue),
+		assistant.Session{Ref: live.key, Valid: valid}, body.Input, body.Hash)
 	if err != nil {
 		h.fail(w, "asking the assistant", err)
 		return

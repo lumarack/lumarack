@@ -96,7 +96,7 @@ func (p *Pool) check(ctx context.Context, e *entry, now time.Time) {
 		return
 	}
 	// The credential, or the host's profile, changed: log out (Question 3).
-	rd := tlslegacy.Ready{EndpointID: e.key.endpointID, Address: e.key.address, Port: e.key.port,
+	rd := tlslegacy.Ready{EndpointID: e.key.endpointID, Driver: e.key.driver, Address: e.key.address, Port: e.key.port,
 		Fingerprint: e.key.fingerprint}
 	k, ok, err := p.resolve(ctx, e.key.workspaceID, e.key.hostID, rd)
 	switch {
@@ -107,6 +107,18 @@ func (p *Pool) check(ctx context.Context, e *entry, now time.Time) {
 		p.cfg.Logger.Error("checking a BMC session", "bmc_session", e.id, "err", err)
 	case !ok || k != e.key:
 		p.end(ctx, e, "profile", true)
+		return
+	}
+	// The switch for untried drivers was turned off, or is now for
+	// another driver (T173).
+	switch driver, on, err := p.cfg.Pins.ExperimentalLogin(ctx, e.key.workspaceID, e.key.hostID, e.key.endpointID); {
+	case errors.Is(err, tlslegacy.ErrNotFound):
+		p.end(ctx, e, "endpoint", false)
+		return
+	case err != nil:
+		p.cfg.Logger.Error("checking a BMC session", "bmc_session", e.id, "err", err)
+	case !on || driver != e.key.driver:
+		p.end(ctx, e, "switched_off", true)
 		return
 	}
 	if due {
@@ -135,7 +147,7 @@ func (p *Pool) keepAlive(ctx context.Context, e *entry) {
 	switch {
 	case err == nil:
 	case errors.Is(err, drivers.ErrSessionGone):
-		p.end(ctx, e, "bmc_dropped", false)
+		p.dropped(ctx, e)
 	case endReason(err) != "":
 		p.end(ctx, e, endReason(err), false)
 	case fails >= maxKeepAliveFails:
@@ -209,7 +221,7 @@ func (p *Pool) endIf(ctx context.Context, e *entry, reason string, logout bool, 
 			result = "failure"
 		}
 	}
-	e.jar.Clear()
+	e.forget()
 	ev := p.event("", e.key, "success")
 	ev.Details["phase"] = "end"
 	ev.Details["bmc_session"] = e.id

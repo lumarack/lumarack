@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/id"
@@ -26,7 +27,22 @@ type Endpoint struct {
 	Port           int
 	Driver         string
 	TLSFingerprint string
+	// ExperimentalLogin lets a driver that no real card has been tried with
+	// log in to this BMC (T173).
+	ExperimentalLogin bool
+	// Former is the pin the endpoint had before its address or port changed.
+	Former *FormerPin
 	Remote
+}
+
+// FormerPin is the confirmed key or certificate of an endpoint's earlier
+// address. It is information for whoever confirms the new one and is never
+// trusted by itself (R0.13, T161).
+type FormerPin struct {
+	Fingerprint string
+	Address     string
+	Port        int
+	RemovedAt   time.Time
 }
 
 // NewEndpoint describes an endpoint to create. Port 0 means the kind's
@@ -54,7 +70,13 @@ type EndpointUpdate struct {
 	// password assignment; they need manage_credentials.
 	Credential           *string
 	CredentialUnverified *bool
+	// ExperimentalLogin changes a BMC endpoint's switch, which decides where
+	// a stored password goes: it needs manage_credentials.
+	ExperimentalLogin *bool
 }
+
+// experimentalDrivers are the drivers that need the switch.
+var experimentalDrivers = []string{"idrac", "ilo", "supermicro"}
 
 // Endpoint kinds and their default ports.
 var defaultPorts = map[string]int{"ssh": 22, "bmc": 443, "https": 443, KindVNC: 5900, KindRDP: 3389}
@@ -339,6 +361,7 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			u.CredentialUnverified != nil {
 			return ErrInvalidVia
 		}
+		wasDriver, wasExperimental := e.Driver, e.ExperimentalLogin
 		moved := false
 		if u.Address != nil {
 			addr, err := cleanAddress(*u.Address)
@@ -360,6 +383,26 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 				return ErrInvalidDriver
 			}
 			e.Driver = *u.Driver
+		}
+		// The switch was for the device and driver it was turned on with.
+		if moved || e.Driver != wasDriver {
+			e.ExperimentalLogin = false
+		}
+		if u.ExperimentalLogin != nil {
+			if *u.ExperimentalLogin && !slices.Contains(experimentalDrivers, e.Driver) {
+				return ErrInvalidDriver
+			}
+			// Asked for anew, or turned off by hand.
+			if *u.ExperimentalLogin != e.ExperimentalLogin {
+				if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, []string{"experimental_login"},
+					ev.Details); err != nil {
+					return err
+				}
+			}
+			e.ExperimentalLogin = *u.ExperimentalLogin
+		}
+		if e.ExperimentalLogin || wasExperimental {
+			ev.Details["experimental_login"], ev.Details["was_experimental_login"] = e.ExperimentalLogin, wasExperimental
 		}
 		endpointDetails(ev.Details, hostID, e)
 		// Pins the move removes, recorded only once the update succeeded:
@@ -388,9 +431,10 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 				return fmt.Errorf("clearing redfish cache: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE endpoints SET address = ?, port = ?, driver = ?, tls_fingerprint = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE endpoints SET address = ?, port = ?, driver = ?, tls_fingerprint = ?,
+			experimental_login = ?
 			WHERE id = ? AND host_id = ? AND host_id IN (SELECT id FROM hosts WHERE workspace_id = ?)`,
-			e.Address, e.Port, e.Driver, e.TLSFingerprint, e.ID, hostID, workspaceID); err != nil {
+			e.Address, e.Port, e.Driver, e.TLSFingerprint, e.ExperimentalLogin, e.ID, hostID, workspaceID); err != nil {
 			return fmt.Errorf("updating endpoint: %w", err)
 		}
 		if moved {
@@ -399,6 +443,15 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			ev.Details["fingerprint_cleared"] = len(removed) > 0 || hadColumn
 			if len(removed) > 0 {
 				ev.Details["removed_pins"] = removed
+				// An endpoint has one kind of pin.
+				now := time.Now().UTC().Truncate(time.Second)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO endpoint_former_pins (endpoint_id, fingerprint, address, port, removed_at)
+					VALUES (?, ?, ?, ?, ?) ON CONFLICT (endpoint_id) DO UPDATE SET fingerprint = excluded.fingerprint,
+					address = excluded.address, port = excluded.port, removed_at = excluded.removed_at`,
+					e.ID, removed[0], oldAddress, oldPort, now.Unix()); err != nil {
+					return fmt.Errorf("remembering the former pin: %w", err)
+				}
+				e.Former = &FormerPin{Fingerprint: removed[0], Address: oldAddress, Port: oldPort, RemovedAt: now}
 			}
 			if len(pending) > 0 {
 				ev.Details["removed_pending"] = pending
@@ -415,7 +468,7 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 // changeRemote applies u to a VNC or RDP endpoint and checks the result as
 // a whole: an address allowed through SSH may not be one on the network.
 func changeRemote(e *Endpoint, u EndpointUpdate) error {
-	if u.Driver != nil && *u.Driver != "" {
+	if u.Driver != nil && *u.Driver != "" || u.ExperimentalLogin != nil && *u.ExperimentalLogin {
 		return ErrInvalidDriver
 	}
 	address := e.Address
@@ -519,8 +572,9 @@ type querier interface {
 // endpoints lists a host's endpoints. endpoints has no workspace_id, so
 // every query joins hosts and filters there (T12).
 func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]Endpoint, error) {
-	rows, err := q.QueryContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint
-		FROM endpoints e JOIN hosts h ON h.id = e.host_id
+	rows, err := q.QueryContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint, e.experimental_login,
+		f.fingerprint, f.address, f.port, f.removed_at
+		FROM endpoints e JOIN hosts h ON h.id = e.host_id LEFT JOIN endpoint_former_pins f ON f.endpoint_id = e.id
 		WHERE h.workspace_id = ? AND e.host_id = ? ORDER BY e.kind, e.address, e.id`, workspaceID, hostID)
 	if err != nil {
 		return nil, fmt.Errorf("listing endpoints: %w", err)
@@ -529,8 +583,15 @@ func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]En
 	out := []Endpoint{}
 	for rows.Next() {
 		var e Endpoint
-		if err := rows.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint); err != nil {
+		var former, address sql.NullString
+		var port, removed sql.NullInt64
+		if err := rows.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint, &e.ExperimentalLogin,
+			&former, &address, &port, &removed); err != nil {
 			return nil, fmt.Errorf("listing endpoints: %w", err)
+		}
+		if former.Valid {
+			e.Former = &FormerPin{Fingerprint: former.String, Address: address.String, Port: int(port.Int64),
+				RemovedAt: time.Unix(removed.Int64, 0).UTC()}
 		}
 		out = append(out, e)
 	}
@@ -547,10 +608,10 @@ func endpoints(ctx context.Context, q querier, workspaceID, hostID string) ([]En
 // endpoint reads one endpoint of a host of the workspace.
 func endpoint(ctx context.Context, q queryRower, workspaceID, hostID, endpointID string) (Endpoint, error) {
 	var e Endpoint
-	err := q.QueryRowContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint
+	err := q.QueryRowContext(ctx, `SELECT e.id, e.host_id, e.kind, e.address, e.port, e.driver, e.tls_fingerprint, e.experimental_login
 		FROM endpoints e JOIN hosts h ON h.id = e.host_id
 		WHERE h.workspace_id = ? AND e.host_id = ? AND e.id = ?`, workspaceID, hostID, endpointID).
-		Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint)
+		Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Driver, &e.TLSFingerprint, &e.ExperimentalLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remoteEndpoint(ctx, q, workspaceID, hostID, endpointID)
 	}

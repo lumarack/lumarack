@@ -37,6 +37,7 @@ var errNotFound = errors.New("not found")
 type conn struct {
 	c    *http.Client
 	base url.URL
+	// cred is sent with every request; nil sends none (TestLogin's first).
 	cred *credential.Credential
 	left int
 	// timeout bounds each request, body included; the poll's own
@@ -71,7 +72,9 @@ func (c *conn) do(ctx context.Context, method, path string, body []byte) ([]byte
 	if err != nil {
 		return nil, rf.ErrInvalid
 	}
-	req.Header.Set("Authorization", c.auth())
+	if c.cred != nil {
+		req.Header.Set("Authorization", c.auth())
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("OData-Version", "4.0")
 	if body != nil {
@@ -119,7 +122,7 @@ func (c *conn) do(ctx context.Context, method, path string, body []byte) ([]byte
 // "user:secret" pair or its base64 form. This is best effort: a hostile
 // BMC can re-encode the secret, but it already holds it.
 func (c *conn) echoes(raw []byte) bool {
-	if len(c.cred.Secret) == 0 {
+	if c.cred == nil || len(c.cred.Secret) == 0 {
 		return false
 	}
 	pair := make([]byte, 0, len(c.cred.Username)+1+len(c.cred.Secret))

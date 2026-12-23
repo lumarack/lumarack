@@ -48,6 +48,9 @@ func (t Target) URL(path string) string {
 // Headers on their own.
 type Auth struct {
 	Headers http.Header
+	// Key is a session key that the driver puts into request bodies
+	// (RequestRewriter); empty for most.
+	Key string
 	// KeepAliveEvery, if set, replaces the pool's KeepAlive interval; the
 	// pool clamps it.
 	KeepAliveEvery time.Duration

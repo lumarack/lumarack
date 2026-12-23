@@ -15,6 +15,7 @@
   import X from '@lucide/svelte/icons/x';
   import Button from '../components/Button.svelte';
   import type { Placement } from '../settings/store.svelte';
+  import { strip } from '../strip';
   import type { Macro } from './macro';
   import type { MacroStore } from './store.svelte';
 
@@ -53,7 +54,7 @@
 <!-- svelte-ignore a11y_interactive_supports_focus -- its buttons take the focus -->
 <div class="macrobar macrobar--{place}" role="toolbar" aria-label="Macros" onkeydown={onKey}>
   <Button variant="ghost" onclick={onPanel}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
-  <div class="list">
+  <div class="list" use:strip>
     {#each macros as m (m.id)}
       {@const key = store.shortcutOf(m)}
       <Button title={key ? `${m.name} (${key})` : m.name} onclick={() => onUse(m)}>
@@ -106,6 +107,7 @@
     min-width: 0;
     gap: var(--space-1);
     overflow-x: auto;
+    scrollbar-width: none; /* strip.ts */
     padding: var(--space-1);
   }
 

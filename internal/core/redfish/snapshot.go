@@ -5,6 +5,8 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+
+	"github.com/lumarack/lumarack/internal/core/credential"
 )
 
 // ResetTypes are the only ComputerSystem.Reset values Lumarack sends
@@ -55,6 +57,12 @@ var (
 	ErrNotBMC = errors.New("the endpoint is not a BMC")
 	// ErrAuth: the BMC refused the credential (401 or 403).
 	ErrAuth = errors.New("the BMC refused the credential")
+	// ErrUnasked: the BMC shows its systems without a login, so a test says
+	// nothing about one.
+	ErrUnasked = errors.New("the BMC did not ask for the login")
+	// ErrTestUnclear: a test sent its login and got no answer to it. It
+	// comes with the error that ended the test.
+	ErrTestUnclear = errors.New("the BMC did not say whether the login is right")
 	// ErrNoRedfish: the BMC serves no Redfish service root.
 	ErrNoRedfish = errors.New("the BMC does not serve Redfish")
 	// ErrUnreachable: the connection failed.
@@ -139,6 +147,15 @@ type Reader interface {
 	// It returns the BMC profile it resolved for the host, once known, so
 	// the caller's audit names it.
 	Reset(ctx context.Context, actorID string, t Target, system, resetType string) (profileID string, err error)
+}
+
+// LoginTester tries a login that is not saved (R0.13, T157).
+// internal/bmc/redfish implements it.
+type LoginTester interface {
+	// TestLogin reads the BMC's systems with login as actorID, over the
+	// actor's own pinned client. It stops at the first refusal, so that one
+	// test is one attempt.
+	TestLogin(ctx context.Context, actorID string, t Target, login credential.Credential) error
 }
 
 // PinReader reads an endpoint's pin with no user present, for the

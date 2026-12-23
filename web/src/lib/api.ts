@@ -388,6 +388,15 @@ export class Api {
     return { ok: true, status: res.status, data: res.data as T };
   }
 
+  /** send as a POST the user answers at their own pace, in a dialog of the system. */
+  async sendUntimed<T>(path: string, body: unknown, isValid: (data: unknown) => data is T): Promise<ApiResult<T>> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendUntimed: not an API path');
+    const res = await this.#request<unknown>('POST', path, body, true, false);
+    if (!res.ok) return res;
+    if (!isValid(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
+    return { ok: true, status: res.status, data: res.data };
+  }
+
   /** A POST whose refusal carries more than its message, kept in body. */
   async sendExplained(path: string, body: unknown): Promise<ApiResult<unknown> & { body?: unknown }> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendExplained: not an API path');
@@ -675,9 +684,12 @@ export class Api {
     }
   }
 
-  /** A 200 is the session; a 202 asks for the second factor and starts none. */
-  async login(username: string, password: string): Promise<ApiResult<LoginOutcome>> {
-    const res = await this.#request<unknown>('POST', '/api/login', { username, password }, false);
+  /**
+   * A 200 is the session; a 202 asks for the second factor and starts none.
+   * With directory, the password is the one of the LDAP directory.
+   */
+  async login(username: string, password: string, directory = false): Promise<ApiResult<LoginOutcome>> {
+    const res = await this.#request<unknown>('POST', directory ? '/api/login/directory' : '/api/login', { username, password }, false);
     if (res.ok && res.status === 202) {
       const secondFactor = secondFactorOf(res.data);
       if (!secondFactor) return { ok: false, kind: 'error', status: res.status, message: malformed };

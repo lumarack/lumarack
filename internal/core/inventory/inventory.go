@@ -47,7 +47,7 @@ var ErrNotAudited = errors.New("failure event not written")
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidNotes, ErrNameTaken, ErrInvalidIcon, ErrTooManyHosts,
 	ErrTooManyEndpoints, ErrInUse, ErrInvalidKind, ErrInvalidAddress, ErrInvalidPort, ErrInvalidDriver,
 	ErrInvalidTags, ErrTooManyTags, ErrInvalidFilter, ErrSmartFolderNotFound, ErrSmartFolderNameTaken,
-	ErrTooManySmartFolders, org.ErrInvalidSettings, org.ErrUnknownRef, org.ErrProfileAssignment,
+	ErrTooManySmartFolders, ErrInvalidLogin, org.ErrInvalidSettings, org.ErrUnknownRef, org.ErrProfileAssignment,
 	org.ErrFolderPermission, org.ErrJumpHostPermission}
 
 func refused(err error) bool {
@@ -56,7 +56,8 @@ func refused(err error) bool {
 			return true
 		}
 	}
-	return false
+	_, ok := errors.AsType[*LoginError](err)
+	return ok
 }
 
 // Service manages hosts and endpoints. Every write and its audit event

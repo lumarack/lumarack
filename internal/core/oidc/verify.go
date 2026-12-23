@@ -27,6 +27,24 @@ func (c *claims) username(name string) string {
 	return v
 }
 
+// groups returns the strings of the claim name, itself one or an array.
+func (c *claims) groups(name string) []string {
+	if name == "" {
+		return nil
+	}
+	list, ok := c.all[name].([]any)
+	if !ok {
+		list = []any{c.all[name]}
+	}
+	var out []string
+	for _, v := range list {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 var errBadToken = errors.New("oidc: ID token refused")
 
 // verify validates raw, the ID token from the token endpoint, for provider

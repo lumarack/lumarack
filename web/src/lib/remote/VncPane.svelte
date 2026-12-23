@@ -22,7 +22,8 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { getShell } from '../shell';
   import type { Edge, Pane } from '../terminal/tabs.svelte';
-  import { credentialCodes, hostKeyCodes } from '../terminal/session.svelte';
+  import { credentialCodes, hostKeyCodes, vncPasswordCodes } from '../terminal/session.svelte';
+  import { getChangeLogin } from '../credentials/change-login';
   import type { Environment } from '../types';
   import { getHost, resolvedSettings } from '../workspace/api';
   import { vncPath } from './remote';
@@ -46,6 +47,7 @@
   }
 
   let { pane, visible, focused = false, focusAsk = 0, isShortcut, onSplit, onClose, onReconnect, onShowHostKey, onMaximize, onNewWindow }: Props = $props();
+  const changeLogin = getChangeLogin();
 
   const api = getApi();
   const desktop = getShell()?.desktop?.() ?? false;
@@ -353,6 +355,21 @@
         <Button onclick={onShowHostKey}>Show host key</Button>
       {:else if credentialCodes.includes(session.ended.code)}
         <Button onclick={onShowHostKey}>Show host settings</Button>
+      {/if}
+      {#if vncPasswordCodes.includes(session.ended.code) && changeLogin?.can(pane.workspace)}
+        {@const refused = session.ended.code === 'password_rejected'}
+        <Button
+          variant="primary"
+          onclick={() =>
+            changeLogin.open({
+              workspace: pane.workspace,
+              hostId: pane.hostId,
+              hostName: pane.hostName,
+              endpointId: pane.endpointId,
+              kind: 'vnc',
+              refused,
+            })}>{refused ? 'Enter the new password' : 'Enter the password'}</Button
+        >
       {/if}
       <Button onclick={onReconnect}>Reconnect</Button>
     </div>

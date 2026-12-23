@@ -61,6 +61,7 @@
   import type { MacroRecorder } from '../macros/recorder.svelte';
   import { getHighlightRules } from './highlight-rules.svelte';
   import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
+  import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import type { Xterm } from './xterm';
 
@@ -133,6 +134,7 @@
     onMaximize,
     onExplain,
   }: Props = $props();
+  const changeLogin = getChangeLogin();
 
   /**
    * Set while a key or paste of the user is being handled, so that only
@@ -826,6 +828,20 @@
       {#if !plain && hostKeyCodes.includes(ended.code)}
         <Button onclick={onShowHostKey}>Show host key</Button>
       {:else if !plain && credentialCodes.includes(ended.code)}
+        {#if changeLogin?.can(tab.workspace)}
+          <Button
+            variant="primary"
+            onclick={() =>
+              changeLogin.open({
+                workspace: tab.workspace,
+                hostId: tab.hostId,
+                hostName: tab.hostName,
+                endpointId: tab.endpointId,
+                kind: 'ssh',
+                refused: ended.code === 'auth_failed',
+              })}>{ended.code === 'auth_failed' ? 'Enter the new login' : 'Enter a login'}</Button
+          >
+        {/if}
         <Button onclick={onShowHostKey}>Show host settings</Button>
       {/if}
       <Button onclick={onReconnect}>{local ? 'Open again' : 'Reconnect'}</Button>

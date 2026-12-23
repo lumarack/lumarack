@@ -175,9 +175,14 @@ func (s *Service) failed(ctx context.Context, actorID string, e *entry, err erro
 // server first.
 var ErrPasswordChange = errors.New("change your password on the server first")
 
-// SignIn signs in with a password. secondStep is true when the server also
+// ErrDirectory says that the server's directory gave no answer, or knows the
+// user but the server has no account for them.
+var ErrDirectory = errors.New("the server could not sign you in through its directory: sign in with the browser to see why")
+
+// SignIn signs in with a password, of the server or, with directory, of its
+// LDAP directory. secondStep is true when the server also
 // wants a code: give it to SecondStep.
-func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string, password []byte) (secondStep bool, err error) {
+func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string, password []byte, directory bool) (secondStep bool, err error) {
 	e, since, err := s.begin(ctx, actorID, serverID)
 	if err != nil {
 		return false, err
@@ -187,7 +192,11 @@ func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string
 			s.failed(ctx, actorID, e, err)
 		}
 	}()
-	r, err := s.post(ctx, e, "/api/login", "", map[string]string{"username": username, "password": string(password)})
+	path, how := "/api/login", "password"
+	if directory {
+		path, how = "/api/login/directory", "directory password"
+	}
+	r, err := s.post(ctx, e, path, "", map[string]string{"username": username, "password": string(password)})
 	if err != nil {
 		return false, err
 	}
@@ -197,13 +206,16 @@ func (s *Service) SignIn(ctx context.Context, actorID, serverID, username string
 		if e.ended != since {
 			return false, ErrSignedOut
 		}
-		e.totp = pending
+		e.totp, e.how = pending, how
 		return true, nil
 	}
 	if r.status == http.StatusTooManyRequests {
 		return false, ErrBusy
 	}
-	return false, s.start(ctx, actorID, e, since, r, "password")
+	if directory && r.status != http.StatusOK && r.status != http.StatusUnauthorized {
+		return false, ErrDirectory
+	}
+	return false, s.start(ctx, actorID, e, since, r, how)
 }
 
 // SecondStep finishes a sign-in with a code.
@@ -213,7 +225,7 @@ func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string
 		return err
 	}
 	s.mu.Lock()
-	pending, since := e.totp, e.ended
+	pending, how, since := e.totp, e.how, e.ended
 	s.mu.Unlock()
 	if pending == "" {
 		return ErrSignedOut
@@ -230,7 +242,7 @@ func (s *Service) SecondStep(ctx context.Context, actorID, serverID, code string
 	if r.status == http.StatusTooManyRequests {
 		return ErrBusy
 	}
-	return s.start(ctx, actorID, e, since, r, "password and code")
+	return s.start(ctx, actorID, e, since, r, how+" and code")
 }
 
 func random() string {

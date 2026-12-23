@@ -8,6 +8,8 @@ export interface TotpStatus {
   enabled: boolean;
   /** False for an account without a password or with enrolment off. */
   available: boolean;
+  /** The password asked for is the LDAP directory's, the only one the account has. */
+  directoryPassword?: boolean;
   recoveryCodesLeft: number;
   /** The caller's workspaces that require two-factor login. */
   requiredBy: { id: string; name: string }[];

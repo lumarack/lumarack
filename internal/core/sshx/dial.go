@@ -234,7 +234,7 @@ func (s *Service) markUsed(ctx context.Context, workspaceID string, hops []hop) 
 		if !h.used {
 			continue
 		}
-		if err := s.creds.MarkUsed(ctx, workspaceID, h.profile.ID, s.now()); err != nil {
+		if err := s.creds.MarkUsed(ctx, workspaceID, h.profile.ID, h.profile.Revision, s.now()); err != nil {
 			return fmt.Errorf("marking profile used: %w", err)
 		}
 	}

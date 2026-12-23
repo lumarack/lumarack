@@ -30,6 +30,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ActionLogin is the audit action of every OIDC sign-in attempt.
@@ -120,6 +121,10 @@ type ProviderConfig struct {
 	// groups claim. Provision requires it (review M2).
 	RequiredClaim       string
 	RequiredClaimValues []string
+	// GroupsClaim names the ID token claim with the user's groups, a string
+	// or an array of strings, that group mappings are matched with (R0.13).
+	// Empty means none; a token without the claim means no groups.
+	GroupsClaim string
 	// MaxProvisionsPerHour caps the users this provider may create in an
 	// hour; zero means DefaultMaxProvisionsPerHour.
 	MaxProvisionsPerHour int
@@ -152,6 +157,14 @@ type Auditor interface {
 // Option adjusts a Service, for tests.
 type Option func(*Service)
 
+// Groups gives users the rights mapped to their groups.
+type Groups interface {
+	ApplyGroups(ctx context.Context, userID string, from rbac.GroupIdentity, a rbac.GroupAnswer) error
+}
+
+// WithGroups applies the groups of each sign-in.
+func WithGroups(g Groups) Option { return func(s *Service) { s.groups = g } }
+
 // WithClock sets the clock.
 func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = now } }
 
@@ -159,6 +172,7 @@ func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = 
 type Service struct {
 	cfg         Config
 	accounts    Accounts
+	groups      Groups
 	audit       Auditor
 	log         *slog.Logger
 	now         func() time.Time
@@ -205,6 +219,9 @@ func (c Config) Validate() error {
 		if !providerID.MatchString(p.ID) || seen[p.ID] {
 			return fmt.Errorf("oidc provider id %q must be unique and match [a-z0-9-]{1,32}", p.ID)
 		}
+		if p.ID == auth.ProviderDirectory {
+			return fmt.Errorf("oidc provider id %q is the LDAP directory's; choose another", p.ID)
+		}
 		seen[p.ID] = true
 		iss, err := url.Parse(p.Issuer)
 		if err != nil || iss.Scheme != "https" || iss.Host == "" || iss.User != nil || iss.RawQuery != "" ||
@@ -215,7 +232,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("oidc provider %s: client_id and a client secret are required", p.ID)
 		}
 		if strings.TrimSpace(p.Name) == "" || len(p.Name) > 64 || len(p.Scopes) > maxScopes ||
-			len(p.UsernameClaim) > 64 || len(p.RequiredACR) > maxStringConf || len(p.RequiredAMR) > maxStringConf {
+			len(p.UsernameClaim) > 64 || len(p.GroupsClaim) > 64 || len(p.RequiredACR) > maxStringConf || len(p.RequiredAMR) > maxStringConf {
 			return fmt.Errorf("oidc provider %s: name, scopes or claims are out of bounds", p.ID)
 		}
 		for _, sc := range p.Scopes {
@@ -247,13 +264,20 @@ func (c Config) Validate() error {
 }
 
 // Public is a provider as the login screen lists it.
-type Public struct{ ID, Name string }
+type Public struct {
+	ID, Name string
+	// Groups: the provider's tokens carry groups.
+	Groups bool
+	// Issuer is for the group mappings; the login screen does not show it.
+	Issuer string
+}
 
 // Providers lists the configured providers in config order.
 func (s *Service) Providers() []Public {
 	out := make([]Public, 0, len(s.order))
 	for _, id := range s.order {
-		out = append(out, Public{ID: id, Name: s.providers[id].cfg.Name})
+		out = append(out, Public{ID: id, Name: s.providers[id].cfg.Name, Groups: s.providers[id].cfg.GroupsClaim != "",
+			Issuer: s.providers[id].cfg.Issuer})
 	}
 	return out
 }
@@ -433,6 +457,11 @@ func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionR
 	if err != nil {
 		return "", "", err
 	}
+	if acr := p.cfg.RequiredACR; acr != "" {
+		// Ask for the level that the token must show, so that a provider
+		// with several asks for the second factor. The token decides.
+		opts = append(opts, oauth2.SetAuthURLParam("acr_values", acr))
+	}
 	return d.oauth.AuthCodeURL(a.state, opts...), handle, nil
 }
 
@@ -537,6 +566,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		return fail(ReasonIDPError)
 	}
 	raw, _ := tok.Extra("id_token").(string)
+	asked := s.now()
 	var freshSince time.Time
 	if a.mode == modeLink {
 		freshSince = a.started
@@ -586,6 +616,17 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	}
 	switch {
 	case err == nil:
+		// The browser has no session yet, so none starts with the rights of a
+		// group the user has left. Without a groups claim they have none.
+		if s.groups != nil {
+			if err := s.groups.ApplyGroups(ctx, sess.User.ID, rbac.GroupIdentity{Provider: id, Issuer: identity.Issuer, Subject: subject},
+				rbac.GroupAnswer{Keys: claims.groups(p.cfg.GroupsClaim), Asked: asked}); err != nil {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return Outcome{}, "", sess.User.ID, subject, true,
+					fmt.Errorf("applying groups: %w", errors.Join(err, s.accounts.Revoke(rctx, token)))
+			}
+		}
 		return Outcome{Token: token, Session: sess, HeldSession: a.sessionRef}, "", sess.User.ID, subject, true, nil
 	case errors.Is(err, auth.ErrIssuerChanged):
 		return fail(ReasonIssuerChanged)

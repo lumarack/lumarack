@@ -13,10 +13,16 @@ import (
 	"github.com/lumarack/lumarack/internal/core/auth"
 )
 
-func (f *fakeAuth) ChangePassword(_ context.Context, userID string, current, next []byte, _ string) (string, auth.Session, error) {
+func (f *fakeAuth) ChangePassword(_ context.Context, userID, ref string, current, next []byte, _ string) (string, auth.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	known := false
+	for tok := range f.sessions {
+		known = known || sessionRef(tok) == ref
+	}
 	switch {
+	case !known:
+		return "", auth.Session{}, auth.ErrSessionInvalid
 	case f.changeErr != nil:
 		return "", auth.Session{}, f.changeErr
 	case len(next) < auth.MinPasswordLen:

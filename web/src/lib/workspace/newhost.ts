@@ -4,6 +4,7 @@
 // would inherit. Nothing here resolves a name or opens a connection: a
 // pasted target is only text split into fields.
 import type { EndpointKind, HostSetup, OwnSettings, RemoteSettings, ResolvedSetting, ResolvedSettings, SettingKey } from './api';
+import { draftError, loginInput, provenPath, type LoginDraft } from '../credentials/login';
 import { defaultFontSize, fontSizeHelp, fontSizeOf, linesOf, sourceText, valueText } from './detail';
 
 export const defaultPorts: Record<EndpointKind, number> = { ssh: 22, bmc: 443, https: 443, vnc: 5900, rdp: 3389 };
@@ -92,13 +93,28 @@ export interface EndpointRow {
   username?: string;
   domain?: string;
   share?: RemoteSettings['share'];
+  /** VNC only: '' (typed when connecting), 'new' for login, or a stored profile's ID. */
+  credential?: string;
+  /** An admin's consent, as the consentKey it was given for: a changed target or path is asked again (T138). */
+  consent?: string;
+  login?: LoginDraft;
 }
 
+/** The server and path a consent is for. */
+export const consentKey = (e: EndpointRow, f: Pick<HostForm, 'jumpHost' | 'folderId'>) =>
+  JSON.stringify([e.address.trim(), e.port.trim(), e.via ?? 'network', f.jumpHost, f.folderId]);
+
 /** What a VNC or RDP row sends beyond the other kinds; nothing for them. */
-export function remoteFields(e: EndpointRow): RemoteSettings {
+export function remoteFields(e: EndpointRow, f: Pick<HostForm, 'jumpHost' | 'folderId'>): RemoteSettings {
   if (e.kind !== 'vnc' && e.kind !== 'rdp') return {};
   const via = e.via ?? 'network';
-  if (e.kind === 'vnc') return { via };
+  if (e.kind === 'vnc') {
+    return {
+      via,
+      ...(e.credential && e.credential !== newLogin ? { credential: e.credential } : {}),
+      ...(e.credential && e.consent === consentKey(e, f) && !provenPath({ via, address: e.address }) ? { credentialUnverified: true } : {}),
+    };
+  }
   return {
     via,
     ...(e.username?.trim() ? { username: e.username.trim() } : {}),
@@ -107,8 +123,17 @@ export function remoteFields(e: EndpointRow): RemoteSettings {
   };
 }
 
+/** The choice that opens the fields of a new login; no profile has this ID. */
+export const newLogin = 'new';
+
 /** The dialog's fields. Empty settings inherit. */
 export interface HostForm {
+  /** The logins typed here, sent while sshProfile or bmcProfile is newLogin. */
+  sshLogin?: LoginDraft;
+  bmcLogin?: LoginDraft;
+  /** Assign them to the folder instead of the host. */
+  sshForFolder?: boolean;
+  bmcForFolder?: boolean;
   name: string;
   folderId: string | null;
   endpoints: EndpointRow[];
@@ -164,7 +189,7 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
       if (p === null) errors[`endpoints.${e.key}.port`] = 'The port must be a whole number from 1 to 65535.';
       else port = p;
     }
-    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '', ...remoteFields(e) };
+    return { kind: e.kind, address: e.address.trim(), port, driver: e.kind === 'bmc' ? e.driver : '', ...remoteFields(e, f) };
   });
   if (!endpoints.some((e) => e.kind === 'ssh')) {
     for (const e of filledRows(f.endpoints)) {
@@ -173,12 +198,29 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
     }
   }
   const settings: OwnSettings = {};
+  const logins: NonNullable<HostSetup['logins']> = [];
+  const typed = (kind: 'ssh' | 'bmc', d: LoginDraft | undefined, forFolder?: boolean) => {
+    const e = d ? draftError(kind, d) : 'Enter the login.';
+    if (e) errors[`login.${kind}`] = e;
+    else logins.push(loginInput(kind, d!, !!forFolder && f.folderId !== null));
+  };
+  if (canAssignProfiles) {
+    if (f.sshProfile === newLogin) typed('ssh', f.sshLogin, f.sshForFolder);
+    if (f.bmcProfile === newLogin && f.endpoints.some((e) => e.kind === 'bmc')) typed('bmc', f.bmcLogin, f.bmcForFolder);
+    filledRows(f.endpoints).forEach((e, i) => {
+      if (e.kind !== 'vnc' || e.credential !== newLogin) return;
+      const why = e.login ? draftError('vnc', e.login) : 'Enter the password.';
+      if (why) errors[`endpoints.${e.key}.login`] = why;
+      else logins.push({ ...loginInput('vnc', e.login!), endpoint: i });
+    });
+  }
   if (f.environment) settings.environment = f.environment;
-  if (canAssignProfiles && f.sshProfile) settings.ssh_credential_profile = f.sshProfile;
-  if (canAssignProfiles && f.bmcProfile) settings.bmc_credential_profile = f.bmcProfile;
+  if (canAssignProfiles && f.sshProfile && f.sshProfile !== newLogin) settings.ssh_credential_profile = f.sshProfile;
+  if (canAssignProfiles && f.bmcProfile && f.bmcProfile !== newLogin) settings.bmc_credential_profile = f.bmcProfile;
   if (f.jumpHost) settings.jump_host = f.jumpHost;
   const user = f.sshUser.trim();
-  if (user) {
+  // A login typed here brings its own user name.
+  if (user && !(canAssignProfiles && f.sshProfile === newLogin)) {
     if (userPattern.test(user)) settings.ssh_user = user;
     else errors.ssh_user = 'Letters, digits, ".", "_" and "-", not starting with "-".';
   }
@@ -197,7 +239,7 @@ export function buildSetup(f: HostForm, canAssignProfiles: boolean): { setup: Ho
   const badTag = tags.find((t) => !/^[A-Za-z0-9._-]{1,64}:\S/.test(t));
   if (badTag !== undefined) errors.tags = 'Each tag is key:value, one per line.';
   if (Object.keys(errors).length > 0) return { errors };
-  return { setup: { name, folderId: f.folderId, endpoints, tags, settings, ...(f.icon ? { icon: f.icon } : {}) } };
+  return { setup: { name, folderId: f.folderId, endpoints, tags, settings, ...(f.icon ? { icon: f.icon } : {}), ...(logins.length ? { logins } : {}) } };
 }
 
 /**
@@ -212,6 +254,7 @@ export function errorPlace(message: string, rows: EndpointRow[]): { field: strin
     if (row) return { field: `endpoints.${row.key}.address`, message: ep[2] };
   }
   if (message.startsWith('Settings: ')) return { field: 'settings', message: message.slice('Settings: '.length) };
+  if (message.startsWith('Login: ')) return { field: 'login', message: message.slice('Login: '.length) };
   if (message.startsWith('Tags: ')) return { field: 'tags', message: message.slice('Tags: '.length) };
   if (/host with that name/.test(message)) return { field: 'name', message };
   return { field: 'form', message };

@@ -21,6 +21,10 @@ import (
 
 	bmcdiscovery "github.com/lumarack/lumarack/internal/bmc/discovery"
 	"github.com/lumarack/lumarack/internal/bmc/drivers"
+	"github.com/lumarack/lumarack/internal/bmc/drivers/idrac8"
+	"github.com/lumarack/lumarack/internal/bmc/drivers/idrac9"
+	"github.com/lumarack/lumarack/internal/bmc/drivers/ilo"
+	"github.com/lumarack/lumarack/internal/bmc/drivers/supermicro"
 	"github.com/lumarack/lumarack/internal/bmc/proxy"
 	bmcredfish "github.com/lumarack/lumarack/internal/bmc/redfish"
 	bmcsession "github.com/lumarack/lumarack/internal/bmc/session"
@@ -133,13 +137,16 @@ func OwnPrefixes() ([]netip.Prefix, error) {
 }
 
 // PurgeSessions deletes expired sessions every SessionPurgeInterval until
-// ctx is cancelled.
-func PurgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
+// ctx is cancelled, and with them the group rights nothing keeps current.
+func PurgeSessions(ctx context.Context, users *auth.Service, authz *rbac.Service, logger *slog.Logger) {
 	ticker := time.NewTicker(SessionPurgeInterval)
 	defer ticker.Stop()
 	for {
 		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("purging expired sessions", "err", err)
+		}
+		if err := authz.DropStaleGroups(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("dropping old group rights", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -164,13 +171,20 @@ type BMCProxyConfig struct {
 }
 
 // BMCProxy builds the BMC proxy (T4.2) over the session pool (T4.3),
-// which shares driver logins. No driver is registered before T4.4b, so
-// every endpoint is served directly through the pin service.
+// which shares driver logins. The drivers were written from published
+// sources and tried with no real card, so each endpoint has a switch, off by
+// default (T173); the others are served directly through the pin service.
 func BMCProxy(cfg BMCProxyConfig) *proxy.Service {
 	return proxy.New(proxy.Config{Domain: cfg.Domain, Port: cfg.Port, Scheme: cfg.Scheme, Pins: cfg.Pins,
 		Upstreams: bmcsession.New(bmcsession.Config{Pins: cfg.Pins, Settings: cfg.Inventory, Credentials: cfg.Credentials,
-			Audit: cfg.Audit, Drivers: drivers.Registry{}, Direct: proxy.Direct(cfg.Pins), Logger: cfg.Logger}),
+			Audit: cfg.Audit, Drivers: BMCDrivers(), Direct: proxy.Direct(cfg.Pins), Logger: cfg.Logger}),
 		Audit: cfg.Audit, Logger: cfg.Logger, ClientIP: cfg.ClientIP})
+}
+
+// BMCDrivers are the families that can log in, in the order they look at a
+// card.
+func BMCDrivers() drivers.Registry {
+	return drivers.Registry{"idrac": {idrac9.New(), idrac8.New()}, "ilo": {ilo.New()}, "supermicro": {supermicro.New()}}
 }
 
 // Snapshots adapts *store.DB to the backup service.

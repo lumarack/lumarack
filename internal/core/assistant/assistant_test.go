@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,7 +139,8 @@ func newRig(t *testing.T) rig {
 	s := New(Deps{DB: db.DB, Inv: fakeInv{"h1": "web-01", "hidden": "secret-db"}, Authz: fakeAuthz{},
 		Vault: v, Audit: a, Guard: netguard.Guard{
 			Resolver: publicResolver{"api.example.com": "203.0.113.7", "api.anthropic.com": "203.0.113.8",
-				"inside.example.com": "127.0.0.1", "lan": "10.0.0.5", "meta": "169.254.169.254"},
+				"generativelanguage.googleapis.com": "203.0.113.9",
+				"inside.example.com":                "127.0.0.1", "lan": "10.0.0.5", "meta": "169.254.169.254"},
 			Own: func() ([]netip.Prefix, error) { return nil, nil },
 		}})
 	return rig{s, v, a}
@@ -208,10 +210,10 @@ func TestAskSendsWhatWasShown(t *testing.T) {
 		strings.ContainsRune(p.Message, 0x1b) || p.Redacted < 2 || !strings.Contains(p.Message, `"web-01"`) {
 		t.Errorf("preview:\n%s", p.Message)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, "other"); !errors.Is(err, ErrChanged) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, "other"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a different hash: %v", err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +365,30 @@ func TestClaudeRequest(t *testing.T) {
 	}
 }
 
+// Gemini has one fixed address and needs a key, which goes only there.
+func TestGemini(t *testing.T) {
+	t.Parallel()
+	s := newRig(t)
+	ch := Change{Enabled: true, Provider: ProviderGemini, BaseURL: "https://elsewhere.example.com", Model: "gemini-x", DailyLimit: 10}
+	if _, err := s.Configure(t.Context(), "admin", ch); !errors.Is(err, ErrInvalid) {
+		t.Fatal("turned on without a key:", err)
+	}
+	ch.Key = []byte("g-test")
+	cfg, err := s.Configure(t.Context(), "admin", ch)
+	if err != nil || cfg.BaseURL != GeminiURL || !cfg.HasKey {
+		t.Fatal(cfg, err)
+	}
+	req, err := newRequest(t.Context(), cfg, Preview{System: "s", Message: "m"}, []byte("g-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(req.Body)
+	if req.URL.String() != GeminiURL+"/chat/completions" || req.Header.Get("Authorization") != "Bearer g-test" ||
+		req.Header.Get("X-Api-Key") != "" || !strings.Contains(string(body), `"stream":true`) {
+		t.Errorf("%s %v %s", req.URL, req.Header, body)
+	}
+}
+
 func TestReadStream(t *testing.T) {
 	t.Parallel()
 	claude := func(stop string) string {
@@ -437,11 +463,11 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, ErrBusy) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second at once: %v", err)
 	}
 	if err := s.Cancel("u", "w", j.ID); err != nil {
@@ -455,7 +481,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		mu.Lock()
 		status = code
 		mu.Unlock()
-		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -465,7 +491,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		}
 	}
 	for range maxPerHour {
-		j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+		j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 		if errors.Is(err, ErrLimit) {
 			return
 		}
@@ -524,12 +550,21 @@ func TestSealedAndEndedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.vault.sealed = true
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrSealed) {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, vault.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 	s.vault.sealed = false
 	s.recheck = 10 * time.Millisecond
-	sealing, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	var ended atomic.Bool
+	expiring, err := s.Start(t.Context(), "u", "w", Session{Ref: "old", Valid: func(context.Context) bool { return !ended.Load() }}, in, p.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended.Store(true)
+	if got := wait(t, s.Service, expiring.ID); got.State != StateCancelled {
+		t.Errorf("session expired while running: %+v", got)
+	}
+	sealing, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +577,7 @@ func TestSealedAndEndedSessions(t *testing.T) {
 	s.vault.mu.Lock()
 	s.vault.sealed = false
 	s.vault.mu.Unlock()
-	j, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash)
+	j, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +693,10 @@ func TestKeyIsBoundToItsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(t.Context(), "u", "w", "sess", in, p.Hash); !errors.Is(err, vault.ErrCorrupt) || asked {
+	if _, err := s.Start(t.Context(), "u", "w", testSession, in, p.Hash); !errors.Is(err, vault.ErrCorrupt) || asked {
 		t.Fatalf("%v, asked %v", err, asked)
 	}
 }
+
+// testSession never ends by itself.
+var testSession = Session{Ref: "sess", Valid: func(context.Context) bool { return true }}

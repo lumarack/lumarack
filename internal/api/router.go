@@ -637,6 +637,13 @@ func (rt *router) relay(pattern string, a access, h http.HandlerFunc) {
 	})
 }
 
+// isDownloadRoute reports whether r matches a GET route that streams its
+// answer: a download, or whatever a team server is asked for.
+func (rt *router) isDownloadRoute(r *http.Request) bool {
+	_, pattern := rt.mux.Handler(r)
+	return strings.HasPrefix(pattern, "GET ") && slices.Contains(rt.streamRoutes, pattern)
+}
+
 // isWebSocketRoute reports whether r matches a declared WebSocket route.
 func (rt *router) isWebSocketRoute(r *http.Request) bool {
 	_, pattern := rt.mux.Handler(r)
@@ -673,6 +680,8 @@ var publicWrites = map[string]bool{
 	"POST /api/setup":  true,
 	"POST /api/login":  true,
 	"POST /api/logout": true,
+	// A login like the one above, checked by the directory (R0.13).
+	"POST /api/login/directory": true,
 	// The second step of a login (T1.8): the pending login's Strict cookie
 	// and the Origin check; neither has a session to protect yet.
 	"POST /api/login/totp":        true,

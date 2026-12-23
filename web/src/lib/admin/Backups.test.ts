@@ -115,6 +115,10 @@ describe('backups', () => {
       'GET /api/admin/users': { status: 200, body: { users: [] } },
       'GET /api/admin/password-login': { status: 200, body: { mode: 'all' } },
       'GET /api/admin/workspaces': { status: 200, body: { workspaces: [] } },
+      'GET /api/auth/oidc/providers': { status: 200, body: { providers: [] } },
+      'GET /api/auth/directory': { status: 200, body: { enabled: false, name: '' } },
+      'GET /api/admin/directory': { status: 200, body: { enabled: false, name: '', kind: '', servers: null, tls: '', ca: '', bind: '', bindDn: '', upnSuffix: '', baseDn: '', userFilter: '', loginAttr: '', groupBase: '', provision: false, maxFailures: 0, configured: false, hasSecret: false, check: null } },
+      'GET /api/admin/group-mappings': { status: 200, body: { mappings: [], providers: [] } },
       'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
       'POST /api/admin/backups': [
         { status: 423, body: { error: 'Unseal the vault before creating an encrypted backup.', code: 'sealed' } },

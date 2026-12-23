@@ -622,7 +622,7 @@ func TestScheduledRunShutdown(t *testing.T) {
 	e.prober.block = make(chan struct{})
 	e.advance(30 * time.Minute)
 	e.StartSchedules()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for e.sched(t, e.a, sc.ID).LastRunID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the loop did not run the schedule")

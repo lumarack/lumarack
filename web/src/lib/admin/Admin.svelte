@@ -8,6 +8,8 @@
   import { pages } from '../pages';
   import { getShell } from '../shell';
   import Backups from './Backups.svelte';
+  import Directory from './Directory.svelte';
+  import GroupRoles from './GroupRoles.svelte';
   import Keychain from './Keychain.svelte';
   import Updates from './Updates.svelte';
   import Users from './Users.svelte';
@@ -16,19 +18,30 @@
   const shell = getShell();
   const admin = shell?.instanceAdmin() ?? false;
   const desktop = shell?.desktop?.() ?? false;
+  let users = $state<Users>();
+  let roles = $state<GroupRoles>();
 </script>
 
 <main class="admin lr-page">
   <PageHeader
     title={pages.admin.label}
     icon={pages.admin.icon}
-    description={desktop ? 'Keychain, updates and backups of this computer.' : 'Users, workspaces and backups of this server.'}
+    description={desktop ? 'Keychain, updates and backups of this computer.' : 'Users, workspaces, sign-in and backups of this server.'}
   />
   {#if admin}
     {#if desktop}<Keychain />{/if}
     {#if desktop}<Updates />{/if}
-    {#if !desktop}<Users />{/if}
-    {#if !desktop}<Workspaces />{/if}
+    {#if !desktop}<Users bind:this={users} />{/if}
+    {#if !desktop}
+      <Workspaces />
+      <Directory
+        onChange={() => {
+          void users?.load();
+          void roles?.load();
+        }}
+      />
+      <GroupRoles bind:this={roles} />
+    {/if}
     <Backups />
   {:else}
     <EmptyState icon={pages.admin.icon} text="Only instance admins can use this page.">
