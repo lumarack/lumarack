@@ -445,10 +445,21 @@ The maintainer's feedback on `v0.11.0-rc.1`, saved VNC passwords, the desktop as
 - [x] R0.12D AI assistant
 - [x] R0.12E Open findings and untried items of 0.10 and 0.11
 
+## Release 0.13: logins and directory
+
+The maintainer's feedback on `v0.12.0-rc.1`, logins that are easy to add and change, LDAP and Active Directory sign-in, and the remaining plan tasks as far as they go without hardware, as one branch, one PR and one release (`docs/tasks/R0.13-logins-directory.md`, which holds the decisions and the progress table). Security threats T154–T175 (`docs/THREAT_MODEL.md` section 6.18). Plugins and scripting are planned for after 1.0.
+
+- [ ] R0.13A Feedback on 0.12: compact statistics bar, current page in the top bar, theme button, multi-screen view, assistant button and Gemini
+- [ ] R0.13B Logins with the host, changing passwords and keys, changed and replaced hosts
+- [ ] R0.13C LDAP and Active Directory sign-in, group mapping for LDAP and OIDC
+- [ ] R0.13D Experimental BMC drivers where documentation supports them, and the capture kit
+- [ ] R0.13E Keycloak checklist, Linux desktop checks, hardware checklists, open findings of 0.10 to 0.12
+
 ## Decisions
 
 - Name: Lumarack.
 - Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant.
+- 0.13 decisions (maintainer, 2026-12-23): single sign-on accepted with Keycloak alone; LDAP and Active Directory sign-in with one LDAP library; no sign-in with Claude, Gemini or ChatGPT subscriptions; BMC drivers without a capture only as experimental, off by default. BMC hardware checks, the macOS app and serial hardware wait for devices, and 1.0 waits for them.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.
 - License: AGPL-3.0 with a Contributor License Agreement (keeps a future commercial edition possible).

@@ -22,6 +22,7 @@ Update this file whenever a feature adds an asset, a trust boundary or an actor.
 | A10 | Virtual media images served to BMCs (T9.9) | What a server boots from. An altered image runs code on the server below its operating system. |
 | A11 | Runbooks and their attached files (T10.2) | Stored jobs that an admin later runs on many hosts, often as root. An altered runbook runs on every target. |
 | A12 | OIDC client secrets and the identity-provider configuration (T10.3) | Whoever controls the provider a server trusts, or its client secret, can sign in as any linked user. |
+| A13 | Directory service account secret and group mappings (R0.13) | The account reads the directory; the mappings decide who gets which rights. |
 
 ## 2. Trust boundaries
 
@@ -40,6 +41,7 @@ Update this file whenever a feature adds an asset, a trust boundary or an actor.
 | B11 | BMCs ↔ Lumarack virtual media listener | The direction is reversed: the BMC is the client. A separate listener on the management network serves only tokenised, read-only image reads to the BMC the token names (T9.9). |
 | B12 | Lumarack server ↔ OIDC identity providers, and the browser redirects between them (T10.3) | Discovery, keys and the token exchange go from the server to an operator-configured issuer; the authorization request and the callback cross sites in the user's browser. |
 | B13 | Desktop process ↔ the computer's serial ports (T10.5) | Local devices the OS user may open; what is on the cable is outside Lumarack's control. |
+| B14 | Lumarack server ↔ LDAP or Active Directory servers (R0.13) | User names and passwords go to a server an instance admin configured; its answers decide who may sign in and which mapped rights they get. |
 
 ## 3. Adversaries
 
@@ -336,6 +338,35 @@ The T9 features ship in 0.9.0-rc.1; where a row still says planned, its brief in
 | T151 | The provider address is used to reach internal services (SSRF) or sends data somewhere unintended | Set by an instance admin (the desktop user), `https` except an explicitly chosen local model; checked against the dial policy at save and at dial time, the checked address dialled, no redirects, no proxy from the environment | R0.12 | done |
 | T152 | The answer attacks the page (HTML, links, images)  | Rendered as plain text only; no markup, no link, no remote load; CSP unchanged | R0.12 | done |
 | T153 | Unbounded cost or resources | Off until configured; limits on input and output size, time, requests per user and per day, concurrent requests; cancel | R0.12 | done |
+
+### 6.18 Logins, directory sign-in and experimental drivers (release 0.13)
+
+The directory adds boundary B14 and asset A13.
+
+| ID | Threat | Control | Task | Status |
+| --- | --- | --- | --- | --- |
+| T154 | A login typed while adding or editing a host leaks: prefilled, echoed in an error, logged, audited, or kept by the browser | Secrets are write-only: request types redact themselves, no answer, error, log line or event holds one, fields are never prefilled and are emptied after sending and on close, and no password manager is offered the field | R0.13 | planned |
+| T155 | Saving a login with a host lets a member without `manage_credentials` create, assign or send a credential (T45) | Creating or assigning a login needs `manage_credentials`, asked through `rbac.Authorize` inside the write's transaction, also when it is part of creating a host or a bulk edit; a refusal refuses the whole request, never strips the login | R0.13 | planned |
+| T156 | The offer of an existing credential reveals whether a typed secret equals a stored one, or names credentials the user may not see | Candidates are matched by kind and user name only, among profiles the caller may list; the server never compares secrets and says nothing about them | R0.13 | planned |
+| T157 | Testing or retrying a login locks an account on the host, BMC or directory, or is used to guess passwords | One authentication attempt per user action, never automatic; limits per user, per endpoint and per user name; `connect` and `manage_credentials` for a test with a typed secret; every test audited without the secret | R0.13 | planned |
+| T158 | A test sends a new secret to a device whose identity is not confirmed (G7) | A test uses the same pinned host key or certificate check as a connection and refuses an unconfirmed or changed one before anything secret is sent | R0.13 | planned |
+| T159 | "Change for all" silently changes hosts the user did not think of, or "only this host" leaves others on the old secret unnoticed | The hosts and folders that use the credential are listed, with inherited ones, before the choice; the answer is bound to the credential's revision, so a change in between is refused; the event names the credential and the number of hosts | R0.13 | planned |
+| T160 | A kept previous secret outlives its use, or is read | Kept because the vault can be the only copy of a secret replaced by mistake: encrypted and bound like the current one, for 72 hours, restored but never revealed, removed by "Forget the old one now", by deleting the credential, by the next change and by expiry; left out of backups' restore as current | R0.13 | planned |
+| T161 | A changed address carries trust or a stored credential to another machine (T44, T45) | Changing address or port clears host key, certificate and the per-target VNC permission in the same transaction; nothing secret is sent until an admin confirms the new identity; the dialog says so; open sessions keep the address they were opened to and are named with it | R0.13 | planned |
+| T162 | A user accepts a changed host key out of habit | A changed key blocks the connection; the page gives the likely reasons and says how to check; accepting stays `trust_host_keys` and shows old and new fingerprint; no "accept" beside the failed login | R0.13 | planned |
+| T163 | LDAP traffic is read or altered, or TLS is downgraded (X5) | LDAPS or StartTLS only, TLS 1.2+, certificate and name verified against system roots or a configured CA; StartTLS failure ends the connection; no setting switches verification off | R0.13 | planned |
+| T164 | LDAP injection through the user name changes the search or the DN | User names bounded and restricted before use; filter and DN escaping by the library, tested and fuzzed; the search must return exactly one entry | R0.13 | planned |
+| T165 | An empty password signs in through an unauthenticated bind | Empty passwords are refused before any connection, and in the client itself | R0.13 | planned |
+| T166 | Lumarack is used to lock directory accounts or guess directory passwords | One bind per sign-in, only for an entry found and enabled; per user name, per client and overall limits that stop below a usual directory lockout threshold; the user's bind is never retried on another server | R0.13 | planned |
+| T167 | A malicious or broken directory server exhausts or redirects Lumarack | Referrals are not followed; bounded message size, entries, groups, nesting, connections and times; BER decoding by the library behind a size limit | R0.13 | planned |
+| T168 | An existing account is taken over through the directory: same name, renamed or recreated entry (T88) | Identity is the provider with `objectGUID` or `entryUUID`; names and mail never match; linking and provisioning follow T10.3; provisioning is off by default and refuses a taken name | R0.13 | planned |
+| T169 | A person disabled or removed in the directory keeps access (T89) | Signed-in directory users are rechecked every 5 minutes with the service account; disabled, expired, locked, missing or out of scope ends the sessions; without an answer for 30 minutes sessions end too; without a service account sessions last at most 1 hour | R0.13 | planned |
+| T170 | The service account's secret leaks or the configuration is pointed at another server to collect it | Vault secret, never returned; changing server address, TLS mode, CA or bind name asks for the secret again; only instance admins; audited; sealed vault means no directory sign-in, and local admins can always unseal | R0.13 | planned |
+| T171 | A group mapping gives more than meant: instance admin, another workspace, everyone | Mappings are written by instance admins only, name one group by stable identifier or exact claim value, and give a workspace role or folder grants; instance admin only through a separate, explicit setting; each right shows its source; audited when it changes | R0.13 | planned |
+| T172 | A mapping, an empty group answer or a directory outage takes the last admin away, or leaves old rights | Group rights are kept apart from rights given by hand, which they never change; the last enabled instance admin with a password stays; an incomplete answer changes nothing and counts as not checked (T169); a complete one is applied in one transaction | R0.13 | planned |
+| T173 | An experimental BMC driver sends a password to the wrong place, locks an account, or breaks a panel | Off by default, per host, by a member with `manage_credentials`, with a notice; behind the pin and `Detect`; one login attempt per action, no retry; any mismatch falls back to the panel's own login; no driver where the documentation leaves the login to guesses | R0.13 | planned |
+| T174 | A shared capture contains passwords, tokens or addresses that the scrubber missed | Runs locally, no network; keeps only a list of known-safe parts and replaces the rest; reports what it removed; says it can miss some and asks for a look before sharing; never changes the input | R0.13 | planned |
+| T175 | The capture tool is attacked by the file it reads (X4) | Size, depth and count bounds, strict JSON, no execution, output only to a new file; fuzzed | R0.13 | planned |
 
 ## 7. Review of merged work
 
