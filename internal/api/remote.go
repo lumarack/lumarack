@@ -131,7 +131,7 @@ func queryVNC(r *http.Request) (stored, confirmed, ok bool) {
 }
 
 // vncRefusals are the constant messages of the stored-password path.
-var vncRefusals = map[string]string{
+var vncRefusals = map[string]string{ // #nosec G101 -- messages, not secrets
 	"no_stored_password":  "This endpoint has no stored password.",
 	"unverified_path":     "The stored password is not used here: this path cannot prove who the server is. A workspace admin can allow it for this endpoint, or type the password.",
 	"password_rejected":   "The VNC server did not accept the stored password. It reads the first 8 characters only.",
