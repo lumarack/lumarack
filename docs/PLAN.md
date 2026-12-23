@@ -437,13 +437,13 @@ A local terminal on the desktop, VNC inside the app, RDP through the computer's 
 
 ## Release 0.12: team server and assistant
 
-The maintainer's feedback on `v0.11.0-rc.1`, saved VNC passwords, the desktop as a client of a team server and the AI assistant, as one branch, one PR and one release (`docs/tasks/R0.12-team-assistant.md`, which holds the decisions and the progress table). Security threats T132–T160 (`docs/THREAT_MODEL.md` section 6.17). Plugins and scripting come after it.
+The maintainer's feedback on `v0.11.0-rc.1`, saved VNC passwords, the desktop as a client of a team server and the AI assistant, as one branch, one PR and one release (`docs/tasks/R0.12-team-assistant.md`, which holds the decisions and the progress table). Security threats T132–T153 (`docs/THREAT_MODEL.md` section 6.17). Plugins and scripting come after it.
 
 - [x] R0.12A Feedback on 0.11: local terminal confirmation, new tab and duplicate in the tab strip, page layouts, host statistics bar, Lumarack shell prompt
 - [x] R0.12B Saved VNC passwords
 - [x] R0.12C Desktop as a client of a team server
-- [ ] R0.12D AI assistant
-- [ ] R0.12E Open findings and untried items of 0.10 and 0.11
+- [x] R0.12D AI assistant
+- [x] R0.12E Open findings and untried items of 0.10 and 0.11
 
 ## Decisions
 
