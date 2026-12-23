@@ -376,3 +376,20 @@ func TestProfileNamesAndUsage(t *testing.T) {
 		t.Fatalf("other workspace's profile: %v", err)
 	}
 }
+
+// A host is in use once, whether a setting, a remote endpoint or both name
+// the profile.
+func TestUsageCountsRemoteEndpoints(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws := e.workspace(t, "A")
+	p := e.mkProfile(t, ws, "screen", KindVNC, "pass-1234")
+	hostID := id.New()
+	e.exec(t, `INSERT INTO hosts (id, workspace_id, name) VALUES (?, ?, 'h1')`, hostID, ws)
+	e.exec(t, `INSERT INTO remote_endpoints (id, workspace_id, host_id, kind, address, port, credential_profile)
+		VALUES (?, ?, ?, 'vnc', '192.0.2.1', 5900, ?)`, id.New(), ws, hostID, p.ID)
+	u, err := e.s.Usage(t.Context(), ws, p.ID)
+	if err != nil || u.HostTotal != 1 || len(u.Hosts) != 1 || u.Hosts[0].ID != hostID {
+		t.Fatalf("%+v, %v", u, err)
+	}
+}
