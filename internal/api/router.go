@@ -673,6 +673,8 @@ var publicWrites = map[string]bool{
 	"POST /api/setup":  true,
 	"POST /api/login":  true,
 	"POST /api/logout": true,
+	// A login like the one above, checked by the directory (R0.13).
+	"POST /api/login/directory": true,
 	// The second step of a login (T1.8): the pending login's Strict cookie
 	// and the Origin check; neither has a session to protect yet.
 	"POST /api/login/totp":        true,

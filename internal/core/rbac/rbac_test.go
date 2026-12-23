@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -296,7 +297,7 @@ func TestMemberships(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != (Membership{UserID: "a", Username: "a", WorkspaceID: "w1", Role: RoleAdmin}) {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], Membership{UserID: "a", Username: "a", WorkspaceID: "w1", Role: RoleAdmin}) {
 		t.Errorf("w1 members = %+v", got)
 	}
 	got, err = e.s.Members(ctx, "w2")
@@ -315,7 +316,7 @@ func TestMemberships(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != (Membership{UserID: "b", Username: "b", WorkspaceID: "w2", Role: RoleOperator}) {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], Membership{UserID: "b", Username: "b", WorkspaceID: "w2", Role: RoleOperator}) {
 		t.Errorf("b memberships = %+v", got)
 	}
 
@@ -458,7 +459,7 @@ func TestMembersByUsername(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := e.s.Members(ctx, "w1")
-	if err != nil || len(got) != 1 || got[0] != (Membership{UserID: "Bob", Username: "Bob", WorkspaceID: "w1", Role: RoleOperator}) {
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], Membership{UserID: "Bob", Username: "Bob", WorkspaceID: "w1", Role: RoleOperator}) {
 		t.Fatalf("members = %+v, %v", got, err)
 	}
 	if _, err := e.s.Members(ctx, "nope"); !errors.Is(err, ErrNotFound) {

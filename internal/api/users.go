@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -56,7 +57,9 @@ type userHandlers struct {
 	users     Users
 	members   Members
 	providers SSOProviders
-	logger    *slog.Logger
+	// groups names the groups that make users instance admins; nil: none.
+	groups GroupMappings
+	logger *slog.Logger
 }
 
 func newUserHandlers(u Users, m Members, p SSOProviders, logger *slog.Logger) *userHandlers {
@@ -119,9 +122,12 @@ func (h *userHandlers) withMembers(fn http.HandlerFunc) http.HandlerFunc {
 }
 
 type adminUserJSON struct {
-	ID                     string        `json:"id"`
-	Username               string        `json:"username"`
-	InstanceAdmin          bool          `json:"instanceAdmin"`
+	ID            string `json:"id"`
+	Username      string `json:"username"`
+	InstanceAdmin bool   `json:"instanceAdmin"`
+	// AdminGroups are the groups that make the user an instance admin, apart
+	// from InstanceAdmin, which was given by hand.
+	AdminGroups            []string      `json:"adminGroups,omitempty"`
 	PasswordChangeRequired bool          `json:"passwordChangeRequired"`
 	Disabled               bool          `json:"disabled"`
 	HasPassword            bool          `json:"hasPassword"`
@@ -166,8 +172,17 @@ func (h *userHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]adminUserJSON, 0, len(list))
+	admins := map[string][]string{}
+	if h.groups != nil {
+		if admins, err = h.groups.GroupAdmins(r.Context()); err != nil {
+			h.internalError(w, "listing group admins", err)
+			return
+		}
+	}
 	for _, u := range list {
-		out = append(out, toAdminUserJSON(u))
+		j := toAdminUserJSON(u)
+		j.AdminGroups = admins[u.ID]
+		out = append(out, j)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
@@ -266,6 +281,9 @@ func (h *userHandlers) linkIdentity(w http.ResponseWriter, r *http.Request) {
 	var issuer string
 	if h.providers != nil {
 		issuer, _ = h.providers.Issuer(body.Provider)
+	}
+	if body.Provider == auth.ProviderDirectory {
+		body.Subject = strings.ToLower(strings.TrimSpace(body.Subject)) // a UUID, as the directory service writes it
 	}
 	identity := auth.Identity{Provider: body.Provider, Issuer: issuer, Subject: body.Subject}
 	if err := h.users.LinkIdentity(r.Context(), actor(r), id, identity, body.SSOOnly); err != nil {
@@ -408,6 +426,17 @@ type memberJSON struct {
 	// may have been chosen by the user at the provider, so the member list
 	// marks these accounts (T10.3 review M3).
 	Provider string `json:"provider,omitempty"`
+	// Groups are the rights the member has through groups, in addition to
+	// Role and the grants, which were given by hand. Role is empty for a
+	// member only through groups.
+	Groups []groupRightJSON `json:"groups,omitempty"`
+}
+
+type groupRightJSON struct {
+	Group    string `json:"group"`
+	FolderID string `json:"folderId,omitempty"`
+	Role     string `json:"role"`
+	Fleet    bool   `json:"fleet"`
 }
 
 type grantJSON struct {
@@ -436,6 +465,9 @@ func (h *userHandlers) listMembers(src workspaceSource) http.HandlerFunc {
 		byUser := map[string][]grantJSON{}
 		for _, m := range list {
 			j := memberJSON{UserID: m.UserID, Username: m.Username, Role: string(m.Role), Fleet: m.Fleet, Provider: m.ExternalProvider}
+			for _, g := range m.Groups {
+				j.Groups = append(j.Groups, groupRightJSON{Group: g.GroupName, FolderID: g.FolderID, Role: string(g.Role), Fleet: g.Fleet})
+			}
 			if m.Scoped {
 				j.Scope = string(rbac.ScopeFolders)
 				gs := []grantJSON{}

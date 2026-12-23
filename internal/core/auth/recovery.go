@@ -181,7 +181,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID string, current, ne
 		return "", Session{}, fmt.Errorf("ending sessions: %w", err)
 	}
 	user.PasswordChangeRequired = false
-	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip, opening{via: ViaPassword})
 	if err != nil {
 		return "", Session{}, err
 	}

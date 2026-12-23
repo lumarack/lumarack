@@ -116,6 +116,45 @@ describe('account: linked sign-in', () => {
 
 const user = (o: object) => ({ id: 'u2', username: 'ada', instanceAdmin: false, passwordChangeRequired: false, disabled: false, hasPassword: true, identity: null, ...o });
 
+describe('directory sign-in', () => {
+  const routes = {
+    'GET /api/auth/oidc/providers': { status: 200, body: { providers: [] } },
+    'GET /api/auth/directory': { status: 200, body: { enabled: true, name: 'Corp AD' } },
+  };
+
+  it('sends a password only to the account that was chosen', async () => {
+    const server = fakeServer({
+      ...routes,
+      'POST /api/login/directory': { status: 401, body: { error: 'The username or password is wrong.' } },
+      'POST /api/login': { status: 401, body: { error: 'The username or password is wrong.' } },
+    });
+    render(LoginForm, { props: { onLogin: () => {} }, context: new Map([...apiContext(new Api(() => {}))]) });
+    const account = await screen.findByLabelText('Account');
+    expect(account).toHaveValue('directory');
+    await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'ada' } });
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByRole('alert');
+    expect(server.writes().map((c) => c.path)).toEqual(['/api/login/directory']);
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    await fireEvent.change(account, { target: { value: 'local' } });
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(server.writes().map((c) => c.path)).toEqual(['/api/login/directory', '/api/login']));
+  });
+
+  it('links the own account with both passwords', async () => {
+    const server = fakeServer({ ...session, ...routes, 'POST /api/auth/directory/link': { status: 204 } });
+    render(Account, { context: await ctx() });
+    await fireEvent.input(await screen.findByLabelText('Your Lumarack password'), { target: { value: 'mine' } });
+    await fireEvent.input(screen.getByLabelText('Username in the directory'), { target: { value: 'ada' } });
+    await fireEvent.input(screen.getByLabelText('Password in the directory'), { target: { value: 'theirs' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Link account' }));
+    await screen.findByText(/now linked to Corp AD/);
+    expect(server.bodyOf('POST', '/api/auth/directory/link')).toEqual({ password: 'mine', username: 'ada', directoryPassword: 'theirs' });
+  });
+});
+
 describe('admin users', () => {
   const base = (users: object[]) => ({
     ...session,
@@ -128,7 +167,7 @@ describe('admin users', () => {
     fakeServer(base([user({}), user({ id: 'u3', username: 'bob', hasPassword: false, identity: { provider: 'corp', issuer: 'https://i', subject: 'abc-123' } })]));
     render(Users, { context: await ctx() });
     expect(await screen.findByText('abc-123')).toBeInTheDocument();
-    expect(screen.getByText(/Corp SSO:/)).toHaveTextContent('single sign-on only');
+    expect(screen.getByText(/Corp SSO:/)).toHaveTextContent('no Lumarack password');
   });
 
   it('disables a user, unlinks, links and sets the policy', async () => {
@@ -146,11 +185,27 @@ describe('admin users', () => {
     await waitFor(() => expect(server.writes().some((c) => c.method === 'DELETE')).toBe(true));
     await fireEvent.click(await screen.findByRole('button', { name: 'Link ada' }));
     await fireEvent.input(screen.getByLabelText(/Subject/), { target: { value: 'sub-9' } });
-    await fireEvent.click(screen.getByLabelText(/Single sign-on only/));
+    await fireEvent.click(screen.getByLabelText(/Remove the Lumarack password/));
     await fireEvent.click(screen.getByRole('button', { name: 'Save link' }));
     await waitFor(() => expect(server.bodyOf('PUT', '/api/admin/users/u2/identity')).toEqual({ provider: 'corp', subject: 'sub-9', ssoOnly: true }));
     await fireEvent.change(screen.getByLabelText('Password sign-in'), { target: { value: 'admins_only' } });
     await waitFor(() => expect(server.bodyOf('PUT', '/api/admin/password-login')).toEqual({ mode: 'admins_only' }));
+  });
+
+  it('links a directory account by the ID a lookup found, never by the typed name', async () => {
+    const server = fakeServer({
+      ...base([user({})]),
+      'GET /api/auth/directory': { status: 200, body: { enabled: true, name: 'Corp AD' } },
+      'POST /api/admin/directory/find-user': { status: 200, body: { user: { id: '9f0c', login: 'ada', name: 'Ada L', dn: 'cn=Ada,dc=x', off: '' } } },
+      'PUT /api/admin/users/u2/identity': { status: 204 },
+    });
+    render(Users, { context: await ctx() });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Link ada' }));
+    expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+    await screen.findByText('cn=Ada,dc=x');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    await waitFor(() => expect(server.bodyOf('PUT', '/api/admin/users/u2/identity')).toEqual({ provider: 'directory', subject: '9f0c', ssoOnly: false }));
   });
 
   it('shows a refusal such as the last admin', async () => {

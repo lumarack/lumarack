@@ -156,6 +156,10 @@ type Config struct {
 	// OIDC serves OpenID Connect sign-in (T10.3b); nil means none is
 	// configured and its routes are absent. Never set in desktop mode.
 	OIDC OIDC
+	// Directory signs users in with an LDAP directory (R0.13); nil answers
+	// 503 on its routes, as does nil GroupMappings.
+	Directory     Directory
+	GroupMappings GroupMappings
 	// Audit receives auth events and authorization denials; nil writes
 	// them to Logger only, which is for tests.
 	Audit AuditLog
@@ -423,6 +427,7 @@ func (s *Server) routes() http.Handler {
 		wait()
 		s.files.closeSession(ref)
 	}
+	ah.authz = s.cfg.RBAC
 	ah.register(rt)
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
 	vh.register(rt)
@@ -434,6 +439,8 @@ func (s *Server) routes() http.Handler {
 		oidcH.totp = tf
 		oidcH.register(rt)
 	}
+	(&directoryHandlers{d: s.cfg.Directory, groups: s.cfg.GroupMappings, sso: s.cfg.OIDC, auth: ah, totp: tf,
+		logger: s.logger}).register(rt)
 	newAdminHandlers(s.cfg.Auth, s.logger).register(rt)
 	objects, _ := s.cfg.RBAC.(objectAuthorizer)
 	oh := newOrgHandlers(s.cfg.Org, s.logger)
@@ -457,7 +464,9 @@ func (s *Server) routes() http.Handler {
 	newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
-	newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger).register(rt)
+	uh := newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger)
+	uh.groups = s.cfg.GroupMappings
+	uh.register(rt)
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger, dialog: s.cfg.DesktopSaveDialog}).register(rt)

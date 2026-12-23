@@ -76,7 +76,9 @@ func scanUser(scan func(dest ...any) error, extra ...any) (User, error) {
 // Session is an authenticated login, as seen by callers. The token itself is
 // returned only once, by Login or CompleteSetup.
 type Session struct {
-	User      User
+	User User
+	// Via is how it was opened: ViaPassword, ViaOIDC or ViaDirectory.
+	Via       string
 	CreatedAt time.Time
 	ExpiresAt time.Time
 }
@@ -121,6 +123,8 @@ type Service struct {
 
 	vault  SecretVault // holds TOTP secrets; nil refuses codes
 	factor secondFactor
+	// directory checks a directory account's password; nil refuses.
+	directory DirectoryVerifier
 
 	// setupRun serializes CompleteSetup end to end, so two attempts cannot
 	// interleave the vault and user steps.
@@ -425,7 +429,7 @@ func (s *Service) LoginStep(ctx context.Context, username string, password []byt
 		s.afterLoginVerify()
 	}
 	if user.TOTPEnabled {
-		challenge, err := s.addPending(ctx, user, hash)
+		challenge, err := s.addPending(ctx, user, hash, nil)
 		if err != nil {
 			return LoginResult{}, err
 		}
@@ -477,7 +481,7 @@ func (s *Service) startPasswordSession(ctx context.Context, user User, hash, ip 
 		return "", Session{}, ErrInvalidCredentials
 	}
 	user.InstanceAdmin = admin == 1
-	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip, opening{via: ViaPassword})
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -492,7 +496,7 @@ func (s *Service) startSession(ctx context.Context, user User, ip string) (strin
 	if err != nil {
 		return "", Session{}, err
 	}
-	return s.insertSession(ctx, s.db, policy, user, ip)
+	return s.insertSession(ctx, s.db, policy, user, ip, opening{via: ViaPassword})
 }
 
 // execer is a *sql.DB or a *sql.Tx.
@@ -501,16 +505,24 @@ type execer interface {
 }
 
 // insertSession creates a session for user under policy through q.
-func (s *Service) insertSession(ctx context.Context, q execer, policy SessionPolicy, user User, ip string) (string, Session, error) {
+func (s *Service) insertSession(ctx context.Context, q execer, policy SessionPolicy, user User, ip string, open opening) (string, Session, error) {
 	raw := make([]byte, tokenSize)
 	_, _ = rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
 	now := s.now().UTC()
-	sess := Session{User: user, CreatedAt: now, ExpiresAt: now.Add(policy.Max)}
+	sess := Session{User: user, Via: open.via, CreatedAt: now, ExpiresAt: now.Add(policy.Max)}
+	if !open.until.IsZero() && open.until.Before(sess.ExpiresAt) {
+		sess.ExpiresAt = open.until.UTC()
+	}
+	var recheck any
+	if !open.recheckBy.IsZero() {
+		recheck = formatTime(open.recheckBy)
+	}
 	if _, err := q.ExecContext(ctx,
-		`INSERT INTO sessions (id, user_id, created_at, last_seen, expires_at, ip) VALUES (?, ?, ?, ?, ?, ?)`,
-		tokenHash(token), user.ID, formatTime(now), formatTime(now), formatTime(sess.ExpiresAt), truncate(ip, 64)); err != nil {
+		`INSERT INTO sessions (id, user_id, created_at, last_seen, expires_at, ip, via, recheck_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash(token), user.ID, formatTime(now), formatTime(now), formatTime(sess.ExpiresAt), truncate(ip, 64),
+		open.via, recheck); err != nil {
 		return "", Session{}, fmt.Errorf("starting session: %w", err)
 	}
 	return token, sess, nil
@@ -537,13 +549,14 @@ func (s *Service) authenticate(ctx context.Context, token string, active bool) (
 	key := tokenHash(token)
 	var (
 		created, lastSeen, expires string
+		recheck                    sql.NullString
 		sess                       Session
 		err                        error
 	)
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+userColumns+`, s.created_at, s.last_seen, s.expires_at
+		SELECT `+userColumns+`, s.created_at, s.last_seen, s.expires_at, s.via, s.recheck_by
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`, key)
-	sess.User, err = scanUser(row.Scan, &created, &lastSeen, &expires)
+	sess.User, err = scanUser(row.Scan, &created, &lastSeen, &expires, &sess.Via, &recheck)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrSessionInvalid
 	}
@@ -569,6 +582,14 @@ func (s *Service) authenticate(ctx context.Context, token string, active bool) (
 	if err == nil {
 		sess.ExpiresAt, err = parseTime(expires)
 	}
+	// Without a new answer from the directory the session ends here, also
+	// when nothing is left running that would ask (T169).
+	unconfirmed := false
+	if err == nil && recheck.Valid {
+		var by time.Time
+		by, err = parseTime(recheck.String)
+		unconfirmed = !s.now().Before(by)
+	}
 	if err != nil {
 		return Session{}, fmt.Errorf("reading session: %w", err)
 	}
@@ -579,7 +600,7 @@ func (s *Service) authenticate(ctx context.Context, token string, active bool) (
 	}
 
 	now := s.now().UTC()
-	if !now.Before(sess.ExpiresAt) || now.Sub(seen) >= policy.Idle {
+	if unconfirmed || !now.Before(sess.ExpiresAt) || now.Sub(seen) >= policy.Idle {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, key)
 		return Session{}, ErrSessionInvalid
 	}
@@ -729,8 +750,8 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 	}
 	now := s.now().UTC()
 	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM sessions WHERE expires_at <= ? OR last_seen <= ? OR created_at <= ?`,
-		formatTime(now), formatTime(now.Add(-policy.Idle)), formatTime(now.Add(-policy.Max))); err != nil {
+		`DELETE FROM sessions WHERE expires_at <= ? OR recheck_by <= ? OR last_seen <= ? OR created_at <= ?`,
+		formatTime(now), formatTime(now), formatTime(now.Add(-policy.Idle)), formatTime(now.Add(-policy.Max))); err != nil {
 		return fmt.Errorf("purging sessions: %w", err)
 	}
 	return nil

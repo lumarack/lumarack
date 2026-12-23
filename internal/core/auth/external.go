@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
@@ -38,7 +37,7 @@ const ActionUserProvision = "user.provision"
 // wins. It returns ErrUnknownIdentity, ErrIssuerChanged or ErrDisabled; the
 // caller audits the outcome.
 func (s *Service) LoginExternal(ctx context.Context, identity Identity, ip string) (string, Session, error) {
-	if err := identity.Validate(); err != nil {
+	if identity.Validate() != nil || identity.Provider == ProviderDirectory {
 		return "", Session{}, ErrUnknownIdentity
 	}
 	policy, err := s.SessionPolicy(ctx)
@@ -50,22 +49,11 @@ func (s *Service) LoginExternal(ctx context.Context, identity Identity, ip strin
 		return "", Session{}, fmt.Errorf("starting session: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	row := tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users u
-		WHERE u.external_provider = ? AND u.external_subject = ?`, identity.Provider, identity.Subject)
-	user, err := scanUser(row.Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", Session{}, ErrUnknownIdentity
-	}
+	user, err := externalUser(ctx, tx, identity)
 	if err != nil {
-		return "", Session{}, fmt.Errorf("reading user: %w", err)
+		return "", Session{}, err
 	}
-	if user.External == nil || user.External.Issuer != identity.Issuer {
-		return "", Session{}, ErrIssuerChanged
-	}
-	if user.Disabled {
-		return "", Session{}, ErrDisabled
-	}
-	token, sess, err := s.insertSession(ctx, tx, policy, user, ip)
+	token, sess, err := s.insertSession(ctx, tx, policy, user, ip, opening{via: ViaOIDC})
 	if err != nil {
 		return "", Session{}, err
 	}

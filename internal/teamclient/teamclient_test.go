@@ -84,6 +84,13 @@ func newServer(t *testing.T) *server {
 			}
 			http.SetCookie(w, &http.Cookie{Name: totpCookie, Value: "pending", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			answer(w, map[string]any{})
+		case "/api/login/directory":
+			// What a directory that gives no answer looks like.
+			if body["password"] != "theirs" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			session(w)
 		case "/api/login/totp":
 			if body["code"] != "123456" || !strings.Contains(r.Header.Get("Cookie"), "pending") {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -195,10 +202,10 @@ func TestSignInWithCodeAndSignOut(t *testing.T) {
 		}
 		t.Fatalf("before signing in: %v", err)
 	}
-	if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("wrong")); !errors.Is(err, ErrRefused) {
+	if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("wrong"), false); !errors.Is(err, ErrRefused) {
 		t.Fatalf("wrong password: %v", err)
 	}
-	second, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right"))
+	second, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right"), false)
 	if err != nil || !second {
 		t.Fatalf("sign in: %v %v", second, err)
 	}
@@ -234,12 +241,25 @@ func TestSignInWithCodeAndSignOut(t *testing.T) {
 	}
 }
 
+func TestSignInWithTheDirectory(t *testing.T) {
+	t.Parallel()
+	v := newServer(t)
+	s := newService(t, t.TempDir(), nil)
+	got := add(t, s, v)
+	if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right"), true); !errors.Is(err, ErrDirectory) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if second, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("theirs"), true); err != nil || second {
+		t.Fatalf("sign in: %v %v", second, err)
+	}
+}
+
 func TestSessionEndedByTheServer(t *testing.T) {
 	t.Parallel()
 	v := newServer(t)
 	s := newService(t, t.TempDir(), nil)
 	got := add(t, s, v)
-	if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right")); err != nil {
+	if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SecondStep(t.Context(), "u", got.ID, "123456"); err != nil {
@@ -346,7 +366,7 @@ func TestLockEndsWorkInFlight(t *testing.T) {
 	got := add(t, s, v)
 	second := func() {
 		t.Helper()
-		if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right")); err != nil {
+		if _, err := s.SignIn(t.Context(), "u", got.ID, "ada", []byte("right"), false); err != nil {
 			t.Fatal(err)
 		}
 	}

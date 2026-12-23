@@ -27,6 +27,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/directory"
 	"github.com/lumarack/lumarack/internal/core/discovery"
 	"github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/inventory"
@@ -178,7 +179,6 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			return err
 		}
 	}
-	go compose.PurgeSessions(ctx, users, logger)
 	heads := &headPublisher{log: auditLog, logger: logger}
 	headCtx, stopHeads := context.WithCancel(ctx)
 	headsDone := make(chan struct{})
@@ -197,6 +197,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}()
 
 	authz := rbac.New(db.DB, auditLog)
+	go compose.PurgeSessions(ctx, users, authz, logger)
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
@@ -322,22 +323,36 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	telnet := compose.Telnet(telnetCfg)
 	remote := compose.Remote(telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
-	var ssoIssuers api.SSOProviders
+	dir := directory.New(directory.Deps{DB: db.DB, Accounts: users, Groups: authz, Vault: vlt, Audit: auditLog, Log: logger})
+	users.SetDirectoryVerifier(dir.Verify)
+	issuers := signInIssuers{directory: dir}
+	checkCtx, stopChecks := context.WithCancel(ctx)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		dir.Run(checkCtx)
+	}()
+	defer func() { // before the database closes
+		stopChecks()
+		<-checked
+	}()
 	if cfg.oidc.enabled() {
 		oc, err := cfg.oidc.build()
 		if err != nil {
 			return err
 		}
-		svc, err := oidc.New(oc, users, auditLog, logger)
+		svc, err := oidc.New(oc, users, auditLog, logger, oidc.WithGroups(authz))
 		if err != nil {
 			return err
 		}
-		sso, ssoIssuers = svc, svc
+		sso, issuers.oidc = svc, svc
 		logger.Info("OIDC sign-in on", "providers", len(oc.Providers))
 	}
 	return api.NewServer(api.Config{
 		OIDC:           sso,
-		SSOProviders:   ssoIssuers,
+		SSOProviders:   issuers,
+		Directory:      dir,
+		GroupMappings:  authz,
 		Addr:           cfg.listen,
 		TLSCertificate: cert,
 		TrustedProxies: cfg.trustedProxies,

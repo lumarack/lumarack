@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -309,10 +308,10 @@ const (
 )
 
 // Validate checks the identity's form: a provider ID, an https issuer URL
-// and a subject of 1 to 255 bytes, all printable UTF-8.
+// (or the directory's name for itself) and a subject of 1 to 255 bytes, all printable UTF-8.
 func (i Identity) Validate() error {
 	if !providerPattern.MatchString(i.Provider) ||
-		len(i.Issuer) > maxIssuerLen || !strings.HasPrefix(i.Issuer, "https://") || !printable(i.Issuer) ||
+		len(i.Issuer) > maxIssuerLen || !i.validIssuer() || !printable(i.Issuer) ||
 		len(i.Subject) == 0 || len(i.Subject) > maxSubjectLen || !printable(i.Subject) {
 		return ErrInvalidIdentity
 	}
@@ -427,7 +426,8 @@ func (s *Service) linkIdentity(ctx context.Context, ev *audit.Event, userID stri
 			Scan(&enrolled); err != nil {
 			return fmt.Errorf("linking identity: %w", err)
 		}
-		if enrolled == 1 {
+		// The directory has only a password, so there the factor stays.
+		if enrolled == 1 && identity.Provider != ProviderDirectory {
 			ev.Details["totp_removed"] = true
 			if err := removeTOTP(ctx, tx, userID); err != nil {
 				return err

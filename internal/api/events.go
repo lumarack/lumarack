@@ -46,6 +46,8 @@ type AuthEvent struct {
 	// the same client and username that were not reported since the last
 	// one that was.
 	Suppressed int
+	// Reason is a constant that says why, when the action has several.
+	Reason string
 }
 
 // AuthEvents receives login and setup attempts. It returns an error when
@@ -95,6 +97,10 @@ func (a auditAuthEvents) AuthEvent(ctx context.Context, e AuthEvent) error {
 	if e.Suppressed > 0 {
 		attrs = append(attrs, slog.Int("suppressed", e.Suppressed))
 		details["suppressed"] = e.Suppressed
+	}
+	if e.Reason != "" {
+		attrs = append(attrs, slog.String("reason", e.Reason))
+		details["reason"] = e.Reason
 	}
 	a.logger.LogAttrs(ctx, level, "auth event", attrs...)
 

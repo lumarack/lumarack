@@ -675,9 +675,12 @@ export class Api {
     }
   }
 
-  /** A 200 is the session; a 202 asks for the second factor and starts none. */
-  async login(username: string, password: string): Promise<ApiResult<LoginOutcome>> {
-    const res = await this.#request<unknown>('POST', '/api/login', { username, password }, false);
+  /**
+   * A 200 is the session; a 202 asks for the second factor and starts none.
+   * With directory, the password is the one of the LDAP directory.
+   */
+  async login(username: string, password: string, directory = false): Promise<ApiResult<LoginOutcome>> {
+    const res = await this.#request<unknown>('POST', directory ? '/api/login/directory' : '/api/login', { username, password }, false);
     if (res.ok && res.status === 202) {
       const secondFactor = secondFactorOf(res.data);
       if (!secondFactor) return { ok: false, kind: 'error', status: res.status, message: malformed };

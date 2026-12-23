@@ -90,7 +90,13 @@ var reviewedRoutes = map[string]string{
 	"POST /api/setup":  "public",
 	"POST /api/login":  "public",
 	"POST /api/logout": "public",
-	"GET /api/session": "authenticated",
+	// Sign-in with the LDAP directory (R0.13): throttled like login. The GET
+	// is its name on the sign-in page. Linking one's own account checks the
+	// caller's password and code first.
+	"POST /api/login/directory":     "public",
+	"GET /api/auth/directory":       "public",
+	"POST /api/auth/directory/link": "authenticated",
+	"GET /api/session":              "authenticated",
 	// Checks the current password, throttled like login (T1.6).
 	"POST /api/password": "authenticated",
 	// The second step of a login (T1.8): the pending login's cookie, made

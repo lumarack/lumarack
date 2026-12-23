@@ -203,7 +203,7 @@ func KeepHiddenJumpHost(ctx context.Context, authz Authorizer, actorID, workspac
 	}
 }
 
-// grantsBelow counts the folder grants on folderID and every folder below
+// grantsBelow counts the folder grants, by hand and for groups, on folderID and every folder below
 // it, which a move takes along and a delete removes (T10.1 Decision 4).
 // The walk has the tree's bounds.
 func grantsBelow(ctx context.Context, q queryRower, workspaceID, folderID string) (int, error) {
@@ -213,7 +213,8 @@ func grantsBelow(ctx context.Context, q queryRower, workspaceID, folderID string
 			UNION ALL
 			SELECT f.id, sub.depth + 1 FROM folders f JOIN sub ON f.parent_id = sub.id
 			WHERE f.workspace_id = ?1 AND sub.depth < ?3)
-		SELECT count(*) FROM folder_grants g JOIN sub ON g.folder_id = sub.id WHERE g.workspace_id = ?1`,
+		SELECT (SELECT count(*) FROM folder_grants g JOIN sub ON g.folder_id = sub.id WHERE g.workspace_id = ?1)
+			+ (SELECT count(*) FROM group_mappings g JOIN sub ON g.folder_id = sub.id WHERE g.workspace_id = ?1)`,
 		workspaceID, folderID, MaxDepth).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("counting folder grants: %w", err)

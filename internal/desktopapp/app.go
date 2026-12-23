@@ -193,7 +193,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	purged := make(chan struct{})
 	go func() {
 		defer close(purged)
-		compose.PurgeSessions(bg, users, logger)
+		compose.PurgeSessions(bg, users, authz, logger)
 	}()
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))

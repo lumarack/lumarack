@@ -37,6 +37,22 @@ export async function listProviders(api: Api): Promise<SsoProvider[]> {
   return res.data.providers.map(providerOf).filter((p): p is SsoProvider => p !== null).slice(0, 4);
 }
 
+const isDirectory = (d: unknown): d is { enabled: boolean; name: string } =>
+  isObj(d) && typeof d.enabled === 'boolean' && typeof d.name === 'string' && d.name.length <= 200;
+
+/** The name of the LDAP directory users can sign in with; empty when there is none. */
+export async function directoryName(api: Api): Promise<string> {
+  const res = await api.send('GET', '/api/auth/directory', undefined, isDirectory);
+  return res.ok && res.data.enabled ? res.data.name : '';
+}
+
+/** The provider ID of accounts linked to the directory. */
+export const directoryProvider = 'directory';
+
+/** Links the caller's own account to their directory account, whose password they give. */
+export const linkDirectory = (api: Api, password: string, code: string | undefined, username: string, directoryPassword: string) =>
+  api.send('POST', '/api/auth/directory/link', code === undefined ? { password, username, directoryPassword } : { password, code, username, directoryPassword });
+
 /** The path a sign-in button navigates to. */
 export const startPath = (p: SsoProvider) => `/auth/oidc/${p.id}/start`;
 
@@ -87,6 +103,8 @@ export interface AdminUser {
   id: string;
   username: string;
   instanceAdmin: boolean;
+  /** The groups that make the user an instance admin, apart from the right given by hand. */
+  adminGroups: string[];
   disabled: boolean;
   hasPassword: boolean;
   identity: { provider: string; subject: string } | null;
@@ -103,7 +121,8 @@ function userOf(v: unknown): AdminUser | null {
     if (!isObj(identity) || typeof identity.provider !== 'string' || typeof identity.subject !== 'string') return null;
     ident = { provider: identity.provider, subject: identity.subject };
   }
-  return { id, username, instanceAdmin, disabled, hasPassword, identity: ident, totpEnabled: v.totpEnabled === true };
+  const adminGroups = Array.isArray(v.adminGroups) ? v.adminGroups.filter((g): g is string => typeof g === 'string') : [];
+  return { id, username, instanceAdmin, adminGroups, disabled, hasPassword, identity: ident, totpEnabled: v.totpEnabled === true };
 }
 
 const isUsers = (data: unknown): data is { users: unknown[] } => isObj(data) && Array.isArray(data.users);

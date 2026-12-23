@@ -133,13 +133,16 @@ func OwnPrefixes() ([]netip.Prefix, error) {
 }
 
 // PurgeSessions deletes expired sessions every SessionPurgeInterval until
-// ctx is cancelled.
-func PurgeSessions(ctx context.Context, users *auth.Service, logger *slog.Logger) {
+// ctx is cancelled, and with them the group rights nothing keeps current.
+func PurgeSessions(ctx context.Context, users *auth.Service, authz *rbac.Service, logger *slog.Logger) {
 	ticker := time.NewTicker(SessionPurgeInterval)
 	defer ticker.Stop()
 	for {
 		if err := users.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("purging expired sessions", "err", err)
+		}
+		if err := authz.DropStaleGroups(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("dropping old group rights", "err", err)
 		}
 		select {
 		case <-ctx.Done():

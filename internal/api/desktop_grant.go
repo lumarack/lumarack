@@ -80,6 +80,6 @@ func (h *authHandlers) redeemDesktop(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.byIP.refund(ip)
 		setSessionCookie(w, token)
-		writeJSON(w, http.StatusOK, toSessionJSON(sess, csrfToken(token)))
+		writeJSON(w, http.StatusOK, h.sessionBody(r.Context(), sess, csrfToken(token)))
 	}
 }

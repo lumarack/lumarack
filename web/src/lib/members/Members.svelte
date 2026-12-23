@@ -20,7 +20,7 @@
   import RequireSetting from '../totp/RequireSetting.svelte';
   import GrantList from './GrantList.svelte';
   import ScopeFields from './ScopeFields.svelte';
-  import { folderPaths, listMembers, removeGrant, removeMember, setGrant, setMember, type FolderPath, type GrantRole, type Member, type MemberRole } from './api';
+  import { folderPaths, listMembers, removeGrant, removeMember, setGrant, setMember, type FolderPath, type GrantRole, type GroupRight, type Member, type MemberRole } from './api';
 
   const api = getApi();
   const shell = getShell();
@@ -92,7 +92,7 @@
       version++;
       listError = '';
       // Folder names are needed only to show and add grants.
-      if (folders.length === 0 && res.data.some((m) => m.scope === 'folders')) {
+      if (folders.length === 0 && res.data.some((m) => m.scope === 'folders' || m.groups.some((g) => g.folderId !== ''))) {
         const f = await listFolders(api, current.id);
         if (at !== gen) return;
         if (f.ok) folders = folderPaths(f.data);
@@ -115,7 +115,7 @@
   }
 
   /** Sends one change, then reads the list again: the server's answer is the truth. */
-  async function change(username: string, role: MemberRole, fleet?: boolean, expect?: MemberRole | null, scope?: 'workspace' | 'folders') {
+  async function change(username: string, role: MemberRole, fleet?: boolean, expect?: Member['role'] | null, scope?: 'workspace' | 'folders') {
     if (!current || busy) return false;
     const at = gen;
     busy = username;
@@ -128,13 +128,13 @@
       actionError = errorText(fresh);
       return false;
     }
-    const now = fresh.data.find((m) => m.username === username)?.role ?? null;
-    if (expect !== undefined && now !== expect) {
+    const now = fresh.data.find((m) => m.username === username)?.role || null;
+    if (expect !== undefined && now !== (expect || null)) {
       busy = null;
       members = fresh.data;
       version++;
       actionError =
-        expect === null ? `${username} is already a member; change their role in the list.` : `${username}'s role changed meanwhile. Check it and try again.`;
+        !expect ? `${username} is already a member; change their role in the list.` : `${username}'s role changed meanwhile. Check it and try again.`;
       return false;
     }
     const res = await setMember(api, current.id, username, role, fleet, scope);
@@ -162,13 +162,19 @@
   function openAccess(m: Member) {
     editing = m;
     editScope = m.scope === 'folders' ? 'folders' : 'workspace';
-    editRole = m.role;
+    editRole = m.role || 'viewer';
   }
 
   async function saveAccess() {
     const m = editing;
     if (!m) return;
     if (await change(m.username, editRole, undefined, m.role, editScope)) editing = null;
+  }
+
+  /** Where and what a group gives, in words. */
+  function groupText(g: GroupRight) {
+    const where = g.folderId ? ` in ${folders.find((f) => f.id === g.folderId)?.path ?? 'a folder you cannot see'}` : '';
+    return `${roleText[g.role]}${where}${g.fleet ? ', may run commands on many hosts' : ''}, through the group`;
   }
 
   function roleChanged(m: Member, event: Event) {
@@ -189,7 +195,7 @@
       newName = '';
       const added = members?.find((m) => m.username === name);
       if (added?.provider) {
-        ssoNotice = `${name} is a single sign-on account (provider ${added.provider}), not a local one. Check that it is the person you meant; remove it if not.`;
+        ssoNotice = `${name} is ${added.provider === 'directory' ? 'an account of the directory' : `a single sign-on account (provider ${added.provider})`}, not a local one. Check that it is the person you meant; remove it if not.`;
       }
     }
   }
@@ -263,16 +269,20 @@
             <tr>
               <td>
                 <span class="mono-small">{m.username}</span>
-                {#if m.provider}{' '}<span class="small sso">(single sign-on: <span class="mono-small">{m.provider}</span>)</span>{/if}
+                {#if m.provider}{' '}<span class="small sso">({m.provider === 'directory' ? 'directory account' : 'single sign-on: '}{#if m.provider !== 'directory'}<span class="mono-small">{m.provider}</span>{/if})</span>{/if}
               </td>
               <td>
                 {#if m.scope === 'folders'}
                   Folders only: {m.role === 'none' ? 'no base access' : 'viewer of all folders'}
                 {:else}
                 <select class="lr-input" aria-label="Role of {m.username}" value={m.role} disabled={busy !== null} onchange={(e) => roleChanged(m, e)}>
+                  {#if m.role === ''}<option value="">Not given here</option>{/if}
                   {#each Object.entries(roleText) as [r, text] (r)}<option value={r}>{text}</option>{/each}
                 </select>
                 {/if}
+                {#each m.groups as g, i (i)}
+                  <div class="small muted">{groupText(g)} <span class="mono-small">{g.group}</span></div>
+                {/each}
               </td>
               <td>
                 {#if m.scope === 'folders'}
@@ -283,13 +293,17 @@
                     <span class="lr-visually-hidden">Let {m.username} run commands on many hosts</span>
                     <span aria-hidden="true">{m.fleet ? 'Granted' : 'Not granted'}</span>
                   </label>
+                {:else if m.role === ''}
+                  <span class="small muted">See the group</span>
                 {:else}
                   <span class="small muted">{m.role === 'admin' ? 'By role' : 'Never for viewers'}</span>
                 {/if}
               </td>
               <td>
+                {#if m.role !== ''}
                 <Button variant="ghost" disabled={busy !== null} onclick={() => openAccess(m)}>Access of {m.username}</Button>
                 <Button variant="ghost" disabled={busy !== null} onclick={() => (removing = m)}>Remove {m.username}</Button>
+                {/if}
               </td>
             </tr>
             {#if m.scope === 'folders'}
@@ -355,6 +369,7 @@
     <p class="lr-dialog__body">
       {m.username} loses access to this workspace{m.fleet ? ' and the grant to run commands on many hosts' : ''}. Their runs and
       recordings stay.
+      {#if m.groups.length > 0}What they have through a group stays: an instance admin changes that under Administration.{/if}
     </p>
     <div class="lr-dialog__actions">
       <Button disabled={busy !== null} onclick={() => (removing = null)}>Cancel</Button>

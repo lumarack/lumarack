@@ -12,8 +12,11 @@
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import OneTimePasswordDialog from './OneTimePasswordDialog.svelte';
+  import { findUser, problemText, type FoundUser } from './directory';
   import {
     createUser,
+    directoryName,
+    directoryProvider,
     getPasswordLogin,
     linkIdentity,
     listProviders,
@@ -45,6 +48,10 @@
   let linking = $state<AdminUser | null>(null);
   let provider = $state('');
   let subject = $state('');
+  /** Looking a user up in the directory fills in the subject. */
+  let lookup = $state('');
+  let match = $state<FoundUser | null>(null);
+  let lookupError = $state('');
   let ssoOnly = $state(false);
   let newName = $state('');
   /** The user whose password is about to be reset. */
@@ -58,11 +65,11 @@
   /** The server keeps at least one enabled instance admin, so the only one cannot step down. */
   const lastAdmin = (u: AdminUser) => !u.disabled && !users?.some((o) => o.id !== u.id && o.instanceAdmin && !o.disabled);
 
-  const nameOf = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
+  const nameOf = (id: string) => providers.find((p) => p.id === id)?.name ?? (id === directoryProvider ? 'Directory' : id);
 
-  async function load() {
-    const [res, list, p] = await Promise.all([listUsers(api), listProviders(api), getPasswordLogin(api)]);
-    providers = list;
+  export async function load() {
+    const [res, list, p, directory] = await Promise.all([listUsers(api), listProviders(api), getPasswordLogin(api), directoryName(api)]);
+    providers = directory ? [{ id: directoryProvider, name: directory }, ...list] : list;
     if (p.ok) policy = p.data;
     if (res.ok) users = res.data;
     else error = `The users could not be read. ${errorText(res)}`;
@@ -124,6 +131,22 @@
     provider = providers[0]?.id ?? '';
     subject = '';
     ssoOnly = false;
+    lookup = u.username;
+    match = null;
+    lookupError = '';
+  }
+
+  async function find() {
+    if (busy || !lookup.trim()) return;
+    busy = true;
+    lookupError = '';
+    match = null;
+    const res = await findUser(api, lookup.trim());
+    busy = false;
+    if (!res.ok) lookupError = errorText(res);
+    else if (!res.data) lookupError = 'No user, or more than one, has this name in the directory.';
+    else match = res.data;
+    subject = match?.id ?? '';
   }
 
   async function submitLink(event: SubmitEvent) {
@@ -168,9 +191,9 @@
       <label class="lr-field__label" for="password-policy">Password sign-in</label>
       <select id="password-policy" class="lr-input" value={policy} disabled={busy} onchange={changePolicy}>
         <option value="all">Everyone may use a password</option>
-        <option value="admins_only">Instance admins only (others use single sign-on)</option>
+        <option value="admins_only">Instance admins only (others use the directory or single sign-on)</option>
       </select>
-      <p class="lr-field__help">Keep at least one instance admin with a password, so a provider outage cannot lock everyone out.</p>
+      <p class="lr-field__help">Keep at least one instance admin with a password, so that you get in when the directory or provider is down.</p>
     </div>
   {/if}
 
@@ -195,10 +218,10 @@
       <tbody>
         {#each users as u (u.id)}
           <tr>
-            <td>{u.username}{#if u.instanceAdmin}{' '}<span class="small">(instance admin)</span>{/if}</td>
+            <td>{u.username}{#if u.instanceAdmin}{' '}<span class="small">(instance admin)</span>{/if}{#if u.adminGroups.length > 0}{' '}<span class="small">(instance admin through {u.adminGroups.join(', ')})</span>{/if}</td>
             <td>
               {#if u.identity}
-                {nameOf(u.identity.provider)}: <span class="mono-small">{u.identity.subject}</span>{u.hasPassword ? '' : ' (single sign-on only)'}
+                {nameOf(u.identity.provider)}: <span class="mono-small">{u.identity.subject}</span>{u.hasPassword ? '' : ' (no Lumarack password)'}
               {:else}
                 Password
               {/if}
@@ -238,13 +261,28 @@
     <form class="lr-formrow" onsubmit={submitLink} aria-label="Link {linking.username} to a provider">
       <div class="lr-field">
         <label class="lr-field__label" for="link-provider">Provider</label>
-        <select id="link-provider" class="lr-input" bind:value={provider}>
+        <select id="link-provider" class="lr-input" bind:value={provider} onchange={() => ([subject, match] = ['', null])}>
           {#each providers as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select>
       </div>
-      <Input label="Subject (the provider's identifier for the user)" name="subject" mono required bind:value={subject} />
-      <label class="check"><input type="checkbox" bind:checked={ssoOnly} /> Single sign-on only (remove the password)</label>
-      <Button type="submit" variant="primary" disabled={busy}>Save link</Button>
+      {#if provider === directoryProvider}
+        <Input label="Username in the directory" name="lookup" maxlength={128} autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={lookup} />
+        <Button disabled={busy || !lookup.trim()} onclick={find}>Find</Button>
+        <p class="small found" role="status">
+          {#if match}
+            {match.name || match.login}: <span class="mono-small">{match.dn}</span>{match.off ? `. ${problemText(match.off)}` : ''}
+          {:else}
+            Find the user first; the account is linked to their stable ID, not the name.
+          {/if}
+        </p>
+        {#if lookupError}
+          <p class="lr-field__error" role="alert">{lookupError}</p>
+        {/if}
+      {:else}
+        <Input label="Subject (the provider's identifier for the user)" name="subject" mono required bind:value={subject} />
+      {/if}
+      <label class="check"><input type="checkbox" bind:checked={ssoOnly} /> Remove the Lumarack password (sign in only there)</label>
+      <Button type="submit" variant="primary" disabled={busy || !subject.trim()}>Save link</Button>
       <Button onclick={() => (linking = null)}>Cancel</Button>
     </form>
   {/if}
@@ -320,6 +358,11 @@
     flex-wrap: wrap;
     gap: var(--space-1);
     justify-content: flex-end;
+  }
+
+  .found {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
   }
 
   .check {

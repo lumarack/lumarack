@@ -531,14 +531,26 @@ func (s *Service) Do(ctx context.Context, serverID string, in Request) (*http.Re
 		s.drop(serverID, sess)
 	}
 	kept = true
-	res.Body = &released{ReadCloser: res.Body, release: release}
+	res.Body = &released{ReadCloser: res.Body, ctx: ctx, release: release}
 	return res, nil
 }
 
 // released ends a request's context when its answer is closed.
 type released struct {
 	io.ReadCloser
+	ctx     context.Context
 	release func()
+}
+
+// Read fails once the request was cut off. A server that sees the connection
+// close may still end its answer in time, which would make the part of a
+// download that arrived look whole.
+func (r *released) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) && r.ctx.Err() != nil {
+		return n, r.ctx.Err()
+	}
+	return n, err
 }
 
 func (r *released) Close() error {
