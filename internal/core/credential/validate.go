@@ -35,6 +35,10 @@ func validUsername(k Kind, u string) bool {
 	if k == KindSSH {
 		return org.ValidSSHUser(u)
 	}
+	// VNC authentication has no user name; one may still be noted.
+	if k == KindVNC && u == "" {
+		return true
+	}
 	if u == "" || len(u) > maxBMCUsernameBytes || !utf8.ValidString(u) || strings.TrimSpace(u) != u {
 		return false
 	}

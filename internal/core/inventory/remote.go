@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/lumarack/lumarack/internal/core/org"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -57,6 +58,12 @@ type Remote struct {
 	Username string
 	Domain   string
 	Share    Share
+	// Credential is a VNC endpoint's credential profile ("" for none), and
+	// CredentialUnverified an admin's consent to use it on a path that does
+	// not prove who the server is (R0.12, T138). Changing either needs
+	// manage_credentials.
+	Credential           string
+	CredentialUnverified bool
 }
 
 // IsRemoteKind reports whether kind is stored as a remote endpoint.
@@ -114,9 +121,39 @@ func checkRemote(e *Endpoint, address string) error {
 	if !ValidRemoteDomain(e.Domain) {
 		return ErrInvalidDomain
 	}
+	if e.Kind != KindVNC && e.Credential != "" || e.Credential == "" && e.CredentialUnverified {
+		return ErrInvalidCredential
+	}
 	var err error
 	e.Address, err = cleanRemoteAddress(address, e.Via)
 	return err
+}
+
+// ErrInvalidCredential: the profile is not a VNC profile of the workspace,
+// or the endpoint takes none.
+var ErrInvalidCredential = errors.New("not a VNC credential profile of this workspace")
+
+// assignCredential is the check of a new or changed VNC assignment, inside
+// the write's transaction: manage_credentials (T45), and a profile of kind
+// vnc of the workspace (T12).
+func (s *Service) assignCredential(ctx context.Context, tx *sql.Tx, actorID, workspaceID string, e Endpoint,
+	details map[string]any) error {
+	if err := org.AuthorizeAssignment(ctx, s.authz, actorID, workspaceID, []string{"vnc_credential_profile"}, details); err != nil {
+		return err
+	}
+	if e.Credential == "" {
+		return nil
+	}
+	var kind string
+	err := tx.QueryRowContext(ctx, `SELECT kind FROM credential_profiles WHERE workspace_id = ? AND id = ?`,
+		workspaceID, e.Credential).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && kind != org.ProfileKindVNC {
+		return ErrInvalidCredential
+	}
+	if err != nil {
+		return fmt.Errorf("checking the credential profile: %w", err)
+	}
+	return nil
 }
 
 func remoteDetails(details map[string]any, e Endpoint) {
@@ -124,6 +161,9 @@ func remoteDetails(details map[string]any, e Endpoint) {
 		return
 	}
 	details["via"] = e.Via
+	if e.Credential != "" {
+		details["credential"], details["credential_unverified"] = auditID(e.Credential), e.CredentialUnverified
+	}
 	if e.Kind == KindRDP {
 		details["username"], details["domain"] = e.Username, e.Domain
 		details["share_drives"], details["share_printers"], details["share_clipboard"] =
@@ -133,9 +173,10 @@ func remoteDetails(details map[string]any, e Endpoint) {
 
 func insertRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoint) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_endpoints (id, workspace_id, host_id, kind, address, port,
-		via, username, domain, share_drives, share_printers, share_clipboard) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, workspaceID, e.HostID, e.Kind, e.Address, e.Port, e.Via, e.Username, e.Domain,
-		e.Share.Drives, e.Share.Printers, e.Share.Clipboard); err != nil {
+		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.Credential, e.CredentialUnverified); err != nil {
 		return fmt.Errorf("creating endpoint: %w", err)
 	}
 	return nil
@@ -143,20 +184,22 @@ func insertRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoin
 
 func updateRemote(ctx context.Context, tx *sql.Tx, workspaceID string, e Endpoint) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE remote_endpoints SET address = ?, port = ?, via = ?, username = ?,
-		domain = ?, share_drives = ?, share_printers = ?, share_clipboard = ?
+		domain = ?, share_drives = ?, share_printers = ?, share_clipboard = ?, credential_profile = ?,
+		credential_unverified = ?
 		WHERE id = ? AND host_id = ? AND workspace_id = ?`, e.Address, e.Port, e.Via, e.Username, e.Domain,
-		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.ID, e.HostID, workspaceID); err != nil {
+		e.Share.Drives, e.Share.Printers, e.Share.Clipboard, e.Credential, e.CredentialUnverified,
+		e.ID, e.HostID, workspaceID); err != nil {
 		return fmt.Errorf("updating endpoint: %w", err)
 	}
 	return nil
 }
 
-const remoteColumns = `id, host_id, kind, address, port, via, username, domain, share_drives, share_printers, share_clipboard`
+const remoteColumns = `id, host_id, kind, address, port, via, username, domain, share_drives, share_printers, share_clipboard, credential_profile, credential_unverified`
 
 func scanRemote(row interface{ Scan(...any) error }) (Endpoint, error) {
 	var e Endpoint
 	err := row.Scan(&e.ID, &e.HostID, &e.Kind, &e.Address, &e.Port, &e.Via, &e.Username, &e.Domain,
-		&e.Share.Drives, &e.Share.Printers, &e.Share.Clipboard)
+		&e.Share.Drives, &e.Share.Printers, &e.Share.Clipboard, &e.Credential, &e.CredentialUnverified)
 	return e, err
 }
 

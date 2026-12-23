@@ -286,7 +286,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	userPrefs := prefs.New(db.DB)
 	// The desktop listens on loopback only, which Telnet refuses anyway;
 	// its interface addresses are refused as the server's are.
-	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh,
+	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt}
 	telnet := compose.Telnet(telnetCfg)
 	remote := compose.Remote(telnetCfg, auditLog)

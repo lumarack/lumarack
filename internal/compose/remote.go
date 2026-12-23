@@ -16,5 +16,6 @@ func Remote(c TelnetConfig, auditLog *audit.Log) *remotex.Service {
 		g.Reserved = c.Self.Prefixes
 	}
 	return remotex.New(remotex.Config{Inventory: c.Inv, Authz: c.Authz, Vault: c.Vault, Audit: auditLog,
-		SSH: remotex.SSHDialer{S: c.SSH}, Guard: g})
+		SSH: remotex.SSHDialer{S: c.SSH}, Guard: g,
+		Creds: c.Creds})
 }

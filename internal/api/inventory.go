@@ -146,6 +146,9 @@ type endpointJSON struct {
 	Username string           `json:"username,omitempty"`
 	Domain   string           `json:"domain,omitempty"`
 	Share    *inventory.Share `json:"share,omitempty"`
+	// Credential names a VNC endpoint's stored password (R0.12).
+	Credential           string `json:"credential,omitempty"`
+	CredentialUnverified bool   `json:"credentialUnverified,omitempty"`
 }
 
 // toHostJSON returns a host with its notes; the host list leaves them out
@@ -182,7 +185,8 @@ func listHostViewJSON(v inventory.HostView) hostJSON {
 
 func toEndpointJSON(e inventory.Endpoint) endpointJSON {
 	out := endpointJSON{ID: e.ID, HostID: e.HostID, Kind: e.Kind, Address: e.Address, Port: e.Port,
-		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain}
+		Driver: e.Driver, Via: e.Via, Username: e.Username, Domain: e.Domain, Credential: e.Credential,
+		CredentialUnverified: e.CredentialUnverified}
 	if e.Kind == inventory.KindRDP {
 		out.Share = &e.Share
 	}
@@ -381,11 +385,15 @@ type endpointBody struct {
 	Username string          `json:"username"`
 	Domain   string          `json:"domain"`
 	Share    inventory.Share `json:"share"`
+	// Credential and CredentialUnverified are a VNC endpoint's.
+	Credential           string `json:"credential"`
+	CredentialUnverified bool   `json:"credentialUnverified"`
 }
 
 func (b endpointBody) newEndpoint() inventory.NewEndpoint {
 	return inventory.NewEndpoint{Kind: b.Kind, Address: b.Address, Port: b.Port, Driver: b.Driver,
-		Remote: inventory.Remote{Via: b.Via, Username: b.Username, Domain: b.Domain, Share: b.Share}}
+		Remote: inventory.Remote{Via: b.Via, Username: b.Username, Domain: b.Domain, Share: b.Share,
+			Credential: b.Credential, CredentialUnverified: b.CredentialUnverified}}
 }
 
 // createHost creates a host. With any of endpoints, tags or settings it
@@ -667,13 +675,17 @@ func (h *inventoryHandlers) updateEndpoint(w http.ResponseWriter, r *http.Reques
 		Username *string          `json:"username"`
 		Domain   *string          `json:"domain"`
 		Share    *inventory.Share `json:"share"`
+
+		Credential           *string `json:"credential"`
+		CredentialUnverified *bool   `json:"credentialUnverified"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	e, err := h.inv.UpdateEndpoint(r.Context(), actor(r), ws, id, eid,
 		inventory.EndpointUpdate{Address: body.Address, Port: body.Port, Driver: body.Driver,
-			Via: body.Via, Username: body.Username, Domain: body.Domain, Share: body.Share})
+			Via: body.Via, Username: body.Username, Domain: body.Domain, Share: body.Share,
+			Credential: body.Credential, CredentialUnverified: body.CredentialUnverified})
 	if err != nil {
 		h.inventoryError(w, "updating endpoint", err)
 		return
@@ -740,6 +752,8 @@ func (h *inventoryHandlers) inventoryError(w http.ResponseWriter, doing string, 
 		fail(http.StatusBadRequest, "Tags are at most 64 distinct key:value tags: a key of letters, digits, '.', '_' or '-', and a value of text.")
 	case errors.Is(err, inventory.ErrTooManyTags):
 		fail(http.StatusConflict, "This workspace already holds the maximum number of tags.")
+	case errors.Is(err, inventory.ErrInvalidCredential):
+		writeError(w, http.StatusBadRequest, "That credential profile is not a VNC profile of this workspace, or this endpoint takes none.")
 	case errors.Is(err, inventory.ErrInvalidVia):
 		fail(http.StatusBadRequest, "That connection path, or a VNC or RDP setting, does not fit this kind of endpoint.")
 	case errors.Is(err, inventory.ErrInvalidUsername):

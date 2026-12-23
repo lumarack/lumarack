@@ -322,6 +322,8 @@ type Querier interface {
 const (
 	ProfileKindSSH = "ssh"
 	ProfileKindBMC = "bmc"
+	// ProfileKindVNC is assigned to a VNC endpoint, never through settings.
+	ProfileKindVNC = "vnc"
 )
 
 // ValidSSHUser reports whether u is a valid SSH username: the username

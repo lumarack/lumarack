@@ -73,6 +73,8 @@ type Kind string
 const (
 	KindSSH Kind = org.ProfileKindSSH
 	KindBMC Kind = org.ProfileKindBMC
+	// KindVNC holds a password for VNC targets only (R0.12, T138).
+	KindVNC Kind = org.ProfileKindVNC
 )
 
 // SecretType is the form of a profile's secret.
@@ -89,7 +91,7 @@ func validKind(k Kind, t SecretType) bool {
 	switch k {
 	case KindSSH:
 		return t == SecretPassword || t == SecretPrivateKey
-	case KindBMC:
+	case KindBMC, KindVNC:
 		return t == SecretPassword
 	}
 	return false

@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/netguard"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -26,6 +27,8 @@ import (
 type fakeVNC struct {
 	ln       net.Listener
 	greeting string
+	// challenge makes the server ask for a password first.
+	challenge bool
 
 	mu  sync.Mutex
 	got []byte
@@ -55,6 +58,9 @@ func newFakeVNC(t *testing.T, greeting string) *fakeVNC {
 					return
 				}
 				b := make([]byte, 4096)
+				if f.challenge && !authenticate(c) {
+					return
+				}
 				for {
 					n, err := c.Read(b)
 					if n > 0 {
@@ -120,6 +126,7 @@ func newRemoteRig(t *testing.T, greeting string) remoteRig {
 	lazy := &lazyRemote{}
 	th := newTerminalHarnessWith(t, func(cfg *Config) { cfg.Remote = lazy })
 	lazy.Service = remotex.New(remotex.Config{Inventory: th.inv, Authz: th.rbac, Vault: seal, Audit: audit.New(th.db.DB),
+		Creds: credential.New(th.db.DB, audit.New(th.db.DB), th.vault, th.rbac),
 		Guard: netguard.Guard{Resolver: f, Dialer: f, Own: func() ([]netip.Prefix, error) { return nil, nil }}})
 	r := remoteRig{terminalHarness: th, f: f, seal: seal}
 	var err error
@@ -301,5 +308,100 @@ func TestRDPFileRoute(t *testing.T) {
 	// The desktop's launch route is not on a server.
 	if rec := r.do(t, req{method: "POST", path: r.route(r.rdp.ID, "rdp-launch"), cookie: r.ops, body: "{}"}); rec.Code == http.StatusOK {
 		t.Errorf("launch on a server: %d", rec.Code)
+	}
+}
+
+// authenticate is a VNC server asking for a password: it accepts any 16-byte
+// answer to its challenge.
+func authenticate(c net.Conn) bool {
+	version := make([]byte, 12)
+	choice := make([]byte, 1)
+	answer := make([]byte, 16)
+	if _, err := io.ReadFull(c, version); err != nil {
+		return false
+	}
+	_, _ = c.Write([]byte{1, 2})
+	if _, err := io.ReadFull(c, choice); err != nil {
+		return false
+	}
+	_, _ = c.Write([]byte("0123456789abcdef"))
+	if _, err := io.ReadFull(c, answer); err != nil {
+		return false
+	}
+	_, err := c.Write([]byte{0, 0, 0, 0})
+	return err == nil
+}
+
+// A stored password answers the server only where allowed, and nothing of it
+// or of the server's handshake reaches the viewer (T138, T139).
+func TestVNCStoredPassword(t *testing.T) {
+	t.Parallel()
+	r := newRemoteRig(t, rfb)
+	r.f.challenge = true
+	refused := func(code string) {
+		t.Helper()
+		c, _ := r.screen(t, r.ops, r.vnc.ID, "?password=stored")
+		if _, m := wsRead(t, c); !strings.Contains(m, `"code":"`+code+`"`) {
+			t.Fatalf("want %s, got %q", code, m)
+		}
+	}
+	refused("no_stored_password")
+	p, err := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID, credential.NewProfile{Name: "screen", Kind: credential.KindVNC,
+		SecretType: credential.SecretPassword, Secret: []byte("s3cretpw")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	// Only who manages credentials assigns one (T45).
+	if _, err := r.inv.UpdateEndpoint(t.Context(), "u-ops", r.a.ID, r.host.ID, r.vnc.ID,
+		inventory.EndpointUpdate{Credential: &p.ID}); err == nil {
+		t.Fatal("an operator assigned a password")
+	}
+	if _, err := r.inv.UpdateEndpoint(t.Context(), "u-root", r.a.ID, r.host.ID, r.vnc.ID,
+		inventory.EndpointUpdate{Credential: &p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// A direct connection cannot prove who answers.
+	refused("unverified_path")
+	if got := r.f.received(); got != "" {
+		t.Fatalf("the target received %q", got)
+	}
+	if _, err := r.inv.UpdateEndpoint(t.Context(), "u-root", r.a.ID, r.host.ID, r.vnc.ID,
+		inventory.EndpointUpdate{CredentialUnverified: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.screen(t, r.ops, r.vnc.ID, "?password=stored")
+	var seen string
+	read := func() string {
+		_, m := wsRead(t, c)
+		seen += m
+		return m
+	}
+	if m := read(); !strings.Contains(m, `"type":"connected"`) {
+		t.Fatalf("first message %q", m)
+	}
+	if m := read(); m != rfb {
+		t.Fatalf("version %q", m)
+	}
+	wsWrite(t, c, rfb)
+	if m := read(); m != "\x01\x01" {
+		t.Fatalf("security types %q", m)
+	}
+	wsWrite(t, c, "\x01")
+	if m := read(); m != "\x00\x00\x00\x00" {
+		t.Fatalf("result %q", m)
+	}
+	wsWrite(t, c, "init")
+	if m := read(); m != "init" {
+		t.Fatalf("echo %q", m)
+	}
+	if strings.Contains(seen, "s3cretpw") || strings.Contains(seen, "0123456789abcdef") {
+		t.Fatalf("the viewer saw %q", seen)
+	}
+	// A new address takes the assignment with it.
+	other := "other.test"
+	e, err := r.inv.UpdateEndpoint(t.Context(), "u-ops", r.a.ID, r.host.ID, r.vnc.ID, inventory.EndpointUpdate{Address: &other})
+	if err != nil || e.Credential != "" || e.CredentialUnverified {
+		t.Fatalf("after a move: %+v %v", e.Remote, err)
 	}
 }

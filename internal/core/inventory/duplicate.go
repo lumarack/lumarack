@@ -76,11 +76,18 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 	}
 	for _, e := range eps {
 		in.Endpoints = append(in.Endpoints, NewEndpoint{Kind: e.Kind, Address: e.Address, Port: e.Port, Driver: e.Driver,
-			Remote: e.Remote})
+			Remote: withoutCredential(e.Remote)})
 	}
 	out.CreatedHost, err = s.CreateHostSetup(ctx, actorID, workspaceID, in)
 	if err != nil {
 		return Duplicate{}, err
 	}
 	return out, nil
+}
+
+// withoutCredential is r without its stored password: a copy of a host is
+// assigned one anew, by someone who may (T105, T138).
+func withoutCredential(r Remote) Remote {
+	r.Credential, r.CredentialUnverified = "", false
+	return r
 }
