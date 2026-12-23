@@ -16,9 +16,9 @@ import (
 
 func TestLoginShell(t *testing.T) {
 	t.Parallel()
-	passwd := "root:x:0:0:root:/root:/bin/bash\nbroken:line\nme:x:1000:1000::/home/me:/usr/bin/zsh\n"
+	accounts := "root:x:0:0:root:/root:/bin/bash\nbroken:line\nme:x:1000:1000::/home/me:/usr/bin/zsh\n"
 	for uid, want := range map[int]string{0: "/bin/bash", 1000: "/usr/bin/zsh", 1001: ""} {
-		if got := loginShell(strings.NewReader(passwd), uid); got != want {
+		if got := loginShell(strings.NewReader(accounts), uid); got != want {
 			t.Errorf("uid %d: %q", uid, got)
 		}
 	}
