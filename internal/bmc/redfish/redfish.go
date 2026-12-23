@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -419,6 +420,9 @@ func (r *Reader) TestLogin(ctx context.Context, actorID string, t rf.Target, log
 	if err := cn.get(ctx, sysPath, &col); err != nil {
 		if errors.Is(err, errNotFound) {
 			return rf.ErrNoRedfish
+		}
+		if !errors.Is(err, rf.ErrAuth) {
+			return fmt.Errorf("%w: %w", rf.ErrTestUnclear, err)
 		}
 		return err
 	}

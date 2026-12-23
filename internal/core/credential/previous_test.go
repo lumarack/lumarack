@@ -216,6 +216,33 @@ func TestRestoredCountsAsProven(t *testing.T) {
 	}
 }
 
+// Undoing an undo brings back the login that was left; the good one is then
+// what the next change must not lose.
+func TestRestoreTwiceKeepsGood(t *testing.T) {
+	t.Parallel()
+	e, sec, p := previousEnv(t)
+	ctx, ws := t.Context(), p.WorkspaceID
+	change := func(secret string) Profile {
+		t.Helper()
+		up, err := e.s.UpdateProfile(ctx, "admin", ws, p.ID, ProfileUpdate{Secret: sec.add([]byte(secret))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return up
+	}
+	restore := func(rev int, want string) Profile {
+		t.Helper()
+		back, err := e.s.RestorePrevious(ctx, "admin", ws, p.ID, rev)
+		if err != nil || e.secretOf(t, back) != want {
+			t.Fatalf("restoring %s: %v", want, err)
+		}
+		return back
+	}
+	back := restore(change("wrong-one").Revision, "first-password")
+	restore(back.Revision, "wrong-one")
+	restore(change("wrong-two").Revision, "first-password")
+}
+
 // A user name changed alone can be put back too.
 func TestPreviousUserName(t *testing.T) {
 	t.Parallel()
@@ -237,20 +264,23 @@ func TestForgetPrevious(t *testing.T) {
 	t.Parallel()
 	e, sec, p := previousEnv(t)
 	ctx, ws := t.Context(), p.WorkspaceID
-	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID); !errors.Is(err, ErrNoPrevious) {
+	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID, 2); !errors.Is(err, ErrNoPrevious) {
 		t.Fatalf("nothing kept: %v", err)
 	}
 	if _, err := e.s.UpdateProfile(ctx, "admin", ws, p.ID, ProfileUpdate{Secret: sec.add([]byte("second-password"))}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.ForgetPrevious(ctx, "oper", ws, p.ID); !errors.Is(err, rbac.ErrForbidden) {
+	if err := e.s.ForgetPrevious(ctx, "oper", ws, p.ID, 2); !errors.Is(err, rbac.ErrForbidden) {
 		t.Fatalf("operator: %v", err)
 	}
-	if err := e.s.ForgetPrevious(ctx, "admin", e.workspace(t, "w2"), p.ID); err == nil {
+	if err := e.s.ForgetPrevious(ctx, "admin", e.workspace(t, "w2"), p.ID, 2); err == nil {
 		t.Fatal("forgotten through another workspace")
 	}
+	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID, 1); !errors.Is(err, ErrChanged) {
+		t.Fatalf("stale: %v", err)
+	}
 	e.vault.Seal()
-	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID); err != nil {
+	if err := e.s.ForgetPrevious(ctx, "admin", ws, p.ID, 2); err != nil {
 		t.Fatal(err)
 	}
 	e.wantEvent(t, ActionForget, "success")

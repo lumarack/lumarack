@@ -135,10 +135,12 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 		}
 		defer clear(old)
 		// The kept one goes first: it is the login in use again.
+		// Undoing an undo puts back the login that was left, which is not
+		// known to be a good one.
 		if err := s.dropPrevious(ctx, tx, workspaceID, cur.ID); err != nil {
 			return err
 		}
-		if _, err := s.keepPrevious(ctx, tx, cur, secretRef, cur.Username, true); err != nil {
+		if _, err := s.keepPrevious(ctx, tx, cur, secretRef, cur.Username, cur.Previous == nil || !cur.Previous.restored); err != nil {
 			return err
 		}
 		bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
@@ -171,7 +173,7 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 // ForgetPrevious deletes the kept login at once, for a secret that must not
 // stay anywhere, such as a leaked one. It works while the vault is sealed
 // and needs manage_credentials.
-func (s *Service) ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string) error {
+func (s *Service) ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) error {
 	ev := newEvent(ActionForget, actorID, workspaceID, target(profileID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
 		if err := s.authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID); err != nil {
@@ -184,6 +186,9 @@ func (s *Service) ForgetPrevious(ctx context.Context, actorID, workspaceID, prof
 		ev.Details["name"], ev.Details["kind"] = p.Name, string(p.Kind)
 		if p.Previous == nil {
 			return ErrNoPrevious
+		}
+		if p.Revision != revision {
+			return ErrChanged // the kept login is not the one the actor saw
 		}
 		return s.dropPrevious(ctx, tx, workspaceID, p.ID)
 	})

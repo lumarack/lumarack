@@ -255,7 +255,7 @@ describe('credential profiles', () => {
     const previous = { username: 'admin', replacedAt: '2026-12-22T10:00:00Z', expiresAt: '2026-12-25T10:00:00Z' };
     const server = routes('admin', {
       [`GET ${base}`]: { status: 200, body: { profiles: [{ ...profile, revision: 4, previous }] } },
-      [`DELETE ${base}/p1/previous`]: { status: 204 },
+      [`POST ${base}/p1/forget-previous`]: { status: 204 },
     });
     start();
     await fireEvent.click(await screen.findByRole('button', { name: 'Undo change' }));
@@ -263,7 +263,7 @@ describe('credential profiles', () => {
     expect(server.writes()).toHaveLength(0);
     await fireEvent.click(screen.getByRole('button', { name: 'Forget it' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(server.writes()).toHaveLength(1);
+    expect(server.bodyOf('POST', `${base}/p1/forget-previous`)).toEqual({ revision: 4 });
   });
 
   /** Holds back the reveal answer until release() is called. */

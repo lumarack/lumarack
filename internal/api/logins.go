@@ -36,8 +36,8 @@ const (
 	loginTestsPerUser = 10
 	loginTestWindow   = time.Minute
 	// Refused tests of one login on one endpoint, and of all logins on it,
-	// whoever runs them: below the five failures that commonly lock an
-	// account (T157).
+	// whoever runs them, in fixed windows: fewer than the five failures in a
+	// row that commonly lock an account (T157).
 	refusedPerLogin    = 3
 	refusedPerEndpoint = 6
 	refusedWindow      = 15 * time.Minute
@@ -215,7 +215,8 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.end(key)
-	// Counted before the try and given back unless the device refused it.
+	// Counted before the try and given back only when the login worked or
+	// was never sent.
 	name := sha256.Sum256([]byte(body.Kind + "\x00" + body.Username))
 	loginKey := key + "\x00" + string(name[:])
 	for _, l := range []struct {
@@ -236,7 +237,7 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 		Username: body.Username, Secret: secretBytes(body.Secret), Unverified: body.Unverified}
 	defer clear(t.Secret)
 	err := h.logins.Test(r.Context(), actor(r), ws, hostID, epID, t)
-	if !refusedTest(err) && !errors.Is(err, sshx.ErrTestUnclear) {
+	if !refusedTest(err) && !unclearTest(err) {
 		h.byLogin.refund(loginKey)
 		h.byEndpoint.refund(key)
 	}
@@ -267,6 +268,12 @@ func refusedTest(err error) bool {
 	return errors.Is(err, sshx.ErrAuthFailed) || errors.Is(err, redfish.ErrAuth) || remotex.Code(err) == "password_rejected"
 }
 
+// unclearTest says that the login was sent and nobody knows how the device
+// counted it.
+func unclearTest(err error) bool {
+	return errors.Is(err, sshx.ErrTestUnclear) || errors.Is(err, redfish.ErrTestUnclear) || errors.Is(err, remotex.ErrTestUnclear)
+}
+
 func (h *loginHandlers) answer(w http.ResponseWriter, err error) {
 	if errors.Is(err, sshx.ErrNotAudited) || errors.Is(err, redfish.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", "testing a login", "err", err)
@@ -290,8 +297,8 @@ func (h *loginHandlers) answer(w http.ResponseWriter, err error) {
 		result(loginRefused, "The device refused this login. It was tried once.")
 	case errors.Is(err, sshx.ErrUnasked), errors.Is(err, redfish.ErrUnasked), errors.Is(err, remotex.ErrUnasked):
 		result(loginUnclear, "The device did not ask for this login, so the test says nothing about it.")
-	case errors.Is(err, sshx.ErrTestUnclear):
-		result(loginUnclear, "The connection ended before the server answered, so the test says nothing about this login.")
+	case unclearTest(err):
+		result(loginUnclear, "The device did not say whether it accepts the login, so the test says nothing about this login.")
 	case errors.Is(err, redfish.ErrNoRedfish), errors.Is(err, redfish.ErrInvalid), errors.Is(err, redfish.ErrBMC):
 		result(loginUnclear, "This BMC does not answer over Redfish, so the login cannot be tested here. Save it and open the panel.")
 	case errors.Is(err, sshx.ErrHostKeyUnconfirmed), errors.Is(err, sshx.ErrHostKeyChanged):

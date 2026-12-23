@@ -140,8 +140,8 @@ export async function restoreProfile(api: Api, ws: string, id: string, revision:
 }
 
 /** Deletes the kept earlier login at once. */
-export function forgetPrevious(api: Api, ws: string, id: string) {
-  return api.send<undefined>('DELETE', `${one(ws, id)}/previous`);
+export function forgetPrevious(api: Api, ws: string, id: string, revision: number) {
+  return api.send<undefined>('POST', `${one(ws, id)}/forget-previous`, { revision });
 }
 
 export function deleteProfile(api: Api, ws: string, id: string) {

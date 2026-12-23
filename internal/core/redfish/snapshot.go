@@ -60,6 +60,9 @@ var (
 	// ErrUnasked: the BMC shows its systems without a login, so a test says
 	// nothing about one.
 	ErrUnasked = errors.New("the BMC did not ask for the login")
+	// ErrTestUnclear: a test sent its login and got no answer to it. It
+	// comes with the error that ended the test.
+	ErrTestUnclear = errors.New("the BMC did not say whether the login is right")
 	// ErrNoRedfish: the BMC serves no Redfish service root.
 	ErrNoRedfish = errors.New("the BMC does not serve Redfish")
 	// ErrUnreachable: the connection failed.

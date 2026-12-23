@@ -30,7 +30,7 @@ type Credentials interface {
 	// RestorePrevious puts back the login before the last change.
 	RestorePrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) (credential.Profile, error)
 	// ForgetPrevious deletes that login at once.
-	ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string) error
+	ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) error
 }
 
 // loginUsers lists the hosts that log in with a profile, inherited or not.
@@ -72,7 +72,7 @@ func (h *credentialHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/{profile}/reveal", view, h.with(h.reveal))
 	rt.handle("POST "+base+"/{profile}/public-key", manage, h.with(h.publicKey))
 	rt.handle("POST "+base+"/{profile}/restore", manage, h.with(h.restore))
-	rt.handle("DELETE "+base+"/{profile}/previous", manage, h.with(h.forget))
+	rt.handle("POST "+base+"/{profile}/forget-previous", manage, h.with(h.forget))
 }
 
 // with answers 500 when the server was built without a credential service
@@ -309,7 +309,13 @@ func (h *credentialHandlers) forget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.creds.ForgetPrevious(r.Context(), actor(r), ws, id); err != nil {
+	var body struct {
+		Revision int `json:"revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := h.creds.ForgetPrevious(r.Context(), actor(r), ws, id, body.Revision); err != nil {
 		h.credentialError(w, "forgetting an earlier login", err)
 		return
 	}

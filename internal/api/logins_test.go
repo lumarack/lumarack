@@ -205,6 +205,10 @@ func TestLoginTestRefusals(t *testing.T) {
 	}
 	ssh.err = sshx.ErrAuthFailed
 	for i := range refusedPerLogin {
+		// One that the device may have counted is not given back either.
+		if ssh.err = sshx.ErrAuthFailed; i == 1 {
+			ssh.err = sshx.ErrTestUnclear
+		}
 		if code := try(0, "root"); code != http.StatusOK {
 			t.Fatalf("refusal %d: %d", i, code)
 		}
@@ -261,7 +265,7 @@ func TestRestoreRoute(t *testing.T) {
 		cookie string
 		want   int
 	}{{ch.ops, http.StatusForbidden}, {ch.root, http.StatusNoContent}, {ch.root, http.StatusConflict}} {
-		if f := ch.do(t, req{method: "DELETE", path: ws + p.ID + "/previous", cookie: tc.cookie}); f.Code != tc.want {
+		if f := ch.do(t, req{method: "POST", path: ws + p.ID + "/forget-previous", cookie: tc.cookie, body: `{"revision":3}`}); f.Code != tc.want {
 			t.Fatalf("forget: %d %s, want %d", f.Code, f.Body, tc.want)
 		}
 	}

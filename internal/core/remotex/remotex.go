@@ -67,6 +67,8 @@ var (
 	// ErrUnasked: the server let the test in, or turned it away, without
 	// asking for the password.
 	ErrUnasked = errors.New("the server did not ask for the password")
+	// ErrTestUnclear: the connection ended after the test sent its answer.
+	ErrTestUnclear = errors.New("the server did not say whether the password is right")
 )
 
 // Code is the constant word for err, or "internal". An error of the SSH
@@ -91,6 +93,8 @@ func Code(err error) string {
 		return "unverified_path"
 	case errors.Is(err, ErrUnasked):
 		return "not_asked"
+	case errors.Is(err, ErrTestUnclear):
+		return "no_answer"
 	case errors.Is(err, vncauth.ErrRejected):
 		return "password_rejected"
 	case errors.Is(err, vncauth.ErrUnsupported):

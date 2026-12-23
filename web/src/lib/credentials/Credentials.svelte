@@ -159,7 +159,7 @@
     event.preventDefault();
     if (dialog?.mode !== 'forget' || !current || busy) return;
     busy = true;
-    const res = await forgetPrevious(api, current.id, dialog.profile.id);
+    const res = await forgetPrevious(api, current.id, dialog.profile.id, dialog.profile.revision);
     busy = false;
     if (res.ok) await done();
     else dialogError = errorText(res);

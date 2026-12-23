@@ -62,5 +62,8 @@ func (s *Service) tryLogin(ctx context.Context, t Target, password []byte, timeo
 	if !asked && (err == nil || errors.Is(err, vncauth.ErrRejected)) {
 		return ErrUnasked
 	}
+	if asked && err != nil && !errors.Is(err, vncauth.ErrRejected) {
+		return ErrTestUnclear
+	}
 	return err
 }
