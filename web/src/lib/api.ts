@@ -80,8 +80,8 @@ export interface DesktopSetup {
   warning?: string;
 }
 
-/** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b). */
-export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm'] as const;
+/** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b) and the prompt's (R0.12). */
+export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm', 'prompt', 'promptDefault'] as const;
 
 /** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =
@@ -536,7 +536,7 @@ export class Api {
    */
   terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket, extra?: Record<string, string>): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
-    // A serial terminal's line settings (T10.5b); the server refuses any other key.
+    // A serial terminal's line settings (T10.5b) or the prompt; the server refuses any other key.
     for (const key of Object.keys(extra ?? {})) if (!(socketQueryKeys as readonly string[]).includes(key)) throw new Error('terminalSocket: key not allowed');
     if (this.#csrfToken === null) return null;
     const url = new URL(socketHref(path), ticket?.base ?? location.href);

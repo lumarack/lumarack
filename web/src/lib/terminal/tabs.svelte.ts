@@ -69,6 +69,8 @@ export interface Pane extends TerminalTarget {
   serial?: SerialPane;
   /** A local pane's shell. */
   local?: LocalPane;
+  /** The directory a files pane lists first ("Open Files here"); home without it. */
+  startPath?: string;
 }
 
 /** A pane of a restored tab: where it connects, and a serial pane's port or a local pane's shell. */
@@ -83,6 +85,8 @@ export interface OpenAs {
   serial?: SerialPane;
   /** A local pane's shell (kind 'local'). */
   local?: LocalPane;
+  /** A files pane's first directory. */
+  startPath?: string;
 }
 
 /** A leaf, or two parts side by side ('row') or one above the other ('column'). */
@@ -178,6 +182,8 @@ export class TerminalTabs {
   notice = $state('');
   /** Each terminal pane's session, for the statistics bar (T9.1) and moves (T9.2b). */
   readonly sessions = new SvelteMap<number, TerminalSession>();
+  /** The directory each terminal pane's shell last reported (OSC 7, R0.12). */
+  readonly dirs = new SvelteMap<number, string>();
   /** Each connected terminal pane's way to take a macro's text (T9.5). */
   readonly inserters = new SvelteMap<number, Inserter>();
   /** The pane filling the app window (R0.10), or null. */
@@ -193,7 +199,7 @@ export class TerminalTabs {
   #pane(target: TerminalTarget, kind: PaneKind, as: OpenAs = {}): Pane {
     const id = this.#next++;
     if (as.ticket) this.#tickets.set(id, as.ticket);
-    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected, ...(as.serial ? { serial: as.serial } : {}), ...(as.local ? { local: as.local } : {}) });
+    this.panes.push({ ...target, kind, id, generation: 0, disconnected: !as.ticket && !!as.disconnected, ...(as.serial ? { serial: as.serial } : {}), ...(as.local ? { local: as.local } : {}), ...(as.startPath ? { startPath: as.startPath } : {}) });
     // The state's own (proxied) object, which later changes go through.
     return this.panes[this.panes.length - 1];
   }

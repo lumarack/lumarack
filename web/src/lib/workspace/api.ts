@@ -394,6 +394,7 @@ export const settingKeys = [
   'default_tags',
   'terminal_font_size',
   'host_stats',
+  'shell_prompt',
 ] as const;
 
 export type SettingKey = (typeof settingKeys)[number];

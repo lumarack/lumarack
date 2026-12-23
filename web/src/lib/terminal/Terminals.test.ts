@@ -20,6 +20,7 @@ interface FakeXterm {
   dispose: () => void;
   setHighlighting: ReturnType<typeof vi.fn>;
   lineFeed?: () => void;
+  directory?: (path: string) => void;
   /** What the screen shows after the prompt. */
   screen: string;
 }
@@ -42,6 +43,10 @@ vi.mock('./xterm', () => ({
         t.data = f;
       },
       onBinary() {},
+      directory: undefined as ((path: string) => void) | undefined,
+      onDirectory(f: (path: string) => void) {
+        t.directory = f;
+      },
       setOptions() {},
       onBell() {},
       selection: () => '',
@@ -99,6 +104,7 @@ const settings = (env: string, font: number | null = null): Reply => ({
       terminal_font_size: font === null ? unset : { value: font, source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
       default_tags: unset,
       host_stats: unset,
+      shell_prompt: unset,
     },
   },
 });
@@ -1477,6 +1483,26 @@ describe('new tab, duplicate and the tab menu (R0.12)', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
     expect(FakeSocket.all[1].url).toContain('/hosts/h1/endpoints/e1/terminal');
     expect(tabList()).toHaveLength(2);
+  });
+
+  it('shows the reported directory on the tab and opens Files there', async () => {
+    localStorage.setItem('lumarack-shell-prompt', '{"style":"blocks","ssh":true}');
+    await start();
+    const first = await openFromDetail('10.0.0.5');
+    expect(first.url).toContain('prompt=blocks&promptDefault=1');
+    first.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    await waitFor(() => expect(xt.all[0].directory).toBeDefined());
+    let menu = await tabMenu(0);
+    expect(within(menu).queryByRole('menuitem', { name: 'Open Files here' })).toBeNull();
+    await fireEvent.keyDown(menu, { key: 'Escape' });
+    xt.all[0].directory!('/var/www/<b>');
+    await waitFor(() => expect(pick(0).title).toContain('Directory: /var/www/<b>'));
+    menu = await tabMenu(0);
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Open Files here' }));
+    await waitFor(() => expect(tabList()).toHaveLength(2));
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith('/sftp/list') && String(c.init.body).includes('/var/www/<b>'))).toBe(true));
+    localStorage.removeItem('lumarack-shell-prompt');
   });
 
   it('duplicates a split tab by shortcut: new sessions, same layout, no ticket', async () => {

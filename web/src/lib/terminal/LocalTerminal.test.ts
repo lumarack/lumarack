@@ -38,6 +38,7 @@ vi.mock('./xterm', () => ({
       showMatch() {},
       onLink() {},
       onLineFeed() {},
+      onDirectory() {},
       altScreen: () => false,
       mark: () => null,
       onKey(f: (e: KeyboardEvent) => boolean) {
@@ -180,7 +181,8 @@ describe('local terminal in the workspace (R0.11)', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
     const url = new URL(FakeSocket.all[0].url);
     expect(url.pathname).toBe(`${w}/local/cmd/terminal`);
-    expect([...url.searchParams.keys()].sort()).toEqual(['cols', 'rows']);
+    expect([...url.searchParams.keys()].sort()).toEqual(['cols', 'prompt', 'rows']);
+    expect(url.searchParams.get('prompt')).toBe('powerline');
     FakeSocket.all[0].receive(JSON.stringify({ type: 'connected', recording: false, shell: 'CMD', elevated: true }));
     const pane = await screen.findByRole('region', { name: 'Local terminal CMD on this computer, Administrator' });
     expect(within(pane).getByText('This computer')).toBeInTheDocument();

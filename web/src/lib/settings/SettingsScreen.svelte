@@ -10,6 +10,8 @@
   import LocalSetting from '../local/LocalSetting.svelte';
   import { pages } from '../pages';
   import { getShell } from '../shell';
+  import ShellPromptSetting from './ShellPromptSetting.svelte';
+  import { forgetPromptPrefs } from '../terminal/prompt';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -32,6 +34,8 @@
   const uid = $props.id();
   // Account and Members are web only.
   const desktop = getShell()?.desktop?.() ?? false;
+  /** Raised by a reset, so the prompt's choices are read again. */
+  let resets = $state(0);
 
   const themeNames: [ThemeChoice, string][] = [
     ['system', 'Follow the system'],
@@ -128,6 +132,8 @@
     saved = '';
     applyTheme('system');
     applyTerminalTheme('app');
+    forgetPromptPrefs();
+    resets++;
     error = await settings.reset();
     if (!error) saved = 'Every setting is back to its default.';
   }
@@ -283,6 +289,11 @@
       (x) => save({ bell: x as Settings['bell'] }),
     )}
   </section>
+
+  {#key resets}
+    <!-- A team window has no local terminals. -->
+    <ShellPromptSetting local={desktop && !teamId} />
+  {/key}
 
   {#if desktop}
     <LocalSetting />

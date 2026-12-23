@@ -39,6 +39,7 @@
   import type { Environment } from '../types';
   import { beep } from './bell';
   import LinkDialog from './LinkDialog.svelte';
+  import { localPromptQuery, sshPromptQuery } from './prompt';
   import { checkLink, type Link } from './links';
   import { delays, Reconnector } from './reconnect.svelte';
   import SearchBar from './SearchBar.svelte';
@@ -81,6 +82,8 @@
     onShowHostKey: () => void;
     /** Told this pane's terminal session, for the statistics bar (T9.1); null when it goes. */
     onSession?: (session: TerminalSession | null) => void;
+    /** The directory the shell reports (OSC 7); null when another shell starts or the pane goes. */
+    onDirectory?: (path: string | null) => void;
     /** How a macro's text reaches this terminal (T9.5); null when it goes. */
     onInserter?: (inserter: Inserter | null) => void;
     /** The pane's reattach ticket, if it takes over a detached terminal (T9.2b); asked once. */
@@ -114,6 +117,7 @@
     onReconnect,
     onShowHostKey,
     onSession,
+    onDirectory,
     onInserter,
     takeTicket,
     onMove,
@@ -484,12 +488,21 @@
           }
           ticket = res.data;
         }
+        // Another shell: what the last one reported no longer holds.
+        onDirectory?.(null);
         const cols = clamp(t.cols, 500);
         const rows = clamp(t.rows, 200);
         const s = reattach
           ? new TerminalSession(api.terminalAttachSocket(path, reattach, ticket), (d) => t.write(d), undefined, [cols, rows])
           : new TerminalSession(
-              api.terminalSocket(path, cols, rows, ticket, serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : undefined),
+              api.terminalSocket(
+                path,
+                cols,
+                rows,
+                ticket,
+                // The prompt (R0.12): read now, so that a reconnect takes a new choice.
+                serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : local ? localPromptQuery() : telnet ? undefined : sshPromptQuery(),
+              ),
               (d) => t.write(d),
               undefined,
               null,
@@ -521,6 +534,7 @@
       if (!serial) recorder?.register(tab.id, t);
       t.onLineFeed(() => recorder?.lineFeed(tab.id));
       t.onBell(ring);
+      if (!telnet && !serial) t.onDirectory((dir) => onDirectory?.(dir));
       t.onLink((url) => (link = checkLink(url)));
       t.onData((d) => {
         // Before it is sent, so the mark is where its echo will begin.
@@ -568,6 +582,7 @@
       el.removeEventListener('wheel', onPointer, { capture: true });
       session?.close();
       onSession?.(null);
+      onDirectory?.(null);
       onInserter?.(null);
       recorder?.unregister(tab.id);
       term?.dispose();

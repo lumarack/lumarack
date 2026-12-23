@@ -248,6 +248,16 @@
     }
     out.push({ id: 'rename', label: 'Rename tab…', icon: Pencil, run: () => (renaming = { tab: t.id, names: namesOf(t), label: t.label ?? '' }) });
     const p = tabs.pane(t.focused);
+    const dir = p?.kind === 'terminal' ? tabs.dirs.get(p.id) : undefined;
+    if (p && dir) {
+      const { workspace, hostId, hostName, environment, endpointId, endpoint } = p;
+      out.push({
+        id: 'files-here',
+        label: 'Open Files here',
+        icon: FolderOpen,
+        run: () => void tabs.open({ workspace, hostId, hostName, environment, endpointId, endpoint }, 'sftp', { startPath: dir }),
+      });
+    }
     if (onSplit && p && p.kind !== 'serial' && p.kind !== 'empty' && tabs.canSplit(t)) {
       const split = (edge: Edge) => () => {
         tabs.active = t.id;
@@ -463,7 +473,8 @@
           class="pick"
           data-tab={t.id}
           aria-current={current ? 'true' : undefined}
-          title={single ? `${names} (${locals.length ? 'this computer' : tabs.panesOf(t)[0]?.endpoint})` : names}
+          title={(single ? `${names} (${locals.length ? 'this computer' : tabs.panesOf(t)[0]?.endpoint})` : names) +
+            (tabs.dirs.has(t.focused) ? `\nDirectory: ${tabs.dirs.get(t.focused)}` : '')}
           aria-keyshortcuts="Shift+F10"
           oncontextmenu={(e) => tabContext(e, t)}
           onkeydown={(e) => tabKeys(e, t)}
@@ -640,6 +651,7 @@
               onReconnect={() => reconnect(p)}
               onShowHostKey={() => onShowHostKey(p)}
               onSession={(s) => setSession(p.id, s)}
+              onDirectory={(dir) => (dir === null ? tabs.dirs.delete(p.id) : tabs.dirs.set(p.id, dir))}
               onInserter={(f) => (f ? tabs.inserters.set(p.id, f) : tabs.inserters.delete(p.id))}
               broadcastMode={broadcast.modeOf(p.id)}
               onBroadcast={canBroadcast && p.kind === 'terminal' ? () => broadcast.pick([p.id]) : undefined}

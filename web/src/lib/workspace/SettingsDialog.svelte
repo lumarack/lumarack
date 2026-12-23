@@ -9,7 +9,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { settingKeys, type OwnSettings, type ProfileName, type SettingKey, type Settings } from './api';
-  import { defaultFontSize, hostStatsHelp, maxFontSize, minFontSize, formOf, ownOf, profileKeys, profileReason, settingLabels, sourceText, valueText, type Subject } from './detail';
+  import { defaultFontSize, hostStatsHelp, maxFontSize, minFontSize, formOf, ownOf, profileKeys, profileReason, settingLabels, shellPromptHelp, sourceText, valueText, type Subject } from './detail';
 
   interface Props {
     title: string;
@@ -109,7 +109,7 @@
               <option value={p.id}>{p.name}</option>
             {/each}
           </select>
-        {:else if k === 'host_stats'}
+        {:else if k === 'host_stats' || k === 'shell_prompt'}
           <select {id} class="lr-input" bind:value={form[k].value} disabled={!form[k].set} aria-describedby={helpId}>
             <option value="" disabled>Choose on or off</option>
             <option value="true">On</option>
@@ -147,6 +147,7 @@
           {#if k === 'default_tags'} One key:value tag per line.{/if}
           {#if k === 'jump_host'} Lists the hosts loaded in the tree.{/if}
           {#if k === 'host_stats'} {hostStatsHelp}{/if}
+          {#if k === 'shell_prompt'} {shellPromptHelp}{/if}
           {#if k === 'terminal_font_size'} {minFontSize} to {maxFontSize}; terminals use {defaultFontSize} when nothing sets it.{/if}
         </p>
       </fieldset>
