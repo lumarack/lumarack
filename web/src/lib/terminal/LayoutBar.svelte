@@ -78,10 +78,10 @@
   const full = $derived((layouts.list?.length ?? 0) >= maxLayouts);
 </script>
 
-<div class="bar small">
+<div class="bar small lr-toolbar">
   <MultiScreen {tabs} {hosts} {area} />
-  <Button variant="ghost" onclick={() => void show()}>
-    {#snippet icon()}<Bookmark />{/snippet}Saved layouts
+  <Button variant="ghost" title="Save the open terminals as a layout, or open one" onclick={() => void show()}>
+    {#snippet icon()}<Bookmark />{/snippet}<span class="lr-toolbar__text">Saved layouts</span>
   </Button>
   {#if layouts.pending.length > 0}
     <span>The layout has more windows. Each opens with its own click.</span>

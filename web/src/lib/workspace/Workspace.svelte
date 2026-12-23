@@ -1453,6 +1453,7 @@
     if (model === m) void saved.openAtStart(ws.id);
   }
 
+  let detail = $state<Detail>();
   /** Leaving for another page: dialogs and menus of this one close, polling stops. */
   function suspend() {
     paletteOpen = false;
@@ -1471,6 +1472,8 @@
     rdp = null;
     transfer = null;
     bulk = null;
+    relogin = null;
+    detail?.closeDialogs();
     wanted = '';
     redfish?.stop();
   }
@@ -2124,10 +2127,10 @@
 {#snippet macroTools()}
   <!-- The macro bar has its own Record button. -->
   {#if recordable && !macroBarStore}
-    <Button variant="ghost" onclick={record}>{#snippet icon()}<CircleDot />{/snippet}Record macro</Button>
+    <Button variant="ghost" title="Record a macro in the focused terminal" onclick={record}>{#snippet icon()}<CircleDot />{/snippet}<span class="lr-toolbar__text">Record macro</span></Button>
   {/if}
   {#if canConnect && macros?.phase === 'ready' && !macroBarStore}
-    <Button variant="ghost" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}Macros</Button>
+    <Button variant="ghost" title="Send, write and import macros" onclick={() => (macroPanel = true)}>{#snippet icon()}<Braces />{/snippet}<span class="lr-toolbar__text">Macros</span></Button>
     {#if !settings.macroBar && macros.macros.length > 0}
       <Button variant="ghost" onclick={() => void settings.update({ macroBar: true })}>{#snippet icon()}<PanelBottom />{/snippet}Show macro bar</Button>
     {/if}
@@ -2255,7 +2258,7 @@
           <Button
             variant={assistantOn ? 'secondary' : 'ghost'}
             title={assistantOn ? 'Ask for a command, macro or runbook, or have text explained' : 'The assistant is not set up yet'}
-            onclick={() => (assistantOn ? askAssistant() : (hinting = true))}>{#snippet icon()}<Sparkles />{/snippet}Assistant</Button
+            onclick={() => (assistantOn ? askAssistant() : (hinting = true))}>{#snippet icon()}<Sparkles />{/snippet}<span class="lr-toolbar__text">Assistant</span></Button
           >
         {/if}
       </LayoutBar>
@@ -2349,6 +2352,7 @@
       {/if}
       {#key `${current.id}:${selected.key}:${visit}:${loginsChanged}`}
         <Detail
+          bind:this={detail}
           model={m}
           workspace={current}
           row={selected}

@@ -154,6 +154,10 @@
   let settings = $state<Settings | null>(null);
   let loadError = $state('');
   let open = $state<Open | null>(null);
+  /** Leaving the page: nothing typed stays behind on a hidden one. */
+  export function closeDialogs() {
+    open = null;
+  }
   let busy = $state(false);
   let formError = $state('');
   let text = $state('');

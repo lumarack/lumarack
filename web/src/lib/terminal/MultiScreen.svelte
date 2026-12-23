@@ -112,7 +112,7 @@
 </script>
 
 <Button variant="ghost" title="Show 2, 4, 6 or 8 terminals side by side" onclick={() => void show()}>
-  {#snippet icon()}<LayoutDashboard />{/snippet}Multi-screen
+  {#snippet icon()}<LayoutDashboard />{/snippet}<span class="lr-toolbar__text">Multi-screen</span>
 </Button>
 
 {#snippet tags(c: Choice)}

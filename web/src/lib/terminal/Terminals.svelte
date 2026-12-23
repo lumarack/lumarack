@@ -431,7 +431,7 @@
 </script>
 
 <div class="terminals">
-  <div class="tools" role="group" aria-label="Terminal tools">
+  <div class="tools lr-toolbar" role="group" aria-label="Terminal tools">
     {#if canBroadcast}
       <Button
         variant="ghost"
@@ -440,7 +440,7 @@
         title="Type once into several terminals"
         onclick={startMultiExec}
       >
-        {#snippet icon()}<Radio />{/snippet}MultiExec…
+        {#snippet icon()}<Radio />{/snippet}<span class="lr-toolbar__text">MultiExec…</span>
       </Button>
     {/if}
     {@render tools?.()}
@@ -722,9 +722,9 @@
 {/if}
 
 {#snippet screenButton()}
-  <Button variant="ghost" onclick={() => void screenMode.toggle()}>
+  <Button variant="ghost" title={screenMode.active ? 'Exit window full screen' : 'Full screen window'} onclick={() => void screenMode.toggle()}>
     {#snippet icon()}{#if screenMode.active}<Minimize />{:else}<Maximize />{/if}{/snippet}
-    {screenMode.active ? 'Exit window full screen' : 'Full screen window'}
+    <span class="lr-toolbar__text">{screenMode.active ? 'Exit window full screen' : 'Full screen window'}</span>
   </Button>
 {/snippet}
 
