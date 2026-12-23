@@ -95,7 +95,11 @@ export interface TerminalTab {
   layout: Layout;
   /** The pane that takes keys, shortcuts and splits. */
   focused: number;
+  /** The user's own name for the tab (R0.12): shown beside the host names, kept in this window only. */
+  label?: string;
 }
+
+export const maxTabLabel = 64;
 
 export type Edge = 'left' | 'right' | 'top' | 'bottom';
 
@@ -220,6 +224,47 @@ export class TerminalTabs {
     const tab = this.tabs[this.tabs.length - 1];
     this.active = tab.id;
     return tab;
+  }
+
+  /**
+   * A new tab with another tab's layout (R0.12): one new pane for every
+   * entry, none where it is null, and the split around it closes up. The
+   * caller has made every check a normal open makes.
+   */
+  openCopy(layout: Layout, focused: number, items: ReadonlyMap<number, RestoreTarget | null>): TerminalTab | null {
+    const made = new Map<number, number>();
+    const build = (n: Layout): Layout | null => {
+      if (isPane(n)) {
+        const item = items.get(n.pane);
+        if (!item) return null;
+        const { kind, local, serial, ...target } = item;
+        const pane = this.#pane(target, kind, { local, serial });
+        made.set(n.pane, pane.id);
+        return { pane: pane.id };
+      }
+      const a = build(n.a);
+      const b = build(n.b);
+      if (!a || !b) return a ?? b;
+      return { dir: n.dir, ratio: n.ratio, a, b };
+    };
+    const copy = build(layout);
+    if (!copy) return null;
+    this.tabs.push({ id: this.#next++, layout: copy, focused: made.get(focused) ?? paneIds(copy)[0] });
+    const tab = this.tabs[this.tabs.length - 1];
+    this.active = tab.id;
+    return tab;
+  }
+
+  /** Names a tab, or with '' takes its name away. */
+  rename(id: number, label: string) {
+    const tab = this.tab(id);
+    if (tab) tab.label = label.trim().slice(0, maxTabLabel) || undefined;
+  }
+
+  /** Closes every tab but this one. */
+  closeOthers(id: number) {
+    for (const other of this.tabs.map((t) => t.id)) if (other !== id) this.close(other);
+    if (this.tab(id)) this.active = id;
   }
 
   /** Takes a pane out of its tab's layout, keeping the pane. */

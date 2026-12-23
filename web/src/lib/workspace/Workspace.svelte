@@ -101,14 +101,14 @@
   import AppWindow from '@lucide/svelte/icons/app-window';
   import SerialPicker from '../serial/SerialPicker.svelte';
   import { getSerialPrefs, listPorts, tieState, type PickHost, type SerialChoice } from '../serial/serial';
-  import { disabledText, goneText, listShells, localPane, type LocalShell, type LocalShells } from '../local/local';
+  import { disabledText, goneText, lastShell, listShells, localPane, noteShell, shellsLastFirst, type LocalShell, type LocalShells } from '../local/local';
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import Activity from '@lucide/svelte/icons/activity';
   import type { FleetSource } from '../redfish/fleet';
   import Fleet from '../redfish/Fleet.svelte';
   import { RedfishStatus } from '../redfish/status.svelte';
-  import { TerminalTabs, type Edge, type Pane, type PaneKind, type TerminalTarget } from '../terminal/tabs.svelte';
+  import { TerminalTabs, type Edge, type Pane, type PaneKind, type RestoreTarget, type TerminalTarget } from '../terminal/tabs.svelte';
   import Terminals from '../terminal/Terminals.svelte';
   import OtherWindows from '../terminal/OtherWindows.svelte';
   import { sessionTabs } from '../terminal/last-session';
@@ -130,6 +130,8 @@
   import { getUserSettings, UserSettings } from '../settings/store.svelte';
   import Braces from '@lucide/svelte/icons/braces';
   import CircleDot from '@lucide/svelte/icons/circle-dot';
+  import History from '@lucide/svelte/icons/history';
+  import Search from '@lucide/svelte/icons/search';
   import { folderKey, hostKey, smartKey, smartRootKey, TreeModel, unfiledKey, type Row } from './tree-model.svelte';
 
   type Edit =
@@ -661,7 +663,12 @@
     selected?.kind === 'host' && telnet && telnet.hostId === selected.host?.id && telnetPolicy === 'on' ? telnet.targets : [],
   );
   /** A Telnet pane waiting for the prod confirmation (T9.7 Decision 7). */
-  let telnetConfirm = $state<{ target: TerminalTarget; run: () => void } | null>(null);
+  let telnetConfirm = $state<{ target: TerminalTarget; run: () => void; cancel?: () => void } | null>(null);
+  function cancelTelnet() {
+    const c = telnetConfirm;
+    telnetConfirm = null;
+    c?.cancel?.();
+  }
 
   /**
    * Opens or reconnects a Telnet pane through run; on a prod host the host
@@ -879,6 +886,7 @@
   function openLocal(shell: LocalShell, where: { fill?: number; beside?: number; edge?: Edge } = {}) {
     if (!current || !shellsHere) return;
     const { target, local } = localPane(current.id, shell, shellsHere.elevated);
+    noteShell(shell.id);
     fleet = null;
     tabs.notice = '';
     if (where.fill !== undefined) tabs.fill(where.fill, target, 'local', { local });
@@ -887,19 +895,179 @@
     } else tabs.open(target, 'local', { local });
   }
 
-  /** The "Local terminal" menu: a new tab, beside the focused pane, or into an empty pane. */
-  function localItems(fill: number | null): MenuItem[] {
-    const list = shellsHere;
-    if (!list) return [];
-    if (fill !== null) return list.shells.map((s) => ({ id: s.id, label: s.label, run: () => openLocal(s, { fill }) }));
-    const out: MenuItem[] = list.shells.map((s) => ({ id: s.id, label: s.label, run: () => openLocal(s) }));
-    const at = focusedPane;
-    if (at && at.kind !== 'empty' && tabs.canSplit(tabs.tabOf(at.id))) {
-      list.shells.forEach((s, i) =>
-        out.push({ id: `beside:${s.id}`, label: `${s.label} beside ${at.hostName}`, separator: i === 0, run: () => openLocal(s, { beside: at.id }) }),
-      );
+  /** The empty pane's shells. */
+  function localItems(fill: number): MenuItem[] {
+    return (shellsHere?.shells ?? []).map((s) => ({ id: s.id, label: s.label, run: () => openLocal(s, { fill }) }));
+  }
+
+  /** What a new tab on a host opens: what a click on it would open by itself. */
+  const newTabKind = (h: Host): Wish['kind'] => firstKind(h.endpoints ?? []) ?? 'ssh';
+
+  /** A new session to a host, through the same open as a click on it. */
+  function newTab(h: Host) {
+    // First, while the click still allows a new browser tab.
+    void connect(h, { kind: newTabKind(h) });
+    void goToHost(h, false);
+  }
+
+  /** The most hosts each of the new tab menu's groups lists. */
+  const newTabHosts = 8;
+
+  /**
+   * The plus button after the tabs (R0.12): this computer's shells, the last
+   * used first, then open, favourite and recent hosts, then any other host.
+   */
+  function newTabItems(): MenuItem[] {
+    const out: MenuItem[] = [];
+    const ws = current;
+    if (!ws) return out;
+    if (shellsHere) {
+      for (const s of shellsLastFirst(shellsHere.shells, lastShell())) {
+        out.push({ id: `local:${s.id}`, label: s.label, icon: SquareTerminal, run: () => openLocal(s) });
+      }
+    } else if (desktop && canConnect && localShells?.workspace === ws.id && !localShells.list.enabled) {
+      out.push({ id: 'local-on', label: 'Turn on local terminals…', icon: SquareTerminal, run: () => void turnOnLocal() });
     }
+    if (!canConnect || !model) return out;
+    const known = new Map<string, Host>();
+    for (const list of [...Object.values(model.lists).map((l) => l.hosts), model.recent, model.favorites]) {
+      for (const h of list) known.set(h.id, h);
+    }
+    const listed = new Set<string>();
+    const group = (hosts: Host[], icon: MenuItem['icon'], what: string) => {
+      let first = true;
+      for (const h of hosts.filter((h) => !listed.has(h.id)).slice(0, newTabHosts)) {
+        listed.add(h.id);
+        const environment = (h.environment as Environment | null) ?? null;
+        out.push({ id: `${what}:${h.id}`, label: h.name, environment, icon, separator: first && out.length > 0, run: () => newTab(h) });
+        first = false;
+      }
+    };
+    const open = new Map<string, Host>();
+    for (const p of tabs.panes) {
+      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'vnc')) continue;
+      const h = known.get(p.hostId) ?? ({ id: p.hostId, name: p.hostName, folderId: null } as Host);
+      // The pane read the environment when it opened: newer than the tree's row.
+      open.set(h.id, { ...h, environment: p.environment } as Host);
+    }
+    group([...open.values()], Terminal, 'open');
+    group(model.favorites, Star, 'favorite');
+    group(model.recent, History, 'recent');
+    out.push({
+      id: 'other',
+      label: 'Other host…',
+      icon: Search,
+      separator: out.length > 0,
+      run: () => {
+        paletteOpens = true;
+        paletteOpen = true;
+      },
+    });
     return out;
+  }
+
+  /** Turns local terminals on: the operating system's own dialog answers, never this page. */
+  async function turnOnLocal() {
+    const ws = current;
+    if (!ws || !desktop) return;
+    const waiting = 'Waiting for your answer in the dialog…';
+    tabs.notice = waiting;
+    const res = await api.setLocalTerminal(true);
+    if (!res.ok) {
+      tabs.notice = res.message;
+      return;
+    }
+    if (tabs.notice === waiting) tabs.notice = '';
+    if (current?.id === ws.id) await loadShells(ws);
+  }
+
+  /** What a copy of a pane opens, after the checks of a normal open; a string says why not. */
+  async function copyOf(p: Pane): Promise<RestoreTarget | string> {
+    const { workspace, hostId, hostName, environment, endpointId, endpoint, kind } = p;
+    const target = { workspace, hostId, hostName, environment, endpointId, endpoint };
+    if (kind === 'empty') return { ...target, kind };
+    const ws = workspaces.find((w) => w.id === workspace);
+    if (!ws || !canEdit(ws.role)) return 'You cannot connect in this workspace.';
+    if (kind === 'local') {
+      const sh = p.local;
+      if (!desktop || !sh) return disabledText;
+      const res = await listShells(api, workspace);
+      if (!res.ok) return errorText(res);
+      if (!res.data.enabled) return disabledText;
+      const shell = res.data.shells.find((s) => s.id === sh.shellId);
+      return shell ? { ...localPane(workspace, shell, res.data.elevated).target, kind, local: { ...sh, elevated: res.data.elevated } } : goneText(sh.shellId);
+    }
+    let detail, hostSettings;
+    try {
+      [detail, hostSettings] = await Promise.all([getHost(api, workspace, hostId), resolvedSettings(api, workspace, { host: hostId })]);
+    } catch {
+      return 'That host cannot be opened.';
+    }
+    if (!detail.ok) return errorText(detail);
+    if (!hostSettings.ok) return errorText(hostSettings);
+    const now = (hostSettings.data.environment.value as Environment | null) ?? null;
+    const name = detail.data.host.name;
+    for (const q of tabs.panes) if (q.workspace === workspace && q.hostId === hostId) q.environment = now;
+    // A Telnet pane names a Telnet target, which the server checks when it connects.
+    if (kind === 'telnet') return { ...target, hostName: name, environment: now, kind };
+    const e = detail.data.endpoints.find((x) => x.id === endpointId && x.kind === (kind === 'vnc' ? 'vnc' : 'ssh'));
+    if (!e) return `That endpoint of ${name} is gone.`;
+    return { ...target, hostName: name, environment: now, endpoint: addr(e), kind };
+  }
+
+  /** The Telnet prod confirmation as an answer: true once the user confirmed. */
+  const confirmedTelnet = (target: TerminalTarget) =>
+    new Promise<boolean>((done) => {
+      if (target.environment !== 'prod') done(true);
+      else telnetConfirm = { target, run: () => done(true), cancel: () => done(false) };
+    });
+
+  let copying = false;
+
+  /**
+   * Duplicate tab (R0.12): new sessions to the same targets in the same
+   * layout. Nothing of the running sessions is carried over; serial panes are
+   * left out, since a port opens only once.
+   */
+  async function duplicateTab(id: number) {
+    const tab = tabs.tab(id);
+    if (!tab || copying) return;
+    copying = true;
+    try {
+      tabs.notice = '';
+      const layout = $state.snapshot(tab.layout);
+      const focused = tab.focused;
+      const panes = tabs.panesOf(tab);
+      const items = new Map<number, RestoreTarget | null>();
+      for (const p of panes) {
+        const copy = p.kind === 'serial' ? null : await copyOf(p);
+        if (typeof copy === 'string') {
+          tabs.notice = copy;
+          return;
+        }
+        items.set(p.id, copy);
+      }
+      for (const c of items.values()) {
+        if (c?.kind !== 'telnet') continue;
+        if (!(await confirmedTelnet(c))) return;
+        // The next confirmation is a new dialog, with nothing typed.
+        await tick();
+      }
+      if (destroyed || !active || document.querySelector('[role="dialog"]')) return;
+      if (panes.every((p) => p.kind === 'serial' || p.kind === 'empty')) {
+        tabs.notice = 'Serial ports can only be open once, so there is nothing to duplicate.';
+        return;
+      }
+      fleet = null;
+      tabs.openCopy(layout, focused, items);
+      for (const c of items.values()) {
+        if (c?.local) noteShell(c.local.shellId);
+        else if (c && c.hostId) noteRecent(c.workspace, c.hostId);
+      }
+      if (panes.some((p) => p.kind === 'serial')) tabs.notice = 'Serial ports can only be open once, so the serial pane was left out.';
+    } finally {
+      copying = false;
+    }
   }
 
   /**
@@ -1096,10 +1264,11 @@
    * Alt+Shift+Up leaves the terminal for its tab (Tab goes to the shell
    * there). Alt+Shift+= splits the focused pane right and Alt+Shift+- down;
    * Alt+Shift+] and [ move the focus to the next and previous pane, and
-   * Alt+Shift+F makes the focused pane fill the window (and back). Escape is
+   * Alt+Shift+F makes the focused pane fill the window (and back), and
+   * Alt+Shift+D duplicates the tab. Escape is
    * never taken: it reaches the terminal.
    */
-  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft', 'KeyF'];
+  const shortcutKeys = ['KeyT', 'KeyW', 'ArrowRight', 'ArrowLeft', 'ArrowUp', 'Equal', 'Minus', 'BracketRight', 'BracketLeft', 'KeyF', 'KeyD'];
   const isTabShortcut = (e: KeyboardEvent) =>
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && shortcutKeys.includes(e.code);
   /** A macro shortcut the user bound (T9.5); any other Ctrl+Alt key goes to the terminal. */
@@ -1117,6 +1286,7 @@
     if (event.code === 'KeyT') terminalFromSelection();
     // The panes are hidden under the fleet view: nothing acts on them unseen.
     else if (fleet) return;
+    else if (event.code === 'KeyD' && tabs.active !== null) void duplicateTab(tabs.active);
     else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
     else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
       void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
@@ -1273,9 +1443,10 @@
     macroPanel = false;
     sendingMacro = null;
     panel = null;
-    telnetConfirm = null;
+    cancelTelnet();
     serialConfirm = null;
     serialPicker = false;
+    paletteOpens = false;
     rdp = null;
     transfer = null;
     bulk = null;
@@ -1591,6 +1762,8 @@
   }
 
   let paletteOpen = $state(false);
+  /** Opened from the new tab menu: the host picked there opens, not only shows. */
+  let paletteOpens = false;
 
   /** The open workspace's macros (T9.5), the Macros panel, and the macro being sent. */
   let macros = $state<MacroStore | null>(null);
@@ -2017,6 +2190,8 @@
         onReconnectLocal={(p) => void reconnectLocal(p)}
         onVncWindow={windows ? (p) => void vncWindow(p) : undefined}
         localItems={shellsHere ? localItems : undefined}
+        newTabItems={canConnect || shellsHere ? newTabItems : undefined}
+        onDuplicate={(id) => void duplicateTab(id)}
       />
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
         {@render macroBar(macroBarStore)}
@@ -2033,9 +2208,9 @@
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
           {/if}
         </EmptyState>
-        {#if shellsHere}
+        {#if desktop && canConnect && model}
           <div class="empty-local">
-            <MenuButton label="Local terminal" items={() => localItems(null)}>{#snippet icon()}<SquareTerminal />{/snippet}</MenuButton>
+            <MenuButton label="New tab" items={newTabItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
           </div>
         {/if}
       </div>
@@ -2127,10 +2302,17 @@
   <Palette
     {model}
     actions={actions.map((a) => ({ ...a, run: () => void fromPalette(a.run) }))}
-    onHost={(h) => fromPalette(() => goToHost(h))}
+    onHost={(h) => {
+      const opens = paletteOpens;
+      paletteOpens = false;
+      void fromPalette(() => (opens ? newTab(h) : goToHost(h)));
+    }}
     onFolder={(f) => fromPalette(() => goToFolder(f))}
     onSmart={(s) => fromPalette(() => goToSmart(s))}
-    onClose={() => (paletteOpen = false)}
+    onClose={() => {
+      paletteOpen = false;
+      paletteOpens = false;
+    }}
   />
 {/if}
 
@@ -2192,6 +2374,7 @@
 
 {#if telnetConfirm}
   {@const c = telnetConfirm}
+  {#key c}
   <TelnetConfirm
     hostName={c.target.hostName}
     environment={c.target.environment}
@@ -2202,8 +2385,9 @@
       telnetConfirm = null;
       run();
     }}
-    onClose={() => (telnetConfirm = null)}
+    onClose={cancelTelnet}
   />
+  {/key}
 {/if}
 
 {#if serialPicker && current}

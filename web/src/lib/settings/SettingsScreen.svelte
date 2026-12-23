@@ -57,6 +57,8 @@
     ['Alt+Shift+= or -', 'Split the focused pane right or down'],
     ['Alt+Shift+[ or ]', 'Move to the previous or next pane'],
     ['Alt+Shift+F', 'Make the focused pane fill the window, and back'],
+    ['Alt+Shift+D', 'Duplicate the tab: new sessions to the same targets'],
+    ['Shift+F10 on a tab', 'The tab menu: duplicate, rename, split, close'],
     ['Ctrl+Shift+M', 'Move the selected hosts or folder in the tree'],
     ['F2 and Delete', 'Rename or delete the selected item in the tree'],
     ['Ctrl+Alt+letter or digit', 'Run the macro that has this shortcut'],

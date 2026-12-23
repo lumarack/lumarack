@@ -8,6 +8,7 @@
 -->
 <script module lang="ts">
   import type { Component } from 'svelte';
+  import type { Environment } from '../types';
 
   export interface MenuItem {
     id: string;
@@ -21,11 +22,14 @@
     /** Starts a new group: a line above the item. */
     separator?: boolean;
     danger?: boolean;
+    /** For an item that names a host: its environment tag, always shown. */
+    environment?: Environment | null;
   }
 </script>
 
 <script lang="ts">
   import { onMount } from 'svelte';
+  import EnvironmentTag from './EnvironmentTag.svelte';
 
   interface Props {
     /** The menu's accessible name. */
@@ -102,12 +106,17 @@
     {#if item.separator}<div class="lr-menu__separator" role="separator"></div>{/if}
     {#if item.href}
       <a class="lr-menu__item" role="menuitem" tabindex="-1" href={item.href} onclick={() => choose(item)}>
-        {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
+        {@render body(item)}
       </a>
     {:else}
       <button type="button" class="lr-menu__item" class:lr-menu__item--danger={item.danger} role="menuitem" tabindex="-1" onclick={() => choose(item)}>
-        {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
+        {@render body(item)}
       </button>
     {/if}
   {/each}
 </div>
+
+{#snippet body(item: MenuItem)}
+  {#if item.icon}<item.icon aria-hidden="true" />{/if}{item.label}
+  {#if item.environment !== undefined}<EnvironmentTag environment={item.environment} />{/if}
+{/snippet}

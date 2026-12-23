@@ -91,7 +91,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function workspace(desktop: boolean, list: Reply = shells) {
+async function workspace(desktop: boolean, list: Reply | Reply[] = shells, more: Record<string, Reply> = {}) {
   history.replaceState(null, '', '/?w=w1');
   const { ctx } = await context(
     {
@@ -100,6 +100,7 @@ async function workspace(desktop: boolean, list: Reply = shells) {
       [`GET ${w}/smart-folders`]: { status: 200, body: { smartFolders: [] } },
       [`GET ${w}/layouts`]: { status: 200, body: { layouts: [] } },
       [`GET ${w}/local/shells`]: list,
+      ...more,
     },
     desktop,
   );
@@ -121,18 +122,61 @@ describe('local terminal in the workspace (R0.11)', () => {
     expect(askedForLocal()).toBe(false);
   });
 
-  it('shows nothing on the desktop while it is off', async () => {
+  it('shows no shell on the desktop while it is off, only a way to turn them on', async () => {
     await workspace(true, off);
     await openPalette();
     expect(screen.queryByRole('option', { name: /local terminal/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Local terminal' })).toBeNull();
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(itemNames(await openMenu('New tab'))).toEqual(['Turn on local terminals…', 'Other host…']);
+  });
+
+  it('turns local terminals on through the system dialog, then offers the shells', async () => {
+    await workspace(true, [off, shells], { 'PUT /api/desktop/local-terminal': { status: 200, body: { enabled: true, elevated: false } } });
+    await chooseItem('New tab', 'Turn on local terminals…');
+    await waitFor(() => expect(server.calls.filter((c) => c.path.endsWith('/local/shells'))).toHaveLength(2));
+    expect(server.bodyOf('PUT', '/api/desktop/local-terminal')).toEqual({ enabled: true });
+    await waitFor(async () => {
+      const names = itemNames(await openMenu('New tab'));
+      await fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      expect(names[0]).toBe('CMD');
+    });
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it('says why when turning them on is refused', async () => {
+    await workspace(true, off, { 'PUT /api/desktop/local-terminal': { status: 409, body: { error: 'Local terminals stay off.', code: 'declined' } } });
+    await chooseItem('New tab', 'Turn on local terminals…');
+    expect(await screen.findByText('Local terminals stay off.')).toBeInTheDocument();
+  });
+
+  it('lists the last used shell first', async () => {
+    await workspace(true, {
+      status: 200,
+      body: { enabled: true, elevated: false, shells: [{ id: 'cmd', label: 'CMD' }, { id: 'pwsh', label: 'PowerShell' }] },
+    });
+    await screen.findByRole('button', { name: 'New tab' });
+    await chooseItem('New tab', 'PowerShell');
+    expect(localStorage.getItem('lumarack-last-shell')).toBe('pwsh');
+    expect(itemNames(await openMenu('New tab')).slice(0, 2)).toEqual(['PowerShell', 'CMD']);
+    localStorage.clear();
+  });
+
+  it('duplicates a local tab with the same shell', async () => {
+    await workspace(true);
+    await screen.findByRole('button', { name: 'New tab' });
+    await chooseItem('New tab', 'CMD');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    await fireEvent.keyDown(window, { code: 'KeyD', altKey: true, shiftKey: true });
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(new URL(FakeSocket.all[1].url).pathname).toBe(`${w}/local/cmd/terminal`);
+    expect(within(screen.getByRole('list', { name: 'Terminals' })).getAllByRole('listitem')).toHaveLength(2);
   });
 
   it('opens a shell with a size only, and marks it as this computer', async () => {
     await workspace(true);
-    await screen.findByRole('button', { name: 'Local terminal' });
+    await screen.findByRole('button', { name: 'New tab' });
     expect(FakeSocket.all).toHaveLength(0);
-    await chooseItem('Local terminal', 'CMD');
+    await chooseItem('New tab', 'CMD');
     await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
     const url = new URL(FakeSocket.all[0].url);
     expect(url.pathname).toBe(`${w}/local/cmd/terminal`);
@@ -147,8 +191,11 @@ describe('local terminal in the workspace (R0.11)', () => {
     FakeSocket.all[0].end(1000, 'remote_exit');
     expect(await screen.findByRole('button', { name: 'Open again' })).toBeInTheDocument();
     expect(FakeSocket.all).toHaveLength(1);
-    // The shells are offered in the menu beside the focused pane too.
-    expect(itemNames(await openMenu('Local terminal'))).toContain('CMD beside CMD');
+    // The plus button after the tabs offers the shell again, and the palette beside this pane.
+    expect(itemNames(await openMenu('New tab'))).toContain('CMD');
+    await fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await openPalette();
+    expect(screen.getByRole('option', { name: /CMD beside CMD/ })).toBeInTheDocument();
   });
 });
 

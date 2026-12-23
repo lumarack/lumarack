@@ -17,10 +17,17 @@
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import type { MenuItem } from '../components/Menu.svelte';
+  import Menu, { type MenuItem } from '../components/Menu.svelte';
   import MenuButton from '../components/MenuButton.svelte';
   import LocalBadges from '../local/LocalBadges.svelte';
-  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Columns2 from '@lucide/svelte/icons/columns-2';
+  import Rows2 from '@lucide/svelte/icons/rows-2';
+  import ListX from '@lucide/svelte/icons/list-x';
+  import Dialog from '../components/Dialog.svelte';
+  import Input from '../components/Input.svelte';
   import HostIcon from '../workspace/HostIcon.svelte';
   import type { Environment } from '../types';
   import { boxVars } from './box';
@@ -36,7 +43,7 @@
   import Minimize from '@lucide/svelte/icons/minimize';
   import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
   import { WindowFullscreen } from './fullscreen.svelte';
-  import { maxRatio, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
+  import { maxRatio, maxTabLabel, minRatio, paneIds, place, type Box, type Divider, type Edge, type GridItem, type Pane, type TerminalTab, type TerminalTabs } from './tabs.svelte';
   import FilesPane from './FilesPane.svelte';
   import type { TerminalSession } from './session.svelte';
   import StatsBar from './StatsBar.svelte';
@@ -79,10 +86,14 @@
     /** Opens a local terminal again (R0.11), after reading the shells; only on a click. */
     onReconnectLocal?: (pane: Pane) => void;
     /**
-     * The shells of this computer (R0.11), for a new tab or the empty pane
-     * fill; absent on the web and while local terminals are off.
+     * The shells of this computer (R0.11), for the empty pane fill; absent on
+     * the web and while local terminals are off.
      */
-    localItems?: (fill: number | null) => MenuItem[];
+    localItems?: (fill: number) => MenuItem[];
+    /** What the plus button after the tabs offers (R0.12); absent where no tab can be opened. */
+    newTabItems?: () => MenuItem[];
+    /** Opens the same targets again in a new tab, through the checks of a normal open. */
+    onDuplicate?: (tab: number) => void;
     /** Moves a VNC pane to another window, where it waits disconnected (R0.11). */
     onVncWindow?: (pane: Pane) => void;
     /** The hosts a new pane can open on; absent where none can be chosen. */
@@ -93,7 +104,7 @@
     iconOf?: (hostId: string) => { icon?: string; detectedIcon?: string } | undefined;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, onVncWindow, hosts, tools, iconOf }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, hosts, tools, iconOf }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -222,6 +233,65 @@
       for (const [id, s] of all) s.setStats(id === target);
     });
   });
+
+  /** The open tab menu, and the tab being renamed (R0.12). */
+  let tabMenu = $state<{ tab: number; name: string; items: MenuItem[]; at: { x: number; y: number } } | null>(null);
+  let renaming = $state<{ tab: number; names: string; label: string } | null>(null);
+
+  const canMoveTab = (t: TerminalTab) => !!move && tabs.panesOf(t).every((p) => p.kind === 'terminal') && move.can(paneIds(t.layout));
+
+  function tabItems(t: TerminalTab): MenuItem[] {
+    const out: MenuItem[] = [];
+    // A serial port opens only once, so there is nothing to copy of one.
+    if (onDuplicate && tabs.panesOf(t).some((p) => p.kind !== 'serial' && p.kind !== 'empty')) {
+      out.push({ id: 'duplicate', label: 'Duplicate tab', icon: Copy, run: () => onDuplicate(t.id) });
+    }
+    out.push({ id: 'rename', label: 'Rename tab…', icon: Pencil, run: () => (renaming = { tab: t.id, names: namesOf(t), label: t.label ?? '' }) });
+    const p = tabs.pane(t.focused);
+    if (onSplit && p && p.kind !== 'serial' && p.kind !== 'empty' && tabs.canSplit(t)) {
+      const split = (edge: Edge) => () => {
+        tabs.active = t.id;
+        onSplit(p, edge);
+      };
+      out.push({ id: 'right', label: 'Split right', icon: Columns2, separator: true, run: split('right') });
+      out.push({ id: 'down', label: 'Split down', icon: Rows2, run: split('bottom') });
+    }
+    if (canMoveTab(t)) {
+      out.push({
+        id: 'move',
+        label: move!.kind === 'out' ? 'Move to new window' : 'Move back',
+        icon: move!.kind === 'out' ? PictureInPicture : Undo2,
+        run: () => move!.run(paneIds(t.layout)),
+      });
+    }
+    out.push({ id: 'close', label: 'Close', icon: X, separator: true, run: () => tabs.close(t.id) });
+    if (tabs.tabs.length > 1) out.push({ id: 'others', label: 'Close other tabs', icon: ListX, run: () => tabs.closeOthers(t.id) });
+    return out;
+  }
+
+  function openTabMenu(t: TerminalTab, el: HTMLElement, at?: { x: number; y: number }) {
+    el.focus();
+    const box = el.getBoundingClientRect();
+    tabMenu = { tab: t.id, name: t.label ?? namesOf(t), items: tabItems(t), at: at ?? { x: box.left, y: box.bottom } };
+  }
+
+  /** Right-click; the Menu key and Shift+F10 arrive without a pointer. */
+  function tabContext(e: MouseEvent, t: TerminalTab) {
+    e.preventDefault();
+    openTabMenu(t, e.currentTarget as HTMLElement, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : undefined);
+  }
+
+  function tabKeys(e: KeyboardEvent, t: TerminalTab) {
+    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+    e.preventDefault();
+    openTabMenu(t, e.currentTarget as HTMLElement);
+  }
+
+  function rename(e: SubmitEvent) {
+    e.preventDefault();
+    if (renaming) tabs.rename(renaming.tab, renaming.label);
+    renaming = null;
+  }
 
   const order: (Environment | null)[] = ['prod', 'staging', 'lab', null];
   /** A tab's distinct environments, most critical first. */
@@ -370,11 +440,6 @@
         {#snippet icon()}<LayoutDashboard />{/snippet}Layout
       </Button>
     {/if}
-    {#if localItems}
-      <MenuButton label="Local terminal" variant="ghost" items={() => localItems(null)}>
-        {#snippet icon()}<SquareTerminal />{/snippet}
-      </MenuButton>
-    {/if}
     {@render tools?.()}
     {#if screenMode.supported}
       <span class="push"></span>
@@ -384,6 +449,7 @@
       {/if}
     {/if}
   </div>
+  <div class="strip">
   <ul class="bar" aria-label="Terminals">
     {#each tabs.tabs as t (t.id)}
       {@const current = t.id === tabs.active}
@@ -398,6 +464,9 @@
           data-tab={t.id}
           aria-current={current ? 'true' : undefined}
           title={single ? `${names} (${locals.length ? 'this computer' : tabs.panesOf(t)[0]?.endpoint})` : names}
+          aria-keyshortcuts="Shift+F10"
+          oncontextmenu={(e) => tabContext(e, t)}
+          onkeydown={(e) => tabKeys(e, t)}
           draggable={single ? 'true' : undefined}
           onclick={() => (tabs.active = t.id)}
           ondragstart={(e) => dragTabStart(e, t)}
@@ -410,7 +479,8 @@
             {@const marks = iconOf?.(oneHost(t))}
             <HostIcon icon={marks?.icon} detected={marks?.detectedIcon} />
           {/if}
-          <span class="name">{names}</span>
+          {#if t.label}<span class="name">{t.label}</span>{/if}
+          <span class="name" class:sub={t.label}>{names}</span>
           {#each envs as env (env)}
             <EnvironmentTag environment={env} />
           {/each}
@@ -441,7 +511,7 @@
             <Radio size={16} aria-hidden="true" />
           </button>
         {/if}
-        {#if move && tabs.panesOf(t).every((p) => p.kind === 'terminal') && move.can(paneIds(t.layout))}
+        {#if move && canMoveTab(t)}
           <button
             type="button"
             class="close"
@@ -464,6 +534,12 @@
       </li>
     {/each}
   </ul>
+  {#if newTabItems}
+    <MenuButton label="New tab" variant="ghost" iconOnly items={newTabItems}>
+      {#snippet icon()}<Plus />{/snippet}
+    </MenuButton>
+  {/if}
+  </div>
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
   {/if}
@@ -617,6 +693,25 @@
   />
 {/if}
 
+{#if tabMenu}
+  {#key tabMenu}
+    <Menu label="Actions for tab {tabMenu.name}" items={tabMenu.items} at={tabMenu.at} onClose={() => (tabMenu = null)} />
+  {/key}
+{/if}
+
+{#if renaming}
+  <Dialog title="Rename tab {renaming.names}" onClose={() => (renaming = null)}>
+    <form class="lr-dialog__form" onsubmit={rename}>
+      <Input label="Tab name" name="tab-name" autocomplete="off" maxlength={maxTabLabel} bind:value={renaming.label} />
+      <p class="lr-dialog__body">Only this window shows it, beside the host's name. Leave it empty to remove it.</p>
+      <div class="lr-dialog__actions">
+        <Button onclick={() => (renaming = null)}>Cancel</Button>
+        <Button type="submit" variant="primary">Rename</Button>
+      </div>
+    </form>
+  </Dialog>
+{/if}
+
 {#if broadcast.picking !== null}
   <BroadcastPicker
     panes={connected}
@@ -687,15 +782,33 @@
     background: var(--status-crit);
   }
 
-  .bar {
+  /* The tabs, then the plus button right after the last one. */
+  .strip {
     display: flex;
+    align-items: center;
     gap: var(--space-1);
-    margin: 0;
     padding: var(--space-2) var(--space-2) 0;
-    list-style: none;
-    overflow-x: auto;
     background: var(--bg-000);
     border-bottom: 1px solid var(--border-100);
+  }
+
+  .bar {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-x: auto;
+  }
+
+  .strip > :global(.lr-menubutton) {
+    flex: none;
+  }
+
+  .sub {
+    color: var(--ink-200);
   }
 
   .lr-tab {

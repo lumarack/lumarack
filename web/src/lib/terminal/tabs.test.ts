@@ -146,3 +146,17 @@ describe('pane kinds', () => {
     expect(tabs.panesOf(term).map((p) => p.kind)).toEqual(['sftp', 'terminal']);
   });
 });
+
+describe('TerminalTabs.openCopy', () => {
+  it('leaves a pane out and closes up its split', () => {
+    const tabs = new TerminalTabs();
+    const target = { workspace: 'w1', hostId: 'h1', hostName: 'db-01', environment: 'lab' as const, endpointId: 'e1', endpoint: '10.0.0.5:22' };
+    const tab = tabs.open(target);
+    const first = tab.focused;
+    const serial = tabs.split(first, 'right', target)!;
+    const copy = tabs.openCopy(tab.layout, serial.id, new Map([[first, { ...target, kind: 'terminal' as const }], [serial.id, null]]))!;
+    expect(tabs.panesOf(copy).map((p) => [p.kind, p.disconnected])).toEqual([['terminal', false]]);
+    expect(copy.focused).not.toBe(first);
+    expect(tabs.openCopy(tab.layout, first, new Map())).toBeNull();
+  });
+});

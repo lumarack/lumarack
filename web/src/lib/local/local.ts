@@ -76,5 +76,30 @@ export function localPane(ws: string, shell: LocalShell, elevated: boolean) {
   };
 }
 
+/** Where this device remembers the shell it opened last, for the new tab menu. */
+export const lastShellKey = 'lumarack-last-shell';
+
+/** The last used shell's ID, or '' when none is kept or storage is unavailable. */
+export function lastShell(): string {
+  try {
+    const id = localStorage.getItem(lastShellKey);
+    return isShellId(id) ? id : '';
+  } catch {
+    return '';
+  }
+}
+
+export function noteShell(id: string) {
+  try {
+    if (isShellId(id)) localStorage.setItem(lastShellKey, id);
+  } catch {
+    // Without storage the listed order stays.
+  }
+}
+
+/** The shells as listed, with the last used one first. */
+export const shellsLastFirst = (shells: LocalShell[], last: string): LocalShell[] =>
+  [...shells].sort((a, b) => Number(b.id === last) - Number(a.id === last));
+
 export const disabledText = 'Local terminals are turned off. Turn them on in Settings.';
 export const goneText = (shellId: string) => `The shell "${shellId}" is not on this computer any more.`;
