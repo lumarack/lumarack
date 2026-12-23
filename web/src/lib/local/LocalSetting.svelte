@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { getApi } from '../api';
+  import Button from '../components/Button.svelte';
   import { settingOf, type LocalSetting } from './local';
 
   const api = getApi();
@@ -20,8 +21,7 @@
     else if (res.status !== 404) error = res.message;
   }
 
-  async function change(input: HTMLInputElement) {
-    const enabled = input.checked;
+  async function change(enabled: boolean) {
     error = '';
     waiting = true;
     const res = await api.setLocalTerminal(enabled);
@@ -29,7 +29,6 @@
     const next = res.ok ? settingOf(res.data) : null;
     if (next) setting = next;
     else error = res.ok ? 'The server sent an answer the page cannot read.' : res.message;
-    input.checked = setting?.enabled ?? false;
   }
 
   void load();
@@ -39,19 +38,19 @@
   <section aria-labelledby="{uid}-title">
     <h2 id="{uid}-title" class="heading-2">Local terminal</h2>
     {#if setting}
-      <label class="check body" for="{uid}-on">
-        <input
-          id="{uid}-on"
-          type="checkbox"
-          checked={setting.enabled}
+      <p class="body">Local terminals are {setting.enabled ? 'on' : 'off'}.</p>
+      <p>
+        <Button
+          variant={setting.enabled ? 'secondary' : 'primary'}
           disabled={waiting}
           aria-describedby="{uid}-help"
-          onchange={(e) => void change(e.currentTarget)}
-        />
-        <span>Allow local terminals</span>
-      </label>
+          onclick={() => void change(!setting?.enabled)}
+        >
+          {setting.enabled ? 'Turn off' : 'Turn on'}
+        </Button>
+      </p>
       <p id="{uid}-help" class="small muted">
-        Turning this on lets you open shells of this computer, with your user's rights, in Lumarack's terminal tabs.
+        Turning them on lets you open shells of this computer, with your user's rights, in Lumarack's terminal tabs.
         Your system will ask you to confirm: choose “Turn on” there.
       </p>
     {/if}
@@ -76,12 +75,6 @@
   h2,
   p {
     margin: 0;
-  }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
   }
 
   .muted {

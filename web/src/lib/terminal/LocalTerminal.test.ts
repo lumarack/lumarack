@@ -401,13 +401,13 @@ describe('local terminal setting (R0.11)', () => {
     });
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     render(LocalSetting, { context: ctx });
-    const box = await screen.findByRole('checkbox', { name: 'Allow local terminals' });
-    expect(box).not.toBeChecked();
+    const turnOn = await screen.findByRole('button', { name: 'Turn on' });
+    expect(screen.queryByRole('checkbox')).toBeNull();
     timeout.mockClear();
-    await fireEvent.click(box);
+    await fireEvent.click(turnOn);
     expect(await screen.findByText('Local terminals stay off.')).toBeInTheDocument();
     expect(timeout).not.toHaveBeenCalled();
-    expect(box).not.toBeChecked();
+    expect(screen.getByText('Local terminals are off.')).toBeInTheDocument();
     timeout.mockRestore();
   });
 });
