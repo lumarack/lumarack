@@ -17,8 +17,8 @@ import (
 	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 )
 
-// A stored password is shown only to someone who has just proved again who
-// they are (R0.15, T189): with the vault passphrase on the desktop, which has
+// A stored password is shown, and an encrypted backup (which holds them all)
+// made, only for someone who has just proved again who they are (R0.15, T189): with the vault passphrase on the desktop, which has
 // no login, and on a server with the login password, and a code for an
 // account with a second factor. An account that signs in only through a
 // provider confirms there.
@@ -42,18 +42,33 @@ type confirmations struct {
 	now func() time.Time
 	mu  sync.Mutex
 	at  map[string]time.Time
+	// drops counts the drops, so that a proof still being checked when its
+	// session was locked or signed out is not remembered afterwards.
+	drops uint64
 }
 
 func newConfirmations(now func() time.Time) *confirmations {
 	return &confirmations{now: now, at: map[string]time.Time{}}
 }
 
-func (c *confirmations) grant(ref string) {
-	if ref == "" {
-		return
-	}
+// begin is taken before a proof is checked, for grantSince.
+func (c *confirmations) begin() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.drops
+}
+
+// grant remembers that the session ref confirmed now.
+func (c *confirmations) grant(ref string) { c.grantSince(ref, c.begin()) }
+
+// grantSince is grant for a proof whose check started at begin. It does
+// nothing if any session was dropped since; that one asks again.
+func (c *confirmations) grantSince(ref string, begun uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ref == "" || begun != c.drops {
+		return
+	}
 	now := c.now()
 	for k, t := range c.at {
 		if now.Sub(t) >= confirmGrace || now.Before(t) {
@@ -77,6 +92,7 @@ func (c *confirmations) drop(ref string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.at, ref)
+	c.drops++
 }
 
 // confirmBody is a proof of who the user is. It formats and logs redacted.
@@ -197,13 +213,14 @@ func (c *confirmer) confirmed(w http.ResponseWriter, r *http.Request, body confi
 		c.auth.internalError(w, "checking a confirmation", err)
 		return "", false
 	}
+	begun := c.grants.begin()
 	var by credential.Confirmation
 	var ok bool
 	switch how.Method {
 	case "passphrase":
 		by = credential.ConfirmedPassphrase
-		ok = c.vault.prove(w, r, "vault."+actionRevealConfirm, func(ctx context.Context, _ vaultkeys.Actor) error {
-			return c.vault.keys.CheckPassphrase(ctx, []byte(body.Passphrase))
+		ok = c.vault.prove(w, r, vaultkeys.ActionConfirm, func(ctx context.Context, a vaultkeys.Actor) error {
+			return c.vault.keys.ConfirmPassphrase(ctx, a, []byte(body.Passphrase))
 		})
 	case "password", "directory":
 		by, ok = credential.ConfirmedPassword, c.password(w, r, body.Password)
@@ -220,7 +237,7 @@ func (c *confirmer) confirmed(w http.ResponseWriter, r *http.Request, body confi
 	if !ok {
 		return "", false
 	}
-	c.grants.grant(live.key)
+	c.grants.grantSince(live.key, begun)
 	return by, true
 }
 
@@ -258,10 +275,24 @@ func (c *confirmer) password(w http.ResponseWriter, r *http.Request, password st
 	return true
 }
 
+// confirmPages are the pages the provider's callback returns to, by the name
+// of what the confirmation is for. The browser sends the name, never a path.
+var confirmPages = map[string]string{"": "/credentials", "backup": "/admin"}
+
 // atProvider sends a user without a password to their sign-in provider, to
 // authenticate there again. The callback remembers the confirmation.
 func (c *confirmer) atProvider(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	var body struct {
+		For string `json:"for"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if _, ok := confirmPages[body.For]; !ok {
+		writeError(w, http.StatusBadRequest, "Send what the confirmation is for.")
+		return
+	}
 	how, err := c.way(ctx)
 	if err != nil {
 		c.auth.internalError(w, "starting a confirmation", err)
@@ -277,7 +308,7 @@ func (c *confirmer) atProvider(w http.ResponseWriter, r *http.Request) {
 		tooMany(w, wait)
 		return
 	}
-	authURL, handle, err := c.oidc.StartConfirm(ctx, how.Provider, sess.User.ID, live.key)
+	authURL, handle, err := c.oidc.StartConfirm(ctx, how.Provider, sess.User.ID, live.key, body.For)
 	switch {
 	case err == nil:
 		setOIDCCookie(w, handle)

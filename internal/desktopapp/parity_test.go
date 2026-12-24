@@ -259,6 +259,14 @@ func TestDesktopWorkspacesAndReveal(t *testing.T) {
 			t.Fatalf("reveal: %d %s, want %d %s", rec.Code, rec.Body, tc.code, tc.want)
 		}
 	}
+	if rec := call(t, h, http.MethodGet, "/api/admin/audit?action=vault.reveal_confirm", "", nil); strings.Count(rec.Body.String(), `"success"`) != 1 {
+		t.Fatalf("the proof is not in the audit log: %d %s", rec.Code, rec.Body)
+	}
+	// The desktop's backup asks for the same (T189); the reveal's holds here.
+	backup := `{"kind":"encrypted","passphrase":"an export passphrase"}`
+	if rec := call(t, h, http.MethodPost, "/api/admin/backups", backup, csrf); rec.Code != http.StatusCreated {
+		t.Fatalf("encrypted backup: %d %s", rec.Code, rec.Body)
+	}
 	// Lock ends the confirmation, also after the vault is open again.
 	call(t, h, http.MethodPost, "/api/desktop/lock", "{}", csrf)
 	if rec := call(t, h, http.MethodPost, "/api/vault/unseal", `{"passphrase":"correct horse battery staple"}`, csrf); rec.Code != http.StatusNoContent {
@@ -266,6 +274,10 @@ func TestDesktopWorkspacesAndReveal(t *testing.T) {
 	}
 	if rec := call(t, h, http.MethodPost, reveal, `{}`, csrf); rec.Code != http.StatusForbidden {
 		t.Fatalf("reveal after Lock: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(t, h, http.MethodPost, "/api/admin/backups", backup, csrf); rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), `"method":"passphrase"`) {
+		t.Fatalf("encrypted backup after Lock: %d %s", rec.Code, rec.Body)
 	}
 }
 

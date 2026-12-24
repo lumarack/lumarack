@@ -428,7 +428,7 @@ func (p *provider) known() (*discovery, error) {
 // successful callback hands the reference back in Outcome.HeldSession to be
 // revoked. Only the hash is kept, never the token.
 func (s *Service) Start(ctx context.Context, id, heldRef string) (authURL, handle string, err error) {
-	return s.start(ctx, id, modeLogin, "", heldRef)
+	return s.start(ctx, id, modeLogin, "", heldRef, "")
 }
 
 // StartLink begins link mode for the signed-in user userID, whose session
@@ -442,20 +442,21 @@ func (s *Service) StartLink(ctx context.Context, id, userID, sessionRef string, 
 	if err := s.accounts.VerifyPassword(ctx, userID, password); err != nil {
 		return "", "", err
 	}
-	return s.start(ctx, id, modeLink, userID, sessionRef)
+	return s.start(ctx, id, modeLink, userID, sessionRef, "")
 }
 
 // StartConfirm sends the signed-in user userID, whose session has hash
 // sessionRef, to their provider to prove again who they are (T189): as in link
-// mode they must authenticate there now. The callback answers the session.
-func (s *Service) StartConfirm(ctx context.Context, id, userID, sessionRef string) (authURL, handle string, err error) {
+// mode they must authenticate there now. The callback answers the session
+// and purpose, the caller's own name for what the confirmation is for.
+func (s *Service) StartConfirm(ctx context.Context, id, userID, sessionRef, purpose string) (authURL, handle string, err error) {
 	if userID == "" || sessionRef == "" {
 		return "", "", ErrUnknownProvider
 	}
-	return s.start(ctx, id, modeConfirm, userID, sessionRef)
+	return s.start(ctx, id, modeConfirm, userID, sessionRef, purpose)
 }
 
-func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionRef string) (string, string, error) {
+func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionRef, purpose string) (string, string, error) {
 	p, ok := s.providers[id]
 	if !ok {
 		return "", "", ErrUnknownProvider
@@ -466,7 +467,7 @@ func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionR
 		return "", "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	a := &attempt{provider: id, mode: m, state: randomToken(32), nonce: randomToken(32),
-		verifier: oauth2.GenerateVerifier(), userID: userID, sessionRef: sessionRef}
+		verifier: oauth2.GenerateVerifier(), userID: userID, sessionRef: sessionRef, purpose: purpose}
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(a.verifier), gooidc.Nonce(a.nonce)}
 	if m == modeLink || m == modeConfirm {
 		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
@@ -501,6 +502,8 @@ type Outcome struct {
 	// ConfirmedSession is the reference of the session whose user proved
 	// again who they are (StartConfirm).
 	ConfirmedSession string
+	// ConfirmedFor is the purpose StartConfirm got.
+	ConfirmedFor string
 }
 
 // Callback completes the sign-in the browser holding handle began at
@@ -623,7 +626,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		if user.Disabled || user.External == nil || *user.External != identity {
 			return fail(ReasonOtherAccount)
 		}
-		return Outcome{ConfirmedSession: a.sessionRef, Session: auth.Session{User: user}}, "", a.userID, subject, true, nil
+		return Outcome{ConfirmedSession: a.sessionRef, ConfirmedFor: a.purpose, Session: auth.Session{User: user}}, "", a.userID, subject, true, nil
 	}
 	token, sess, err := s.accounts.LoginExternal(ctx, identity, ip)
 	if errors.Is(err, auth.ErrUnknownIdentity) {

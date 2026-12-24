@@ -319,7 +319,7 @@ The search box at the top finds a setting by its name, its explanation or its se
 
 ## Showing a stored password
 
-Revealing a stored password or key asks who you are first: the vault passphrase in the desktop app; on a server your password, with a code if you use two-factor login, your directory password, or a new sign-in at your provider. This holds for 5 minutes in the same session. An account with none of these cannot reveal.
+Revealing a stored password or key asks who you are first: the vault passphrase in the desktop app; on a server your password, with a code if you use two-factor login, your directory password, or a new sign-in at your provider. This holds for 5 minutes in the same session. An account with none of these cannot reveal. Making an encrypted backup asks for the same, because the file holds every stored password.
 
 ## Audit log and reports
 

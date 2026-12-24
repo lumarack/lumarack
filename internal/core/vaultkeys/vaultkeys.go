@@ -19,6 +19,8 @@ const (
 	ActionPassphrase     = "vault.passphrase.change"
 	ActionRecoveryCreate = "vault.recovery_key.create"
 	ActionRecoveryRevoke = "vault.recovery_key.revoke"
+	// ActionConfirm is a user who proved with the passphrase who they are.
+	ActionConfirm = "vault.reveal_confirm"
 )
 
 // Actor is who asks, for the event.
@@ -47,9 +49,14 @@ func (s *Service) HasRecoveryKey(ctx context.Context) (bool, error) {
 	return slices.Contains(st.Modes, vault.ModeRecovery), err
 }
 
-// CheckPassphrase is vault.CheckPassphrase.
-func (s *Service) CheckPassphrase(ctx context.Context, passphrase []byte) error {
-	return s.vault.CheckPassphrase(ctx, passphrase)
+// ConfirmPassphrase is vault.CheckPassphrase as a proof of who the user is
+// (T189). Its success is an event too, or it does not count (G4).
+func (s *Service) ConfirmPassphrase(ctx context.Context, a Actor, passphrase []byte) error {
+	if err := s.vault.CheckPassphrase(ctx, passphrase); err != nil {
+		return err
+	}
+	return s.audit.Append(ctx, audit.Event{UserID: a.UserID, Target: "vault", Action: ActionConfirm, Result: "success",
+		Details: map[string]any{"ip": a.IP}})
 }
 
 // PrepareUnseal is vault.PrepareUnsealWithRecoveryKey.

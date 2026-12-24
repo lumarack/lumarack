@@ -4,15 +4,21 @@
   is never downloadable) or an encrypted backup under a separate export
   passphrase, list them, and download an encrypted one through a
   same-origin link. Restore is offline only (`lumarack admin restore`).
-  The passphrase lives only in these two fields: it is never stored or
-  logged, and both are cleared as soon as a request is sent (T10).
+  The passphrase is never stored or logged. Both fields are cleared as soon
+  as a request is sent (T10); while the server waits for a confirmation of
+  who the user is (T189), it is kept in this component only, until the
+  dialog closes.
 -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import HardDriveDownload from '@lucide/svelte/icons/hard-drive-download';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
+  import type { Confirm, Proof } from '../credentials/api';
+  import ConfirmIdentity, { type ProofError } from '../credentials/ConfirmIdentity.svelte';
   import Download from '../save/Download.svelte';
   import { formatSize } from '../terminal/files';
   import { relativeTime } from '../time';
@@ -35,6 +41,15 @@
   let notice = $state('');
   let passphrase = $state('');
   let passphrase2 = $state('');
+
+  /** The confirmation the server asks for, or null, and the backup's passphrase meanwhile. */
+  let ask = $state<Confirm | null>(null);
+  let proofError = $state<ProofError | null>(null);
+  let waiting = '';
+  let alive = true;
+
+  // Refusals of the proof, to be corrected in the dialog. Anything else is about the backup.
+  const proofCodes = ['wrong_password', 'wrong_code', 'wrong_passphrase'];
 
   const problem = $derived(passphraseProblem(passphrase, passphrase2));
 
@@ -59,7 +74,14 @@
     if (res.ok) {
       notice = `Created ${res.data.name}.`;
       await load();
-    } else error = errorText(res);
+      return;
+    }
+    error = errorText(res);
+    // The server finishes a backup whose request ran out of time.
+    if (res.kind === 'error' && !res.code && (res.status === 0 || res.status === 503)) {
+      error += ' The backup may still be running: look at the list again in a few minutes.';
+      await load();
+    }
   }
 
   async function createDB() {
@@ -76,8 +98,41 @@
     error = notice = '';
     const p = passphrase;
     clearSecrets();
-    await created(await createEncryptedBackup(api, p));
+    await send(p);
   }
+
+  async function send(p: string, proof?: Proof) {
+    busy = true;
+    proofError = null;
+    const res = await createEncryptedBackup(api, p, proof);
+    if (!alive) return;
+    if (!res.ok && res.confirm) {
+      busy = false;
+      // Only a form here sends it again; the provider leaves the page.
+      waiting = res.confirm.method === 'provider' || res.confirm.method === 'none' ? '' : p;
+      ask = res.confirm;
+      return;
+    }
+    const tooOften = !res.ok && res.kind === 'throttled' && res.code !== 'too_soon';
+    if (!res.ok && ask && (tooOften || proofCodes.includes(res.code ?? ''))) {
+      busy = false;
+      proofError = { message: errorText(res), code: res.code };
+      return;
+    }
+    forget();
+    await created(res);
+  }
+
+  function forget() {
+    waiting = '';
+    ask = proofError = null;
+  }
+
+  onDestroy(() => {
+    alive = false;
+    forget();
+    clearSecrets();
+  });
 
   void load();
 </script>
@@ -104,7 +159,7 @@
       <h3 class="body-strong">Encrypted backup</h3>
       <p class="small">
         <strong>Without this passphrase the backup cannot be restored.</strong> Keep it apart from the unseal passphrase,
-        which it must differ from.
+        which it must differ from. You confirm who you are first, because the file holds every stored password.
       </p>
       <Input
         label="Export passphrase"
@@ -122,7 +177,28 @@
     </form>
   </div>
 
-  {#if busy}<p class="small" role="status">Creating the backup…</p>{/if}
+  {#if ask}
+    <Dialog title="Create encrypted backup" onClose={forget} dirty={false} locked={busy}>
+      <p class="lr-dialog__notice">
+        An encrypted backup holds every stored password and key. One confirmation of who you are holds for 5 minutes in
+        this session.
+      </p>
+      <ConfirmIdentity
+        {ask}
+        {busy}
+        error={proofError}
+        purpose="backup"
+        action="Confirm and create"
+        comeBack="The page then comes back to Administration. Type the export passphrase again there, within 5 minutes."
+        elsewhere="Create the backup in this server's web app."
+        onProof={(proof) => void send(waiting, proof)}
+      />
+      {#if busy}<p class="lr-dialog__body" role="status">Creating the backup…</p>{/if}
+      <div class="lr-dialog__actions"><Button onclick={forget} disabled={busy}>Cancel</Button></div>
+    </Dialog>
+  {/if}
+
+  {#if busy && !ask}<p class="small" role="status">Creating the backup…</p>{/if}
 
   {#if listError}
     <p class="lr-field__error" role="alert">The backups could not be listed. {listError}</p>

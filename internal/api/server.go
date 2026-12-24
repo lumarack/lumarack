@@ -513,7 +513,7 @@ func (s *Server) routes() http.Handler {
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
-	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
+	newBackupHandlers(s.cfg.Backups, ch.confirm, s.logger).register(rt)
 	auditH := newAuditHandlers(s.cfg.Audit, s.cfg.RBAC, s.cfg.Now, s.logger)
 	auditH.register(rt)
 	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials}).register(rt)

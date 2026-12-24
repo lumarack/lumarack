@@ -55,6 +55,8 @@ type attempt struct {
 	// Link and confirm mode: the user and the session (its token's hash) that began it.
 	userID     string
 	sessionRef string
+	// purpose is what a confirmation is for, as StartConfirm got it.
+	purpose string
 	// pending is set once a link-mode callback verified an identity: it
 	// waits for the signed-in user's confirmation (review M4).
 	pending     *auth.Identity

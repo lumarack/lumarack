@@ -18,7 +18,7 @@ import (
 type OIDC interface {
 	Providers() []oidc.Public
 	Start(ctx context.Context, provider, heldRef string) (authURL, handle string, err error)
-	StartConfirm(ctx context.Context, provider, userID, sessionRef string) (authURL, handle string, err error)
+	StartConfirm(ctx context.Context, provider, userID, sessionRef, purpose string) (authURL, handle string, err error)
 	StartLink(ctx context.Context, provider, userID, sessionRef string, password []byte) (authURL, handle string, err error)
 	Callback(ctx context.Context, provider, handle, state, code, idpError, ip string) (oidc.Outcome, error)
 	// CallbackThrottled audits a callback refused by the per-client limit.
@@ -252,7 +252,11 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 		if h.confirmed != nil {
 			h.confirmed.grant(out.ConfirmedSession)
 		}
-		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, "/credentials", "/credentials"))
+		page, ok := confirmPages[out.ConfirmedFor]
+		if !ok {
+			page = confirmPages[""]
+		}
+		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, page, page))
 	default:
 		h.callback.refund(ip)
 		clearOIDCCookie(w)

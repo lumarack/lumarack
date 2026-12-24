@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
+	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/oidc"
 	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 )
@@ -164,6 +167,25 @@ func TestRevealAtProvider(t *testing.T) {
 	if rec := h.do(t, req{method: "POST", path: path, cookie: root, body: `{}`}); rec.Code != http.StatusOK {
 		t.Fatalf("reveal after the provider: %d %s", rec.Code, rec.Body)
 	}
+	// For a backup it comes back to the backups; the browser names no path.
+	wantStatus := func(body string, want int) {
+		t.Helper()
+		if rec := h.do(t, req{method: "POST", path: "/api/confirm/provider", cookie: root, body: body}); rec.Code != want {
+			t.Fatalf("start with %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	wantStatus(`{"for":"/evil"}`, http.StatusBadRequest)
+	wantStatus(`{"for":"backup"}`, http.StatusOK)
+	if fo.gotPurpose != "backup" {
+		t.Fatalf("purpose %q", fo.gotPurpose)
+	}
+	for purpose, page := range map[string]string{"backup": "/admin", "//evil": "/credentials"} {
+		fo.outcome.ConfirmedFor = purpose
+		rec = h.do(t, req{method: "GET", path: "/auth/oidc/corp/callback?state=s&code=c"})
+		if !strings.Contains(rec.Body.String(), `url=`+page+`"`) {
+			t.Fatalf("callback for %q: %s", purpose, rec.Body)
+		}
+	}
 }
 
 // TestRevealWithoutPasswordLogin: a password the policy does not let the user
@@ -269,5 +291,79 @@ func TestVaultKeyRoutes(t *testing.T) {
 	}
 	if s := h.logs.String(); strings.Contains(s, key) || strings.Contains(s, next) || strings.Contains(s, totpPassphrase) {
 		t.Error("the server log has a secret")
+	}
+}
+
+// stubBackups refuses like the service and records how each was confirmed.
+type stubBackups struct {
+	Backups
+	by []string
+}
+
+func (s *stubBackups) CreateEncrypted(_ context.Context, _ string, _ []byte, confirmedBy string) (ie.BackupEntry, error) {
+	if confirmedBy == "" {
+		return ie.BackupEntry{}, ie.ErrBackupUnconfirmed
+	}
+	s.by = append(s.by, confirmedBy)
+	return ie.BackupEntry{Name: "b", Kind: ie.BackupKindEncrypted}, nil
+}
+
+// TestEncryptedBackupNeedsConfirmation: a session alone does not get every
+// stored password out in a file of its own passphrase (T189).
+func TestEncryptedBackupNeedsConfirmation(t *testing.T) {
+	t.Parallel()
+	stub := &stubBackups{}
+	h, _, clock := revealHarness(t, func(cfg *Config) { cfg.Backups = stub })
+	root := h.session(t, "root")
+	post := func(confirm string) *httptest.ResponseRecorder {
+		return h.do(t, req{method: "POST", path: "/api/admin/backups", cookie: root,
+			body: `{"kind":"encrypted","passphrase":"` + apiExport + `"` + confirm + `}`})
+	}
+	rec := post("")
+	wantCode(t, "no proof", rec, http.StatusForbidden, codeConfirmRequired)
+	if !strings.Contains(rec.Body.String(), `"method":"password"`) {
+		t.Fatalf("no proof: %s", rec.Body)
+	}
+	wantCode(t, "wrong password", post(`,"confirm":{"password":"not the password"}`), http.StatusForbidden, codeWrongPassword)
+	// The export passphrase is no proof.
+	wantCode(t, "export passphrase", post(`,"confirm":{"passphrase":"`+apiExport+`"}`), http.StatusForbidden, codeWrongPassword)
+	if len(stub.by) != 0 {
+		t.Fatalf("made unconfirmed: %v", stub.by)
+	}
+	right := `,"confirm":{"password":"` + totpPassword + `"}`
+	if rec := post(right); rec.Code != http.StatusCreated {
+		t.Fatalf("right password: %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(""); rec.Code != http.StatusCreated {
+		t.Fatalf("within the grace: %d %s", rec.Code, rec.Body)
+	}
+	clock.advance(confirmGrace)
+	wantCode(t, "after the grace", post(""), http.StatusForbidden, codeConfirmRequired)
+	if want := []string{string(credential.ConfirmedPassword), string(credential.ConfirmedEarlier)}; !slices.Equal(stub.by, want) {
+		t.Errorf("confirmed by %v, want %v", stub.by, want)
+	}
+	if h.events(t, "auth."+actionRevealConfirm, "failure") != 2 || h.events(t, "auth."+actionRevealConfirm, "success") != 1 {
+		t.Error("the proofs were not recorded")
+	}
+	for _, s := range []string{apiExport, totpPassword} {
+		if strings.Contains(h.logs.String(), s) {
+			t.Error("the server log has a secret")
+		}
+	}
+}
+
+// TestConfirmationDroppedMeanwhile: a proof still being checked when the
+// session is locked or signed out is not remembered afterwards.
+func TestConfirmationDroppedMeanwhile(t *testing.T) {
+	t.Parallel()
+	c := newConfirmations(time.Now)
+	begun := c.begin()
+	c.drop("a")
+	c.grantSince("a", begun)
+	if c.valid("a") {
+		t.Error("remembered after the drop")
+	}
+	if c.grantSince("a", c.begin()); !c.valid("a") {
+		t.Error("a later proof is not remembered")
 	}
 }

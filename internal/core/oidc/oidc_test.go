@@ -1068,7 +1068,7 @@ func TestConfirm(t *testing.T) {
 	f.addUser("bob", "sub-bob")
 	confirm := func(sub string, mut func(map[string]any)) (oidc.Outcome, error) {
 		t.Helper()
-		authURL, handle, err := f.svc.StartConfirm(t.Context(), "corp", uid, "ref-a")
+		authURL, handle, err := f.svc.StartConfirm(t.Context(), "corp", uid, "ref-a", "backup")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1084,7 +1084,7 @@ func TestConfirm(t *testing.T) {
 	_, err = confirm("sub-bob", authNow(f))
 	f.wantRefusal(err, oidc.ReasonOtherAccount)
 	out, err := confirm("sub-alice", authNow(f))
-	if err != nil || out.ConfirmedSession != "ref-a" || out.Token != "" || out.Link {
+	if err != nil || out.ConfirmedSession != "ref-a" || out.ConfirmedFor != "backup" || out.Token != "" || out.Link {
 		t.Fatalf("confirm: %+v, %v", out, err)
 	}
 	if ok, _ := f.audit.HasEvent(t.Context(), oidc.ActionConfirm, map[string]string{"subject": "sub-alice"}); !ok {

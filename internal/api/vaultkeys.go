@@ -18,7 +18,7 @@ import (
 // success is audited with the change.
 type VaultKeys interface {
 	HasRecoveryKey(ctx context.Context) (bool, error)
-	CheckPassphrase(ctx context.Context, passphrase []byte) error
+	ConfirmPassphrase(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
 	PrepareUnseal(ctx context.Context, recoveryKey []byte) (*vault.PendingUnseal, error)
 	ChangePassphrase(ctx context.Context, a vaultkeys.Actor, current, next []byte) error
 	ResetPassphrase(ctx context.Context, a vaultkeys.Actor, recoveryKey, next []byte) error

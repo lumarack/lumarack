@@ -5,7 +5,7 @@
   never put in the URL, storage, a log or an error message.
 
   Before it shows one the server may ask to confirm who the user is (R0.15,
-  T189). What is typed for that is cleared after each submit and on close.
+  T189): ConfirmIdentity.
 -->
 <script lang="ts" module>
   /** How long a revealed secret stays on screen. */
@@ -13,13 +13,12 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
-  import Input from '../components/Input.svelte';
-  import { teamId } from '../team/team';
-  import { confirmAtProvider, revealSecret, type Confirm, type Profile, type Proof } from './api';
+  import { revealSecret, type Confirm, type Profile, type Proof } from './api';
+  import ConfirmIdentity, { type ProofError } from './ConfirmIdentity.svelte';
 
   interface Props {
     workspace: string;
@@ -29,14 +28,14 @@
     go?: (url: string) => void;
   }
 
-  let { workspace, profile, onClose, go = (url: string) => location.assign(url) }: Props = $props();
+  let { workspace, profile, onClose, go }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
 
   let secret = $state('');
   let busy = $state(false);
-  let error = $state('');
+  let error = $state<ProofError | null>(null);
   /** Why a shown secret was cleared, or '' while none was. */
   let cleared = $state('');
   let copied = $state('');
@@ -46,24 +45,6 @@
 
   /** The confirmation the server asks for, or null. */
   let ask = $state<Confirm | null>(null);
-  let passphrase = $state('');
-  let password = $state('');
-  let code = $state('');
-  let form = $state<HTMLFormElement>();
-
-  const needsCode = $derived(ask?.method === 'password_code' || ask?.method === 'directory_code');
-  const directory = $derived(ask?.method === 'directory' || ask?.method === 'directory_code');
-
-  function forgetTyped() {
-    passphrase = password = code = '';
-  }
-
-  async function focusField(name: string) {
-    await tick();
-    form?.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.focus();
-  }
-
-  const fieldOf = (c: Confirm) => (c.method === 'passphrase' ? 'vault-passphrase' : 'current-password');
 
   const word = $derived(profile.secretType === 'private_key' ? 'private key' : 'password');
 
@@ -79,7 +60,7 @@
   async function reveal(proof: Proof = {}) {
     wipe('');
     cleared = '';
-    error = '';
+    error = null;
     busy = true;
     const at = gen;
     const res = await revealSecret(api, workspace, profile.id, proof);
@@ -88,13 +69,11 @@
     if (!res.ok) {
       if (res.confirm) {
         ask = res.confirm;
-        if (ask.method !== 'none' && ask.method !== 'provider') void focusField(fieldOf(ask));
         return;
       }
       // Another way of confirming now applies: ask the server again.
       if (res.code === 'confirm_method') ask = null;
-      error = errorText(res);
-      if (ask) void focusField(res.code === 'wrong_code' ? 'one-time-code' : fieldOf(ask));
+      error = { message: errorText(res), code: res.code };
       return;
     }
     ask = null;
@@ -104,27 +83,6 @@
     }
     secret = res.data;
     timer = setTimeout(() => wipe('It was cleared after one minute.'), revealMs);
-  }
-
-  function confirm(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy || !ask) return;
-    const proof: Proof =
-      ask.method === 'passphrase' ? { passphrase } : needsCode ? { password, code: code.trim() } : { password };
-    forgetTyped();
-    void reveal(proof);
-  }
-
-  async function confirmProvider() {
-    if (busy) return;
-    busy = true;
-    error = '';
-    const at = gen;
-    const res = await confirmAtProvider(api);
-    if (!alive || at !== gen) return;
-    busy = false;
-    if (res.ok) go(res.data);
-    else error = errorText(res);
   }
 
   async function copy() {
@@ -149,14 +107,12 @@
   }
 
   function close() {
-    forgetTyped();
     wipe('');
     onClose();
   }
 
   onDestroy(() => {
     alive = false;
-    forgetTyped();
     wipe('');
   });
 
@@ -170,63 +126,21 @@
     This reveal is recorded in the audit log. The {word} is shown for one minute. Copy does not clear the clipboard
     afterwards. One confirmation of who you are holds for 5 minutes in this session.
   </p>
-  {#if ask?.method === 'none'}
-    <p class="lr-field__error" role="alert">{ask.message}</p>
-  {:else if ask?.method === 'provider'}
-    {#if teamId}
-      <p class="lr-dialog__body">
-        Your account confirms at {ask.providerName}, which this window cannot do. Reveal it in this server's web app.
-      </p>
-    {:else}
-      <p class="lr-dialog__body">
-        Confirm that it is you at {ask.providerName} first. The page then comes back to Credential profiles, and Reveal
-        works for 5 minutes.
-      </p>
-      <div><Button disabled={busy} onclick={confirmProvider}>Confirm at {ask.providerName}</Button></div>
-    {/if}
-    {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
-  {:else if ask}
-    <form class="lr-dialog__form" bind:this={form} onsubmit={confirm} aria-label="Confirm that it is you">
-      <p class="lr-dialog__body">Confirm that it is you first.</p>
-      {#if ask.method === 'passphrase'}
-        <Input
-          label="Vault passphrase"
-          name="vault-passphrase"
-          type="password"
-          autocomplete="section-vault current-password"
-          required
-          bind:value={passphrase}
-        />
-      {:else}
-        <Input
-          label={directory ? 'Directory password' : 'Your password'}
-          name="current-password"
-          type="password"
-          autocomplete="current-password"
-          required
-          bind:value={password}
-        />
-        {#if needsCode}
-          <Input
-            label="Code or recovery code"
-            name="one-time-code"
-            autocomplete="one-time-code"
-            spellcheck="false"
-            autocapitalize="off"
-            maxlength={32}
-            required
-            help="6 digits from your authenticator app, or a recovery code."
-            bind:value={code}
-          />
-        {/if}
-      {/if}
-      {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
-      <div><Button type="submit" variant="primary" disabled={busy}>Confirm and reveal</Button></div>
-    </form>
+  {#if ask}
+    <ConfirmIdentity
+      {ask}
+      {busy}
+      {error}
+      {go}
+      action="Confirm and reveal"
+      comeBack="The page then comes back to Credential profiles, and Reveal works for 5 minutes."
+      elsewhere="Reveal it in this server's web app."
+      onProof={(proof) => void reveal(proof)}
+    />
   {:else if busy}
     <p class="lr-dialog__body" role="status">Revealing…</p>
   {:else if error}
-    <p class="lr-field__error" role="alert">{error}</p>
+    <p class="lr-field__error" role="alert">{error.message}</p>
   {:else if secret}
     <div class="lr-field">
       <label class="lr-field__label" for="{uid}-secret">{profile.secretType === 'private_key' ? 'Private key' : 'Password'}</label>
