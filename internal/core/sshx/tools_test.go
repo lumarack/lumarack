@@ -347,8 +347,8 @@ const boxPassword = `p w"$(touch pwned)'\\%s` // #nosec G101 -- a test value
 func (b toolBox) sudo() {
 	b.program("sudo", `printf "%s\n" "$*" >>"`+b.home+`/sudo.log"; env >>"`+b.home+`/sudo.env"
 case "$1" in -n) shift 2; exec "$@";; esac
-[ "$*" != "${*#-S -k -p  -- }" ] || { echo "called differently" >&2; exit 1; }
-shift 5
+[ "$*" != "${*#-S -k -- }" ] || { echo "called differently" >&2; exit 1; }
+shift 3; printf "[sudo] password: " >&2
 IFS= read -r a
 if [ "$a" != "$(cat "`+b.home+`/password")" ]; then echo wrong >>"`+b.home+`/failures"; echo "Sorry, try again." >&2
   if IFS= read -r a; then echo again >>"`+b.home+`/failures"; fi; exit 1; fi
@@ -404,7 +404,8 @@ echo "$*" >>"`+b.home+`/systemctl.log"; case "$*" in *LoadState*) echo LoadState
 		t.Errorf("a host that counts failures: %d", r.Status)
 	}
 	for text, want := range map[string]int{"sudo: sorry, you must have a tty to run sudo": 53, "ops is not in the sudoers file.": 54,
-		"Sorry, user ops is not allowed to execute": 54, "Sorry, user ops may not run sudo on web.": 54, "something else": 55} {
+		"Sorry, user ops is not allowed to execute": 54, "Sorry, user ops may not run sudo on web.": 54, "something else": 55,
+		"usage: sudo -h | -K | -k": 53, "I'm sorry ops. I'm afraid I can't do that": 54} {
 		b.program("sudo", `echo "`+text+`" >&2; exit 1`)
 		if r := b.runAs(ToolSudoCheck, "ask\nx", ""); r.Status != want {
 			t.Errorf("%s: %d, want %d", text, r.Status, want)

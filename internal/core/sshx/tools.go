@@ -32,6 +32,8 @@ import (
 //   - The shell's own printf hands it to "sudo -S", so it is on no command
 //     line; without a built-in printf the script stops. It is in no
 //     environment and no file.
+//   - Its prompt goes to the standard error, which nobody sees. "-p" would hide
+//     it, but not every sudo-rs knows that option.
 //   - "-k" with a command makes sudo ask every time and leave no ticket on
 //     the host that another program of the login could use.
 //   - The command gets an empty input of its own: where sudo does not ask, the
@@ -46,12 +48,12 @@ const (
 		`part() { printf "%s\n%s\n" "${#1}" "$1"; }; ` +
 		`k() { printf "%s=%s\n" "$1" "$(printf "%s" "$2" | head -n 1 | head -c 200)"; }; ` +
 		`R() { case "$m" in sudo) sudo -n -- "$@" </dev/null;; ` +
-		`ask) printf "%s\n" "$pw" | sudo -S -k -p "" -- /bin/sh -c "exec \"\$@\" </dev/null" sh "$@" 2>/dev/null;; ` +
+		`ask) printf "%s\n" "$pw" | sudo -S -k -- /bin/sh -c "exec \"\$@\" </dev/null" sh "$@" 2>/dev/null;; ` +
 		`*) "$@" </dev/null;; esac; }; ` +
 		`echo; echo "@@LRT:begin@@"; IFS= read -r m; ` +
 		`if [ "$m" = ask ]; then IFS= read -r pw; [ "$(command -v printf)" = printf ] || end 52; ` +
-		`e=$(printf "%s\n" "$pw" | sudo -S -k -p "" -- /bin/sh -c "echo @@LRT:root@@" 2>&1 | tail -c 4000); ` +
-		`case "$e" in *@@LRT:root@@*) ;; *"have a tty"*) end 53;; *"not in the sudoers"*|*"not allowed"*|*"may not run"*|*"not found"*) end 54;; ` +
+		`e=$(printf "%s\n" "$pw" | sudo -S -k -- /bin/sh -c "echo @@LRT:root@@" 2>&1 | tail -c 4000); ` +
+		`case "$e" in *@@LRT:root@@*) ;; *"have a tty"*|*"usage: sudo"*) end 53;; *"not in the sudoers"*|*"not allowed"*|*"may not run"*|*"not found"*|*"afraid I can"*) end 54;; ` +
 		`*) if cat /etc/pam.d/sudo /etc/pam.d/common-auth /etc/pam.d/system-auth /etc/pam.d/password-auth 2>/dev/null | ` +
 		`grep -q -E "^[^#]*pam_(faillock|tally)"; then end 55; fi; end 51;; esac; e=; fi; `
 	toolClose = `'`
