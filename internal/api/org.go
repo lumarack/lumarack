@@ -17,6 +17,7 @@ type Org interface {
 	UpdateWorkspace(ctx context.Context, actorID, workspaceID string, u org.WorkspaceUpdate) (org.Workspace, error)
 	DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error
 	AllWorkspaces(ctx context.Context) ([]org.Workspace, error)
+	WorkspaceContents(ctx context.Context, workspaceID string) (org.WorkspaceContents, error)
 	WorkspacesOf(ctx context.Context, userID string) ([]org.MemberWorkspace, error)
 	CreateFolder(ctx context.Context, actorID, workspaceID string, in org.NewFolder) (org.Folder, error)
 	UpdateFolder(ctx context.Context, actorID, workspaceID, folderID string, u org.FolderUpdate) (org.Folder, error)
@@ -53,6 +54,7 @@ func (h *orgHandlers) register(rt *router) {
 	rt.handle("POST /api/admin/workspaces", manage, h.with(h.createWorkspace))
 	rt.handle("PATCH /api/admin/workspaces/{id}", manage, h.with(h.updateWorkspace))
 	rt.handle("DELETE /api/admin/workspaces/{id}", manage, h.with(h.deleteWorkspace))
+	rt.handle("GET /api/admin/workspaces/{id}/contents", manage, h.with(h.workspaceContents))
 
 	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView).scopedList(), h.with(h.folders))
 	edit := workspace(rbac.PermEdit)
@@ -221,6 +223,33 @@ func (h *orgHandlers) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type workspaceItemJSON struct {
+	Kind  string `json:"kind"`
+	Count int    `json:"count"`
+}
+
+// workspaceContents answers what stands in the way of deleting a workspace
+// and what would go with it (R0.14, T182): kinds and counts, no names.
+func (h *orgHandlers) workspaceContents(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	c, err := h.org.WorkspaceContents(r.Context(), id)
+	if err != nil {
+		h.orgError(w, "counting a workspace's contents", err)
+		return
+	}
+	items := func(in []org.WorkspaceItem) []workspaceItemJSON {
+		out := make([]workspaceItemJSON, 0, len(in))
+		for _, i := range in {
+			out = append(out, workspaceItemJSON(i))
+		}
+		return out
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"blocking": items(c.Blocking), "lost": items(c.Lost)})
 }
 
 func (h *orgHandlers) folders(w http.ResponseWriter, r *http.Request) {

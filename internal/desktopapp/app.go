@@ -350,7 +350,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UsernameKey:     userKey,
 		Desktop:         a.desktop,
 		DesktopOpen:     opts.OpenURL,
-		DesktopOpenLink: opts.OpenLink, DesktopClipboard: opts.Clipboard,
+		DesktopOpenLink: opts.OpenLink, DesktopClipboard: opts.Clipboard, Version: opts.Version,
 		DesktopWindows: opts.Windows,
 		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
 		BMC:         bmc,

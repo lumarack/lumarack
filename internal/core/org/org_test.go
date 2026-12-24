@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -459,5 +460,84 @@ func TestWorkspacesOfShowsScope(t *testing.T) {
 	if len(got) != 2 || got[0].ID != a.ID || got[0].Scope != "folders" || got[0].Role != "none" ||
 		got[1].ID != b.ID || got[1].Scope != "workspace" || got[1].Role != "viewer" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestWorkspaceContents: what blocks a deletion and what would go with it are
+// counted, and the event keeps the counts (T182).
+func TestWorkspaceContents(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	a, other := e.workspace(t, "Client A"), e.workspace(t, "Client B")
+	e.folder(t, other.ID, "", "elsewhere")
+	e.exec(t, `INSERT INTO users (id, username) VALUES ('u1', 'u1')`)
+	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u1', ?, 'viewer')`, a.ID)
+	e.exec(t, `INSERT INTO user_prefs (user_id, workspace_id, key, value, updated_at) VALUES ('u1', ?, 'layouts', '[]', 't')`, a.ID)
+	for i, name := range []string{"one", "two"} {
+		e.exec(t, `INSERT INTO macros (id, workspace_id, name, body, params, revision, updated_at) VALUES (?, ?, ?, 'ls', '[]', 1, 't')`,
+			i, a.ID, name)
+	}
+	folder := e.folder(t, a.ID, "", "DC1")
+	want := []WorkspaceItem{{"members", 1}, {"macros", 2}, {"preferences", 1}}
+	c, err := e.s.WorkspaceContents(t.Context(), a.ID)
+	if err != nil || !slices.Equal(c.Blocking, []WorkspaceItem{{"folders", 1}}) || !slices.Equal(c.Lost, want) {
+		t.Fatalf("contents %+v, %v", c, err)
+	}
+	if _, err := e.s.WorkspaceContents(t.Context(), "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown workspace: %v", err)
+	}
+	e.exec(t, `DELETE FROM folders WHERE id = ?`, folder.ID)
+	if err := e.s.DeleteWorkspace(t.Context(), "admin", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	ev := e.lastEvent(t)
+	if ev.details["memberships_removed"] != float64(1) || ev.details["macros_removed"] != float64(2) || ev.details["preferences_removed"] != float64(1) {
+		t.Fatalf("event %+v", ev)
+	}
+}
+
+// Every table that belongs to a workspace is counted before one is deleted,
+// or named here with the reason it is not (T182).
+func TestWorkspaceContentsCoversSchema(t *testing.T) {
+	t.Parallel()
+	skipped := map[string]string{ // #nosec G101 -- table names
+		"audit_events":        "the log keeps its rows",
+		"recording_policies":  "a policy, not something a user made",
+		"fleet_policies":      "likewise",
+		"telnet_policies":     "likewise",
+		"folder_grants":       "goes with its folder or member, which are counted",
+		"credential_previous": "goes with its credential profile",
+		"host_tags":           "goes with its host",
+		"remote_endpoints":    "likewise",
+		"telnet_endpoints":    "likewise",
+		"macro_revisions":     "goes with its macro",
+		"runbook_files":       "goes with its runbook",
+		"runbook_revisions":   "likewise",
+		"fleet_runbook_runs":  "goes with its run",
+	}
+	e := newEnv(t)
+	rows, err := e.db.QueryContext(t.Context(), `SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+		WHERE m.type = 'table' AND c.name = 'workspace_id' ORDER BY m.name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			t.Fatal(err)
+		}
+		listed := slices.ContainsFunc(contentsOf, func(c struct {
+			kind, table string
+			blocks      bool
+		}) bool {
+			return c.table == table
+		})
+		if _, ok := skipped[table]; ok == listed {
+			t.Errorf("table %s: listed %t, skipped %t", table, listed, ok)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

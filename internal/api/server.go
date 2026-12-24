@@ -123,6 +123,8 @@ type Config struct {
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
+	// Version is this build's version, shown to signed-in users (T183).
+	Version string
 	// UserPrefs keeps each user's settings and last session (R0.10).
 	UserPrefs UserPrefs
 	// DesktopOpenLink opens an http or https link from a terminal in the
@@ -497,6 +499,7 @@ func (s *Server) routes() http.Handler {
 	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
 	(&userPrefHandlers{prefs: s.cfg.UserPrefs, hosts: s.cfg.Inventory, logger: s.logger}).register(rt)
+	rt.handle("GET /api/about", authenticated(), s.about)
 	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
 		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
 	}

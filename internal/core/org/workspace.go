@@ -115,8 +115,9 @@ func (s *Service) UpdateWorkspace(ctx context.Context, actorID, workspaceID stri
 // DeleteWorkspace deletes an empty workspace: one without folders, hosts,
 // credential profiles, tags, smart folders, discovery runs, terminal
 // recordings (kept until their retention ends, T8.D3) or command runs
-// (likewise, T9.3b). Its memberships and recording and fleet policies are
-// deleted with it.
+// (likewise, T9.3b). Its memberships and policies are deleted with it, and so
+// are its runbooks, macros, schedules and saved layouts, which the event counts
+// (WorkspaceContents, T182).
 func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error {
 	ev := newEvent(ActionWorkspaceDelete, actorID, "", "workspace:"+auditID(workspaceID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
@@ -126,20 +127,11 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 		}
 		ev.WorkspaceID = w.ID
 		ev.Details["name"] = w.Name
-		var used bool
-		if err := tx.QueryRowContext(ctx, `SELECT
-			EXISTS (SELECT 1 FROM folders WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM hosts WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM credential_profiles WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM tags WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM smart_folders WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM discovery_runs WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM discovery_ranges WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM recordings WHERE workspace_id = ?1) OR
-			EXISTS (SELECT 1 FROM fleet_runs WHERE workspace_id = ?1)`, w.ID).Scan(&used); err != nil {
-			return fmt.Errorf("checking workspace contents: %w", err)
+		c, err := contents(ctx, tx, w.ID)
+		if err != nil {
+			return err
 		}
-		if used {
+		if len(c.Blocking) > 0 {
 			return ErrNotEmpty
 		}
 		// Each removed role is audited like rbac.RemoveMembership, so the
@@ -172,12 +164,11 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 			}
 		}
 		ev.Details["memberships_removed"] = len(removed)
-		var mapped int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM group_mappings WHERE workspace_id = ?`, w.ID).Scan(&mapped); err != nil {
-			return fmt.Errorf("counting group mappings: %w", err)
-		}
-		if mapped > 0 {
-			ev.Details["group_mappings_removed"] = mapped
+		// What goes with it, so that the log shows what was lost (T182).
+		for _, l := range c.Lost {
+			if l.Kind != "members" {
+				ev.Details[l.Kind+"_removed"] = l.Count
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, w.ID); err != nil {
 			return fmt.Errorf("deleting workspace: %w", err)

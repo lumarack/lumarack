@@ -97,6 +97,8 @@ var reviewedRoutes = map[string]string{
 	"GET /api/auth/directory":       "public",
 	"POST /api/auth/directory/link": "authenticated",
 	"GET /api/session":              "authenticated",
+	// The version of this build, never told before a login (T183).
+	"GET /api/about": "authenticated",
 	// Checks the current password, throttled like login (T1.6).
 	"POST /api/password": "authenticated",
 	// The second step of a login (T1.8): the pending login's cookie, made

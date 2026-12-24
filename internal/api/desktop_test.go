@@ -245,6 +245,7 @@ func TestDesktopRoutes(t *testing.T) {
 		"POST /api/desktop/windows/{window}/handoff":   "authenticated",
 		"DELETE /api/desktop/windows/{window}/handoff": "authenticated",
 		"GET /api/session":                             "authenticated",
+		"GET /api/about":                               "authenticated",
 		"GET /api/vault/status":                        "authenticated",
 		"GET /api/workspaces":                          "authenticated",
 	}
