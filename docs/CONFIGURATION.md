@@ -174,6 +174,8 @@ audit_export:
 
 `lumarack audit verify-export [--anchor SEQ:HASH]... FILE` checks an exported file: every hash recomputes, `seq` runs on without gaps from the file's first line, every `prev_hash` is the previous event's `hash`, repeated lines are identical, and each anchor (from an `audit chain head` log line) is in the file with its hash. It keeps one hash per event in memory (about 100 bytes each, so 100 MB for a million events). An off-host export, checked this way, detects an audit log that was truncated or rewritten in the database (T17).
 
+A JSON file downloaded from the audit page holds one workspace, or what a filter matched, so its `seq` has gaps. Check it with `lumarack audit verify-export --partial FILE`: every event's hash, their order and the links between neighbours are checked, and the events left out in between are counted. It cannot tell an event that was left out from one that was deleted; only a check of the whole log can.
+
 To verify in a SIEM rule instead: `hash` is the lowercase hex SHA-256 of the bytes `lumarack-audit-v1`, followed by each of these fields as an 8-byte big-endian length and its UTF-8 bytes: `seq` (decimal), `id`, `ts`, `user_id`, `workspace_id`, `target`, `action`, `result`, `details`, `prev_hash`. Take `details` as the exact bytes of its value in the line, not re-serialized. The first event has an empty `prev_hash`.
 
 ### Wazuh
