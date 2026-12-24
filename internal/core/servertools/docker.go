@@ -21,6 +21,8 @@ const (
 	// MaxLogLines is the most lines of one answer.
 	MaxLogLines = 2000
 	maxLogText  = 8 << 10
+	// maxLogBytes bounds the text of one answer.
+	maxLogBytes = 2 << 20
 	maxSearch   = 200
 )
 
@@ -59,8 +61,17 @@ func (s *Service) Containers(ctx context.Context, who Caller) (list []Container,
 		if res.Status != 0 {
 			return ErrUnavailable
 		}
-		list, more, err = parseContainers(string(res.Output))
-		return err
+		if list, more, err = parseContainers(string(res.Output)); err != nil {
+			return err
+		}
+		names := make(map[string]string, len(list))
+		for _, x := range list {
+			names[x.ID] = auditText(x.Name)
+		}
+		s.mu.Lock()
+		c.names = names
+		s.mu.Unlock()
+		return nil
 	})
 	return list, more, err
 }
@@ -199,6 +210,9 @@ func parseContainerLog(out string, q ContainerLogQuery, since string, skip int) 
 		l.Lines = append(l.Lines, LogLine{Time: at, Text: text, Priority: -1})
 	}
 	l.Cut = n >= q.Lines
+	if lines, cut := newest(l.Lines, q.Lines); cut {
+		l.Lines, l.Cut = lines, true
+	}
 	// Docker sends the two streams of a container on their own.
 	slices.SortStableFunc(l.Lines, func(a, b LogLine) int {
 		if a.Time.IsZero() || b.Time.IsZero() {
@@ -229,6 +243,18 @@ func parseContainerLog(out string, q ContainerLogQuery, since string, skip int) 
 	return l
 }
 
+// newest keeps the last lines of a log, at most n and maxLogBytes of them.
+func newest(lines []LogLine, n int) ([]LogLine, bool) {
+	size, from := 0, len(lines)
+	for from > 0 && len(lines)-from < n {
+		if size += len(lines[from-1].Text) + len(lines[from-1].Source); size > maxLogBytes {
+			break
+		}
+		from--
+	}
+	return lines[from:], from > 0
+}
+
 func logText(s string) string { return cut(termtext.Line(s), maxLogText) }
 
 func containsFold(s, sub string) bool {
@@ -252,11 +278,20 @@ func (s *Service) ChangeContainer(ctx context.Context, who Caller, id, name, act
 	if !containerID.MatchString(id) || action != "start" && action != "stop" && action != "restart" {
 		return ErrInput
 	}
-	return s.with(ctx, who, true, func(c *conn) error {
+	details := map[string]any{"tool": "docker", "action": action, "object": id}
+	return s.changing(ctx, who, details, func(c *conn) error {
 		if err := c.probe.dockerReady(); err != nil {
 			return err
 		}
-		details := map[string]any{"tool": "docker", "action": action, "object": id, "name": auditText(name)}
+		// The name is the host's; one that only the caller gives says so.
+		s.mu.Lock()
+		known := c.names[id]
+		s.mu.Unlock()
+		if known != "" {
+			details["name"] = known
+		} else if name != "" {
+			details["claimed_name"] = auditText(name)
+		}
 		return s.change(ctx, c, confirm, details, func(ctx context.Context) error {
 			res, err := s.run(ctx, c, sshx.ToolContainerChange, c.probe.docker == DockerSudo, []string{id, action}, nil)
 			if err == nil && res.Status != 0 {

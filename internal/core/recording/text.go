@@ -2,6 +2,7 @@ package recording
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -9,8 +10,8 @@ import (
 )
 
 // Text returns the output of a recording's checked .cast data as plain text
-// with its escape sequences removed.
-func Text(cast []byte) ([]byte, error) {
+// with its escape sequences removed. termtext bounds its size.
+func Text(ctx context.Context, cast []byte) ([]byte, error) {
 	var out bytes.Buffer
 	w := termtext.NewWriter(&out)
 	first := true
@@ -18,6 +19,9 @@ func Text(cast []byte) ([]byte, error) {
 		if first { // the header
 			first = false
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		var ev []json.RawMessage
 		var kind, data string

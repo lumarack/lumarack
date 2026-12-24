@@ -14,11 +14,20 @@ import (
 const (
 	// maxLine is how many characters of one line are kept before it is
 	// written out.
-	maxLine = 16 << 10
+	maxLine = 4 << 10
+	// maxColumn is the furthest a sequence moves the cursor: wider than any
+	// terminal, and little enough that few bytes cannot ask for much text.
+	maxColumn = 1000
+	// maxOutput and maxWork bound the text and the characters moved for it,
+	// whatever the input asks for.
+	maxOutput = 32 << 20
+	maxWork   = 1 << 30
 	// maxParams bounds the parameters of one sequence.
 	maxParams = 32
 	// FullScreen stands for what a full-screen program drew.
 	FullScreen = "[full-screen program]"
+	// Cut ends a text that would have been longer than maxOutput.
+	Cut = "[cut: the text is too long]"
 )
 
 type state int
@@ -149,7 +158,11 @@ func Line(s string) string {
 	}
 	var b strings.Builder
 	var p parser
-	for _, r := range s {
+	start := 0 // where the last sequence began
+	for i, r := range s {
+		if p.state == ground {
+			start = i
+		}
 		plain, _ := p.next(r)
 		switch {
 		case !plain:
@@ -157,6 +170,15 @@ func Line(s string) string {
 			b.WriteRune(r)
 		default:
 			b.WriteRune(utf8.RuneError)
+		}
+	}
+	if p.state != ground {
+		// It never ends, so it is no sequence: hide nothing behind it.
+		for _, r := range s[start:] {
+			if r != '\t' && (r == utf8.RuneError || unicode.IsControl(r) || invisible(r)) {
+				r = utf8.RuneError
+			}
+			b.WriteRune(r)
 		}
 	}
 	return b.String()
@@ -172,19 +194,37 @@ type Writer struct {
 	at  int
 	// alt: the alternate screen is on.
 	alt bool
+	// written and work count towards the bounds; full: one was reached.
+	written, work int
+	full          bool
 }
 
 // NewWriter returns a Writer on w. The caller calls Close at the end.
 func NewWriter(w io.Writer) *Writer { return &Writer{w: bufio.NewWriter(w)} }
 
-func (t *Writer) flush(end bool) {
-	line := strings.TrimRight(string(t.buf), " ")
-	_, _ = t.w.WriteString(line)
-	if end {
-		_ = t.w.WriteByte('\n')
-	}
+func (t *Writer) flush() {
+	t.line(strings.TrimRight(string(t.buf), " "))
 	clear(t.buf)
 	t.buf, t.at = t.buf[:0], 0
+}
+
+// line writes one line, or Cut and nothing after it.
+func (t *Writer) line(s string) {
+	if t.full {
+		return
+	}
+	if t.written += len(s) + 1; t.written > maxOutput {
+		t.stop()
+		return
+	}
+	_, _ = t.w.WriteString(s + "\n")
+}
+
+func (t *Writer) stop() {
+	if !t.full {
+		t.full = true
+		_, _ = t.w.WriteString(Cut + "\n")
+	}
 }
 
 func (t *Writer) put(r rune) {
@@ -197,20 +237,23 @@ func (t *Writer) put(r rune) {
 		t.buf = append(t.buf, r)
 	}
 	if t.at++; t.at >= maxLine {
-		t.flush(true)
+		t.flush()
 	}
 }
 
 // Output takes a piece of output. Invalid UTF-8 becomes U+FFFD.
 func (t *Writer) Output(s string) {
 	for _, r := range s {
+		if t.full {
+			return
+		}
 		plain, final := t.p.next(r)
 		switch {
 		case final != 0:
 			t.sequence(final)
 		case !plain || t.alt:
 		case r == '\n':
-			t.flush(true)
+			t.flush()
 		case r == '\r':
 			t.at = 0
 		case r == '\b':
@@ -233,9 +276,9 @@ func (t *Writer) sequence(final rune) {
 			if on := final == 'h'; on != t.alt {
 				if t.alt = on; on {
 					if len(t.buf) > 0 {
-						t.flush(true)
+						t.flush()
 					}
-					_, _ = t.w.WriteString(FullScreen + "\n")
+					t.line(FullScreen)
 				}
 			}
 		}
@@ -245,13 +288,19 @@ func (t *Writer) sequence(final rune) {
 		return
 	}
 	n := t.p.number(1)
+	if final == 'P' || final == '@' {
+		if t.work += len(t.buf); t.work > maxWork {
+			t.stop()
+			return
+		}
+	}
 	switch final {
 	case 'C':
-		t.at = min(t.at+max(n, 1), maxLine-1)
+		t.at = max(t.at, min(t.at+max(n, 1), maxColumn-1))
 	case 'D':
 		t.at = max(t.at-max(n, 1), 0)
 	case 'G':
-		t.at = min(max(n, 1), maxLine) - 1
+		t.at = min(max(n, 1), maxColumn) - 1
 	case 'K':
 		switch t.p.number(0) {
 		case 0:
@@ -270,7 +319,7 @@ func (t *Writer) sequence(final rune) {
 	case 'H', 'f', 'J':
 		// The screen was cleared or the cursor went elsewhere.
 		if len(t.buf) > 0 && final != 'J' {
-			t.flush(true)
+			t.flush()
 		}
 	}
 }
@@ -278,7 +327,7 @@ func (t *Writer) sequence(final rune) {
 // Close writes the last line and reports the first write error.
 func (t *Writer) Close() error {
 	if len(t.buf) > 0 {
-		t.flush(true)
+		t.flush()
 	}
 	return t.w.Flush()
 }

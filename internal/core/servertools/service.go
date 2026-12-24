@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -32,6 +33,8 @@ const (
 	MaxConnections = 64
 	// maxParallel bounds the scripts at once on one connection.
 	maxParallel = 3
+	// slotWait is how long a script waits for its turn on a connection.
+	slotWait = 10 * time.Second
 	// idleTimeout closes a connection nobody used.
 	idleTimeout = 2 * time.Minute
 	// openTimeout bounds connecting, below the API's limit for a request.
@@ -70,6 +73,10 @@ var (
 	// ErrNoWayBack: the old crontab could not be kept, so nothing changed.
 	ErrNoWayBack   = errors.New("the previous crontab could not be kept")
 	ErrNotEditable = errors.New("the crontab cannot be edited here")
+	// ErrClosing: Lumarack is shutting down.
+	ErrClosing = errors.New("the server tools are closing")
+	// errStuck: the host does not end the scripts it was sent.
+	errStuck = errors.New("no script slot became free")
 )
 
 // Mode is a workspace's policy.
@@ -94,7 +101,7 @@ type Authorizer interface {
 type SSH interface {
 	Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*sshx.Client, error)
 	RunTool(ctx context.Context, actorID, workspaceID string, c *sshx.Client, op sshx.ToolOp, sudo bool, args []string,
-		body []byte) (sshx.ToolResult, error)
+		body []byte, done chan<- struct{}) (sshx.ToolResult, error)
 }
 
 // Inventory resolves a host's environment.
@@ -109,7 +116,9 @@ type Config struct {
 	Authz     Authorizer
 	SSH       SSH
 	Inventory Inventory
-	Now       func() time.Time
+	// Logger gets what cannot be recorded; nil discards it.
+	Logger *slog.Logger
+	Now    func() time.Time
 	// Idle overrides idleTimeout (tests).
 	Idle time.Duration
 }
@@ -120,13 +129,19 @@ type Service struct {
 
 	mu    sync.Mutex
 	conns map[key]*conn
-	wg    sync.WaitGroup
+	// closing: Close began; changes counts those running, which it waits for.
+	closing bool
+	wg      sync.WaitGroup
+	changes sync.WaitGroup
 }
 
 // New returns a service.
 func New(cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	if cfg.Idle <= 0 {
 		cfg.Idle = idleTimeout
@@ -151,10 +166,13 @@ type conn struct {
 	slots  chan struct{}
 
 	// guarded by Service.mu
-	uses  int
-	timer *time.Timer
-	gone  bool
-	seen  map[string]bool
+	uses   int
+	timer  *time.Timer
+	opened bool // open handed the connection over; drop ends it from then on
+	gone   bool
+	seen   map[string]bool
+	// names are the containers' names by ID, as the host last gave them.
+	names map[string]string
 }
 
 // Policy returns the workspace's policy; no row means off.
@@ -244,24 +262,37 @@ func (s *Service) allowed(ctx context.Context, who Caller, change bool) error {
 // with runs fn on the caller's connection to the host, opening it if there is
 // none. A connection found dead is replaced once, but never for a change.
 func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*conn) error) error {
-	if err := s.allowed(ctx, who, change); err != nil {
-		return err
+	if change {
+		s.mu.Lock()
+		if s.closing {
+			s.mu.Unlock()
+			return ErrClosing
+		}
+		s.changes.Add(1)
+		s.mu.Unlock()
+		defer s.changes.Done()
 	}
 	for attempt := 0; ; attempt++ {
+		if err := s.allowed(ctx, who, change); err != nil {
+			s.forget(who)
+			return err
+		}
 		c, err := s.acquire(ctx, who)
 		if err != nil {
 			return err
 		}
 		err = func() error {
 			defer s.release(c)
-			select {
-			case c.slots <- struct{}{}:
-				defer func() { <-c.slots }()
-			case <-ctx.Done():
-				return ctx.Err()
-			}
 			return fn(c)
 		}()
+		if errors.Is(err, errStuck) {
+			s.drop(c, "stuck")
+			return sshx.ErrExecTimeout
+		}
+		if change && errors.Is(err, ErrUnknownOutcome) {
+			s.drop(c, "connection_lost")
+			return err
+		}
 		if errors.Is(err, sshx.ErrPinRevoked) || errors.Is(err, sshx.ErrSealed) || errors.Is(err, rbac.ErrForbidden) {
 			s.drop(c, "access_revoked")
 			return err
@@ -279,6 +310,10 @@ func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*co
 func (s *Service) acquire(ctx context.Context, who Caller) (*conn, error) {
 	k := key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}
 	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return nil, ErrClosing
+	}
 	c := s.conns[k]
 	if c == nil {
 		n := 0
@@ -346,9 +381,12 @@ func (s *Service) open(ctx context.Context, c *conn) {
 	}
 	if err == nil {
 		s.mu.Lock()
-		gone := c.gone
+		// In one step: drop either sees opened and ends the connection, or it
+		// set gone and leaves that to this function.
+		c.opened = !c.gone
+		opened := c.opened
 		s.mu.Unlock()
-		if !gone {
+		if opened {
 			return
 		}
 		s.endEvent(c, "closed")
@@ -380,10 +418,9 @@ func (s *Service) drop(c *conn, reason string) {
 	if s.conns[c.key] == c {
 		delete(s.conns, c.key)
 	}
+	opened := c.opened
 	s.mu.Unlock()
-	select {
-	case <-c.ready:
-	default:
+	if !opened {
 		return // open sees gone and ends it
 	}
 	_ = c.client.Close()
@@ -393,7 +430,19 @@ func (s *Service) drop(c *conn, reason string) {
 func (s *Service) endEvent(c *conn, reason string) {
 	ev := s.event(c, ActionSession)
 	ev.Details["phase"], ev.Details["reason"] = "end", reason
-	_ = s.append(context.Background(), ev)
+	if err := s.append(context.Background(), ev); err != nil {
+		s.cfg.Logger.Error("recording the end of a server tools connection", "err", err)
+	}
+}
+
+// forget drops the caller's connection, once they may not use it any more.
+func (s *Service) forget(who Caller) {
+	s.mu.Lock()
+	c := s.conns[key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}]
+	s.mu.Unlock()
+	if c != nil {
+		s.drop(c, "access_revoked")
+	}
 }
 
 // CloseSession ends the connections of a login session (sign-out, Lock).
@@ -401,8 +450,22 @@ func (s *Service) CloseSession(session string) {
 	s.closeWhere("signed_out", func(k key) bool { return k.session == session })
 }
 
-// Close ends every connection and waits for those being opened.
+// Close lets running changes end and record their result, for at most the
+// time one may take, then ends every connection. Nothing starts any more.
 func (s *Service) Close() {
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		s.changes.Wait()
+	}()
+	select {
+	case <-ended:
+	case <-time.After(sshx.ToolTimeout + auditTimeout):
+		s.cfg.Logger.Error("a change on a host did not end before the shutdown")
+	}
 	s.closeWhere("shutdown", func(key) bool { return true })
 	s.wg.Wait()
 }
@@ -421,9 +484,25 @@ func (s *Service) closeWhere(reason string, match func(key) bool) {
 	}
 }
 
-// run runs a script on c.
+// run runs a script on c. Its place on the connection is free again only once
+// the host ended the script, also when its time ran out before: so what an
+// unwilling host makes us keep stays bounded.
 func (s *Service) run(ctx context.Context, c *conn, op sshx.ToolOp, sudo bool, args []string, body []byte) (sshx.ToolResult, error) {
-	return s.cfg.SSH.RunTool(ctx, c.key.user, c.key.ws, c.client, op, sudo, args, body)
+	wait := time.NewTimer(slotWait)
+	defer wait.Stop()
+	select {
+	case c.slots <- struct{}{}:
+	case <-ctx.Done():
+		return sshx.ToolResult{}, ctx.Err()
+	case <-wait.C:
+		return sshx.ToolResult{}, errStuck
+	}
+	done := make(chan struct{})
+	go func() {
+		<-done
+		<-c.slots
+	}()
+	return s.cfg.SSH.RunTool(ctx, c.key.user, c.key.ws, c.client, op, sudo, args, body, done)
 }
 
 // --- events ---
@@ -481,7 +560,7 @@ func (s *Service) readLog(ctx context.Context, c *conn, source, object string) e
 	return s.once(ctx, c, "logs "+source+" "+object, ev)
 }
 
-// failure records a refused change of the policy.
+// failure records a refused change.
 func (s *Service) failure(ctx context.Context, ev audit.Event, cause error) error {
 	ev.Result, ev.Details["error"] = "failure", reason(cause)
 	if err := s.append(ctx, ev); err != nil {
@@ -497,7 +576,7 @@ func reason(err error) string {
 		word string
 	}{
 		{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "not_member"}, {ErrInvalidPolicy, "invalid_policy"},
-		{ErrGone, "gone"}, {ErrChanged, "changed"}, {ErrFailed, "failed"}, {ErrNoWayBack, "no_way_back"},
+		{ErrViewOnly, "view_only"}, {ErrDisabled, "tools_off"}, {ErrNeedsRoot, "needs_root"}, {ErrGone, "gone"}, {ErrChanged, "changed"}, {ErrFailed, "failed"}, {ErrNoWayBack, "no_way_back"},
 		{ErrNotEditable, "not_editable"}, {ErrUnknownOutcome, "unknown"}, {sshx.ErrExecRefused, "refused"},
 		{sshx.ErrPinRevoked, "pin_revoked"}, {sshx.ErrSealed, "sealed"},
 	} {
@@ -514,6 +593,20 @@ type Confirm struct {
 	Environment string
 	// Critical: the user was told that the change can cut the connection.
 	Critical bool
+}
+
+// changing is with for a change. One that the policy or the login's rights
+// refuse is recorded; the questions for a confirmation are not refusals.
+func (s *Service) changing(ctx context.Context, who Caller, details map[string]any, fn func(*conn) error) error {
+	err := s.with(ctx, who, true, fn)
+	if errors.Is(err, ErrViewOnly) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrNeedsRoot) || errors.Is(err, rbac.ErrForbidden) {
+		ev := s.event(&conn{key: key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}}, ActionChange)
+		for k, v := range details {
+			ev.Details[k] = v
+		}
+		return s.failure(ctx, ev, err)
+	}
+	return err
 }
 
 // change runs do, a change of the host, between its two events. Without the
@@ -535,11 +628,16 @@ func (s *Service) change(ctx context.Context, c *conn, confirm Confirm, details 
 		ev.Details["phase"], ev.Details["prod"] = phase, prod
 		return ev
 	}
+	// Opening the connection and looking at the object took time.
+	if err := s.allowed(ctx, Caller{c.key.session, c.key.user, c.key.ws, c.key.host, c.key.ep}, true); err != nil {
+		return err
+	}
 	if err := s.append(ctx, event("start")); err != nil {
 		return err
 	}
 	cause := do(context.WithoutCancel(ctx))
-	if errors.Is(cause, sshx.ErrExecTimeout) || errors.Is(cause, sshx.ErrToolOutput) || errors.Is(cause, sshx.ErrExecTooLarge) {
+	if errors.Is(cause, sshx.ErrExecTimeout) || errors.Is(cause, sshx.ErrToolOutput) || errors.Is(cause, sshx.ErrExecTooLarge) ||
+		errors.Is(cause, sshx.ErrExecRefused) {
 		cause = ErrUnknownOutcome
 	}
 	ev := event("end")

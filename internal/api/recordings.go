@@ -172,15 +172,6 @@ func (h *recordingHandlers) cast(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if use == recording.UseDownloadText {
-		plain, err := recording.Text(data)
-		clear(data)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		data = plain
-	}
 	hd := w.Header()
 	hd.Set("Content-Type", contentType)
 	hd.Set("X-Content-Type-Options", "nosniff")

@@ -281,7 +281,8 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, stopRuns)
 
-	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv})
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv,
+		Logger: logger})
 	a.closers = append(a.closers, tools.Close)
 
 	// The update notice (T8.D6): nothing is checked until the user said

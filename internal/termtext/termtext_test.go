@@ -19,7 +19,8 @@ func TestLine(t *testing.T) {
 		"bell\x07 cr\r nul\x00":                    "bell\ufffd cr\ufffd nul\ufffd",
 		"evil\u202etxt.exe":                        "evil\ufffdtxt.exe",
 		"bad\xff":                                  "bad\ufffd",
-		"\x1b]unterminated":                        "",
+		"\x1b]unterminated":                        "\ufffd]unterminated",
+		"agent \x1b[31m\x1b]x \x07y\x1b[1":         "agent y\ufffd[1",
 		"\x1b[" + strings.Repeat("1;", 500) + "mx": "x",
 	} {
 		if got := Line(in); got != want {
@@ -50,6 +51,22 @@ func TestWriter(t *testing.T) {
 		}
 		if err := w.Close(); err != nil || b.String() != tc[1] {
 			t.Errorf("%s: %q, want %q (%v)", name, b.String(), tc[1], err)
+		}
+	}
+}
+
+// TestWriterBounds: a few bytes cannot ask for much text or work.
+func TestWriterBounds(t *testing.T) {
+	t.Parallel()
+	for name, piece := range map[string]string{"far moves": "\x1b[16383Cx\n", "insert and delete": "\x1b[@\x1b[P", "long lines": strings.Repeat("y", 100)} {
+		var b bytes.Buffer
+		w := NewWriter(&b)
+		w.Output(strings.Repeat("x", maxLine-10) + "\r")
+		for range 200_000 {
+			w.Output(piece)
+		}
+		if err := w.Close(); err != nil || b.Len() > maxOutput+maxLine {
+			t.Errorf("%s: %d bytes, %v", name, b.Len(), err)
 		}
 	}
 }

@@ -165,7 +165,8 @@ func (b toolBox) run(op ToolOp, body string, args ...string) ToolResult {
 	b.t.Helper()
 	script := strings.Replace(toolScripts[op], "PATH=", "PATH="+b.bin+":", 1)
 	cmd := osexec.CommandContext(b.t.Context(), "/bin/sh", "-c", script) // #nosec G204 -- the constant scripts
-	cmd.Dir = b.home
+	cmd.Dir = b.t.TempDir()                                              // a login whose start files change the directory
+	cmd.Env = []string{"HOME=" + b.home, "PATH=/usr/bin:/bin"}
 	cmd.Stdin = strings.NewReader("\n" + strings.Join(append(args, ""), "\n") + body)
 	out, err := cmd.Output()
 	if err != nil {
@@ -223,6 +224,12 @@ func TestCrontabScripts(t *testing.T) {
 	}
 	if r := b.run(ToolCrontabWrite, first, hash(second), hash(first)); r.Status != 49 || b.read("tab") != second {
 		t.Errorf("refused: %d", r.Status)
+	}
+	if got := b.read(".lumarack-crontab.previous"); got != first {
+		t.Errorf("a refused change replaced the kept crontab by %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(b.home, ".lumarack-crontab.previous.*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 	_ = os.Remove(filepath.Join(b.home, "refuse"))
 	// The old content cannot be kept: nothing is changed.

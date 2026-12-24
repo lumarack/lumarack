@@ -22,7 +22,7 @@ import (
 // first input line is "sudo" to run what needs root through "sudo -n", which
 // never asks for a password.
 const (
-	toolOpen = `env -i LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/snap/bin sh -c '` +
+	toolOpen = `env -i LRH="$HOME" LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/snap/bin sh -c '` +
 		`end() { printf "\n@@LRT:end:%s@@\n" "$1"; exit 0; }; ` +
 		`part() { printf "%s\n%s\n" "${#1}" "$1"; }; ` +
 		`IFS= read -r m; if [ "$m" = sudo ]; then S="sudo -n"; else S=; fi; ` +
@@ -71,7 +71,7 @@ const (
 	toolContainerLogs = toolOpen + toolContainerCheck +
 		`IFS= read -r n; IFS= read -r s; IFS= read -r q; ` +
 		`set -- --timestamps; if [ -n "$s" ]; then set -- "$@" --since "$s"; fi; ` +
-		`if [ -n "$q" ]; then $S $D logs "$@" --tail 20000 "$i" </dev/null 2>&1 | grep -iF -e "$q" | tail -n "$n" | tail -c 1000000; ` +
+		`if [ -n "$q" ]; then $S $D logs "$@" --tail 20000 "$i" </dev/null 2>&1 | tr -d "\000" | grep -iF -e "$q" | tail -n "$n" | tail -c 1000000; ` +
 		`else $S $D logs "$@" --tail "$n" "$i" </dev/null 2>&1 | tail -c 1000000; fi; end 0` + toolClose
 
 	toolContainerChange = toolOpen + toolContainerCheck +
@@ -116,7 +116,7 @@ const (
 	// c holds the crontab byte for byte: the "x" keeps the line feeds at its
 	// end. A crontab with a NUL, which a variable cannot hold, is reported
 	// as status 47 and never written.
-	toolCrontab = `f=.lumarack-crontab.previous; ` +
+	toolCrontab = `case "$LRH" in /*) ;; *) end 48;; esac; f="$LRH/.lumarack-crontab.previous"; ` +
 		`now() { c=$(crontab -l 2>/dev/null </dev/null; echo x); c=${c%x}; ` +
 		`[ "$(crontab -l 2>/dev/null </dev/null | wc -c)" -eq "${#c}" ] || end 47; }; ` +
 		`sum() { printf "%s" "$1" | sha256sum | head -c 64; }; `
@@ -127,13 +127,15 @@ const (
 		`p=; if [ -L "$f" ]; then echo no; elif [ -f "$f" ]; then p=$(head -c 262145 "$f"; echo x); p=${p%x}; echo yes; else echo no; fi; part "$p"; end 0` + toolClose
 
 	// The new crontab arrives whole or not at all: its SHA-256 comes first,
-	// so a connection that breaks installs nothing. The old one is kept in the
-	// login's home before it is replaced.
+	// so a connection that breaks installs nothing. The old one is written to
+	// the login's home first, and takes the place of the one kept before only
+	// once cron took the new one.
 	toolCrontabWrite = toolOpen + toolCrontab +
 		`IFS= read -r w; IFS= read -r h; n=$(cat; echo x); n=${n%x}; ` +
 		`[ "$(sum "$n")" = "$h" ] || end 45; now; [ "$(sum "$c")" = "$w" ] || end 46; ` +
-		`umask 077; t="$f.$$"; if [ -d "$f" ]; then end 48; fi; (set -C; printf "%s" "$c" >"$t") 2>/dev/null && mv -f "$t" "$f" || end 48; ` +
-		`printf "%s" "$n" | crontab - >/dev/null 2>&1 || end 49; now; [ "$(sum "$c")" = "$h" ] || end 50; end 0` + toolClose
+		`umask 077; t="$f.$$"; if [ -d "$f" ]; then end 48; fi; (set -C; printf "%s" "$c" >"$t") 2>/dev/null || { rm -f "$t"; end 48; }; ` +
+		`printf "%s" "$n" | crontab - >/dev/null 2>&1 || { rm -f "$t"; end 49; }; mv -f "$t" "$f" || end 50; ` +
+		`now; [ "$(sum "$c")" = "$h" ] || end 50; end 0` + toolClose
 
 	toolSystemCron = toolOpen +
 		`for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] || continue; part "$f"; ` +
@@ -215,8 +217,18 @@ type ToolResult struct {
 // NUL in one is refused, so that no value can pass for the next. body follows
 // them as it is. The device's text is only ever in the result. Only
 // internal/core/servertools may call it, and it audits (TestSessionCallers).
+//
+// done is closed once nothing of the script is left on the connection, which
+// may be long after RunTool returned: a host that never closes the channel
+// keeps its buffers, so the caller counts the script until then.
 func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *Client, op ToolOp, sudo bool, args []string,
-	body []byte) (ToolResult, error) {
+	body []byte, done chan<- struct{}) (ToolResult, error) {
+	started := false
+	defer func() {
+		if !started && done != nil {
+			close(done)
+		}
+	}()
 	toolCommand, ok := toolScripts[op]
 	if !ok || c == nil || c.client == nil || c.actorID != actorID || c.workspaceID != workspaceID {
 		return ToolResult{}, ErrToolInput
@@ -247,7 +259,8 @@ func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *C
 	if err := s.recheck(ctx, actorID, workspaceID, c); err != nil {
 		return ToolResult{}, err
 	}
-	res, err := exec(ctx, c, toolCommand, execLimits{Output: toolOutputLimit, Timeout: ToolTimeout, Input: in.Bytes()}, nil)
+	started = true
+	res, err := exec(ctx, c, toolCommand, execLimits{Output: toolOutputLimit, Timeout: ToolTimeout, Input: in.Bytes()}, done)
 	if err != nil {
 		return ToolResult{}, err
 	}

@@ -518,6 +518,7 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 		{servertools.ErrDisabled, http.StatusForbidden, "tools_off", "Server tools are off in this workspace."},
 		{servertools.ErrViewOnly, http.StatusForbidden, "view_only", "Server tools only show in this workspace; changes are off."},
 		{servertools.ErrInvalidPolicy, http.StatusBadRequest, "invalid_policy", "Choose off, view or change."},
+		{servertools.ErrClosing, http.StatusServiceUnavailable, "closing", "Lumarack is shutting down."},
 		{servertools.ErrLimit, http.StatusTooManyRequests, "limit", "You have server tools open for several hosts already. Close some, or wait two minutes."},
 		{servertools.ErrInput, http.StatusBadRequest, "invalid", "The request is not valid."},
 		{servertools.ErrNeedsRoot, http.StatusForbidden, "needs_root", "This needs root, or sudo without a password, for the host's login."},

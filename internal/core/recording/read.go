@@ -96,7 +96,7 @@ const (
 	UseDownloadText Use = "download_text"
 )
 
-// Read returns a recording's .cast data for actorID to play or download:
+// Read returns a recording's .cast data, or its text for UseDownloadText, for actorID to play or download:
 // the recording's own user (view) or a member with view_recordings; anyone
 // else gets ErrNotFound. The file's SHA-256 must match the row and the
 // ssh.recording end event at the row's audit seq, and every chunk must
@@ -136,6 +136,15 @@ func (s *Service) Read(ctx context.Context, actorID, workspaceID, recID string, 
 	data, reason, err := s.open(ctx, info)
 	if err != nil {
 		return Info{}, nil, s.failure(ctx, ev, reason, err)
+	}
+	if use == UseDownloadText {
+		// While the read's place is held, since it takes memory too.
+		plain, err := Text(ctx, data)
+		zero(data)
+		if err != nil {
+			return Info{}, nil, s.failure(ctx, ev, "not_converted", err)
+		}
+		data = plain
 	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()

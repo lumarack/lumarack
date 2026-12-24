@@ -300,7 +300,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	}()
 	// Deferred after the audit head, so it runs first: the connections of the
 	// server tools end with their events before the database closes.
-	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv})
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv,
+		Logger: logger})
 	defer tools.Close()
 	requests := &api.RequestCounts{}
 	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,

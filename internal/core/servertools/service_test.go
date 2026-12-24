@@ -40,6 +40,8 @@ type fakeSSH struct {
 	errs     map[sshx.ToolOp]error
 	calls    []call
 	connects int
+	hold     map[sshx.ToolOp]bool
+	gate     map[sshx.ToolOp]chan struct{}
 	tab, old string
 	oldKept  bool
 }
@@ -64,7 +66,16 @@ func (f *fakeSSH) Connect(_ context.Context, _, _, _, _ string) (*sshx.Client, e
 func framed(s string) string { return fmt.Sprintf("%d\n%s\n", len(s), s) }
 
 func (f *fakeSSH) RunTool(_ context.Context, _, _ string, _ *sshx.Client, op sshx.ToolOp, sudo bool, args []string,
-	body []byte) (sshx.ToolResult, error) {
+	body []byte, done chan<- struct{}) (sshx.ToolResult, error) {
+	f.mu.Lock()
+	hold, gate := f.hold[op], f.gate[op]
+	f.mu.Unlock()
+	if !hold { // a host that never ends the script keeps done open
+		defer close(done)
+	}
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call{op, sudo, slices.Clone(args), string(body)})
@@ -156,7 +167,7 @@ func newEnv(t *testing.T, mode Mode) env {
 		t.Fatal(err)
 	}
 	e := env{t: t, ssh: &fakeSSH{probe: fmt.Sprintf(probeText, now.Unix()), answers: map[sshx.ToolOp]sshx.ToolResult{},
-		errs: map[sshx.ToolOp]error{}}, authz: &fakeAuthz{deny: map[rbac.Permission]bool{}}, inv: &fakeInventory{}, db: db,
+		errs: map[sshx.ToolOp]error{}, hold: map[sshx.ToolOp]bool{}, gate: map[sshx.ToolOp]chan struct{}{}}, authz: &fakeAuthz{deny: map[rbac.Permission]bool{}}, inv: &fakeInventory{}, db: db,
 		who: Caller{Session: "s1", UserID: "u1", WorkspaceID: "ws", HostID: "h1", EndpointID: "e1"}}
 	e.s = New(Config{DB: db.DB, Audit: audit.New(db.DB), Authz: e.authz, SSH: e.ssh, Inventory: e.inv,
 		Now: func() time.Time { return now }, Idle: time.Hour})
@@ -234,6 +245,14 @@ func TestPolicyAndRights(t *testing.T) {
 	if err := e.s.SetPolicy(ctx, "u1", "ws", ModeOff); !errors.Is(err, rbac.ErrForbidden) {
 		t.Errorf("policy without the right: %v", err)
 	}
+	// Changes that are refused are recorded, and the connection ends with
+	// the right to use it.
+	if ev := e.events(ActionChange); len(ev) != 2 || !strings.Contains(ev[0], `"error":"view_only"`) || !strings.Contains(ev[1], `"error":"permission_denied"`) {
+		t.Errorf("refused changes %v", ev)
+	}
+	if n := len(e.s.conns); n != 0 {
+		t.Errorf("%d connections without the right", n)
+	}
 	if ev := e.events(ActionPolicy); len(ev) != 4 || !strings.Contains(ev[2], `"old_mode":"view"`) || !strings.HasPrefix(ev[3], "failure") {
 		t.Errorf("policy events %v", ev)
 	}
@@ -283,6 +302,136 @@ func TestContainers(t *testing.T) {
 	}
 	if ev := e.events(ActionChange); !strings.Contains(ev[3], `"error":"unknown"`) || !strings.Contains(ev[5], `"error":"gone"`) {
 		t.Errorf("failure events %v", ev)
+	}
+}
+
+// TestJournalBounds: one entry can hold many lines, and the lines are what is
+// bounded.
+func TestJournalBounds(t *testing.T) {
+	t.Parallel()
+	msg := `"` + strings.Repeat(`x\n`, 200) + `end"`
+	one := `{"__CURSOR":"s=1;i=1","__REALTIME_TIMESTAMP":"1","SYSLOG_IDENTIFIER":"` + strings.Repeat("i", 200) + `","MESSAGE":` + msg + "}\n"
+	l := parseJournal(strings.Repeat(one, 2000), JournalQuery{Lines: 2000})
+	if len(l.Lines) != 2000 || !l.Cut || l.Lines[1999].Text != "end" {
+		t.Errorf("%d lines, cut %v", len(l.Lines), l.Cut)
+	}
+	big := `{"__CURSOR":"s=1;i=1","__REALTIME_TIMESTAMP":"1","MESSAGE":"` + strings.Repeat("y", 8000) + `"}` + "\n"
+	l = parseJournal(strings.Repeat(big, 2000), JournalQuery{Lines: 2000})
+	size := 0
+	for _, x := range l.Lines {
+		size += len(x.Text)
+	}
+	if size > maxLogBytes || !l.Cut {
+		t.Errorf("%d bytes, cut %v", size, l.Cut)
+	}
+}
+
+// TestCronBounds: a hostile set of cron files costs a bounded effort.
+func TestCronBounds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeView)
+	var b strings.Builder
+	for i := range 20 {
+		var f strings.Builder
+		for j := range 2000 {
+			fmt.Fprintf(&f, "* * 29 2 %d r c%d\n", j%7, i)
+		}
+		b.WriteString(framed("/etc/cron.d/"+strconv.Itoa(i)) + "yes\n" + framed(f.String()))
+	}
+	e.ssh.answers[sshx.ToolSystemCron] = sshx.ToolResult{Output: []byte(b.String() + "@@LRT:dirs@@\n")}
+	start := time.Now()
+	c, err := e.s.SystemCron(t.Context(), e.who)
+	lines := 0
+	for _, f := range c.Files {
+		lines += len(f.Lines)
+	}
+	if err != nil || lines != cron.MaxLines || !c.Files[1].Cut || time.Since(start) > 10*time.Second {
+		t.Errorf("%d lines in %v, %v", lines, time.Since(start), err)
+	}
+	var many strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&many, "%d %d * * * /bin/x\n", i%60, i/60)
+	}
+	e.ssh.tab = many.String()
+	tab, err := e.s.Crontab(t.Context(), e.who)
+	if err != nil || len(tab.Lines) != 400 || len(tab.Lines[299].Runs) == 0 || len(tab.Lines[399].Runs) != 0 ||
+		tab.Lines[399].Warnings[0].Code != "runs_skipped" || tab.Lines[399].Words == "" {
+		t.Errorf("many jobs: %v", err)
+	}
+}
+
+// TestCloseWaitsForChange: a change under way ends and is recorded before
+// Close returns, and nothing starts after.
+func TestCloseWaitsForChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeChange)
+	gate := make(chan struct{})
+	e.ssh.gate[sshx.ToolContainerChange] = gate
+	result := make(chan error, 1)
+	go func() { result <- e.s.ChangeContainer(context.Background(), e.who, idA, "web", "stop", Confirm{}) }()
+	for len(e.events(ActionChange)) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	closed := make(chan struct{})
+	go func() { e.s.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := e.s.Overview(t.Context(), Caller{Session: "s2", UserID: "u2", WorkspaceID: "ws", HostID: "h", EndpointID: "e"}); !errors.Is(err, ErrClosing) {
+		t.Errorf("a new connection while closing: %v", err)
+	}
+	close(gate)
+	<-closed
+	if err := <-result; err != nil {
+		t.Errorf("the change: %v", err)
+	}
+	if ev := e.events(ActionChange); len(ev) != 2 || !strings.HasPrefix(ev[1], "success") || !strings.Contains(ev[1], `"claimed_name":"web"`) {
+		t.Errorf("events %v", ev)
+	}
+}
+
+// TestDropWhileOpening: a sign-out during the opening leaves nothing behind.
+func TestDropWhileOpening(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeView)
+	gate := make(chan struct{})
+	e.ssh.gate[sshx.ToolProbe] = gate
+	result := make(chan error, 1)
+	go func() { _, err := e.s.Overview(context.Background(), e.who); result <- err }()
+	for len(e.events(ActionSession)) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	e.s.CloseSession("s1")
+	close(gate)
+	if err := <-result; err == nil {
+		t.Error("the panel opened after sign-out")
+	}
+	if ev := e.events(ActionSession); len(ev) != 2 || !strings.Contains(ev[1], `"phase":"end"`) || len(e.s.conns) != 0 {
+		t.Errorf("events %v", ev)
+	}
+}
+
+// TestStuckScripts: scripts a host never ends keep their places, so they stay
+// few.
+func TestStuckScripts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeView)
+	e.ssh.hold[sshx.ToolUnits] = true
+	e.ssh.errs[sshx.ToolUnits] = sshx.ErrExecTimeout
+	for range maxParallel {
+		if _, err := e.s.Units(t.Context(), e.who); !errors.Is(err, sshx.ErrExecTimeout) {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := e.s.Units(ctx, e.who); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("one more: %v", err)
+	}
+	if n := len(e.ssh.called(sshx.ToolUnits)); n != maxParallel {
+		t.Errorf("%d scripts ran, want %d", n, maxParallel)
 	}
 }
 
@@ -350,7 +499,15 @@ func TestUnits(t *testing.T) {
 	if err := e.s.ChangeUnit(ctx, e.who, "alias.service", "restart", Confirm{Critical: true}); err != nil {
 		t.Fatal(err)
 	}
-	if c := e.ssh.called(sshx.ToolUnitChange); len(c) != 1 || !c[0].sudo || c[0].args[1] != "restart" {
+	// A firewall can cut the connection when it starts, ssh cannot.
+	if err := e.s.ChangeUnit(ctx, e.who, "ufw.service", "start", Confirm{}); err != nil {
+		t.Errorf("start ssh: %v", err)
+	}
+	e.ssh.answers[sshx.ToolUnit] = sshx.ToolResult{Output: []byte("Id=ufw.service\nLoadState=loaded\n")}
+	if err := e.s.ChangeUnit(ctx, e.who, "ufw.service", "start", Confirm{}); !errors.Is(err, ErrCritical) {
+		t.Errorf("start a firewall: %v", err)
+	}
+	if c := e.ssh.called(sshx.ToolUnitChange); len(c) != 2 || !c[0].sudo || c[0].args[1] != "restart" {
 		t.Errorf("calls %+v", c)
 	}
 }

@@ -133,7 +133,7 @@ func (f field) parse(s string) (uint64, error) {
 					return 0, bad("The %s has a range that goes backwards: %q.", f.name, clip(rng))
 				}
 			} else if hasStep {
-				return 0, bad("The %s has a step without a range: write %s-%d/%s.", f.name, clip(rng), f.max, clip(step))
+				return 0, bad("The %s has a step without a range: write a range such as %d-%d/2.", f.name, lo, f.max)
 			}
 		}
 		by := 1

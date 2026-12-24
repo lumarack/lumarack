@@ -163,12 +163,13 @@ func parseUnit(out string) (UnitStatus, error) {
 	if u.Active != "active" && kv["InactiveEnterTimestamp"] != "" {
 		u.Since = short(kv["InactiveEnterTimestamp"])
 	}
-	for _, n := range strings.Fields(kv["Names"]) {
+	names := strings.Fields(kv["Names"])
+	for _, n := range names {
 		if unitPattern.MatchString(n) && len(u.Names) < 20 {
 			u.Names = append(u.Names, n)
 		}
 	}
-	u.Critical = critical(append(u.Names, u.Name))
+	u.Critical = critical(append(names, u.Name))
 	return u, nil
 }
 
@@ -196,6 +197,17 @@ func critical(names []string) string {
 	return ""
 }
 
+// risky reports whether action on a service that is critical for why can cut
+// the connection. A firewall, a VPN or a network service can do that when it
+// starts, too.
+func risky(why, action string) bool {
+	switch action {
+	case "stop", "restart", "disable":
+		return true
+	}
+	return why == "firewall" || why == "vpn" || why == "network"
+}
+
 // ChangeUnit starts, stops, restarts, enables or disables a service. It reads
 // the service first: one that carries the connection, under any of its names,
 // needs a confirmation of its own.
@@ -203,7 +215,8 @@ func (s *Service) ChangeUnit(ctx context.Context, who Caller, name, action strin
 	if !unitPattern.MatchString(name) || !slices.Contains([]string{"start", "stop", "restart", "enable", "disable"}, action) {
 		return ErrInput
 	}
-	return s.with(ctx, who, true, func(c *conn) error {
+	details := map[string]any{"tool": "services", "action": action, "object": name}
+	return s.changing(ctx, who, details, func(c *conn) error {
 		if !c.probe.systemd {
 			return ErrUnavailable
 		}
@@ -214,11 +227,15 @@ func (s *Service) ChangeUnit(ctx context.Context, who Caller, name, action strin
 		if err != nil {
 			return err
 		}
-		risky := action == "stop" || action == "restart" || action == "disable"
-		if u.Critical != "" && risky && !confirm.Critical {
-			return ErrCritical
+		if u.Critical == "" {
+			u.Critical = critical([]string{name})
 		}
-		details := map[string]any{"tool": "services", "action": action, "object": name}
+		if u.Critical != "" && risky(u.Critical, action) {
+			if !confirm.Critical {
+				return ErrCritical
+			}
+			details["critical_confirmed"] = u.Critical
+		}
 		return s.change(ctx, c, confirm, details, func(ctx context.Context) error {
 			res, err := s.run(ctx, c, sshx.ToolUnitChange, c.probe.root == RootSudo, []string{name, action}, nil)
 			if err == nil && res.Status != 0 {
@@ -319,7 +336,7 @@ func fieldText(raw json.RawMessage) string {
 // line that is no entry, such as the one where an answer was cut, is left out.
 func parseJournal(out string, q JournalQuery) Log {
 	l := Log{Lines: []LogLine{}, Next: q.After}
-	n := 0
+	n, size := 0, 0
 	entries := strings.SplitAfter(strings.TrimSuffix(out, "\n"), "\n")
 	if q.After != "" {
 		slices.Reverse(entries)
@@ -356,12 +373,20 @@ func parseJournal(out string, q JournalQuery) Log {
 		}
 		parts := strings.Split(strings.TrimRight(text, "\n"), "\n")
 		slices.Reverse(parts)
-		for _, p := range parts[max(0, len(parts)-200):] {
+		for _, p := range parts[:min(len(parts), 200)] {
 			x.Text = logText(p)
 			l.Lines = append(l.Lines, x)
 		}
+		if size += len(text); size > maxLogBytes || len(l.Lines) >= q.Lines {
+			l.Cut = true
+			break
+		}
 	}
-	l.Cut = n >= q.Lines
+	l.Cut = l.Cut || n >= q.Lines
 	slices.Reverse(l.Lines)
+	// One entry can hold many lines, so the lines are bounded by themselves.
+	if lines, cut := newest(l.Lines, q.Lines); cut {
+		l.Lines, l.Cut = lines, true
+	}
 	return l
 }

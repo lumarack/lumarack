@@ -108,7 +108,7 @@ func (s *Service) readTab(ctx context.Context, c *conn) (tab, error) {
 	}
 	switch {
 	case status == "0":
-	case strings.Contains(message, "no crontab for"), strings.Contains(message, "can't open"):
+	case strings.Contains(message, "no crontab for"), strings.Contains(message, "can't open") && strings.Contains(message, "no such file"):
 		// None yet (the second is BusyBox's).
 	case strings.Contains(message, "not allowed"), strings.Contains(message, "permission"), strings.Contains(message, "denied"):
 		return tab{}, nil
@@ -142,61 +142,131 @@ func (s *Service) Crontab(ctx context.Context, who Caller) (Crontab, error) {
 		if err != nil {
 			return err
 		}
-		out = s.explainTab(c, t)
+		out = s.explainTab(ctx, c, t)
 		return nil
 	})
 	return out, err
 }
 
-func (s *Service) explainTab(c *conn, t tab) Crontab {
+func (s *Service) explainTab(ctx context.Context, c *conn, t tab) Crontab {
 	out := Crontab{User: c.probe.user, Allowed: t.allowed, Hash: sum(t.text), Editable: t.editable, Zone: c.probe.zone,
-		ZoneFixed: c.probe.fixed, Lines: s.explain(c, t.text, false)}
+		ZoneFixed: c.probe.fixed, Lines: s.explainer(ctx, c).lines(t.text, false)}
 	if t.kept && t.previous != t.text && utf8.ValidString(t.previous) && len(t.previous) <= 256<<10 {
 		out.Previous, out.PreviousHash = &t.previous, sum(t.previous)
 	}
 	return out
 }
 
-// explain reads the lines of a crontab, at most cron.MaxLines of them.
-func (s *Service) explain(c *conn, text string, system bool) []JobLine {
-	lines := cron.Parse(text, system)
-	lines = lines[:min(len(lines), cron.MaxLines)]
-	out := make([]JobLine, len(lines))
-	for i, l := range lines {
-		out[i] = s.explainLine(c, l, cron.EnvAt(lines, i))
-		out[i].Index = i
+// maxExplained is how many jobs of one answer get their next runs, which take
+// the most time to find.
+const maxExplained = 300
+
+// explainer explains the lines of one answer. A host chooses what it reads,
+// so it does not do the same work twice, and stops at its bounds.
+type explainer struct {
+	ctx    context.Context
+	p      probe
+	now    time.Time
+	left   int // lines
+	jobs   int // jobs whose runs are looked for
+	zones  map[string]*time.Location
+	timing map[timingKey]timing
+}
+
+type timingKey struct{ spec, zone string }
+
+type timing struct {
+	words string
+	runs  []JobRun
+}
+
+func (s *Service) explainer(ctx context.Context, c *conn) *explainer {
+	return &explainer{ctx: ctx, p: c.probe, now: s.hostNow(c), left: cron.MaxLines, jobs: maxExplained,
+		zones: map[string]*time.Location{}, timing: map[timingKey]timing{}}
+}
+
+// lines explains text, as far as the explainer's bounds allow.
+func (e *explainer) lines(text string, system bool) []JobLine {
+	// Cut before anything is read into lines.
+	rest := text
+	end := 0
+	for range e.left {
+		i := strings.IndexByte(rest[end:], '\n')
+		if i < 0 {
+			end = len(rest)
+			break
+		}
+		end += i + 1
 	}
+	lines := cron.Parse(rest[:end], system)
+	out := make([]JobLine, 0, len(lines))
+	var env cron.Env
+	for i, l := range lines {
+		if e.ctx.Err() != nil {
+			break
+		}
+		if l.Kind == cron.Variable {
+			env = cron.EnvAt(lines, i+1)
+		}
+		j := e.line(l, env)
+		j.Index = i
+		out = append(out, j)
+	}
+	e.left -= len(out)
 	return out
 }
 
-func (s *Service) explainLine(c *conn, l cron.Line, env cron.Env) JobLine {
-	j := JobLine{Kind: l.Kind, Raw: l.Raw, Text: termtext.Line(l.Raw), Problem: l.Problem}
+// zone is the time zone a CRON_TZ line names, or nil.
+func (e *explainer) zone(name string) *time.Location {
+	loc, ok := e.zones[name]
+	if !ok {
+		if zonePattern.MatchString(name) && name != "Local" {
+			loc, _ = time.LoadLocation(name)
+		}
+		e.zones[name] = loc
+	}
+	return loc
+}
+
+func (e *explainer) line(l cron.Line, env cron.Env) JobLine {
+	j := JobLine{Kind: l.Kind, Raw: l.Raw, Text: termtext.Line(l.Raw), Problem: termtext.Line(l.Problem)}
 	if l.Kind != cron.Job && l.Kind != cron.Off {
 		return j
 	}
-	now, loc := s.hostNow(c), c.probe.loc
-	j.Spec, j.User, j.Words = l.Spec, termtext.Line(l.User), l.Schedule.Words()
+	loc, zone := e.p.loc, ""
+	j.Spec, j.User = l.Spec, termtext.Line(l.User)
 	run, input, _ := cron.SplitInput(l.Command)
 	j.Command, j.Input = termtext.Line(strings.TrimSpace(run)), termtext.Line(input)
 	if env.Zone != "" {
-		zone, err := time.LoadLocation(env.Zone)
-		switch {
-		case !c.probe.cronTZ:
+		if !e.p.cronTZ {
 			j.Warnings = append(j.Warnings, cron.Warning{Code: "cron_tz", Level: "warn",
 				Text: "CRON_TZ stands above, but this host's cron does not know it: the job runs in the server's time zone."})
-		case err != nil || !zonePattern.MatchString(env.Zone):
+		} else if named := e.zone(env.Zone); named == nil {
 			j.Warnings = append(j.Warnings, cron.Warning{Code: "cron_tz", Level: "warn",
 				Text: "CRON_TZ names a time zone that is not known here. The times shown are the server's."})
-		default:
-			loc = zone
+		} else {
+			loc, zone = named, env.Zone
 		}
 	}
-	for _, r := range l.Schedule.Next(now, loc, nextRuns) {
-		at := r.At.In(loc)
-		name, _ := at.Zone()
-		j.Runs = append(j.Runs, JobRun{At: at, Zone: name, Note: r.Note})
+	k := timingKey{l.Spec, zone}
+	t, ok := e.timing[k]
+	if !ok {
+		t.words = l.Schedule.Words()
+		if e.jobs > 0 {
+			e.jobs--
+			for _, r := range l.Schedule.Next(e.now, loc, nextRuns) {
+				at := r.At.In(loc)
+				name, _ := at.Zone()
+				t.runs = append(t.runs, JobRun{At: at, Zone: name, Note: r.Note})
+			}
+			e.timing[k] = t
+		} else if !l.Schedule.Reboot && !l.Schedule.Never() {
+			j.Warnings = append(j.Warnings, cron.Warning{Code: "runs_skipped", Level: "info",
+				Text: "There are so many jobs that the next runs are shown for the first ones only."})
+		}
 	}
-	j.Warnings = append(j.Warnings, l.Warnings(env, loc, now)...)
+	j.Words, j.Runs = t.words, t.runs
+	j.Warnings = append(j.Warnings, l.Warnings(env, loc, e.now)...)
 	return j
 }
 
@@ -224,7 +294,7 @@ func (s *Service) CheckJob(ctx context.Context, who Caller, line string) (JobLin
 			}
 			return nil //nolint:nilerr // the answer says what is wrong
 		}
-		out = s.explainLine(c, l, cron.Env{})
+		out = s.explainer(ctx, c).line(l, cron.Env{})
 		return nil
 	})
 	return out, err
@@ -271,7 +341,8 @@ func (s *Service) UndoCrontab(ctx context.Context, who Caller, hash, previousHas
 
 func (s *Service) writeCrontab(ctx context.Context, who Caller, action string, confirm Confirm, next func(tab) (string, error)) (Crontab, error) {
 	var out Crontab
-	err := s.with(ctx, who, true, func(c *conn) error {
+	details := map[string]any{"tool": "cron", "action": action, "object": "crontab"}
+	err := s.changing(ctx, who, details, func(c *conn) error {
 		if !c.probe.crontab {
 			return ErrUnavailable
 		}
@@ -289,7 +360,7 @@ func (s *Service) writeCrontab(ctx context.Context, who Caller, action string, c
 		if len(text) > 256<<10 {
 			return ErrNotEditable
 		}
-		details := map[string]any{"tool": "cron", "action": action, "object": "crontab:" + c.probe.user}
+		details["object"] = "crontab:" + c.probe.user
 		err = s.change(ctx, c, confirm, details, func(ctx context.Context) error {
 			res, err := s.run(ctx, c, sshx.ToolCrontabWrite, false, []string{sum(t.text), sum(text)}, []byte(text))
 			if err != nil {
@@ -312,7 +383,7 @@ func (s *Service) writeCrontab(ctx context.Context, who Caller, action string, c
 		if err != nil {
 			return err
 		}
-		out = s.explainTab(c, tab{allowed: true, text: text, previous: t.text, kept: true, editable: true})
+		out = s.explainTab(ctx, c, tab{allowed: true, text: text, previous: t.text, kept: true, editable: true})
 		return nil
 	})
 	return out, err
@@ -349,13 +420,13 @@ func (s *Service) SystemCron(ctx context.Context, who Caller) (SystemCron, error
 		if err != nil {
 			return err
 		}
-		out = s.parseSystemCron(c, string(res.Output))
-		return nil
+		out = s.parseSystemCron(ctx, c, string(res.Output))
+		return ctx.Err()
 	})
 	return out, err
 }
 
-func (s *Service) parseSystemCron(c *conn, text string) SystemCron {
+func (s *Service) parseSystemCron(ctx context.Context, c *conn, text string) SystemCron {
 	const maxFile = 64 << 10
 	out := SystemCron{Files: []SystemFile{}, Scripts: []string{}, Zone: c.probe.zone}
 	i := strings.LastIndex(text, "@@LRT:dirs@@\n")
@@ -364,7 +435,7 @@ func (s *Service) parseSystemCron(c *conn, text string) SystemCron {
 		return out
 	}
 	files, dirs := parts{s: text[:i], ok: true}, parts{s: text[i+len("@@LRT:dirs@@\n"):], ok: true}
-	budget := cron.MaxLines
+	e := s.explainer(ctx, c)
 	for files.s != "" && len(out.Files) < 200 {
 		name := files.part()
 		readable := files.line() == "yes"
@@ -374,11 +445,11 @@ func (s *Service) parseSystemCron(c *conn, text string) SystemCron {
 			break
 		}
 		f := SystemFile{Path: short(name), Readable: readable, Cut: len(body) > maxFile}
-		f.Lines = s.explain(c, strings.ToValidUTF8(body, "\ufffd"), true)
-		if len(f.Lines) > budget {
-			f.Lines, f.Cut = f.Lines[:budget], true
+		body = strings.ToValidUTF8(body, "\ufffd")
+		f.Lines = e.lines(body, true)
+		if strings.Count(body, "\n") > len(f.Lines) {
+			f.Cut = true
 		}
-		budget -= len(f.Lines)
 		out.Files = append(out.Files, f)
 	}
 	for dirs.s != "" && len(out.Scripts) < 500 {
