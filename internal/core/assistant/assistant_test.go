@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -146,6 +147,32 @@ func newRig(t *testing.T) rig {
 	return rig{s, v, a}
 }
 
+// only is the ID of the first provider, or "".
+func (r rig) only(ctx context.Context) string {
+	if list, err := r.Providers(ctx); err == nil && len(list) > 0 {
+		return list[0].ID
+	}
+	return ""
+}
+
+// Configure, Preview and Start are the service's for the tests of one provider.
+func (r rig) Configure(ctx context.Context, actor string, ch Change) (Config, error) {
+	if ch.Name == "" {
+		ch.Name = "Test"
+	}
+	return r.Service.Configure(ctx, actor, r.only(ctx), ch)
+}
+
+func (r rig) Preview(ctx context.Context, user, ws string, in Input) (Preview, error) {
+	in.ProviderID = r.only(ctx)
+	return r.Service.Preview(ctx, user, ws, in)
+}
+
+func (r rig) Start(ctx context.Context, user, ws string, session Session, in Input, hash string) (Job, error) {
+	in.ProviderID = r.only(ctx)
+	return r.Service.Start(ctx, user, ws, session, in, hash)
+}
+
 // provider is a fake model that answers with reply in the stream format of
 // its path.
 func provider(t *testing.T, reply func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
@@ -163,7 +190,7 @@ data: [DONE]
 
 `
 
-func local(t *testing.T, s *Service, url string) {
+func local(t *testing.T, s rig, url string) {
 	t.Helper()
 	if _, err := s.Configure(t.Context(), "admin", Change{Enabled: true, Provider: ProviderLocal, BaseURL: url + "/v1",
 		Model: "llama3.3", DailyLimit: 100, Key: []byte("k-local")}); err != nil {
@@ -199,7 +226,7 @@ func TestAskSendsWhatWasShown(t *testing.T) {
 		_, _ = io.WriteString(w, openAIAnswer)
 	})
 	s := newRig(t)
-	local(t, s.Service, srv.URL)
+	local(t, s, srv.URL)
 	in := Input{Kind: KindCommand, Question: "show load, password=hunter2", HostIDs: []string{"h1", "h1"},
 		Text: "mysql -u a\x1b[31m\nAuthorization: Bearer abcdefghijkl"}
 	p, err := s.Preview(t.Context(), "u", "w", in)
@@ -258,7 +285,7 @@ func TestPreviewRefusals(t *testing.T) {
 	if _, err := s.Preview(t.Context(), "u", "w", ok); !errors.Is(err, ErrOff) {
 		t.Fatalf("before configuring: %v", err)
 	}
-	local(t, s.Service, "http://127.0.0.1:1")
+	local(t, s, "http://127.0.0.1:1")
 	for name, tc := range map[string]struct {
 		user string
 		in   Input
@@ -457,7 +484,7 @@ func TestLimitsCancelAndFailures(t *testing.T) {
 		}
 	})
 	s := newRig(t)
-	local(t, s.Service, srv.URL)
+	local(t, s, srv.URL)
 	in := Input{Kind: KindCommand, Question: "q"}
 	p, err := s.Preview(t.Context(), "u", "w", in)
 	if err != nil {
@@ -684,9 +711,9 @@ func TestKeyIsBoundToItsAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Vault = v
-	local(t, s.Service, "http://127.0.0.1:9")
+	local(t, s, "http://127.0.0.1:9")
 	in := Input{Kind: KindCommand, Question: "q"}
-	if _, err := s.DB.ExecContext(t.Context(), `UPDATE assistant_config SET base_url = ?`, srv.URL+"/v1"); err != nil {
+	if _, err := s.DB.ExecContext(t.Context(), `UPDATE assistant_providers SET base_url = ?`, srv.URL+"/v1"); err != nil {
 		t.Fatal(err)
 	}
 	p, err := s.Preview(t.Context(), "u", "w", in)
@@ -700,3 +727,183 @@ func TestKeyIsBoundToItsAddress(t *testing.T) {
 
 // testSession never ends by itself.
 var testSession = Session{Ref: "sess", Valid: func(context.Context) bool { return true }}
+
+// TestProviders: several at once, each with its own key and limit, one default,
+// and a request goes to the one it names or nowhere (T201).
+func TestProviders(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var mu sync.Mutex
+	got := map[string]string{}
+	serve := func(name string) string {
+		return provider(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			got[name] += r.Header.Get("Authorization") + ";"
+			mu.Unlock()
+			_, _ = io.WriteString(w, openAIAnswer)
+		}).URL + "/v1"
+	}
+	r := newRig(t)
+	s := r.Service
+	add := func(name, url string, limit int) Config {
+		t.Helper()
+		c, err := s.Configure(ctx, "admin", "", Change{Name: name, Enabled: true, Provider: ProviderLocal, BaseURL: url, Model: "m",
+			DailyLimit: limit, Key: []byte("key-" + name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	a, b := add("Alpha", serve("a"), 1), add("Beta", serve("b"), 5)
+	if !a.Default || b.Default || a.ID == b.ID {
+		t.Fatalf("defaults %+v %+v", a, b)
+	}
+	ask := func(id string) error {
+		in := Input{Kind: KindCommand, Question: "q", ProviderID: id}
+		p, err := s.Preview(ctx, "u", "w", in)
+		if err != nil {
+			return err
+		}
+		j, err := s.Start(ctx, "u", "w", testSession, in, p.Hash)
+		if err == nil {
+			wait(t, s, j.ID)
+		}
+		return err
+	}
+	if err := errors.Join(ask(b.ID), ask(a.ID)); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if got["a"] != "Bearer key-Alpha;" || got["b"] != "Bearer key-Beta;" {
+		t.Errorf("sent %v", got)
+	}
+	mu.Unlock()
+	// Each has its own daily limit.
+	if err := ask(a.ID); !errors.Is(err, ErrLimit) {
+		t.Errorf("over the limit of one: %v", err)
+	}
+	if err := ask(b.ID); err != nil {
+		t.Errorf("the other: %v", err)
+	}
+	// What was shown for one is not sent to another, even with the same text.
+	in := Input{Kind: KindCommand, Question: "q", ProviderID: b.ID}
+	p, err := s.Preview(ctx, "u", "w", in)
+	if err != nil || p.Name != "Beta" {
+		t.Fatal(p.Name, err)
+	}
+	in.ProviderID = a.ID
+	if _, err := s.Start(ctx, "u", "w", testSession, in, p.Hash); !errors.Is(err, ErrChanged) {
+		t.Errorf("another provider with the same hash: %v", err)
+	}
+	// One that is off, gone or not named is not replaced by another.
+	off := Change{Name: "Alpha", Default: true, Provider: ProviderLocal, BaseURL: a.BaseURL, Model: "m", DailyLimit: 1}
+	if c, err := s.Configure(ctx, "admin", a.ID, off); err != nil || !c.HasKey || !c.Default {
+		t.Fatal(c, err)
+	}
+	for _, id := range []string{a.ID, "", "nope"} {
+		if err := ask(id); !errors.Is(err, ErrOff) {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+	if list, err := s.Offered(ctx, "u", "w"); err != nil || len(list) != 1 || list[0].ID != b.ID {
+		t.Errorf("offered %+v, %v", list, err)
+	}
+	// Names are unique, whatever their case; a new default takes the place.
+	for name, ch := range map[string]Change{"taken": {Name: "ALPHA"}, "empty": {Name: ""}, "spaces": {Name: " x"}, "hidden": {Name: "a\u202eb"},
+		"long": {Name: strings.Repeat("x", 61)}} {
+		ch.Provider, ch.BaseURL, ch.Model, ch.DailyLimit = ProviderLocal, b.BaseURL, "m", 1
+		if _, err := s.Configure(ctx, "admin", b.ID, ch); !errors.Is(err, ErrNameTaken) && !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := s.Configure(ctx, "admin", b.ID, Change{Name: "Beta", Enabled: true, Default: true, Provider: ProviderLocal, BaseURL: b.BaseURL,
+		Model: "m", DailyLimit: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.Providers(ctx); err != nil || len(list) != 2 || list[0].ID != b.ID || !list[0].Default || list[1].Default {
+		t.Errorf("list %+v, %v", list, err)
+	}
+	if err := s.Remove(ctx, "admin", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(ctx, "admin", b.ID); !errors.Is(err, ErrNoProvider) {
+		t.Errorf("removed twice: %v", err)
+	}
+	if _, err := s.Configure(ctx, "admin", b.ID, off); !errors.Is(err, ErrNoProvider) {
+		t.Errorf("changed after it was removed: %v", err)
+	}
+	if list, err := s.Providers(ctx); err != nil || len(list) != 1 || list[0].Default || len(r.vault.secrets) != 1 {
+		t.Errorf("after removing the default: %+v, %d keys, %v", list, len(r.vault.secrets), err)
+	}
+}
+
+// TestChangeStopsOnlyItsOwn: changing one provider leaves the requests to the
+// others alone.
+func TestChangeStopsOnlyItsOwn(t *testing.T) {
+	t.Parallel()
+	js := &jobs{byID: map[string]*job{}}
+	stopped := map[string]bool{}
+	for _, p := range []string{"a", "b"} {
+		js.byID[p] = &job{Job: Job{ID: p, State: StateRunning}, provider: p, cancel: func() { stopped[p] = true }}
+	}
+	js.changed("a")
+	if !stopped["a"] || stopped["b"] || js.byID["b"].State != StateRunning {
+		t.Errorf("stopped %v", stopped)
+	}
+}
+
+// TestMigratedKey: what 0.15 stored works after migration 0041 without its key
+// being entered again.
+func TestMigratedKey(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	auth := make(chan string, 1)
+	srv := provider(t, func(w http.ResponseWriter, r *http.Request) {
+		auth <- r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, openAIAnswer)
+	})
+	s := newRig(t)
+	v := vault.New(s.DB)
+	if err := v.Initialize(ctx, vault.InitOptions{Key: bytes.Repeat([]byte{7}, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	s.Vault = v
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := srv.URL + "/v1"
+	id, err := v.PutBoundSecretTx(ctx, tx, keyBinding(ProviderLocal, base), []byte("k-old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := os.ReadFile("../../store/migrations/0041_assistant_providers.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE assistant_providers`,
+		`CREATE TABLE assistant_config (id INTEGER PRIMARY KEY, enabled INTEGER, provider TEXT, base_url TEXT, model TEXT, secret_id TEXT, daily_limit INTEGER, updated_at TEXT) STRICT`,
+		`INSERT INTO assistant_config VALUES (1, 1, 'local', '` + base + `', 'llama', '` + id + `', 7, 'then')`, string(migration)} {
+		if _, err := s.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := s.Providers(ctx)
+	if err != nil || len(list) != 1 || !list[0].Default || !list[0].Enabled || !list[0].HasKey || list[0].Name != "Local model" || list[0].DailyLimit != 7 {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	in := Input{Kind: KindCommand, Question: "q"}
+	p, err := s.Preview(ctx, "u", "w", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(ctx, "u", "w", testSession, in, p.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-auth; got != "Bearer k-old" {
+		t.Errorf("sent %q", got)
+	}
+}

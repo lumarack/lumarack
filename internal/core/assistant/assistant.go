@@ -2,7 +2,9 @@ package assistant
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"
@@ -51,7 +54,10 @@ const (
 	maxModelBytes = 120
 	maxKeyBytes   = 4 << 10
 	maxDailyLimit = 10_000
-	dialTimeout   = 10 * time.Second
+	maxNameRunes  = 60
+	// maxProviders bounds how many are set up at once.
+	maxProviders = 20
+	dialTimeout  = 10 * time.Second
 )
 
 // keyBinding binds the stored key to the provider and address it was entered
@@ -75,12 +81,18 @@ const (
 
 // Errors.
 var (
-	// ErrOff means the assistant is not set up or is turned off.
+	// ErrOff means the provider asked for is not set up or is turned off.
 	ErrOff = errors.New("the assistant is off")
 	// ErrInvalid means a refused value. It wraps a field name, never a value.
 	ErrInvalid = errors.New("not valid")
 	// ErrNotFound means a host or a request that is not the caller's to see.
 	ErrNotFound = errors.New("not found")
+	// ErrNoProvider means the provider is gone or was never there.
+	ErrNoProvider = errors.New("no such provider")
+	// ErrNameTaken means another provider has the name.
+	ErrNameTaken = errors.New("another provider has this name")
+	// ErrTooMany means maxProviders are set up.
+	ErrTooMany = errors.New("too many providers")
 	// ErrChanged means what would be sent is not what was shown.
 	ErrChanged = errors.New("what would be sent has changed; look at it again")
 	// ErrBusy means the caller, or everyone, has too many requests running.
@@ -152,9 +164,12 @@ func New(d Deps) *Service {
 	return &Service{Deps: d, now: time.Now, recheck: 3 * time.Second, jobs: jobs{byID: map[string]*job{}}}
 }
 
-// Config is the instance's configuration. It never carries the key.
+// Config is one provider of the instance. It never carries the key.
 type Config struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
 	Enabled    bool   `json:"enabled"`
+	Default    bool   `json:"default"`
 	Provider   string `json:"provider"`
 	BaseURL    string `json:"baseUrl"`
 	Model      string `json:"model"`
@@ -164,11 +179,13 @@ type Config struct {
 	secretID string
 }
 
-// Change is a new configuration. An empty Key keeps the stored one, unless
-// RemoveKey is set or the provider or its address changes: a key is never
-// sent anywhere it was not entered for.
+// Change is a provider's new configuration. An empty Key keeps the stored one,
+// unless RemoveKey is set or the provider or its address changes: a key is
+// never sent anywhere it was not entered for.
 type Change struct {
+	Name       string
 	Enabled    bool
+	Default    bool
 	Provider   string
 	BaseURL    string
 	Model      string
@@ -177,38 +194,76 @@ type Change struct {
 	RemoveKey  bool
 }
 
-// Config returns the configuration; the zero provider means none yet.
-func (s *Service) Config(ctx context.Context) (Config, error) { return config(ctx, s.DB) }
-
-type queryRower interface {
+type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func config(ctx context.Context, q queryRower) (Config, error) {
+const configColumns = `id, name, enabled, is_default, provider, base_url, model, secret_id, daily_limit`
+
+func scanConfig(scan func(...any) error) (Config, error) {
 	var c Config
-	err := q.QueryRowContext(ctx, `SELECT enabled, provider, base_url, model, secret_id, daily_limit
-		FROM assistant_config WHERE id = 1`).
-		Scan(&c.Enabled, &c.Provider, &c.BaseURL, &c.Model, &c.secretID, &c.DailyLimit)
+	err := scan(&c.ID, &c.Name, &c.Enabled, &c.Default, &c.Provider, &c.BaseURL, &c.Model, &c.secretID, &c.DailyLimit)
+	c.HasKey = c.secretID != ""
+	return c, err
+}
+
+// config reads one provider.
+func config(ctx context.Context, q querier, id string) (Config, error) {
+	c, err := scanConfig(q.QueryRowContext(ctx, `SELECT `+configColumns+` FROM assistant_providers WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Config{DailyLimit: DefaultDailyLimit}, nil
+		return Config{}, ErrNoProvider
 	}
 	if err != nil {
-		return Config{}, fmt.Errorf("reading the assistant's configuration: %w", err)
+		return Config{}, fmt.Errorf("reading an assistant provider: %w", err)
 	}
-	c.HasKey = c.secretID != ""
 	return c, nil
 }
 
-// Status is what a user may know before asking: whether the assistant is on
-// and where text would go. It needs the right to connect to some host.
-func (s *Service) Status(ctx context.Context, userID, workspaceID string) (Config, error) {
+// Providers lists the providers, the default one first.
+func (s *Service) Providers(ctx context.Context) ([]Config, error) { return providers(ctx, s.DB) }
+
+func providers(ctx context.Context, q querier) ([]Config, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+configColumns+` FROM assistant_providers ORDER BY is_default DESC, name`)
+	if err != nil {
+		return nil, fmt.Errorf("listing the assistant's providers: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	list := []Config{}
+	for rows.Next() {
+		c, err := scanConfig(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("listing the assistant's providers: %w", err)
+		}
+		list = append(list, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the assistant's providers: %w", err)
+	}
+	return list, nil
+}
+
+// Offered are the providers a user may ask: those turned on. It needs the right
+// to connect to some host; without it the answer is empty.
+func (s *Service) Offered(ctx context.Context, userID, workspaceID string) ([]Config, error) {
 	if err := s.Authz.AuthorizeSomeHost(ctx, userID, rbac.PermConnect, workspaceID); err != nil {
 		if errors.Is(err, rbac.ErrForbidden) || errors.Is(err, rbac.ErrNotFound) {
-			return Config{}, nil
+			return []Config{}, nil
 		}
-		return Config{}, fmt.Errorf("checking the hosts: %w", err)
+		return nil, fmt.Errorf("checking the hosts: %w", err)
 	}
-	return s.Config(ctx)
+	list, err := s.Providers(ctx)
+	return slices.DeleteFunc(list, func(c Config) bool { return !c.Enabled }), err
+}
+
+// chosen is the provider a request names. No other one takes its place when it
+// is off or gone (T201).
+func (s *Service) chosen(ctx context.Context, id string) (Config, error) {
+	c, err := config(ctx, s.DB, id)
+	if errors.Is(err, ErrNoProvider) || err == nil && !c.Enabled {
+		return Config{}, ErrOff
+	}
+	return c, err
 }
 
 // endpoint is a checked provider address.
@@ -252,33 +307,92 @@ func validModel(m string) bool {
 		!strings.ContainsFunc(m, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' || r == '\\' })
 }
 
-// Configure stores the configuration. The caller has checked that actorID may
-// manage instance settings. A refused change is recorded too.
-func (s *Service) Configure(ctx context.Context, actorID string, ch Change) (Config, error) {
-	cfg, err := s.configure(ctx, actorID, ch)
+func validName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name) && utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxNameRunes &&
+		!strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
+// Configure stores a provider: a new one for an empty id. The caller has
+// checked that actorID may manage instance settings. A refused change is
+// recorded too.
+func (s *Service) Configure(ctx context.Context, actorID, id string, ch Change) (Config, error) {
+	cfg, err := s.configure(ctx, actorID, id, ch)
 	if err != nil {
 		provider := ch.Provider
 		if !known(provider) {
 			provider = "unknown"
 		}
-		reason := "failed"
-		switch {
-		case errors.Is(err, ErrInvalid):
-			reason = "not valid"
-		case errors.Is(err, netguard.ErrDenied):
-			reason = "address not allowed"
-		case errors.Is(err, netguard.ErrUnreachable):
-			reason = "address not resolved"
-		}
-		if aerr := s.Audit.Append(ctx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure,
-			Result: "failure", Details: map[string]any{"provider": provider, "reason": reason}}); aerr != nil {
-			return Config{}, errors.Join(err, fmt.Errorf("recording the refusal: %w", aerr))
-		}
+		return Config{}, s.refused(ctx, actorID, map[string]any{"provider": provider}, err)
 	}
-	return cfg, err
+	return cfg, nil
 }
 
-func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Config, error) {
+// refused records a change that was not made.
+func (s *Service) refused(ctx context.Context, actorID string, details map[string]any, err error) error {
+	reason := "failed"
+	switch {
+	case errors.Is(err, ErrInvalid):
+		reason = "not valid"
+	case errors.Is(err, netguard.ErrDenied):
+		reason = "address not allowed"
+	case errors.Is(err, netguard.ErrUnreachable):
+		reason = "address not resolved"
+	case errors.Is(err, ErrNoProvider):
+		reason = "not found"
+	case errors.Is(err, ErrNameTaken):
+		reason = "name taken"
+	case errors.Is(err, ErrTooMany):
+		reason = "too many"
+	}
+	details["reason"] = reason
+	if aerr := s.Audit.Append(ctx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure,
+		Result: "failure", Details: details}); aerr != nil {
+		return errors.Join(err, fmt.Errorf("recording the refusal: %w", aerr))
+	}
+	return err
+}
+
+// Remove deletes a provider and its key, and stops its requests. No other one
+// becomes the default by itself.
+func (s *Service) Remove(ctx context.Context, actorID, id string) error {
+	err := func() error {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("removing an assistant provider: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		old, err := config(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if old.secretID != "" {
+			if err := s.Vault.DeleteSecretTx(ctx, tx, old.secretID); err != nil && !errors.Is(err, vault.ErrNotFound) {
+				return fmt.Errorf("removing the key: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM assistant_providers WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("removing an assistant provider: %w", err)
+		}
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure, Result: "success",
+			Details: map[string]any{"removed": true, "id": old.ID, "name": old.Name, "provider": old.Provider, "address": old.BaseURL}}); err != nil {
+			return fmt.Errorf("recording the change: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("removing an assistant provider: %w", err)
+		}
+		return nil
+	}()
+	if err != nil {
+		return s.refused(ctx, actorID, map[string]any{"removed": true}, err)
+	}
+	s.jobs.changed(id)
+	return nil
+}
+
+func (s *Service) configure(ctx context.Context, actorID, id string, ch Change) (Config, error) {
+	if !validName(ch.Name) {
+		return Config{}, invalid("name")
+	}
 	if !known(ch.Provider) {
 		return Config{}, invalid("provider")
 	}
@@ -309,14 +423,37 @@ func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Con
 	base := ep.url.String()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return Config{}, fmt.Errorf("saving the assistant's configuration: %w", err)
+		return Config{}, fmt.Errorf("saving an assistant provider: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Read under the write lock, so that two changes cannot both start from
 	// the same key.
-	old, err := config(ctx, tx)
+	all, err := providers(ctx, tx)
 	if err != nil {
 		return Config{}, err
+	}
+	var old Config
+	taken := false
+	for _, c := range all {
+		if c.ID == id {
+			old = c
+		} else if strings.EqualFold(c.Name, ch.Name) {
+			taken = true
+		}
+	}
+	switch {
+	case id != "" && old.ID == "":
+		return Config{}, ErrNoProvider
+	case taken:
+		return Config{}, ErrNameTaken
+	case id == "" && len(all) >= maxProviders:
+		return Config{}, ErrTooMany
+	case id == "":
+		if id, err = newID(); err != nil {
+			return Config{}, err
+		}
+		// The first one is the default.
+		ch.Default = ch.Default || len(all) == 0
 	}
 	secretID := old.secretID
 	moved := old.Provider != ch.Provider || old.BaseURL != base
@@ -339,24 +476,38 @@ func (s *Service) configure(ctx context.Context, actorID string, ch Change) (Con
 	if secretID != "" && ep.url.Scheme == "http" && !loopbackHost(ep.url.Hostname()) {
 		return Config{}, invalid("API key: it needs https unless the model is on this computer")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_config
-		(id, enabled, provider, base_url, model, secret_id, daily_limit, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled, provider = excluded.provider,
-		base_url = excluded.base_url, model = excluded.model, secret_id = excluded.secret_id,
+	if ch.Default {
+		if _, err := tx.ExecContext(ctx, `UPDATE assistant_providers SET is_default = 0 WHERE is_default = 1 AND id <> ?`, id); err != nil {
+			return Config{}, fmt.Errorf("saving an assistant provider: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_providers
+		(id, name, enabled, is_default, provider, base_url, model, secret_id, daily_limit, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, enabled = excluded.enabled, is_default = excluded.is_default,
+		provider = excluded.provider, base_url = excluded.base_url, model = excluded.model, secret_id = excluded.secret_id,
 		daily_limit = excluded.daily_limit, updated_at = excluded.updated_at`,
-		ch.Enabled, ch.Provider, base, ch.Model, secretID, ch.DailyLimit, s.now().UTC().Format(time.RFC3339)); err != nil {
-		return Config{}, fmt.Errorf("saving the assistant's configuration: %w", err)
+		id, ch.Name, ch.Enabled, ch.Default, ch.Provider, base, ch.Model, secretID, ch.DailyLimit, s.now().UTC().Format(time.RFC3339)); err != nil {
+		return Config{}, fmt.Errorf("saving an assistant provider: %w", err)
 	}
 	if err := s.Audit.AppendTx(ctx, tx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure,
-		Result: "success", Details: map[string]any{"enabled": ch.Enabled, "provider": ch.Provider, "address": base,
-			"model": ch.Model, "dailyLimit": ch.DailyLimit, "keyChanged": len(ch.Key) > 0 || drop}}); err != nil {
+		Result: "success", Details: map[string]any{"id": id, "name": ch.Name, "enabled": ch.Enabled, "default": ch.Default,
+			"provider": ch.Provider, "address": base, "model": ch.Model, "dailyLimit": ch.DailyLimit,
+			"keyChanged": len(ch.Key) > 0 || drop}}); err != nil {
 		return Config{}, fmt.Errorf("recording the change: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return Config{}, fmt.Errorf("saving the assistant's configuration: %w", err)
+		return Config{}, fmt.Errorf("saving an assistant provider: %w", err)
 	}
-	s.jobs.cancelAll()
-	return s.Config(ctx)
+	s.jobs.changed(id)
+	return config(ctx, s.DB, id)
+}
+
+func newID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("naming the provider: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // loopbackHost reports whether host names this computer by itself, without a

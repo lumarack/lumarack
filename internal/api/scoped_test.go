@@ -422,8 +422,8 @@ func TestScopedMemberRoutes(t *testing.T) {
 			`INSERT INTO host_tags (workspace_id, host_id, tag_id) VALUES ('` + a + `', 'h-b', 't-b')`,
 			`INSERT INTO smart_folders (id, workspace_id, name, filter) VALUES ('s-b', '` + a + `', 'SB', '` + filterUnderFB + `')`,
 			// Turned on, so that its routes get as far as the hosts.
-			`INSERT INTO assistant_config (id, enabled, provider, base_url, model, daily_limit, updated_at)
-				VALUES (1, 1, 'local', 'http://127.0.0.1:1', 'm', 10, '2026-01-01T00:00:00Z')`,
+			`INSERT INTO assistant_providers (id, name, is_default, enabled, provider, base_url, model, daily_limit, updated_at)
+				VALUES ('p1', 'Test', 1, 1, 'local', 'http://127.0.0.1:1', 'm', 10, '2026-01-01T00:00:00Z')`,
 		} {
 			if _, err := oh.db.ExecContext(ctx, q); err != nil {
 				t.Fatalf("%s: %v", q, err)
@@ -454,9 +454,9 @@ func TestScopedMemberRoutes(t *testing.T) {
 				// Hidden and missing host IDs both answer not_permitted.
 				body = `{"command":"uptime","targets":{"hostIds":["h-b"]}}`
 			case strings.HasPrefix(rt.pattern, "POST /api/workspaces/{workspace}/assistant/"):
-				body = `{"kind":"command","question":"q","hostIds":["h-b"],"text":"","hash":"x"}`
+				body = `{"kind":"command","question":"q","hostIds":["h-b"],"text":"","providerId":"p1","hash":"x"}`
 				if strings.HasSuffix(rt.pattern, "/preview") {
-					body = `{"kind":"command","question":"q","hostIds":["h-b"]}`
+					body = `{"kind":"command","question":"q","hostIds":["h-b"],"providerId":"p1"}`
 				}
 			case rt.pattern == "POST /api/workspaces/{workspace}/hosts":
 				body = `{"name":"new","folderId":"f-b"}`
