@@ -205,6 +205,9 @@ func verifyExportCommand(args []string, stdout, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stdout, "audit export ok: %d events, head %s\n", rep.Events, rep.Head)
 	if *partial {
 		_, _ = fmt.Fprintf(stdout, "events between them that are not in the file: %d\n", rep.Missing)
+		for _, a := range rep.Unseen {
+			_, _ = fmt.Fprintf(stdout, "anchor not checked, its event is not in the file: %s\n", a)
+		}
 	}
 	return exitOK
 }

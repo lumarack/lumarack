@@ -196,6 +196,12 @@ func TestVerifyPartialExport(t *testing.T) {
 	if rep := check(lines[1], lines[2], lines[5]); !rep.OK() || rep.Events != 3 || rep.Missing != 2 {
 		t.Errorf("filtered: %+v", rep)
 	}
+	if rep, err := VerifyPartialExport(strings.NewReader(lines[1]), Head{Seq: 3, Hash: "x"}); err != nil || !rep.OK() || len(rep.Unseen) != 1 {
+		t.Errorf("an anchor of an event left out: %+v %v", rep, err)
+	}
+	if rep, err := VerifyPartialExport(strings.NewReader(lines[1]), Head{Seq: 2, Hash: "x"}); err != nil || rep.OK() {
+		t.Errorf("a wrong anchor passes: %+v %v", rep, err)
+	}
 	if rep := check(lines[2], lines[1]); rep.OK() {
 		t.Error("reordered events pass")
 	}

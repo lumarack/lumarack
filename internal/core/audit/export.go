@@ -3,6 +3,7 @@ package audit
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 )
 
@@ -215,6 +217,13 @@ func verifyExport(r io.Reader, partial bool, anchors []Head) (Report, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return Report{}, fmt.Errorf("reading export: %w", err)
+	}
+	if partial {
+		for seq, hash := range want {
+			rep.Unseen = append(rep.Unseen, Head{Seq: seq, Hash: hash})
+		}
+		slices.SortFunc(rep.Unseen, func(a, b Head) int { return cmp.Compare(a.Seq, b.Seq) })
+		return rep, nil
 	}
 	if len(want) > 0 {
 		var seq int64

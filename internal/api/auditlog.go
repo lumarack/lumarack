@@ -157,16 +157,16 @@ func (h *auditHandlers) recorded(fn http.HandlerFunc) http.HandlerFunc {
 		user, now := actor(r), h.now()
 		h.mu.Lock()
 		due := now.Sub(h.viewed[user]) >= auditViewEvery
+		h.mu.Unlock()
 		if due {
+			if !auditedExport(w, r, h.audit, h.logger, audit.Event{UserID: user, Target: "audit", Action: ActionAuditView, Result: "success"}) {
+				return
+			}
+			// Only now: a second request meanwhile writes its own event.
+			h.mu.Lock()
 			maps.DeleteFunc(h.viewed, func(_ string, at time.Time) bool { return now.Sub(at) >= auditViewEvery })
 			h.viewed[user] = now
-		}
-		h.mu.Unlock()
-		if due && !auditedExport(w, r, h.audit, h.logger, audit.Event{UserID: user, Target: "audit", Action: ActionAuditView, Result: "success"}) {
-			h.mu.Lock()
-			delete(h.viewed, user)
 			h.mu.Unlock()
-			return
 		}
 		fn(w, r)
 	}
@@ -200,6 +200,16 @@ func (h *auditHandlers) still(r *http.Request, a access) func() error {
 		}
 		if err := h.authz.Authorize(r.Context(), actor(r), a.perm, ws); err != nil && (!a.scoped || !errors.Is(err, rbac.ErrScoped)) {
 			return fmt.Errorf("%w: %w", errExportRevoked, err)
+		}
+		if a.scoped {
+			// The rows were made for what the user saw at the start.
+			v, ok := h.authz.(visibility)
+			if !ok {
+				return errExportRevoked
+			}
+			if vis, err := v.Visible(r.Context(), actor(r), ws); err != nil || !vis.Equal(visibleFrom(r.Context())) {
+				return errExportRevoked
+			}
 		}
 		return nil
 	}

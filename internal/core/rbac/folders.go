@@ -338,6 +338,11 @@ type VisibleSet struct {
 // WorkspaceID is the workspace the set was computed for.
 func (v VisibleSet) WorkspaceID() string { return v.workspaceID }
 
+// Equal reports whether both sets show the same.
+func (v VisibleSet) Equal(o VisibleSet) bool {
+	return v.workspaceID == o.workspaceID && v.all == o.all && v.scoped == o.scoped && slices.Equal(v.roots, o.roots)
+}
+
 // All reports whether every host and folder of the workspace is visible.
 // It is false for the zero value.
 func (v VisibleSet) All() bool { return v.all }
