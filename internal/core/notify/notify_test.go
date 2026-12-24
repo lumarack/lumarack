@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"io"
 	"net"
 	"net/http"
@@ -214,6 +215,7 @@ func TestChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	vaulttest.Owns(t, e.db.DB, e.v, StoredSecrets, 2)
 	// The password does not follow to another server.
 	moved := mail
 	moved.Secret, moved.Mail.Host = nil, "hooks.example"

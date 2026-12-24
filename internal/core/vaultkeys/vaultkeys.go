@@ -8,6 +8,8 @@ package vaultkeys
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -30,6 +32,7 @@ type Actor struct{ UserID, IP string }
 type Service struct {
 	vault *vault.Service
 	audit *audit.Log
+	rekey Rekeying
 }
 
 // New returns a service for v that writes its events to log.
@@ -86,4 +89,80 @@ func (s *Service) CreateRecoveryKey(ctx context.Context, a Actor, passphrase []b
 // RevokeRecoveryKey removes the recovery key.
 func (s *Service) RevokeRecoveryKey(ctx context.Context, a Actor, passphrase []byte) error {
 	return s.vault.RemoveRecoveryKey(ctx, passphrase, s.record(a, ActionRecoveryRevoke, map[string]any{}))
+}
+
+// ActionRekey is a new data key.
+const ActionRekey = "vault.rekey"
+
+// Rekeying is what a new data key needs besides the vault (T212).
+type Rekeying struct {
+	// Key reads the raw key of the key slot, from the key file or the keychain.
+	// Nil, or an error, means that it is not at hand.
+	Key func(ctx context.Context) ([]byte, error)
+	// Before takes a backup and then runs fn; without the backup fn does not
+	// run. It returns the backup's name.
+	Before func(ctx context.Context, actorID string, fn func(context.Context) error) (string, error)
+	// Owners name every stored secret.
+	Owners []vault.SecretOwner
+	// After removes what is left of the old rows from the database file. It may
+	// take a while and is tried once.
+	After func(ctx context.Context)
+}
+
+// Enable lets Rekey work.
+func (s *Service) Enable(r Rekeying) { s.rekey = r }
+
+// Rekeyed says what a new data key did.
+type Rekeyed struct {
+	vault.RekeyResult
+	Backup string
+	// RecoveryKey is the new recovery key, empty where there was none. The
+	// caller shows it once and clears it.
+	RecoveryKey vault.RecoveryKey
+}
+
+// ErrNoRekey: this build has nothing to make a new data key with.
+var ErrNoRekey = errors.New("a new data key cannot be made here")
+
+// Rekey gives the vault a new data key, after a backup. The passphrase is
+// checked first, so that a wrong one makes no backup. dropKey removes the key
+// slot when its key is not at hand.
+func (s *Service) Rekey(ctx context.Context, a Actor, passphrase []byte, dropKey bool) (Rekeyed, error) {
+	var out Rekeyed
+	if s.rekey.Before == nil || len(s.rekey.Owners) == 0 {
+		return out, ErrNoRekey
+	}
+	if err := s.vault.CheckPassphrase(ctx, passphrase); err != nil {
+		return out, err
+	}
+	st, err := s.vault.Status(ctx)
+	if err != nil {
+		return out, err
+	}
+	var key []byte
+	if slices.Contains(st.Modes, vault.ModeKey) && !dropKey {
+		if s.rekey.Key == nil {
+			return out, vault.ErrKeyNeeded
+		}
+		if key, err = s.rekey.Key(ctx); err != nil {
+			return out, fmt.Errorf("%w: %w", vault.ErrKeyNeeded, err)
+		}
+		defer clear(key)
+	}
+	out.Backup, err = s.rekey.Before(ctx, a.UserID, func(ctx context.Context) error {
+		var err error
+		out.RekeyResult, out.RecoveryKey, err = s.vault.Rekey(ctx, vault.RekeyOptions{Passphrase: passphrase, Key: key, DropKey: dropKey, Owners: s.rekey.Owners,
+			Record: func(r vault.RekeyResult) vault.TxHook {
+				return s.record(a, ActionRekey, map[string]any{"secrets": r.Secrets, "unreadable": r.Unreadable, "key_slot": r.KeySlot, "dropped_key_slot": r.DroppedKey,
+					"new_recovery_key": r.New, "number": r.Epoch})
+			}})
+		return err
+	})
+	if err != nil {
+		return Rekeyed{}, err
+	}
+	if s.rekey.After != nil {
+		s.rekey.After(ctx)
+	}
+	return out, nil
 }

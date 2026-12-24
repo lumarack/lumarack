@@ -112,6 +112,16 @@ var errKeyFileNoSlot = errors.New("the vault has no key-mode unseal slot; remove
 // the file must be private). Every attempt after the file is read is
 // audited as vault.unseal by the startup actor. A success takes effect only
 // after its event is written (G4), as in the API's unseal; if the write
+// readKeyFile reads the vault's key file. The caller clears the key.
+func readKeyFile(path string) ([]byte, error) {
+	data, err := readFile(path, maxKeyFileBytes, true)
+	if err != nil {
+		return nil, fmt.Errorf("vault.key_file: %w", err)
+	}
+	defer clear(data)
+	return vault.ParseKeyBytes(data)
+}
+
 // fails, the vault stays sealed and the server does not start.
 func unsealWithKeyFile(ctx context.Context, v keyFileUnsealer, log api.AuditLog, path string, logger *slog.Logger) error {
 	data, err := readFile(path, maxKeyFileBytes, true)

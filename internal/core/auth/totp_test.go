@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"strings"
 	"sync"
 	"testing"
@@ -132,6 +133,7 @@ func (e totpEnv) enrol(t *testing.T, u User) (secret string, codes []string) {
 		t.Fatalf("confirm: %v", err)
 	}
 	e.next()
+	vaulttest.Owns(t, e.db.DB, e.v, StoredSecrets, 1)
 	return s.Secret, done.RecoveryCodes
 }
 

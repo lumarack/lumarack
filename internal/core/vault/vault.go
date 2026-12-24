@@ -125,6 +125,8 @@ type Service struct {
 
 	mu  sync.RWMutex
 	dek []byte // nil while sealed
+	// epoch says which data key dek is (vault_rekeys).
+	epoch int64
 }
 
 // New returns a sealed vault backed by db.
@@ -223,7 +225,12 @@ func (s *Service) Initialize(ctx context.Context, opts InitOptions) error {
 		zero(dek)
 		return err
 	}
-	s.setDEK(dek)
+	epoch, err := s.repo.epoch(ctx)
+	if err != nil {
+		zero(dek)
+		return err
+	}
+	s.setDEK(dek, epoch)
 	return nil
 }
 
@@ -276,6 +283,10 @@ func (s *Service) PrepareUnsealWithPassphrase(ctx context.Context, passphrase []
 	if s.unsealed() {
 		return nil, ErrAlreadyUnsealed
 	}
+	epoch, err := s.repo.epoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	slot, err := s.slot(ctx, ModePassphrase)
 	if err != nil {
 		return nil, err
@@ -287,15 +298,16 @@ func (s *Service) PrepareUnsealWithPassphrase(ctx context.Context, passphrase []
 	if err != nil {
 		return nil, err
 	}
-	return &PendingUnseal{s: s, dek: dek}, nil
+	return &PendingUnseal{s: s, dek: dek, epoch: epoch}, nil
 }
 
 // PendingUnseal holds a DEK that unwrapped correctly but is not installed
 // yet. It formats and logs redacted.
 type PendingUnseal struct {
-	s   *Service
-	mu  sync.Mutex
-	dek []byte
+	s     *Service
+	mu    sync.Mutex
+	dek   []byte
+	epoch int64
 }
 
 // Commit installs the DEK. It returns ErrAlreadyUnsealed if the vault was
@@ -309,7 +321,7 @@ func (p *PendingUnseal) Commit() error {
 	if dek == nil {
 		return ErrSealed
 	}
-	return p.s.setDEKIfSealed(dek)
+	return p.s.setDEKIfSealed(dek, p.epoch)
 }
 
 // Discard zeroes the DEK without installing it.
@@ -350,6 +362,10 @@ func (s *Service) PrepareUnsealWithKey(ctx context.Context, key []byte) (*Pendin
 	if s.unsealed() {
 		return nil, ErrAlreadyUnsealed
 	}
+	epoch, err := s.repo.epoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	slot, err := s.slot(ctx, ModeKey)
 	if err != nil {
 		return nil, err
@@ -361,7 +377,7 @@ func (s *Service) PrepareUnsealWithKey(ctx context.Context, key []byte) (*Pendin
 	if err != nil {
 		return nil, ErrUnsealFailed
 	}
-	return &PendingUnseal{s: s, dek: dek}, nil
+	return &PendingUnseal{s: s, dek: dek, epoch: epoch}, nil
 }
 
 func (s *Service) unwrapPassphrase(ctx context.Context, slot keySlot, passphrase []byte) ([]byte, error) {
@@ -401,29 +417,29 @@ func (s *Service) slot(ctx context.Context, mode Mode) (keySlot, error) {
 // Seal drops the DEK from memory. Secret operations fail until the next
 // unseal.
 func (s *Service) Seal() {
-	s.setDEK(nil)
+	s.setDEK(nil, 0)
 }
 
 // setDEK replaces the in-memory DEK and zeroes the old one.
-func (s *Service) setDEK(dek []byte) {
+func (s *Service) setDEK(dek []byte, epoch int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dek != nil {
 		zero(s.dek)
 	}
-	s.dek = dek
+	s.dek, s.epoch = dek, epoch
 }
 
 // setDEKIfSealed installs dek unless another unseal won the race; an
 // unsealed vault never has its DEK swapped.
-func (s *Service) setDEKIfSealed(dek []byte) error {
+func (s *Service) setDEKIfSealed(dek []byte, epoch int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dek != nil {
 		zero(dek)
 		return ErrAlreadyUnsealed
 	}
-	s.dek = dek
+	s.dek, s.epoch = dek, epoch
 	return nil
 }
 
@@ -597,7 +613,21 @@ func (s *Service) withDEK(fn func(dek []byte) error) error {
 
 // PutSecret encrypts plaintext and stores it as a new secret.
 func (s *Service) PutSecret(ctx context.Context, plaintext []byte) (string, error) {
-	return s.putSecret(ctx, s.repo, nil, plaintext)
+	// In a transaction of its own, so that a new data key cannot come between
+	// the encryption and the write.
+	tx, err := s.repo.begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	secretID, err := s.PutSecretTx(ctx, tx, plaintext)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("storing secret: %w", err)
+	}
+	return secretID, nil
 }
 
 // PutSecretTx is PutSecret inside the caller's transaction, so that the
@@ -643,18 +673,20 @@ func (s *Service) GetSecret(ctx context.Context, secretID string) ([]byte, error
 	if !s.unsealed() {
 		return nil, ErrSealed
 	}
-	row, err := s.repo.secret(ctx, secretID)
-	if err != nil {
-		return nil, err
-	}
 	var plaintext []byte
-	err = s.withDEK(func(dek []byte) error {
-		var err error
-		plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, []byte(row.ID))
+	err := s.reading(func() error {
+		row, err := s.repo.secret(ctx, secretID)
 		if err != nil {
-			return ErrCorrupt
+			return err
 		}
-		return nil
+		return s.withDEK(func(dek []byte) error {
+			var err error
+			plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, []byte(row.ID))
+			if err != nil {
+				return ErrCorrupt
+			}
+			return nil
+		})
 	})
 	return plaintext, err
 }
@@ -671,17 +703,19 @@ func (s *Service) BoundSecret(ctx context.Context, q Querier, secretID string, b
 	if !s.unsealed() {
 		return nil, ErrSealed
 	}
-	row, err := readSecret(ctx, q, secretID)
-	if err != nil {
-		return nil, err
-	}
 	var plaintext []byte
-	err = s.withDEK(func(dek []byte) error {
-		var err error
-		if plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, secretAAD(row.ID, binding)); err != nil {
-			return ErrCorrupt
+	err := s.reading(func() error {
+		row, err := readSecret(ctx, q, secretID)
+		if err != nil {
+			return err
 		}
-		return nil
+		return s.withDEK(func(dek []byte) error {
+			var err error
+			if plaintext, err = decrypt(dek, row.Nonce, row.Ciphertext, secretAAD(row.ID, binding)); err != nil {
+				return ErrCorrupt
+			}
+			return nil
+		})
 	})
 	return plaintext, err
 }
@@ -710,7 +744,18 @@ const boundAADPrefix = "lumarack/vault/secret/v1/"
 
 // ReplaceSecret re-encrypts secret id with new plaintext and a new nonce.
 func (s *Service) ReplaceSecret(ctx context.Context, secretID string, plaintext []byte) error {
-	return s.replaceSecret(ctx, s.repo, secretID, nil, plaintext)
+	tx, err := s.repo.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.ReplaceSecretTx(ctx, tx, secretID, plaintext); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("updating secret: %w", err)
+	}
+	return nil
 }
 
 // ReplaceSecretTx is ReplaceSecret inside the caller's transaction.

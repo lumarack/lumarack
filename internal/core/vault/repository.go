@@ -48,6 +48,10 @@ type repository interface {
 	// deleteSlot removes the slot of mode, refusing to remove the last
 	// slot (ErrLastSlot) or a mode without one (ErrModeNotEnabled).
 	deleteSlot(ctx context.Context, proof *keySlot, mode Mode, record TxHook) error
+	// begin starts a write transaction (Rekey); epoch is how often the vault
+	// got a new data key.
+	begin(ctx context.Context) (*sql.Tx, error)
+	epoch(ctx context.Context) (int64, error)
 	secretRepository
 }
 

@@ -41,7 +41,6 @@ import (
 	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
-	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
 )
@@ -379,6 +378,12 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	if err := authz.DropOldIssuers(ctx, groupIssuers); err != nil {
 		return err
 	}
+	backups := importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
+		Vault: vlt, AppVersion: appVersion()})
+	var vaultKey func(context.Context) ([]byte, error) // nil: no key file is configured
+	if cfg.vaultKeyFile != "" {
+		vaultKey = func(context.Context) ([]byte, error) { return readKeyFile(cfg.vaultKeyFile) }
+	}
 	return api.NewServer(api.Config{
 		OIDC:           sso,
 		SSOProviders:   issuers,
@@ -392,7 +397,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		VaultKeys:      vaultkeys.New(vlt, auditLog),
+		VaultKeys:      compose.VaultKeys(vlt, auditLog, db, backups, vaultKey, logger),
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,
@@ -405,8 +410,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Redfish:        redfish,
 		Discovery:      disc,
 		ImportExport:   importexport.New(importexport.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
-			Vault: vlt, AppVersion: appVersion()}),
+		Backups:        backups,
 		Terminals:      ssh,
 		Telnet:         telnet,
 		Remote:         remote,

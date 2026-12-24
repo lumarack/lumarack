@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -518,6 +519,7 @@ func TestSecretStaysPut(t *testing.T) {
 	e.configure(t, nil)
 	e.configure(t, func(ch *Change) { ch.Secret, ch.Name = nil, "Renamed" })
 	e.want(t, "alice", "alice-password", "")
+	vaulttest.Owns(t, e.db.DB, e.v, StoredSecrets, 1)
 	_, otherCA := newCert(t)
 	for name, change := range map[string]func(*Change){
 		"server":  func(ch *Change) { ch.Servers = []string{"127.0.0.1:1"} },

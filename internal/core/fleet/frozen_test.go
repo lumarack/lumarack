@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"io"
 	"sync"
 	"testing"
@@ -57,6 +58,7 @@ func TestFrozen(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ScheduleID != "s1" {
 		t.Errorf("%+v, %v", list, err)
 	}
+	vaulttest.Owns(t, e.db.DB, e.vlt, StoredSecrets, 1+2) // the command and an output key for each host
 	mu.Lock()
 	if len(ended) != 1 || ended[0].RunID != run || ended[0].Bad != 1 || ended[0].Hosts != 2 || ended[0].Status != StatusComplete {
 		t.Errorf("ended %+v", ended)

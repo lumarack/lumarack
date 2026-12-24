@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"io"
 	"os"
 	"path/filepath"
@@ -972,6 +973,7 @@ func TestRunbookStepOutputEncrypted(t *testing.T) {
 	if len(keys) != 3 {
 		t.Fatalf("%d distinct keys for 3 steps", len(keys))
 	}
+	vaulttest.Owns(t, re.db.DB, re.vlt, StoredSecrets, 2+3+3) // command, parameters, and a key and head for each step
 	// 100 bytes per host: step 0 keeps its 90, step 1 gets the rest and the
 	// cut marker, step 2 only the marker.
 	st := re.steps(t, id)

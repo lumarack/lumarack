@@ -168,3 +168,39 @@ describe('the recovery key', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Unseal the vault first.');
   });
 });
+
+describe('a new data key', () => {
+  const path = '/api/vault/data-key';
+  const done = { secrets: 12, unreadable: 0, backup: 'lumarack-x.db', droppedKey: false, recoveryKey: secret };
+  const dialog = () => within(screen.getByRole('dialog'));
+  const fill = async () => {
+    await fireEvent.input(dialog().getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
+    await fireEvent.click(dialog().getByRole('button', { name: 'Make a new data key' }));
+  };
+
+  it('says what it cannot do, then shows the new recovery key once', async () => {
+    const { server } = await start({ [`POST ${path}`]: { status: 200, body: done } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('This does not protect old copies.');
+    await fireEvent.input(dialog().getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
+    expect(dialog().getByRole('button', { name: 'Make a new data key' })).toBeDisabled();
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await screen.findByText(/12 stored secrets were encrypted again/);
+    expect(server.bodyOf('POST', path)).toEqual({ passphrase: 'the-old-passphrase', dropKey: false });
+    expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
+  });
+
+  it('offers to go on without a key file that cannot be read', async () => {
+    const { server } = await start({
+      [`POST ${path}`]: [{ status: 409, body: { error: 'It cannot read the key now.', code: 'key_needed' } }, { status: 200, body: { ...done, droppedKey: true, recoveryKey: '' } }],
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await fireEvent.click(await screen.findByRole('checkbox', { name: /Go on without it/ }));
+    await fill();
+    await screen.findByText(/does not open the vault any more/);
+    expect(server.writes().at(-1)?.body).toEqual({ passphrase: 'the-old-passphrase', dropKey: true });
+  });
+});

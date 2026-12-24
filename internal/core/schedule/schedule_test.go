@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,6 +186,7 @@ func TestSave(t *testing.T) {
 		t.Fatalf("a user allowed a host: %v", err)
 	}
 	x := e.make(nightly)
+	vaulttest.Owns(t, e.db.DB, e.v, StoredSecrets, 1)
 	if x.Next != time.Date(2026, 12, 25, 2, 0, 0, 0, time.UTC) || x.Command != "secret-tool --token abc" || x.State != Active || len(x.Hosts) != 1 {
 		t.Errorf("%+v", x)
 	}

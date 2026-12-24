@@ -41,7 +41,6 @@ import (
 	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
-	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
@@ -340,12 +339,14 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			logger.Error("closing serial ports", "err", err)
 		}
 	})
+	backups := ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
+		Vault: vlt, AppVersion: opts.Version})
 	cfg := api.Config{
 		Logger:         logger,
 		UI:             opts.UI,
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		VaultKeys:      vaultkeys.New(vlt, auditLog),
+		VaultKeys:      compose.VaultKeys(vlt, auditLog, db, backups, a.desktop.UnsealKey, logger),
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,
@@ -357,15 +358,14 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Redfish:        redfish,
 		Discovery:      disc,
 		ImportExport:   ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
-			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:     ssh,
-		Telnet:        telnet,
-		Remote:        remote,
-		Assistant:     compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
-		RDPClient:     rdp,
-		Recordings:    recordings,
-		RecordingsDir: compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
+		Backups:        backups,
+		Terminals:      ssh,
+		Telnet:         telnet,
+		Remote:         remote,
+		Assistant:      compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
+		RDPClient:      rdp,
+		Recordings:     recordings,
+		RecordingsDir:  compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
 		Runs:            runs,
 		Runbooks:        runbooks,
 		RunbookRuns:     runs,

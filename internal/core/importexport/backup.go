@@ -27,7 +27,9 @@ const (
 	BackupKindDB        = "db"
 	BackupKindEncrypted = "encrypted"
 
-	BackupReasonManual       = "manual"
+	BackupReasonManual = "manual"
+	// BackupReasonRekey: before the vault got a new data key.
+	BackupReasonRekey        = "before_new_data_key"
 	BackupReasonPreMigration = "pre_migration"
 )
 
@@ -37,7 +39,9 @@ const backupTimeLayout = "20060102T150405Z"
 
 // Backup service errors. Their texts are constant.
 var (
-	ErrBackupBusy    = errors.New("another backup is running")
+	ErrBackupBusy = errors.New("another backup is running")
+	// ErrBackupFirst: the backup before a change failed, so nothing changed.
+	ErrBackupFirst   = errors.New("the backup before the change failed")
 	ErrBackupKind    = errors.New("backup kind is not supported")
 	ErrBackupTooSoon = errors.New("a backup was taken less than a minute ago")
 	// ErrBackupExists is what a Snapshotter returns for a name in use.
@@ -214,6 +218,42 @@ func (b *Backups) Create(ctx context.Context, actorID, kind string) (BackupEntry
 	}
 	b.last = b.cfg.Now()
 	return BackupEntry{Name: f.Name, Kind: kind, Reason: BackupReasonManual, Size: f.Size, Created: created}, nil
+}
+
+// Before takes a plain backup and then runs fn, for a change that an older copy
+// must be able to undo (T212). No other backup is taken meanwhile, so none can
+// mix the state before fn with the one after. If the backup fails, fn does not
+// run. The caller has authorized actorID.
+func (b *Backups) Before(ctx context.Context, actorID string, fn func(context.Context) error) (BackupEntry, error) {
+	ev := audit.Event{UserID: actorID, Target: "backup", Action: ActionBackupCreate, Result: "failure",
+		Details: map[string]any{"reason": BackupReasonRekey, "kind": BackupKindDB}}
+	if err := b.cfg.Authz.Authorize(ctx, actorID, rbac.PermManageVault, ""); err != nil {
+		return BackupEntry{}, b.failed(ctx, ev, "forbidden", err)
+	}
+	if !b.mu.TryLock() {
+		return BackupEntry{}, b.failed(ctx, ev, "busy", ErrBackupBusy)
+	}
+	defer b.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backupTimeout)
+	defer cancel()
+	version, err := b.cfg.Store.SchemaVersion(ctx)
+	if err != nil {
+		return BackupEntry{}, errors.Join(ErrBackupFirst, b.failed(ctx, ev, "error", err))
+	}
+	created := b.cfg.Now().UTC().Truncate(time.Second)
+	name := BackupName(created, version)
+	f, err := b.cfg.Store.BackupNamed(ctx, name)
+	if errors.Is(err, ErrBackupExists) {
+		return BackupEntry{}, b.failed(ctx, ev, "busy", fmt.Errorf("%w: %w", ErrBackupBusy, err))
+	}
+	if err != nil {
+		return BackupEntry{}, errors.Join(ErrBackupFirst, b.failed(ctx, ev, "error", err))
+	}
+	if err := b.cfg.Audit.Append(ctx, BackupEvent(actorID, BackupKindDB, BackupReasonRekey, f, nil)); err != nil {
+		_ = b.cfg.Store.RemoveBackup(f.Name)
+		return BackupEntry{}, errors.Join(ErrBackupFirst, ErrNotAudited, err)
+	}
+	return BackupEntry{Name: f.Name, Kind: BackupKindDB, Reason: BackupReasonManual, Size: f.Size, Created: created}, fn(ctx)
 }
 
 func (b *Backups) failed(ctx context.Context, ev audit.Event, code string, err error) error {

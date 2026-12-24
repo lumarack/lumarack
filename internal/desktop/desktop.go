@@ -270,6 +270,16 @@ func (s *Service) Setup(ctx context.Context, passphrase []byte, keychain bool) e
 	return nil
 }
 
+// UnsealKey reads the key of the vault's key slot from the keychain, for a new
+// data key (R0.17, T212). The caller clears it.
+func (s *Service) UnsealKey(context.Context) ([]byte, error) {
+	key, err := s.keychain.Get(s.target)
+	if err != nil {
+		return nil, fmt.Errorf("reading the unseal key from the keychain: %w", err)
+	}
+	return key, nil
+}
+
 // Unlock unseals the vault at launch with the key from the keychain, when
 // setup is done, the vault has a key slot and the keychain holds a key. It
 // returns nil when there is nothing to do (no setup, no key slot, already
