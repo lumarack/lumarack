@@ -62,6 +62,9 @@ const (
 	// a workspace admin's grant is set on the membership (Membership.Fleet);
 	// viewers never do.
 	PermRunFleet Permission = "run_fleet"
+	// PermViewAudit: read and export the audit events of the workspace, and
+	// the reports made from them (R0.14, T177).
+	PermViewAudit Permission = "view_audit"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -70,19 +73,23 @@ const (
 	PermManageVault      Permission = "manage_vault"
 	PermManageWorkspaces Permission = "manage_workspaces"
 	PermManageSettings   Permission = "manage_settings"
+	// PermViewInstanceAudit: read and export every audit event, those of
+	// workspaces the admin is no member of included (R0.14, T177).
+	PermViewInstanceAudit Permission = "view_instance_audit"
 )
 
 // rolePermissions is the roles table of docs/PLAN.md.
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
 		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
-		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true},
+		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true, PermViewAudit: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
 	RoleViewer:   {PermView: true},
 }
 
 var instancePermissions = map[Permission]bool{
 	PermManageUsers: true, PermManageVault: true, PermManageWorkspaces: true, PermManageSettings: true,
+	PermViewInstanceAudit: true,
 }
 
 // IsInstance reports whether p is an instance permission.
