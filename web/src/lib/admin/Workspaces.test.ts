@@ -29,7 +29,12 @@ const workspaces = (...w: unknown[]): Reply => ({ status: 200, body: { workspace
 const member = (id: string, name: string) => ({ id, name, color: '', role: 'admin' });
 const notRequired = { 'GET /api/admin/workspaces/w1/require-totp': { status: 200, body: { required: false } } };
 
+const nav = vi.hoisted(() => ({ replaceState: vi.fn() }));
+vi.mock('$app/navigation', () => nav);
+
 afterEach(() => {
+  history.replaceState(null, '', '/');
+  nav.replaceState.mockClear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -110,6 +115,129 @@ describe('workspaces', () => {
   });
 });
 
+describe('rename and delete', () => {
+  const contents = (blocking: unknown[], lost: unknown[]): Reply => ({ status: 200, body: { blocking, lost } });
+  const two = {
+    ...session,
+    ...notRequired,
+    'GET /api/admin/workspaces/w2/require-totp': { status: 200, body: { required: false } },
+    'GET /api/admin/workspaces': workspaces(ws('w1', 'Lab'), ws('w2', 'Prod')),
+    'GET /api/workspaces': workspaces(member('w1', 'Lab')),
+  };
+  const path = '/api/admin/workspaces/w1';
+
+  async function openDialog(button: string, title: string) {
+    await fireEvent.click(await screen.findByRole('button', { name: button }));
+    return screen.findByRole('dialog', { name: title });
+  }
+
+  it('renames a workspace and tells the shell', async () => {
+    const changed = vi.fn();
+    const server = fakeServer({ ...two, [`PATCH ${path}`]: { status: 200, body: ws('w1', 'Test') } });
+    render(Workspaces, { context: await ctx(shell({ membershipChanged: changed })) });
+    const dialog = await openDialog('Rename Lab', 'Rename Lab');
+    const field = within(dialog).getByLabelText('Workspace name');
+    expect(field).toHaveValue('Lab');
+    expect(within(dialog).getByRole('button', { name: 'Rename' })).toBeDisabled();
+    await fireEvent.input(field, { target: { value: ' Test ' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    expect(await screen.findByText('Lab was renamed to Test.')).toBeInTheDocument();
+    expect(server.bodyOf('PATCH', path)).toEqual({ name: 'Test' });
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it('shows why a name was refused', async () => {
+    fakeServer({ ...two, [`PATCH ${path}`]: { status: 409, body: { error: 'That name is already in use here.' } } });
+    render(Workspaces, { context: await ctx() });
+    const dialog = await openDialog('Rename Lab', 'Rename Lab');
+    await fireEvent.input(within(dialog).getByLabelText('Workspace name'), { target: { value: 'Prod' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('That name is already in use here.');
+  });
+
+  it('offers no delete while something must be moved first', async () => {
+    const server = fakeServer({
+      ...two,
+      [`GET ${path}/contents`]: contents(
+        [
+          { kind: 'hosts', count: 3 },
+          { kind: 'credentials', count: 1 },
+        ],
+        [{ kind: 'members', count: 1 }],
+      ),
+    });
+    render(Workspaces, { context: await ctx() });
+    const dialog = await openDialog('Delete Lab', 'Delete Lab?');
+    const list = await within(dialog).findByRole('list', { name: 'Move or remove first' });
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['3 hosts', '1 credential profile']);
+    expect(within(dialog).queryByRole('button', { name: 'Delete workspace' })).not.toBeInTheDocument();
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('deletes only after the exact name, and leaves ?w=', async () => {
+    history.replaceState(null, '', '/admin?w=w1');
+    const changed = vi.fn();
+    const server = fakeServer({
+      ...two,
+      [`GET ${path}/contents`]: contents(
+        [],
+        [
+          { kind: 'members', count: 2 },
+          { kind: 'runbooks', count: 1 },
+        ],
+      ),
+      [`DELETE ${path}`]: { status: 204 },
+    });
+    render(Workspaces, { context: await ctx(shell({ membershipChanged: changed })) });
+    const dialog = await openDialog('Delete Lab', 'Delete Lab?');
+    const list = await within(dialog).findByRole('list', { name: 'Removed with the workspace' });
+    expect(list).toHaveTextContent('2 members (lose access)');
+    expect(list).toHaveTextContent('1 runbook');
+    expect(dialog).toHaveTextContent('cannot be undone. The audit log keeps its entries.');
+    expect(dialog).not.toHaveTextContent('only workspace');
+    const button = within(dialog).getByRole('button', { name: 'Delete workspace' });
+    const field = within(dialog).getByLabelText('Type Lab to confirm');
+    await fireEvent.input(field, { target: { value: 'lab' } });
+    expect(button).toBeDisabled();
+    await fireEvent.input(field, { target: { value: 'Lab' } });
+    await fireEvent.click(button);
+    expect(await screen.findByText('Lab was deleted.')).toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE ${path}`]);
+    // The server checks what the admin saw and typed.
+    expect(server.bodyOf('DELETE', path)).toEqual({ name: 'Lab', lost: [{ kind: 'members', count: 2 }, { kind: 'runbooks', count: 1 }] });
+    expect(nav.replaceState).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/admin', search: '' }), {});
+    expect(changed).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Workspaces' })).toHaveFocus());
+  });
+
+  it('reads the contents again when the server refuses', async () => {
+    fakeServer({
+      ...two,
+      [`GET ${path}/contents`]: [contents([], []), contents([{ kind: 'hosts', count: 1 }], [])],
+      [`DELETE ${path}`]: { status: 409, body: { error: 'Only empty folders and workspaces can be deleted.' } },
+    });
+    render(Workspaces, { context: await ctx() });
+    const dialog = await openDialog('Delete Lab', 'Delete Lab?');
+    await fireEvent.input(await within(dialog).findByLabelText('Type Lab to confirm'), { target: { value: 'Lab' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete workspace' }));
+    expect(await within(dialog).findByRole('list', { name: 'Move or remove first' })).toHaveTextContent('1 host');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Only empty folders and workspaces can be deleted.');
+  });
+
+  it('warns about the last workspace on the desktop and names no members', async () => {
+    fakeServer({
+      ...session,
+      'GET /api/admin/workspaces': workspaces(ws('w1', 'Local')),
+      [`GET ${path}/contents`]: contents([], [{ kind: 'members', count: 1 }]),
+    });
+    render(Workspaces, { context: await ctx(shell({ desktop: () => true })) });
+    const dialog = await openDialog('Delete Local', 'Delete Local?');
+    await within(dialog).findByLabelText('Type Local to confirm');
+    expect(dialog).toHaveTextContent('This is your only workspace.');
+    expect(dialog).not.toHaveTextContent('member');
+  });
+});
+
 describe('admin page sections', () => {
   it('shows a non-admin nothing and calls no admin route', async () => {
     const server = fakeServer({ 'GET /api/session': { status: 200, body: operator } });
@@ -119,18 +247,21 @@ describe('admin page sections', () => {
     expect(server.calls.some((c) => c.path.startsWith('/api/admin/'))).toBe(false);
   });
 
-  it('has no workspace or user sections on desktop', async () => {
+  it('has workspaces but no user sections on desktop', async () => {
     const server = fakeServer({
       ...session,
       'GET /api/desktop': { status: 200, body: { setupRequired: false, keychainAvailable: false, keychainEnabled: false, vault: 'unsealed' } },
       'GET /api/admin/backups': { status: 200, body: { backups: [] } },
       'GET /api/update': { status: 404 },
+      'GET /api/admin/workspaces': workspaces(ws('w1', 'Local')),
     });
     render(Admin, { context: await ctx(shell({ desktop: () => true })) });
     await screen.findByRole('heading', { name: 'Backups' });
-    expect(screen.queryByRole('heading', { name: 'Workspaces' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Rename Local' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete Local' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create workspace' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Users and sign-in' })).not.toBeInTheDocument();
-    expect(server.calls.some((c) => c.path === '/api/admin/workspaces' || c.path === '/api/admin/users')).toBe(false);
+    expect(server.calls.some((c) => c.path === '/api/admin/users' || c.path === '/api/workspaces' || c.path.includes('require-totp'))).toBe(false);
   });
 });
 
@@ -223,11 +354,11 @@ describe('no workspace', () => {
   });
 
   it.each([
-    ['others', shell({ instanceAdmin: () => false })],
-    ['the desktop app', shell({ desktop: () => true })],
-  ])('has no link for %s', (_, s) => {
+    ['others', shell({ instanceAdmin: () => false }), /Ask an instance admin/],
+    ['the desktop app', shell({ desktop: () => true }), /start it again/],
+  ])('has no link for %s', (_, s, says) => {
     render(NoWorkspace, { context: new Map(shellContext(s)), props: { ask: true } });
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
-    expect(screen.getByText(/Ask an instance admin/)).toBeInTheDocument();
+    expect(screen.getByText(says)).toBeInTheDocument();
   });
 });

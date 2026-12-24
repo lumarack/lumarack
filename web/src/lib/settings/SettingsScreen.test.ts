@@ -60,6 +60,7 @@ describe('the Settings page', () => {
     await waitFor(() => expect(lines.value).toBe('2000'));
     await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
     const dialog = await screen.findByRole('dialog', { name: 'Reset every setting?' });
+    expect(within(dialog).getByRole('button', { name: 'Reset' })).toHaveClass('lr-btn--danger');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset' }));
     await waitFor(() => expect(server.bodyOf('DELETE', path)).toBeDefined());
     expect(lines.value).toBe('5000');

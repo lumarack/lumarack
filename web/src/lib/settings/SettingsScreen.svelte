@@ -18,6 +18,7 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import ThirdPartyNotices from '../auth/ThirdPartyNotices.svelte';
   import { applyTerminalTheme, chooseTheme, type ThemeChoice } from '../shell';
   import { listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
   import {
@@ -80,27 +81,6 @@
   let confirmReset = $state(false);
   /** The last message is a reset's: it shows beside its button, at the bottom. */
   let atReset = $state(false);
-  /** The third-party notices, while their dialog is open. */
-  let notices = $state<string | null>(null);
-
-  /**
-   * Shown in a dialog: following the link would leave the page and end the
-   * open terminals, and the desktop window opens no new tabs. A modified
-   * click still follows it.
-   */
-  async function showNotices(e: MouseEvent) {
-    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-    e.preventDefault();
-    notices = 'Loading…';
-    let text = 'The notices could not be read.';
-    try {
-      const res = await fetch('/third-party-notices.txt', { credentials: 'same-origin', redirect: 'error' });
-      if (res.ok) text = await res.text();
-    } catch {
-      // The message above says so.
-    }
-    if (notices !== null) notices = text;
-  }
   let workspaces = $state<Workspace[]>([]);
   let workspace = $state('');
   let folders = $state<Folder[]>([]);
@@ -429,8 +409,7 @@
   <section aria-labelledby="{uid}-about">
     <h2 id="{uid}-about" class="heading-2">About</h2>
     <p class="body">
-      <a href="/third-party-notices.txt" target="_blank" rel="noopener" onclick={showNotices}>Third-party notices</a>: the licences of the
-      software Lumarack includes.
+      <ThirdPartyNotices />: the licences of the software Lumarack includes.
     </p>
   </section>
 
@@ -441,18 +420,12 @@
   </div>
 </main>
 
-{#if notices !== null}
-  <Dialog title="Third-party notices" wide onClose={() => (notices = null)}>
-    <pre class="notices mono-small">{notices}</pre>
-  </Dialog>
-{/if}
-
 {#if confirmReset}
   <Dialog title="Reset every setting?" onClose={() => (confirmReset = false)}>
     <p class="lr-dialog__body">Your settings go back to their defaults. Hosts, profiles and macros are not touched.</p>
     <div class="lr-dialog__actions">
       <Button onclick={() => (confirmReset = false)}>Cancel</Button>
-      <Button variant="primary" onclick={reset}>Reset</Button>
+      <Button variant="danger" onclick={reset}>Reset</Button>
     </div>
   </Dialog>
 {/if}
@@ -473,12 +446,6 @@
   .settings p,
   .settings h2 {
     margin: 0;
-  }
-
-  .notices {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 
   .muted {

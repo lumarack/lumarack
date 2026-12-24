@@ -26,14 +26,14 @@
   <PageHeader
     title={pages.admin.label}
     icon={pages.admin.icon}
-    description={desktop ? 'Keychain, updates and backups of this computer.' : 'Users, workspaces, sign-in and backups of this server.'}
+    description={desktop ? 'Keychain, updates, workspaces and backups of this computer.' : 'Users, workspaces, sign-in and backups of this server.'}
   />
   {#if admin}
     {#if desktop}<Keychain />{/if}
     {#if desktop}<Updates />{/if}
     {#if !desktop}<Users bind:this={users} />{/if}
+    <Workspaces />
     {#if !desktop}
-      <Workspaces />
       <Directory
         onChange={() => {
           void users?.load();
