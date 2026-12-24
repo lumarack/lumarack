@@ -39,6 +39,9 @@ func TestAlertRoutes(t *testing.T) {
 		cfg.Alerts = alerts.New(alerts.Config{DB: db.DB, Audit: log, Authz: authz, Inventory: inventory.New(db.DB, log, authz), Vault: v})
 		cfg.Schedules = schedule.New(schedule.Config{DB: db.DB, Audit: log, Authz: authz, Vault: v})
 	})
+	if _, err := oh.db.ExecContext(t.Context(), `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u-root', ?, 'admin')`, oh.a.ID); err != nil {
+		t.Fatal(err)
+	}
 	base := "/api/workspaces/" + oh.a.ID
 	const channel = `{"name":"Ops","kind":"slack","enabled":true,"secret":"https://hooks.example/T0/very-secret"}`
 	for _, rt := range []struct{ method, path, body string }{
