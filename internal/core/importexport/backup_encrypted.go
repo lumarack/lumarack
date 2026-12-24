@@ -19,14 +19,26 @@ import (
 // caller (who clears it). The vault must be unsealed. Every outcome is
 // audited, a passphrase that is an unseal secret as passphrase_reused; no
 // passphrase is ever recorded.
-func (b *Backups) CreateEncrypted(ctx context.Context, actorID string, exportPassphrase []byte) (BackupEntry, error) {
+//
+// The file holds every stored credential under a passphrase the caller
+// chose, so it needs what a reveal needs (T189): confirmedBy is how the user
+// just proved again who they are, for the event. With none, a user who may
+// make the backup gets ErrBackupUnconfirmed: the question, not a refusal, so
+// it is no event.
+func (b *Backups) CreateEncrypted(ctx context.Context, actorID string, exportPassphrase []byte, confirmedBy string) (BackupEntry, error) {
 	ev := audit.Event{UserID: actorID, Target: "backup", Action: ActionBackupCreate, Result: "failure",
 		Details: map[string]any{"kind": BackupKindEncrypted, "reason": BackupReasonManual}}
 	if err := b.cfg.Authz.Authorize(ctx, actorID, rbac.PermManageVault, ""); err != nil {
 		return BackupEntry{}, b.failed(ctx, ev, "forbidden", err)
 	}
+	if confirmedBy != "" {
+		ev.Details["confirmed_by"] = confirmedBy
+	}
 	if len(exportPassphrase) < vault.MinExportPassphraseLen || len(exportPassphrase) > vault.MaxPassphraseLen {
 		return BackupEntry{}, b.failed(ctx, ev, "weak_passphrase", ErrBackupPassphrase)
+	}
+	if confirmedBy == "" {
+		return BackupEntry{}, ErrBackupUnconfirmed
 	}
 	if b.cfg.Vault == nil {
 		return BackupEntry{}, b.failed(ctx, ev, "error", errors.New("no vault configured for encrypted backups"))
@@ -74,7 +86,7 @@ func (b *Backups) CreateEncrypted(ctx context.Context, actorID string, exportPas
 		return BackupEntry{}, b.failed(ctx, ev, code, err)
 	}
 	if err := b.cfg.Audit.Append(ctx, BackupEvent(actorID, BackupKindEncrypted, BackupReasonManual, f,
-		map[string]any{"backup_id": meta.ID})); err != nil {
+		map[string]any{"backup_id": meta.ID, "confirmed_by": confirmedBy})); err != nil {
 		_ = b.cfg.Store.RemoveBackup(f.Name)
 		return BackupEntry{}, fmt.Errorf("%w: %w", ErrNotAudited, err)
 	}

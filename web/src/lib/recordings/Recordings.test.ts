@@ -2,9 +2,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { admin, fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { shellContext } from '../shell';
 import Recordings from './Recordings.svelte';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn() }));
+
+const team = vi.hoisted(() => ({ id: '' }));
+vi.mock('../team/team', async (original) => ({
+  ...(await original<typeof import('../team/team')>()),
+  get teamId() {
+    return team.id;
+  },
+}));
 
 /** xterm needs WebGL; the player drives a stand-in that records writes. */
 const xt = vi.hoisted(() => ({ written: [] as string[], resized: [] as [number, number][] }));
@@ -51,14 +60,16 @@ function routes(role: 'admin' | 'operator', extra: Record<string, Reply | Reply[
     [`GET ${ws}/recording-policy`]: { status: 200, body: { mode: 'prod', retentionDays: 90 } },
     [`GET ${ws}/recordings`]: { status: 200, body: [rec, { id: 'bad id', status: 'complete' }] },
     [`GET ${ws}/recordings/${id}/cast`]: { status: 200, text: castText, headers: { 'Content-Type': 'application/x-asciicast' } },
+    [`GET ${ws}/server-tools-policy`]: { status: 200, body: { mode: 'off' } },
     ...extra,
   });
 }
 
-async function start() {
+async function start(instanceAdmin = false) {
   const api = new Api(() => {});
   await api.session();
-  return render(Recordings, { context: apiContext(api) });
+  const context = new Map<symbol, unknown>([...apiContext(api), ...shellContext({ logout: () => {}, instanceAdmin: () => instanceAdmin })]);
+  return render(Recordings, { context });
 }
 
 beforeEach(() => {
@@ -66,7 +77,10 @@ beforeEach(() => {
   xt.written.length = 0;
   xt.resized.length = 0;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  team.id = '';
+});
 
 describe('recordings', () => {
   it('shows an operator the policy as text and their recordings, with hostile names as text', async () => {
@@ -168,5 +182,50 @@ describe('Telnet policy (T9.7)', () => {
     expect(await screen.findByText(/Recording policy applies to the whole workspace/)).toBeInTheDocument();
     expect(screen.getByText(/Telnet setting applies to the whole workspace/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('text download and folder (R0.15)', () => {
+  const folder = '/api/recordings/folder';
+  const open = '/api/desktop/recordings/open';
+
+  it('offers the text download and explains what is recorded; others get no folder', async () => {
+    const srv = routes('operator');
+    await start();
+    const link = await screen.findByRole('link', { name: /Download as text/ });
+    expect(link).toHaveAttribute('href', `${ws}/recordings/${id}/cast?download=text`);
+    expect(screen.getByText(/what appears on the screen, not the keys pressed/)).toBeInTheDocument();
+    expect(screen.getByText(/Passwords typed at a hidden prompt are not/)).toBeInTheDocument();
+    expect(screen.getByText('Recordings are stored encrypted on the server.')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('never what is typed');
+    expect(srv.calls.some((c) => c.path === folder)).toBe(false);
+  });
+
+  it('shows an instance admin the folder, and opens it where the server can', async () => {
+    const srv = routes('admin', {
+      [`GET ${folder}`]: { status: 200, body: { path: '/data/recordings', canOpen: true } },
+      [`POST ${open}`]: [{ status: 204 }, { status: 502, body: { error: 'The folder could not be opened.' } }],
+    });
+    await start(true);
+    expect(await screen.findByText('/data/recordings')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    await waitFor(() => expect(srv.bodyOf('POST', open)).toEqual({}));
+    await fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    expect(await screen.findByText('The folder could not be opened.')).toHaveAttribute('role', 'alert');
+  });
+
+  it('has no button where the folder cannot be opened', async () => {
+    routes('admin', { [`GET ${folder}`]: { status: 200, body: { path: '/data/recordings', canOpen: false } } });
+    await start(true);
+    await screen.findByText('/data/recordings');
+    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+  });
+
+  it('never asks for the folder in a team window', async () => {
+    team.id = 'abcdefgh12345678';
+    const srv = routes('admin');
+    await start(true);
+    await screen.findByText('Recordings are stored encrypted on the server.');
+    expect(srv.calls.some((c) => c.path.includes('recordings/folder'))).toBe(false);
   });
 });

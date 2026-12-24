@@ -3,6 +3,8 @@ package desktop
 import (
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 
 	"github.com/lumarack/lumarack/internal/update"
 )
@@ -51,6 +53,18 @@ func checkLinkURL(u string) error {
 	p, err := url.Parse(u)
 	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Hostname() == "" || p.User != nil {
 		return refused
+	}
+	return nil
+}
+
+// checkFolder accepts the absolute path of a folder that exists, and nothing
+// a shell would run.
+func checkFolder(dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return errors.New("only absolute folders are opened")
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return errors.New("the folder does not exist")
 	}
 	return nil
 }

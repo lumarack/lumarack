@@ -14,7 +14,7 @@
 
 ---
 
-> **Status: release candidate (0.14.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.15.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
@@ -32,10 +32,11 @@ Lumarack is built around three ideas:
 
 ## What it does today
 
-- Encrypted vault (AES-256-GCM envelope encryption, Argon2id) unsealed with a passphrase, or a key file
+- Encrypted vault (AES-256-GCM envelope encryption, Argon2id) unsealed with a passphrase, or a key file, with an optional recovery key
 - Inventory with workspaces, folders, environments (prod, staging, lab), tags and smart folders
 - Multi-user with per-workspace roles (admin, operator, viewer), folder permissions and a hash-chained audit log of every connection, power action, credential view and change, with a page to search it, fixed reports, and export to a file or syslog
 - Installing an SSH key on a host, tried before the host uses it
+- Server tools for Linux hosts: Docker containers, systemd services, the journal, and cron jobs explained in plain words
 - TOTP two-factor login, OpenID Connect single sign-on, and sign-in with LDAP or Active Directory; groups can give roles
 - BMC panels in the browser through an isolating reverse proxy, on per-endpoint host names, with certificates pinned after an admin confirms them
 - Redfish health, temperatures, fans, alerts and power actions across the fleet
@@ -57,14 +58,14 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.14.0-rc.1     # a release candidate
+sudo git checkout v0.15.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d
 sudo docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: it cannot be recovered. Then open `https://lumarack.example.com`, log in and unseal the vault. Then create your first workspace under **Administration**.
+Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: without it, or a recovery key made later, nothing can be recovered. Then open `https://lumarack.example.com`, log in and unseal the vault. Then create your first workspace under **Administration**.
 
 Releases are signed with cosign: check the image's signature and take its digest for `LUMARACK_IMAGE` as shown in [Verifying a release](docs/INSTALL.md#verifying-a-release). [docs/INSTALL.md](docs/INSTALL.md) also covers building from source, getting the certificate (a private CA, ACME DNS-01, or an existing reverse proxy), setup from the shell, unsealing after restarts, upgrades and backups.
 

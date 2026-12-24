@@ -36,6 +36,8 @@ type mode int
 const (
 	modeLogin mode = iota
 	modeLink
+	// modeConfirm: a signed-in user proves again who they are.
+	modeConfirm
 )
 
 // attempt is one pending sign-in, held server-side under the hash of the
@@ -50,9 +52,11 @@ type attempt struct {
 	expires  time.Time
 	started  time.Time
 
-	// Link mode: the user and the session (its token's hash) that began it.
+	// Link and confirm mode: the user and the session (its token's hash) that began it.
 	userID     string
 	sessionRef string
+	// purpose is what a confirmation is for, as StartConfirm got it.
+	purpose string
 	// pending is set once a link-mode callback verified an identity: it
 	// waits for the signed-in user's confirmation (review M4).
 	pending     *auth.Identity
@@ -87,16 +91,16 @@ func handleKey(handle string) string {
 // add stores a and returns the browser handle. At the bounds it first drops
 // expired attempts, then evicts the oldest login-mode attempts, which anyone
 // can create without a session, so that a flood of starts cannot keep a real
-// sign-in out (review M1). Link-mode attempts are never evicted: a signed-in
-// user began them with their password. A user holds one link-mode attempt;
-// a new one replaces the old. ErrBusy only when every slot is link mode.
+// sign-in out (review M1). Link-mode and confirm-mode attempts are never
+// evicted: a signed-in user began them. A user holds one of them; a new one
+// replaces the old. ErrBusy only when no slot is a login's.
 func (s *attempts) add(a *attempt) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if a.mode == modeLink {
+	if a.mode != modeLogin {
 		for k, v := range s.m {
-			if v.mode == modeLink && v.userID == a.userID {
+			if v.mode != modeLogin && v.userID == a.userID {
 				delete(s.m, k)
 			}
 		}
@@ -119,7 +123,7 @@ func (s *attempts) add(a *attempt) (string, error) {
 		}
 	}
 	ttl := loginAttemptTTL
-	if a.mode == modeLink {
+	if a.mode != modeLogin {
 		ttl = attemptTTL
 	}
 	a.expires, a.started = now.Add(ttl), now

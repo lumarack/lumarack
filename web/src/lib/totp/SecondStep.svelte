@@ -2,10 +2,11 @@
   The second step of a login (T1.8b): a code from the authenticator app or a
   recovery code, under the server's pending-login cookie. While the vault is
   sealed only a recovery code can be checked, and an instance admin may
-  unseal from here. Every secret is cleared after each submit.
+  unseal from here, also with the recovery key (R0.15). Every secret is cleared
+  after each submit, except a recovery key with a typing error.
 -->
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { errorText, getApi, type CodeLogin, type SecondFactor } from '../api';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -24,6 +25,8 @@
   let sealed = $state(false);
   let code = $state('');
   let passphrase = $state('');
+  let recovering = $state(false);
+  let recoveryKey = $state('');
   let error = $state('');
   let notice = $state('');
   let busy = $state(false);
@@ -35,6 +38,13 @@
     await tick();
     form?.querySelector('input')?.focus();
   }
+
+  function switchMode() {
+    recovering = !recovering;
+    passphrase = recoveryKey = error = '';
+  }
+
+  onDestroy(() => (code = passphrase = recoveryKey = ''));
 
   onMount(() => {
     sealed = factor.vaultSealed;
@@ -62,15 +72,18 @@
     if (busy) return;
     busy = true;
     error = notice = '';
-    const sent = passphrase;
+    const byKey = recovering;
+    const sent = byKey ? recoveryKey : passphrase;
     passphrase = '';
-    const res = await api.loginUnseal(sent);
+    const res = byKey ? await api.loginUnsealWithRecoveryKey(sent) : await api.loginUnseal(sent);
+    if (res.ok || res.code !== 'invalid_recovery_key') recoveryKey = '';
     busy = false;
     if (!res.ok && res.code === 'login_expired') return onRestart(expired);
     // 409: unsealed already, by another admin.
     if (res.ok || res.status === 409) {
       sealed = false;
       notice = 'The vault is unsealed. Enter the code from your app.';
+      if (res.ok && byKey) notice += ' If the passphrase is lost, set a new one under Administration, Vault.';
       void focusCode();
     } else error = errorText(res);
   }
@@ -103,8 +116,25 @@
   </form>
   {#if sealed && factor.canUnseal}
     <form onsubmit={unseal} aria-label="Unseal the vault">
-      <Input label="Vault passphrase" name="vault-passphrase" type="password" autocomplete="section-vault current-password" required bind:value={passphrase} />
+      {#if recovering}
+        <Input
+          label="Recovery key"
+          name="vault-recovery-key"
+          autocomplete="off"
+          spellcheck="false"
+          autocapitalize="off"
+          maxlength={256}
+          size={76}
+          mono
+          required
+          help="Starts with LRK1. Spaces and dashes do not matter."
+          bind:value={recoveryKey}
+        />
+      {:else}
+        <Input label="Vault passphrase" name="vault-passphrase" type="password" autocomplete="section-vault current-password" required bind:value={passphrase} />
+      {/if}
       <Button type="submit" disabled={busy}>Unseal vault</Button>
+      <Button variant="ghost" disabled={busy} onclick={switchMode}>{recovering ? 'Use the passphrase' : 'Use the recovery key'}</Button>
     </form>
   {/if}
   {#if notice}<p class="body" role="status">{notice}</p>{/if}

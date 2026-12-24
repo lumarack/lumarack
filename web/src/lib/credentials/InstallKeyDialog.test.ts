@@ -254,3 +254,40 @@ describe('install SSH key', () => {
     expect(onSwitched).not.toHaveBeenCalled();
   });
 });
+
+describe('the focus while the preview is read', () => {
+  it('does not rest on the close button, so Enter cannot close the dialog', async () => {
+    let answer!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string) =>
+        path.endsWith('/key-install')
+          ? new Promise<Response>((r) => (answer = r))
+          : Promise.resolve(new Response(JSON.stringify({ profiles: [] }), { headers: { 'Content-Type': 'application/json' } })),
+      ),
+    );
+    const onClose = vi.fn();
+    render(InstallKeyDialog, {
+      props: {
+        workspace: 'w1',
+        hostId: 'h1',
+        hostName: 'web-01',
+        environment: null,
+        endpoints: [endpoint('e1', 22)],
+        onSwitched: vi.fn(),
+        onLogin: vi.fn(),
+        onHostKey: vi.fn(),
+        onClose,
+      },
+      context: apiContext(new Api(() => {})),
+    });
+    const waiting = await screen.findByText('Reading what would be changed…');
+    await waitFor(() => expect(waiting).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Close dialog' })).not.toHaveFocus();
+    // Once read, the focus moves on to the step's own button, not to a way out.
+    const body = (plan() as { body: unknown }).body;
+    answer(new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose a key' })).toHaveFocus());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

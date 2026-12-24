@@ -169,6 +169,8 @@ func backupHarness(t *testing.T) (orgHarness, *store.DB, *vault.Service) {
 		}
 		cfg.Backups = ie.NewBackups(ie.BackupConfig{Store: storeSnap{d}, Audit: log, Authz: authz, Vault: v, AppVersion: "test"})
 	})
+	// Confirmed a moment ago; TestEncryptedBackupNeedsConfirmation asks.
+	oh.srv.confirmed.grant(sessionRef(oh.root))
 	return oh, db, v
 }
 
@@ -189,6 +191,7 @@ func TestEncryptedBackupRoutes(t *testing.T) {
 		{"short passphrase", `{"kind":"encrypted","passphrase":"fifteen-bytes!!"}`, http.StatusBadRequest, "weak_passphrase"},
 		{"no passphrase", `{"kind":"encrypted"}`, http.StatusBadRequest, "invalid"},
 		{"db with passphrase", `{"kind":"db","passphrase":"` + apiExport + `"}`, http.StatusBadRequest, "invalid"},
+		{"db with proof", `{"kind":"db","confirm":{"password":"x"}}`, http.StatusBadRequest, "invalid"},
 		{"path in body", `{"kind":"encrypted","passphrase":"` + apiExport + `","path":"x"}`, http.StatusBadRequest, ""},
 	} {
 		rec := oh.do(t, req{method: "POST", path: path, cookie: oh.root, ctype: js, body: tc.body})

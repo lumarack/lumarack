@@ -21,13 +21,16 @@ import (
 // audits every backup.create and backup.download outcome.
 type Backups interface {
 	Create(ctx context.Context, actorID, kind string) (ie.BackupEntry, error)
-	CreateEncrypted(ctx context.Context, actorID string, exportPassphrase []byte) (ie.BackupEntry, error)
+	// CreateEncrypted: confirmedBy is how the user just confirmed who they
+	// are; with none, ErrBackupUnconfirmed asks for it first.
+	CreateEncrypted(ctx context.Context, actorID string, exportPassphrase []byte, confirmedBy string) (ie.BackupEntry, error)
 	List(ctx context.Context, actorID string) ([]ie.BackupEntry, error)
 	Open(ctx context.Context, actorID, name string) (io.ReadCloser, ie.BackupEntry, error)
 }
 
-// maxBackupBody bounds the create request (T6.1 Decision 8).
-const maxBackupBody = 4 << 10
+// maxBackupBody bounds the create request (T6.1 Decision 8): an export
+// passphrase and a proof of who the user is.
+const maxBackupBody = 8 << 10
 
 // Download bounds: how long one download may take in all (its idle
 // deadline is streamIdle), and how many run at once per process.
@@ -37,13 +40,16 @@ const (
 )
 
 type backupHandlers struct {
-	s         Backups
+	s Backups
+	// confirm asks the user to prove again who they are before an encrypted
+	// backup, which holds every stored credential (T189).
+	confirm   *confirmer
 	logger    *slog.Logger
 	downloads chan struct{}
 }
 
-func newBackupHandlers(s Backups, logger *slog.Logger) *backupHandlers {
-	return &backupHandlers{s: s, logger: logger, downloads: make(chan struct{}, maxBackupDownloads)}
+func newBackupHandlers(s Backups, confirm *confirmer, logger *slog.Logger) *backupHandlers {
+	return &backupHandlers{s: s, confirm: confirm, logger: logger, downloads: make(chan struct{}, maxBackupDownloads)}
 }
 
 // register declares the backup routes. No route serves a .db file and no
@@ -97,6 +103,8 @@ func (h *backupHandlers) list(w http.ResponseWriter, r *http.Request) {
 type createBackupBody struct {
 	Kind       string  `json:"kind"`
 	Passphrase *string `json:"passphrase"`
+	// Confirm is the proof of who the user is, for an encrypted backup.
+	Confirm confirmBody `json:"confirm"`
 }
 
 func (b createBackupBody) String() string {
@@ -126,14 +134,22 @@ func (h *backupHandlers) create(w http.ResponseWriter, r *http.Request) {
 	var e ie.BackupEntry
 	var err error
 	switch {
-	case body.Kind == ie.BackupKindDB && body.Passphrase == nil:
+	case body.Kind == ie.BackupKindDB && body.Passphrase == nil && body.Confirm == (confirmBody{}):
 		e, err = h.s.Create(r.Context(), actor(r), body.Kind)
 	case body.Kind == ie.BackupKindEncrypted && body.Passphrase != nil:
+		by, ok := h.confirm.confirmed(w, r, body.Confirm)
+		if !ok {
+			return
+		}
 		// The request body and the string cannot be wiped reliably; this
 		// copy is cleared once the backup is written.
 		p := []byte(*body.Passphrase)
-		e, err = h.s.CreateEncrypted(r.Context(), actor(r), p)
+		e, err = h.s.CreateEncrypted(r.Context(), actor(r), p, string(by))
 		clear(p)
+		if errors.Is(err, ie.ErrBackupUnconfirmed) {
+			h.confirm.ask(w, r)
+			return
+		}
 	default:
 		// The service refuses and audits an unknown kind as invalid_kind;
 		// a kind with the wrong fields is sent as no kind.

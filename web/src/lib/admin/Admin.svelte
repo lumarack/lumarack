@@ -13,6 +13,7 @@
   import Keychain from './Keychain.svelte';
   import Updates from './Updates.svelte';
   import Users from './Users.svelte';
+  import Vault from './Vault.svelte';
   import Workspaces from './Workspaces.svelte';
 
   const shell = getShell();
@@ -26,7 +27,7 @@
   <PageHeader
     title={pages.admin.label}
     icon={pages.admin.icon}
-    description={desktop ? 'Keychain, updates, workspaces and backups of this computer.' : 'Users, workspaces, sign-in and backups of this server.'}
+    description={desktop ? 'Vault, keychain, updates, workspaces and backups of this computer.' : 'Users, workspaces, sign-in, vault and backups of this server.'}
   />
   {#if admin}
     {#if desktop}<Keychain />{/if}
@@ -42,6 +43,7 @@
       />
       <GroupRoles bind:this={roles} />
     {/if}
+    <Vault />
     <Backups />
   {:else}
     <EmptyState icon={pages.admin.icon} text="Only instance admins can use this page.">

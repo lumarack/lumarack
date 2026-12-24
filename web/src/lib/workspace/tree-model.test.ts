@@ -55,3 +55,40 @@ describe('paths', () => {
     await expect(api.send('POST', 'https://evil.example/api/x')).rejects.toThrow();
   });
 });
+
+describe('shortcut sections', () => {
+  const list = `GET /api/workspaces/w1/favorites`;
+  const host = { id: 'h1', name: 'db-01', folderId: null };
+  const routes = () =>
+    fakeServer({
+      'GET /api/workspaces/w1/folders': { status: 200, body: { folders: [] } },
+      'GET /api/workspaces/w1/smart-folders': { status: 200, body: { smartFolders: [] } },
+      [list]: [{ status: 200, body: { favorites: [host], recent: [host] } }, { status: 200, body: { favorites: [host], recent: [] } }],
+    });
+
+  it.each([
+    [true, true, ['favorites', 'recent']],
+    [false, true, ['recent']],
+    [true, false, ['favorites']],
+    [false, false, []],
+  ])('shows favourites %s and recent %s', async (favourites, recent, keys) => {
+    routes();
+    const m = new TreeModel(new Api(() => {}), 'w1', () => ({ favourites, recent }));
+    await m.load();
+    await vi.waitFor(() => expect(m.recent).toHaveLength(1));
+    expect(m.rows.filter((r) => r.kind === 'favorites' || r.kind === 'recent').map((r) => r.key)).toEqual(keys);
+    // Hiding a section forgets nothing.
+    expect(m.isFavorite('h1')).toBe(true);
+  });
+
+  it('forgets cleared recent hosts at once and keeps the favourites', async () => {
+    routes();
+    const m = new TreeModel(new Api(() => {}), 'w1');
+    await m.load();
+    await vi.waitFor(() => expect(m.recent).toHaveLength(1));
+    m.forgetRecent();
+    expect(m.recent).toEqual([]);
+    expect(m.rows.some((r) => r.kind === 'recent')).toBe(false);
+    expect(m.favorites).toHaveLength(1);
+  });
+});

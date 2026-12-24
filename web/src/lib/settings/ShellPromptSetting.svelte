@@ -22,41 +22,43 @@
 
 <section aria-labelledby="{uid}-title">
   <h2 id="{uid}-title" class="heading-2">Shell prompt</h2>
-  <div class="lr-field">
-    <label class="lr-field__label" for="{uid}-style">Prompt style</label>
-    <select
-      id="{uid}-style"
-      class="lr-input"
-      value={prefs.style}
-      aria-describedby="{uid}-style-help"
-      onchange={(e) => save({ style: e.currentTarget.value as PromptStyle })}
-    >
-      {#each promptStyles as s (s)}<option value={s}>{promptStyleNames[s]}</option>{/each}
-    </select>
-    <p id="{uid}-style-help" class="lr-field__help">
-      It shows the user, host, directory, git branch and a failed command’s exit code. Off shows none, even where a folder or
-      host turns it on.
-    </p>
-  </div>
+  <div class="group">
+    <div class="lr-field">
+      <label class="lr-field__label" for="{uid}-style">Prompt style</label>
+      <select
+        id="{uid}-style"
+        class="lr-input"
+        value={prefs.style}
+        aria-describedby="{uid}-style-help"
+        onchange={(e) => save({ style: e.currentTarget.value as PromptStyle })}
+      >
+        {#each promptStyles as s (s)}<option value={s}>{promptStyleNames[s]}</option>{/each}
+      </select>
+      <p id="{uid}-style-help" class="lr-field__help">
+        It shows the user, host, directory, git branch and a failed command’s exit code. Off shows none, even where a folder or
+        host turns it on.
+      </p>
+    </div>
 
-  <div
-    class="preview mono-small"
-    role="img"
-    aria-label={prefs.style === 'off' ? 'Preview: the shell’s own prompt' : `Preview of the ${promptStyleNames[prefs.style]} prompt`}
-  >
-    {#if prefs.style === 'off'}
-      <span>ann@web-01:~/site$</span>
-    {:else if prefs.style === 'plain'}
-      <span><span class="who-text">ann@web-01</span>:<span class="dir-text">~/site</span> (main) $</span>
-    {:else}
-      <span class="seg who">ann@web-01</span>
-      {#if prefs.style === 'powerline'}<span class="arrow who-dir"></span>{/if}
-      <span class="seg dir">~/site</span>
-      {#if prefs.style === 'powerline'}<span class="arrow dir-git"></span>{/if}
-      <span class="seg git">main</span>
-      {#if prefs.style === 'powerline'}<span class="arrow git-end"></span>{/if}
-      <span class="sign">$</span>
-    {/if}
+    <div
+      class="preview mono-small"
+      role="img"
+      aria-label={prefs.style === 'off' ? 'Preview: the shell’s own prompt' : `Preview of the ${promptStyleNames[prefs.style]} prompt`}
+    >
+      {#if prefs.style === 'off'}
+        <span>ann@web-01:~/site$</span>
+      {:else if prefs.style === 'plain'}
+        <span><span class="who-text">ann@web-01</span>:<span class="dir-text">~/site</span> (main) $</span>
+      {:else}
+        <span class="seg who">ann@web-01</span>
+        {#if prefs.style === 'powerline'}<span class="arrow who-dir"></span>{/if}
+        <span class="seg dir">~/site</span>
+        {#if prefs.style === 'powerline'}<span class="arrow dir-git"></span>{/if}
+        <span class="seg git">main</span>
+        {#if prefs.style === 'powerline'}<span class="arrow git-end"></span>{/if}
+        <span class="sign">$</span>
+      {/if}
+    </div>
   </div>
 
   {#if local}
@@ -71,21 +73,23 @@
       <span>Use it in local terminals</span>
     </label>
   {/if}
-  <label class="check body" for="{uid}-ssh">
-    <input
-      id="{uid}-ssh"
-      type="checkbox"
-      checked={prefs.ssh}
-      disabled={prefs.style === 'off'}
-      aria-describedby="{uid}-ssh-help"
-      onchange={(e) => save({ ssh: e.currentTarget.checked })}
-    />
-    <span>Use it on SSH hosts that have no setting of their own</span>
-  </label>
-  <p id="{uid}-ssh-help" class="lr-field__help">
-    Never on prod hosts. A folder’s or host’s “Shell prompt” setting wins. It works with bash and zsh; a host’s own prompt
-    setup may replace it.
-  </p>
+  <div class="group">
+    <label class="check body" for="{uid}-ssh">
+      <input
+        id="{uid}-ssh"
+        type="checkbox"
+        checked={prefs.ssh}
+        disabled={prefs.style === 'off'}
+        aria-describedby="{uid}-ssh-help"
+        onchange={(e) => save({ ssh: e.currentTarget.checked })}
+      />
+      <span>Use it on SSH hosts that have no setting of their own</span>
+    </label>
+    <p id="{uid}-ssh-help" class="lr-field__help">
+      Never on prod hosts. A folder’s or host’s “Shell prompt” setting wins. It works with bash and zsh; a host’s own prompt
+      setup may replace it.
+    </p>
+  </div>
   <p class="small muted" role="status">{saved}</p>
 </section>
 
@@ -100,6 +104,12 @@
     border: 1px solid var(--border-100);
     border-radius: var(--radius-lg);
     flex: none;
+  }
+
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
 
   h2,

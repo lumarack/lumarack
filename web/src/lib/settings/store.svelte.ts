@@ -44,6 +44,8 @@ export interface Settings {
   statsPlacement?: Placement;
   macroBar?: boolean;
   macroBarPlacement?: Placement;
+  showRecent?: boolean;
+  showFavourites?: boolean;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -73,6 +75,8 @@ const checks: Record<keyof Settings, (v: unknown) => boolean> = {
   statsPlacement: oneOf(placements),
   macroBar: bool,
   macroBarPlacement: oneOf(placements),
+  showRecent: bool,
+  showFavourites: bool,
 };
 
 /** A copy of v holding only the known fields with values within bounds. */
@@ -208,6 +212,12 @@ export class UserSettings {
   }
   get reconnect() {
     return this.values.reconnect ?? true;
+  }
+  get showRecent() {
+    return this.values.showRecent ?? true;
+  }
+  get showFavourites() {
+    return this.values.showFavourites ?? true;
   }
   get macroBar() {
     return this.values.macroBar ?? true;

@@ -37,13 +37,15 @@
     hosts: { id: string; name: string }[];
     /** Text the user selected, for Explain. Nothing else is ever filled in. */
     text?: string;
+    /** What is wanted when the panel opens; without it, the text decides. */
+    initialKind?: Kind;
     onClose: () => void;
     /** Each is absent where the user could not use that editor. */
     onRun?: (command: string, hostIds: string[]) => void;
     onMacro?: (body: string) => void;
     onRunbook?: (yaml: string) => void;
   }
-  let { workspace, hosts, text = '', onClose, onRun, onMacro, onRunbook }: Props = $props();
+  let { workspace, hosts, text = '', initialKind, onClose, onRun, onMacro, onRunbook }: Props = $props();
 
   const pollMs = 700;
   /** Failed reads in a row before the request is given up. */
@@ -52,7 +54,7 @@
   const api = getApi();
   const uid = $props.id();
 
-  let kind = $state<Kind>(untrack(() => (text ? 'explain' : 'command')));
+  let kind = $state<Kind>(untrack(() => initialKind ?? (text ? 'explain' : 'command')));
   let question = $state('');
   let selected = $state(untrack(() => text));
   let chosen = $state.raw(untrack(() => hosts.slice(0, maxHosts)));

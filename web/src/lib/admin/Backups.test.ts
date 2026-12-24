@@ -120,6 +120,7 @@ describe('backups', () => {
       'GET /api/admin/directory': { status: 200, body: { enabled: false, name: '', kind: '', servers: null, tls: '', ca: '', bind: '', bindDn: '', upnSuffix: '', baseDn: '', userFilter: '', loginAttr: '', groupBase: '', provision: false, maxFailures: 0, configured: false, hasSecret: false, check: null } },
       'GET /api/admin/group-mappings': { status: 200, body: { mappings: [], providers: [] } },
       'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
+      'GET /api/vault/recovery-key': { status: 200, body: { exists: false } },
       'POST /api/admin/backups': [
         { status: 423, body: { error: 'Unseal the vault before creating an encrypted backup.', code: 'sealed' } },
         { status: 201, body: entry(lrbk, 'encrypted') },
@@ -151,5 +152,90 @@ describe('backups', () => {
     for (const spy of logs) expect(JSON.stringify(spy.mock.calls)).not.toContain('horse');
     expect(document.body.innerHTML).not.toContain('horse');
     await waitFor(() => expect(location.href).not.toContain('horse'));
+  });
+
+  const need = (method: string, more = {}): Reply => ({
+    status: 403,
+    body: { error: 'Confirm that it is you first.', code: 'confirm_required', method, ...more },
+  });
+
+  async function submit(...replies: Reply[]) {
+    const server = fakeServer({
+      'GET /api/session': { status: 200, body: admin },
+      'GET /api/admin/backups': [list(), list(entry(lrbk, 'encrypted'))],
+      'POST /api/admin/backups': replies,
+      'POST /api/confirm/provider': { status: 500, body: { error: 'No.' } },
+    });
+    await start();
+    await screen.findByText('No backups yet.');
+    await type('Export passphrase', passphrase);
+    await type('Export passphrase again', passphrase);
+    await fireEvent.click(createEncrypted());
+    return { server, dialog: await screen.findByRole('dialog') };
+  }
+  const bodies = (server: ReturnType<typeof fakeServer>) => server.writes().map((w) => JSON.parse(String(w.init.body)));
+
+  it('asks who the user is and sends the backup again with the proof', async () => {
+    const { server, dialog } = await submit(
+      need('password_code'),
+      { status: 403, body: { error: 'The code is wrong.', code: 'wrong_code' } },
+      { status: 201, body: entry(lrbk, 'encrypted') },
+    );
+    expect(document.body.innerHTML).not.toContain('horse');
+    for (const code of ['000000', '123456']) {
+      await type('Your password', 'login-secret');
+      await type('Code or recovery code', code);
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and create' }));
+      expect(value('Your password')).toBe('');
+      if (code === '000000') {
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('The code is wrong.');
+        await waitFor(() => expect(screen.getByLabelText('Code or recovery code')).toHaveFocus());
+      }
+    }
+    expect(await screen.findByText(`Created ${lrbk}.`)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const sent = { kind: 'encrypted', passphrase };
+    expect(bodies(server)).toEqual([
+      sent,
+      { ...sent, confirm: { password: 'login-secret', code: '000000' } },
+      { ...sent, confirm: { password: 'login-secret', code: '123456' } },
+    ]);
+  });
+
+  it('forgets the export passphrase when the confirmation is cancelled', async () => {
+    const { server, dialog } = await submit(need('passphrase'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(value('Export passphrase')).toBe('');
+    expect(createEncrypted()).toBeDisabled();
+    expect(server.writes()).toHaveLength(1);
+  });
+
+  it('closes the confirmation when the backup itself is refused', async () => {
+    const { dialog } = await submit(need('password'), {
+      status: 429,
+      body: { error: 'A backup was tried less than a minute ago. Try again shortly.', code: 'too_soon' },
+    });
+    await type('Your password', 'login-secret');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and create' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const section = screen.getByRole('region', { name: 'Backups' });
+    expect(within(section).getByRole('alert')).toHaveTextContent(/try again/i);
+  });
+
+  it('says that a backup may still be running when the request ran out of time', async () => {
+    const { dialog } = await submit(need('password'), { status: 503, body: { error: 'The request took too long.' } });
+    await type('Your password', 'login-secret');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and create' }));
+    expect(await screen.findByText(/may still be running/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: `Download ${lrbk}` })).toBeInTheDocument();
+  });
+
+  it('tells the sign-in provider that a backup is confirmed', async () => {
+    const { server, dialog } = await submit(need('provider', { provider: 'corp', providerName: 'Corp SSO' }));
+    expect(dialog).toHaveTextContent('comes back to Administration');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm at Corp SSO' }));
+    await waitFor(() => expect(server.bodyOf('POST', '/api/confirm/provider')).toEqual({ for: 'backup' }));
   });
 });

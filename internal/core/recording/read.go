@@ -86,7 +86,17 @@ func (s *Service) List(ctx context.Context, actorID, workspaceID string) ([]Info
 	return out, nil
 }
 
-// Read returns a recording's .cast data for actorID to play or download:
+// Use is what a recording is read for, as its event says.
+type Use string
+
+// Uses. A download as text is made from the same checked data.
+const (
+	UsePlay         Use = "play"
+	UseDownload     Use = "download"
+	UseDownloadText Use = "download_text"
+)
+
+// Read returns a recording's .cast data, or its text for UseDownloadText, for actorID to play or download:
 // the recording's own user (view) or a member with view_recordings; anyone
 // else gets ErrNotFound. The file's SHA-256 must match the row and the
 // ssh.recording end event at the row's audit seq, and every chunk must
@@ -94,12 +104,9 @@ func (s *Service) List(ctx context.Context, actorID, workspaceID string) ([]Info
 // incomplete; otherwise ErrTampered. Nothing is returned before the whole
 // file is checked. Every read, refused or not, writes ssh.recording.read
 // (T66, T67); a success that cannot be audited returns no data.
-func (s *Service) Read(ctx context.Context, actorID, workspaceID, recID string, download bool) (Info, []byte, error) {
+func (s *Service) Read(ctx context.Context, actorID, workspaceID, recID string, use Use) (Info, []byte, error) {
 	ev := newEvent(ActionRead, actorID, workspaceID, "recording:"+auditID(recID))
-	ev.Details["recording"], ev.Details["mode"] = auditID(recID), "play"
-	if download {
-		ev.Details["mode"] = "download"
-	}
+	ev.Details["recording"], ev.Details["mode"] = auditID(recID), string(use)
 	if err := rbac.AuthorizePerHost(ctx, s.cfg.Authz, actorID, rbac.PermView, workspaceID); err != nil {
 		return Info{}, nil, s.failure(ctx, ev, "forbidden", err)
 	}
@@ -129,6 +136,15 @@ func (s *Service) Read(ctx context.Context, actorID, workspaceID, recID string, 
 	data, reason, err := s.open(ctx, info)
 	if err != nil {
 		return Info{}, nil, s.failure(ctx, ev, reason, err)
+	}
+	if use == UseDownloadText {
+		// While the read's place is held, since it takes memory too.
+		plain, err := Text(ctx, data)
+		zero(data)
+		if err != nil {
+			return Info{}, nil, s.failure(ctx, ev, "not_converted", err)
+		}
+		data = plain
 	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()

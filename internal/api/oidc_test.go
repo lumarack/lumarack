@@ -26,7 +26,7 @@ type fakeOIDC struct {
 	confirmErr   error
 	pendingErr   error
 
-	gotHandle, gotState, gotCode, gotIDPError, gotSession, gotHeld string
+	gotHandle, gotState, gotCode, gotIDPError, gotSession, gotHeld, gotPurpose string
 
 	throttled []string // provider and client of each throttled event
 }
@@ -43,6 +43,14 @@ func (f *fakeOIDC) Start(_ context.Context, _, heldRef string) (string, string, 
 		return "", "", f.startErr
 	}
 	return "https://idp.example.com/authorize?state=s", "handle-1", nil
+}
+
+func (f *fakeOIDC) StartConfirm(_ context.Context, provider, _, sessionRef, purpose string) (string, string, error) {
+	f.gotSession, f.gotPurpose = sessionRef, purpose
+	if f.startErr != nil {
+		return "", "", f.startErr
+	}
+	return "https://idp.example.com/authorize?prompt=login&confirm=" + provider, "handle-3", nil
 }
 
 func (f *fakeOIDC) StartLink(_ context.Context, _, _, sessionRef string, pw []byte) (string, string, error) {

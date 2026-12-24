@@ -69,6 +69,22 @@ describe('workspaces', () => {
     expect(screen.queryByRole('button', { name: 'Join Lab as admin' })).not.toBeInTheDocument();
   });
 
+  it('creates a workspace on the desktop without the membership routes', async () => {
+    const changed = vi.fn();
+    const server = fakeServer({
+      ...session,
+      'GET /api/admin/workspaces': [workspaces(ws('w1', 'Local')), workspaces(ws('w1', 'Local'), ws('w2', 'Lab'))],
+      'POST /api/admin/workspaces': { status: 201, body: ws('w2', 'Lab') },
+    });
+    render(Workspaces, { context: await ctx(shell({ desktop: () => true, membershipChanged: changed })) });
+    await createNamed('Lab');
+    expect(await screen.findByText('Lab was created.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Rename Lab' })).toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`)).toEqual(['POST /api/admin/workspaces']);
+    expect(server.calls.some((c) => c.path === '/api/workspaces')).toBe(false);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it('keeps the Join button when the join fails after the create', async () => {
     fakeServer({
       ...session,
@@ -259,7 +275,7 @@ describe('admin page sections', () => {
     await screen.findByRole('heading', { name: 'Backups' });
     expect(await screen.findByRole('button', { name: 'Rename Local' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete Local' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Create workspace' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create workspace' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Users and sign-in' })).not.toBeInTheDocument();
     expect(server.calls.some((c) => c.path === '/api/admin/users' || c.path === '/api/workspaces' || c.path.includes('require-totp'))).toBe(false);
   });
@@ -353,9 +369,15 @@ describe('no workspace', () => {
     expect(screen.queryByText(/Ask an instance admin/)).not.toBeInTheDocument();
   });
 
+  it('sends the desktop user to Administration too', () => {
+    render(NoWorkspace, { context: new Map(shellContext(shell({ desktop: () => true }))), props: { ask: true } });
+    expect(screen.getByRole('link', { name: 'Administration' })).toHaveAttribute('href', '/admin');
+    expect(screen.getByText(/start it again/)).toBeInTheDocument();
+  });
+
   it.each([
     ['others', shell({ instanceAdmin: () => false }), /Ask an instance admin/],
-    ['the desktop app', shell({ desktop: () => true }), /start it again/],
+    ['the desktop app for a non-admin', shell({ desktop: () => true, instanceAdmin: () => false }), /start it again/],
   ])('has no link for %s', (_, s, says) => {
     render(NoWorkspace, { context: new Map(shellContext(s)), props: { ask: true } });
     expect(screen.queryByRole('link')).not.toBeInTheDocument();

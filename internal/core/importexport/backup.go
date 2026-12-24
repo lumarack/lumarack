@@ -45,6 +45,9 @@ var (
 	// ErrBackupPassphrase means the export passphrase is shorter than
 	// vault.MinExportPassphraseLen or longer than vault.MaxPassphraseLen.
 	ErrBackupPassphrase = errors.New("the export passphrase must be 16 to 1024 bytes")
+	// ErrBackupUnconfirmed means the user may make an encrypted backup but
+	// has not proved again who they are.
+	ErrBackupUnconfirmed = errors.New("the encrypted backup needs a fresh confirmation")
 	// ErrBackupNotFound means no downloadable backup has that name.
 	ErrBackupNotFound = errors.New("no such encrypted backup")
 )

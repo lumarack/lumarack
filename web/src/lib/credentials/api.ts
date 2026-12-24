@@ -164,8 +164,60 @@ export async function publicKey(api: Api, ws: string, id: string): Promise<ApiRe
   return mapped(await api.send('POST', `${one(ws, id)}/public-key`, {}, ok), (d) => d.publicKey);
 }
 
-/** The profile's secret; audited by the server as credential.reveal (T15). */
-export async function revealSecret(api: Api, ws: string, id: string): Promise<ApiResult<string>> {
-  const ok = (d: unknown): d is { secret: string } => isObj(d) && isStr(d.secret);
-  return mapped(await api.send('POST', `${one(ws, id)}/reveal`, {}, ok), (d) => d.secret);
+const methods = ['passphrase', 'password', 'password_code', 'directory', 'directory_code', 'provider', 'none'] as const;
+export type ConfirmMethod = (typeof methods)[number];
+
+/** How the server asks the user to prove again who they are before a reveal or an encrypted backup. */
+export interface Confirm {
+  method: ConfirmMethod;
+  providerName: string;
+  message: string;
+}
+
+/** The proof sent along; empty relies on a confirmation of the last 5 minutes. */
+export type Proof = { passphrase?: string; password?: string; code?: string };
+
+/** The confirmation a refusal asks for, or null. */
+export function confirmOf(v: unknown): Confirm | null {
+  if (!isObj(v) || v.code !== 'confirm_required' || !methods.includes(v.method as ConfirmMethod)) return null;
+  const providerName = isStr(v.providerName) ? v.providerName.slice(0, 100) : '';
+  return { method: v.method as ConfirmMethod, providerName, message: isStr(v.error) ? v.error.slice(0, 300) : '' };
+}
+
+/**
+ * The profile's secret; audited by the server as credential.reveal (T15).
+ * A refusal that asks for a confirmation says which one in confirm.
+ */
+export async function revealSecret(
+  api: Api,
+  ws: string,
+  id: string,
+  proof: Proof = {},
+): Promise<ApiResult<string> & { confirm?: Confirm }> {
+  const res = await api.sendExplained(`${one(ws, id)}/reveal`, proof);
+  if (!res.ok) {
+    const confirm = res.status === 403 ? confirmOf(res.body) : null;
+    return confirm ? { ...res, confirm } : res;
+  }
+  const d = res.data;
+  if (!isObj(d) || !isStr(d.secret)) return { ok: false, kind: 'error', status: res.status, message: badAnswer };
+  return { ok: true, status: res.status, data: d.secret };
+}
+
+const badAnswer = 'The server sent an answer that cannot be used.';
+
+/**
+ * Where to confirm at the sign-in provider; only an https address is
+ * accepted. purpose decides the page the provider comes back to.
+ */
+export async function confirmAtProvider(api: Api, purpose?: 'backup'): Promise<ApiResult<string>> {
+  const ok = (d: unknown): d is { url: string } => isObj(d) && isStr(d.url);
+  const res = await api.send('POST', '/api/confirm/provider', purpose ? { for: purpose } : {}, ok);
+  if (!res.ok) return res;
+  try {
+    if (new URL(res.data.url).protocol !== 'https:') throw new Error('not https');
+  } catch {
+    return { ok: false, kind: 'error', status: res.status, message: 'The server sent a sign-in address that cannot be used.' };
+  }
+  return mapped(res, (d) => d.url);
 }

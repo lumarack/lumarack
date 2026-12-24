@@ -46,6 +46,7 @@
   import SetupForm from './SetupForm.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
   import VaultBanner from './VaultBanner.svelte';
+  import NewPassphraseOffer from './NewPassphraseOffer.svelte';
   import { page } from '$app/state';
   import { forgetHandoff } from '../macros/handoff';
   import { forgetJobs } from '../terminal/file-jobs.svelte';
@@ -72,6 +73,8 @@
   const path = $derived(page.url?.pathname || '/');
   let session = $state<Session | null>(null);
   let vault = $state<VaultState | null>(null);
+  /** The recovery key that just unsealed, until a new passphrase is set or declined (R0.15). */
+  let recoveryKey = $state('');
   let error = $state('');
   /** Confirms a finished action, such as a password change. */
   let notice = $state('');
@@ -110,6 +113,7 @@
     userSettings.forget();
     highlightOpen = false;
     aboutOpen = false;
+    recoveryKey = '';
     forgetHandoff();
     forgetJobs();
     setChannelUser('');
@@ -212,6 +216,7 @@
       userSettings.forget();
       highlightOpen = false;
       aboutOpen = false;
+      recoveryKey = '';
       forgetHandoff();
       forgetJobs();
       openTerminals = 0;
@@ -224,6 +229,7 @@
     vault = null;
     scheduleExpiry(s.expiresAt);
     if (s.passwordChangeRequired) {
+      recoveryKey = '';
       view = 'password';
       return;
     }
@@ -339,8 +345,11 @@
     const gen = generation;
     const res = await api.vaultStatus();
     if (gen !== generation || !session) return;
-    if (res.ok) vault = res.data.state;
-    else if (res.kind !== 'unauthorized') error = `The vault status could not be read. ${errorText(res)}`;
+    if (res.ok) {
+      vault = res.data.state;
+      // Sealed again: the offer to set a new passphrase is over.
+      if (vault === 'sealed') recoveryKey = '';
+    } else if (res.kind !== 'unauthorized') error = `The vault status could not be read. ${errorText(res)}`;
   }
 
   async function start() {
@@ -404,6 +413,7 @@
     if (!res.ok) error = `The vault could not be locked. ${errorText(res)}`;
     else {
       // Lock ends the terminals; their scrollback goes too.
+      recoveryKey = '';
       forgetHandoff();
       forgetJobs();
       epoch++;
@@ -459,6 +469,7 @@
     }
     if (!desktop) return;
     // Another window pressed Lock: this one's scrollback goes too.
+    recoveryKey = '';
     forgetHandoff();
     forgetJobs();
     openTerminals = 0;
@@ -467,6 +478,7 @@
   });
 
   onDestroy(() => {
+    recoveryKey = '';
     document.removeEventListener('visibilitychange', recheckUser);
     window.removeEventListener('focus', recheckUser);
     clearTimeout(lockHeard);
@@ -609,7 +621,20 @@
     {#key `${session.user.id}:${epoch}`}
       <div class="screens" hidden={view !== 'workspace'}>
         {#if vault === 'sealed'}
-          <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} />
+          <VaultBanner admin={session.user.instanceAdmin} onChange={refreshVault} onRecovered={(key) => (recoveryKey = key)} />
+        {/if}
+        {#if recoveryKey}
+          <NewPassphraseOffer
+            {recoveryKey}
+            onDone={(changed) => {
+              recoveryKey = '';
+              if (changed) notice = 'The vault passphrase was changed.';
+            }}
+            onExpired={() => {
+              recoveryKey = '';
+              notice = 'To set a new vault passphrase, open Administration, Vault, and choose "I lost the passphrase".';
+            }}
+          />
         {/if}
         {#if desktop && session.user.instanceAdmin && view === 'workspace'}
           <UpdateNotice />

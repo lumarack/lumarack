@@ -3,6 +3,7 @@
 // export passphrase is sent once in the create request and never kept,
 // stored or logged here (T10).
 import type { Api, ApiResult } from '../api';
+import { confirmOf, type Confirm, type Proof } from '../credentials/api';
 
 export type BackupKind = 'db' | 'encrypted';
 export type BackupReason = 'manual' | 'pre_migration';
@@ -66,10 +67,24 @@ export async function createDBBackup(api: Api): Promise<ApiResult<Backup>> {
   return res.ok ? { ...res, data: backupOf(res.data)! } : res;
 }
 
-/** An encrypted backup sealed under the export passphrase. */
-export async function createEncryptedBackup(api: Api, passphrase: string): Promise<ApiResult<Backup>> {
-  const res = await api.send('POST', '/api/admin/backups', { kind: 'encrypted', passphrase }, isEntry);
-  return res.ok ? { ...res, data: backupOf(res.data)! } : res;
+/**
+ * An encrypted backup sealed under the export passphrase. It holds every
+ * stored credential, so the server may ask who the user is first (T189);
+ * confirm then says how.
+ */
+export async function createEncryptedBackup(
+  api: Api,
+  passphrase: string,
+  proof?: Proof,
+): Promise<ApiResult<Backup> & { confirm?: Confirm }> {
+  const res = await api.sendExplained('/api/admin/backups', { kind: 'encrypted', passphrase, ...(proof && { confirm: proof }) });
+  if (!res.ok) {
+    const confirm = res.status === 403 ? confirmOf(res.body) : null;
+    return confirm ? { ...res, confirm } : res;
+  }
+  const backup = isEntry(res.data) ? backupOf(res.data) : null;
+  if (!backup) return { ok: false, kind: 'error', status: res.status, message: 'The server sent an answer that cannot be used.' };
+  return { ok: true, status: res.status, data: backup };
 }
 
 /** The same-origin download URL of an encrypted backup; null for anything else, so a .db never gets a link. */

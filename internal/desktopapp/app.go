@@ -36,9 +36,12 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/serialx"
+	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
@@ -85,6 +88,9 @@ type Options struct {
 	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
 	// the route out.
 	OpenLink func(string) error
+	// OpenFolder shows a folder in the file manager (desktop.OpenFolder);
+	// nil leaves the button out.
+	OpenFolder func(string) error
 	// Clipboard reads the clipboard's text for a paste with the right mouse
 	// button (api.Config DesktopClipboard); nil leaves the route out.
 	Clipboard func(ctx context.Context) (string, error)
@@ -118,7 +124,10 @@ type Options struct {
 
 // App is the assembled desktop app.
 type App struct {
-	handler  http.Handler
+	handler http.Handler
+	// cfg is what the API was built with, for the test that compares it
+	// with the server's.
+	cfg      api.Config
 	desktop  *desktop.Service
 	logger   *slog.Logger
 	closers  []func()
@@ -265,11 +274,16 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	a.closers = append(a.closers, stopRecordings)
 	// Appended after the recordings, so it runs before them: running
 	// command runs end as interrupted before the database closes (T9.3b).
-	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, nil, nil, logger)
+	runbooks := runbook.New(db.DB, auditLog)
+	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, runbooks, orgs, logger)
 	if err != nil {
 		return nil, err
 	}
 	a.closers = append(a.closers, stopRuns)
+
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv,
+		Logger: logger})
+	a.closers = append(a.closers, tools.Close)
 
 	// The update notice (T8.D6): nothing is checked until the user said
 	// yes, and never in a build without a release version. It stops
@@ -319,6 +333,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UI:           opts.UI,
 		Auth:         users,
 		Vault:        api.VaultService(vlt),
+		VaultKeys:    vaultkeys.New(vlt, auditLog),
 		RBAC:         authz,
 		Org:          orgs,
 		Inventory:    inv,
@@ -331,19 +346,23 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:       ssh,
-		Telnet:          telnet,
-		Remote:          remote,
-		Assistant:       compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
-		RDPClient:       rdp,
-		Recordings:      recordings,
+		Terminals:     ssh,
+		Telnet:        telnet,
+		Remote:        remote,
+		Assistant:     compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
+		RDPClient:     rdp,
+		Recordings:    recordings,
+		RecordingsDir: compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
 		Runs:            runs,
+		Runbooks:        runbooks,
+		RunbookRuns:     runs,
 		Layouts:         userPrefs,
 		Macros:          macro.New(db.DB, auditLog),
 		MacroPrefs:      userPrefs,
 		HighlightRules:  userPrefs,
 		UserPrefs:       userPrefs,
 		Files:           ssh,
+		ServerTools:     tools,
 		Users:           users,
 		Members:         authz,
 		Audit:           auditLog,
@@ -377,6 +396,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, closeLocal)
 	a.closers = append(a.closers, addLocalFiles(&cfg, opts, auditLog))
+	a.cfg = cfg
 	srv := api.NewServer(cfg)
 	a.handler = srv.Handler()
 	if opts.Listener != nil {

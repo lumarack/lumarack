@@ -252,6 +252,8 @@ type desktopHandlers struct {
 	direct func() string
 	// onLock ends what the locking session holds open.
 	onLock func(ref string)
+	// vault holds the limits every check of the passphrase shares (T6).
+	vault *vaultHandlers
 }
 
 func (h *desktopHandlers) register(rt *router) {
@@ -391,7 +393,25 @@ func (h *desktopHandlers) keychain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
+	settle := func(error) {}
+	if body.Enabled && h.vault != nil {
+		// It proves the passphrase, so it counts as every such attempt does.
+		at := unsealAttempt{userID: sess.User.ID, ip: clientIP(r), action: desktop.ActionKeychain}
+		ipTry, allTry, giveBack, ok := h.vault.admit(r.Context(), w, at)
+		if !ok {
+			return
+		}
+		defer func() { <-h.vault.inFlight }()
+		settle = func(err error) {
+			if errors.Is(err, desktop.ErrWrongPassphrase) {
+				h.vault.failed(r.Context(), at, ipTry, allTry)
+				return
+			}
+			giveBack()
+		}
+	}
 	err := h.d.SetKeychain(r.Context(), sess.User.ID, body.Enabled, []byte(body.Passphrase))
+	settle(err)
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)

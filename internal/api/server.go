@@ -60,6 +60,9 @@ type Config struct {
 	Auth Auth
 	// Vault is unsealed through the API; nil means no vault (tests).
 	Vault Vault
+	// VaultKeys changes the vault's passphrase and recovery key (R0.15); nil
+	// answers 500 on its routes (tests).
+	VaultKeys VaultKeys
 	// RBAC decides every permission; nil denies every non-public route.
 	RBAC Authorizer
 	// Org manages workspaces and folders; nil answers 500 on its routes
@@ -100,6 +103,15 @@ type Config struct {
 	// Recordings records terminals and plays recordings back (T8.D3);
 	// nil records no terminal and answers 500 on its routes (tests).
 	Recordings Recordings
+	// RecordingsDir is where the recordings are stored, shown to instance
+	// admins.
+	RecordingsDir string
+	// DesktopOpenFolder opens a folder of this computer in the file manager
+	// (desktop mode only).
+	DesktopOpenFolder func(dir string) error
+	// ServerTools shows and changes a host's containers, services and cron
+	// jobs (R0.15); nil answers 500 on its routes (tests).
+	ServerTools ServerTools
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// Runs previews and runs commands on many hosts (T9.3b); nil answers
@@ -277,6 +289,8 @@ type Server struct {
 	// handler is what Handler returns: in desktop mode the in-process
 	// handler, while srv serves the loopback listener.
 	handler http.Handler
+	// confirmed are the sessions whose user just proved again who they are.
+	confirmed *confirmations
 	// tickets are the desktop's socket tickets (T8.D2).
 	tickets *socketTickets
 	// forwards are the desktop's running port forwards (T8.D2).
@@ -322,7 +336,7 @@ func NewServer(cfg Config) *Server {
 		cfg.AllowedHosts = []string{host}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg, scheme), cfg.AllowedHosts), logger: cfg.Logger,
-		terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
+		confirmed: newConfirmations(cfg.Now), terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
 		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
 	if cfg.Desktop == nil {
@@ -428,6 +442,10 @@ func (s *Server) routes() http.Handler {
 	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
+		if s.cfg.ServerTools != nil {
+			go s.cfg.ServerTools.EndSession(ref)
+		}
+		s.confirmed.drop(ref)
 		s.terminals.closeSession(ref)
 		s.endAssistant(ref)
 		wait := s.jobs.EndSession(ref)
@@ -440,13 +458,14 @@ func (s *Server) routes() http.Handler {
 	ah.authz = s.cfg.RBAC
 	ah.register(rt)
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
+	vh.keys = s.cfg.VaultKeys
 	vh.register(rt)
 	tf := newTOTPHandlers(s.cfg.TwoFactor, s.cfg.TOTPPolicy, s.cfg.TOTPEnrolment, ah, vh, s.cfg.RBAC, s.logger, s.cfg.Now)
 	ah.secondFactor = tf.challenge
 	tf.register(rt)
 	if s.cfg.OIDC != nil && s.cfg.Desktop == nil {
 		oidcH := newOIDCHandlers(s.cfg.OIDC, ah, s.logger, s.cfg.Now)
-		oidcH.totp = tf
+		oidcH.totp, oidcH.confirmed = tf, s.confirmed
 		oidcH.register(rt)
 	}
 	(&directoryHandlers{d: s.cfg.Directory, groups: s.cfg.GroupMappings, sso: s.cfg.OIDC, auth: ah, totp: tf,
@@ -457,6 +476,13 @@ func (s *Server) routes() http.Handler {
 	oh.names = s.cfg.Credentials
 	oh.authz = s.cfg.RBAC
 	oh.objects = objects
+	if d, ok := s.cfg.Desktop.(interface {
+		EnsureWorkspaces(ctx context.Context) error
+	}); ok {
+		// The desktop has no membership routes: its one user becomes an admin
+		// of what they create, as at every start (T8.D4 Decision 1).
+		oh.join = d.EnsureWorkspaces
+	}
 	oh.register(rt)
 	ih := newInventoryHandlers(s.cfg.Inventory, s.logger)
 	ih.names = s.cfg.Credentials
@@ -467,6 +493,13 @@ func (s *Server) routes() http.Handler {
 	ih.logins = s.cfg.Logins
 	ih.register(rt)
 	ch := newCredentialHandlers(s.cfg.Credentials, s.logger)
+	ch.confirm = &confirmer{desktop: s.cfg.Desktop != nil, grants: s.confirmed, vault: vh, auth: ah, totp: tf,
+		logger: s.logger}
+	if s.cfg.Desktop == nil {
+		ch.confirm.oidc = s.cfg.OIDC
+		ch.confirm.starts = newLimiter(oidcStartPerIP, oidcStartEvery, limiterKeys, s.cfg.Now)
+		ch.confirm.register(rt)
+	}
 	if s.cfg.Inventory != nil {
 		ch.users = s.cfg.Inventory
 	}
@@ -480,7 +513,7 @@ func (s *Server) routes() http.Handler {
 	newRedfishHandlers(s.cfg.Redfish, s.logger).register(rt)
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
-	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
+	newBackupHandlers(s.cfg.Backups, ch.confirm, s.logger).register(rt)
 	auditH := newAuditHandlers(s.cfg.Audit, s.cfg.RBAC, s.cfg.Now, s.logger)
 	auditH.register(rt)
 	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials}).register(rt)
@@ -491,7 +524,11 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Inventory != nil {
 		th.mx.hosts = s.cfg.Inventory
 	}
-	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
+	recH := &recordingHandlers{rec: s.cfg.Recordings, logger: s.logger, dir: s.cfg.RecordingsDir}
+	if s.cfg.Desktop != nil {
+		recH.open = s.cfg.DesktopOpenFolder
+	}
+	recH.register(rt)
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
 	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
 	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)
@@ -531,6 +568,7 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
+	newServerToolHandlers(s.cfg.ServerTools, s.logger, s.cfg.Now).register(rt)
 	files := &fileHandlers{sftp: fh, jobs: s.jobs, authz: s.cfg.RBAC}
 	s.registerLocalFiles(rt, files)
 	files.register(rt)
@@ -543,7 +581,7 @@ func (s *Server) routes() http.Handler {
 	}
 	bh.register(rt)
 	if s.cfg.Desktop != nil {
-		dh := &desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal,
+		dh := &desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal, vault: vh,
 			isWebSocketRoute: rt.isWebSocketRoute}
 		if s.cfg.DesktopDirectSockets {
 			dh.direct = func() string {
@@ -638,6 +676,8 @@ func (s *Server) routes() http.Handler {
 // secondary windows close, and the tickets moving between windows are
 // dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
+	s.confirmed.drop(ref)
+	s.closeTools(ref)
 	if s.tickets != nil {
 		s.tickets.clear()
 	}
@@ -677,6 +717,13 @@ func (s *Server) endLocal(ref string) {
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()
+	}
+}
+
+// closeTools ends the server tools' connections of a session at Lock.
+func (s *Server) closeTools(ref string) {
+	if s.cfg.ServerTools != nil {
+		go s.cfg.ServerTools.CloseSession(ref)
 	}
 }
 

@@ -5,6 +5,7 @@ import { admin, fakeServer, operator, type Reply } from '../fake-server.test-uti
 import { host, runInfo } from '../runs/fixtures.test-util';
 import { hostile, preview, runbook, summary } from './fixtures.test-util';
 import { handOffRunbook } from '../macros/handoff';
+import { shellContext } from '../shell';
 import Runbooks from './Runbooks.svelte';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn() }));
@@ -185,5 +186,41 @@ describe('a draft from the assistant', () => {
     await start();
     await screen.findByRole('button', { name: /Open install-nginx/ });
     expect(screen.queryByLabelText('Runbook YAML')).not.toBeInTheDocument();
+  });
+});
+
+describe('create with AI', () => {
+  const assistant = '/api/workspaces/w1/assistant';
+  const on = { [`GET ${assistant}`]: { status: 200, body: { enabled: true, provider: 'local', address: 'a', model: 'm' } } };
+  const off = { [`GET ${assistant}`]: { status: 200, body: { enabled: false } } };
+  const button = () => screen.findByRole('button', { name: 'Create with AI' });
+
+  it('opens the assistant set to a runbook and sends nothing by itself', async () => {
+    const server = routes(on);
+    await start();
+    await fireEvent.click(await button());
+    const dialog = await screen.findByRole('dialog', { name: 'Assistant' });
+    expect(within(dialog).getByLabelText<HTMLSelectElement>('What is wanted').value).toBe('runbook');
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('shows the setup hint to who can set it up', async () => {
+    routes(off);
+    const api = new Api(() => {});
+    await api.session();
+    render(Runbooks, { context: new Map<symbol, unknown>([...apiContext(api), ...shellContext({ logout: () => {}, instanceAdmin: () => true })]) });
+    await fireEvent.click(await button());
+    expect(await screen.findByRole('dialog', { name: 'The assistant is not set up' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['another member', on, 'operator'],
+    ['an admin who cannot set up an assistant that is off', off, 'admin'],
+  ])('is not offered to %s', async (_, extra, role) => {
+    routes(extra, role);
+    await start();
+    await screen.findByRole('button', { name: /Open install-nginx/ });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('button', { name: 'Create with AI' })).not.toBeInTheDocument();
   });
 });

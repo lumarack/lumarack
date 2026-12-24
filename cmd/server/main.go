@@ -38,8 +38,10 @@ import (
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/runbook"
+	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
 )
@@ -296,6 +298,11 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping Redfish virtual media actions", "err", err)
 		}
 	}()
+	// Deferred after the audit head, so it runs first: the connections of the
+	// server tools end with their events before the database closes.
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv,
+		Logger: logger})
+	defer tools.Close()
 	requests := &api.RequestCounts{}
 	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,
 		requests: requests, started: time.Now(), vmedia: vm}, logger)
@@ -373,6 +380,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
+		VaultKeys:      vaultkeys.New(vlt, auditLog),
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,
@@ -391,6 +399,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Remote:         remote,
 		Assistant:      compose.Assistant(telnetCfg),
 		Recordings:     recordings,
+		RecordingsDir:  compose.RecordingsDir(cfg.dataDir),
 		Runs:           runs,
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),
@@ -400,6 +409,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		HighlightRules: userPrefs,
 		UserPrefs:      userPrefs,
 		Files:          ssh,
+		ServerTools:    tools,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,
 		Users:          users,

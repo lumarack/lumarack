@@ -18,9 +18,11 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/internal/store/storetest"
 )
@@ -38,6 +40,8 @@ type totpHarness struct {
 	authz *rbac.Service
 	logs  *bytes.Buffer
 	ws    string
+	srv   *Server
+	creds *credential.Service
 	ids   map[string]string
 }
 
@@ -85,11 +89,14 @@ func newTOTPHarness(t *testing.T, enrolment bool, more ...func(*Config)) totpHar
 	cfg.Auth, cfg.TwoFactor, cfg.Users = users, users, users
 	cfg.RBAC, cfg.TOTPPolicy, cfg.Members = authz, authz, authz
 	cfg.Org, cfg.Audit, cfg.Vault = o, log, VaultService(vlt)
+	h.creds = credential.New(db.DB, log, vlt, authz)
+	cfg.Credentials, cfg.VaultKeys = h.creds, vaultkeys.New(vlt, log)
 	cfg.TOTPEnrolment = enrolment
 	for _, m := range more {
 		m(&cfg)
 	}
-	h.harness = harness{h: NewServer(cfg).Handler()}
+	h.srv = NewServer(cfg)
+	h.harness = harness{h: h.srv.Handler()}
 	return h
 }
 

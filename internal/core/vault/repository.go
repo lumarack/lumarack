@@ -13,7 +13,7 @@ type keySlot struct {
 	ID         string
 	Mode       Mode
 	WrappedDEK []byte
-	KDFParams  []byte // JSON; "{}" for key mode
+	KDFParams  []byte // JSON; "{}" for the key and recovery modes
 }
 
 // secretRow is one encrypted secret (a secrets row).
@@ -32,13 +32,22 @@ type repository interface {
 	// initialize inserts the first slots, or returns ErrAlreadyInitialized
 	// if any slot exists. The check and the insert are one transaction.
 	initialize(ctx context.Context, slots []keySlot) error
-	updateSlot(ctx context.Context, slot keySlot) error
+	// replaceSlot puts slot in the place of old, whose ID and mode it has,
+	// or returns ErrSlotChanged if the stored one is not old any more. record
+	// (it may be nil) runs in the transaction.
+	// Every change names proof, the slot whose secret allowed it, and returns
+	// ErrSlotChanged if that is gone: a secret revoked or changed meanwhile
+	// allows nothing any more.
+	replaceSlot(ctx context.Context, proof, old, slot keySlot, record TxHook) error
+	// putSlot adds a slot to an initialized vault, in place of the one its
+	// mode may have, and reports whether there was one.
+	putSlot(ctx context.Context, proof, slot keySlot, record func(replaced bool) TxHook) error
 	// insertSlot adds a slot to an initialized vault, or returns
 	// ErrSlotExists if its mode already has one.
-	insertSlot(ctx context.Context, slot keySlot) error
+	insertSlot(ctx context.Context, proof, slot keySlot, record TxHook) error
 	// deleteSlot removes the slot of mode, refusing to remove the last
 	// slot (ErrLastSlot) or a mode without one (ErrModeNotEnabled).
-	deleteSlot(ctx context.Context, mode Mode) error
+	deleteSlot(ctx context.Context, proof *keySlot, mode Mode, record TxHook) error
 	secretRepository
 }
 
@@ -126,68 +135,115 @@ func (r sqlRepository) initialize(ctx context.Context, slots []keySlot) error {
 	return nil
 }
 
-func (r sqlRepository) updateSlot(ctx context.Context, s keySlot) error {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE vault_keys SET wrapped_dek = ?, kdf_params = ? WHERE id = ? AND mode = ?`,
-		s.WrappedDEK, string(s.KDFParams), s.ID, string(s.Mode))
-	if err != nil {
-		return fmt.Errorf("updating vault key: %w", err)
-	}
-	return requireOneRow(res, ErrModeNotEnabled)
-}
-
-func (r sqlRepository) insertSlot(ctx context.Context, s keySlot) error {
+// change runs fn and then record in one transaction, if proof (when given) is
+// still stored as it was read.
+func (r sqlRepository) change(ctx context.Context, doing string, proof *keySlot, record TxHook, fn func(tx *sql.Tx) error) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
+		return fmt.Errorf("%s: %w", doing, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var total, same int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(s.Mode)).Scan(&total, &same); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
+	if proof != nil {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys WHERE id = ? AND mode = ? AND wrapped_dek = ?`,
+			proof.ID, string(proof.Mode), proof.WrappedDEK).Scan(&n); err != nil {
+			return fmt.Errorf("%s: %w", doing, err)
+		}
+		if n != 1 {
+			return ErrSlotChanged
+		}
 	}
-	switch {
-	case total == 0:
-		return ErrNotInitialized
-	case same > 0:
-		return ErrSlotExists
+	if err := fn(tx); err != nil {
+		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
-		s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
+	if record != nil {
+		if err := record(ctx, tx); err != nil {
+			return fmt.Errorf("%s: %w", doing, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
+		return fmt.Errorf("%s: %w", doing, err)
 	}
 	return nil
 }
 
-func (r sqlRepository) deleteSlot(ctx context.Context, mode Mode) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("removing vault key: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	var total, same int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(mode)).Scan(&total, &same); err != nil {
-		return fmt.Errorf("removing vault key: %w", err)
-	}
-	switch {
-	case same == 0:
-		return ErrModeNotEnabled
-	case total <= 1:
-		return ErrLastSlot
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM vault_keys WHERE mode = ?`, string(mode)); err != nil {
-		return fmt.Errorf("removing vault key: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("removing vault key: %w", err)
-	}
-	return nil
+func (r sqlRepository) replaceSlot(ctx context.Context, proof, old, s keySlot, record TxHook) error {
+	return r.change(ctx, "updating vault key", &proof, record, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE vault_keys SET wrapped_dek = ?, kdf_params = ? WHERE id = ? AND mode = ? AND wrapped_dek = ?`,
+			s.WrappedDEK, string(s.KDFParams), old.ID, string(old.Mode), old.WrappedDEK)
+		if err != nil {
+			return fmt.Errorf("updating vault key: %w", err)
+		}
+		return requireOneRow(res, ErrSlotChanged)
+	})
+}
+
+func (r sqlRepository) putSlot(ctx context.Context, proof, s keySlot, record func(bool) TxHook) error {
+	var replaced bool
+	return r.change(ctx, "adding vault key", &proof, func(ctx context.Context, tx *sql.Tx) error {
+		if record == nil {
+			return nil
+		}
+		return record(replaced)(ctx, tx)
+	}, func(tx *sql.Tx) error {
+		var total, same int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(s.Mode)).Scan(&total, &same); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		if total == 0 {
+			return ErrNotInitialized
+		}
+		replaced = same > 0
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vault_keys WHERE mode = ?`, string(s.Mode)); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
+			s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		return nil
+	})
+}
+
+func (r sqlRepository) insertSlot(ctx context.Context, proof, s keySlot, record TxHook) error {
+	return r.change(ctx, "adding vault key", &proof, record, func(tx *sql.Tx) error {
+		var same int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys WHERE mode = ?`, string(s.Mode)).Scan(&same); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		if same > 0 {
+			return ErrSlotExists
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
+			s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		return nil
+	})
+}
+
+func (r sqlRepository) deleteSlot(ctx context.Context, proof *keySlot, mode Mode, record TxHook) error {
+	return r.change(ctx, "removing vault key", proof, record, func(tx *sql.Tx) error {
+		var total, same int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(mode)).Scan(&total, &same); err != nil {
+			return fmt.Errorf("removing vault key: %w", err)
+		}
+		switch {
+		case same == 0:
+			return ErrModeNotEnabled
+		case total <= 1:
+			return ErrLastSlot
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vault_keys WHERE mode = ?`, string(mode)); err != nil {
+			return fmt.Errorf("removing vault key: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r secretStore) insertSecret(ctx context.Context, s secretRow) error {

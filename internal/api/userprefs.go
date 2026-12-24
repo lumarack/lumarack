@@ -23,6 +23,7 @@ type UserPrefs interface {
 	HostList(ctx context.Context, userID, workspaceID string, k prefs.Key) ([]string, error)
 	SetFavorite(ctx context.Context, userID, workspaceID, hostID string, on bool) error
 	AddRecent(ctx context.Context, userID, workspaceID, hostID string) error
+	ClearRecent(ctx context.Context, userID, workspaceID string) error
 }
 
 // Request bounds: the stored values' own caps.
@@ -56,6 +57,7 @@ func (h *userPrefHandlers) register(rt *router) {
 	rt.handle("PUT "+ws+"/favorites/{host}", own, h.with(h.setFavorite(true)))
 	rt.handle("DELETE "+ws+"/favorites/{host}", own, h.with(h.setFavorite(false)))
 	rt.handle("POST "+ws+"/recent", own, h.with(h.addRecent))
+	rt.handle("DELETE "+ws+"/recent", own, h.with(h.clearRecent))
 }
 
 func (h *userPrefHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
@@ -200,6 +202,12 @@ func (h *userPrefHandlers) addRecent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.done(w, h.prefs.AddRecent(r.Context(), actor(r), ws, body.HostID))
+}
+
+// clearRecent empties the caller's own list in the workspace.
+func (h *userPrefHandlers) clearRecent(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	h.done(w, h.prefs.ClearRecent(r.Context(), actor(r), ws))
 }
 
 // linkHandlers opens a terminal's link in the default browser on the

@@ -126,7 +126,7 @@
       {#if last}
         <p class="lr-dialog__body">
           {#if desktop}
-            This is your only workspace. You have none until you start Lumarack again, which makes an empty one named Local.
+            This is your only workspace. You have none until you create one, or start Lumarack again, which makes an empty one named Local.
           {:else}
             This is the only workspace. Until an instance admin creates one, nobody can add hosts or credentials.
           {/if}

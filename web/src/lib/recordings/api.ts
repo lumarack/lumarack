@@ -82,6 +82,23 @@ export function castPath(ws: string, id: string): string {
 /** The same-origin link that downloads a recording; the server audits it. */
 export const downloadHref = (ws: string, id: string) => `${castPath(ws, id)}?download=1`;
 
+/** The same recording as plain text, as it appeared on the screen (R0.15); audited too. */
+export const textHref = (ws: string, id: string) => `${castPath(ws, id)}?download=text`;
+
+export interface Folder {
+  path: string;
+  canOpen: boolean;
+}
+
+const isFolder = (v: unknown): v is Folder =>
+  !!v && typeof v === 'object' && 'path' in v && typeof v.path === 'string' && 'canOpen' in v && typeof v.canOpen === 'boolean';
+
+/** Where the recordings are stored; for instance admins only. */
+export const recordingFolder = (api: Api) => api.send('GET', '/api/recordings/folder', undefined, isFolder);
+
+/** Desktop: opens that folder; the request names none. */
+export const openRecordingFolder = (api: Api) => api.send<undefined>('POST', '/api/desktop/recordings/open', {});
+
 export function fetchCast(api: Api, ws: string, id: string): Promise<ApiResult<string>> {
   return api.getText(castPath(ws, id), maxCastBytes);
 }

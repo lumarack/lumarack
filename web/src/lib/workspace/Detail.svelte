@@ -11,6 +11,7 @@
 
 <script lang="ts">
   import Activity from '@lucide/svelte/icons/activity';
+  import Wrench from '@lucide/svelte/icons/wrench';
   import Star from '@lucide/svelte/icons/star';
   import Copy from '@lucide/svelte/icons/copy';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -88,6 +89,8 @@
     onOpenTerminal?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens the files (SFTP) of an SSH endpoint; only for roles with connect. */
     onOpenFiles?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** Opens the host's server tools over an SSH endpoint (R0.15). */
+    onOpenTools?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens a BMC or HTTPS endpoint's panel; only for roles with connect. */
     onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens a VNC screen or Remote Desktop (R0.11); only for roles with connect. */
@@ -125,6 +128,7 @@
     onChanged,
     onOpenTerminal,
     onOpenFiles,
+    onOpenTools,
     onOpenPanel,
     onOpenRemote,
     onEndpoints,
@@ -480,6 +484,13 @@
                     <span>
                       <Button aria-label="Open files on {addr(e)}" onclick={() => onOpenFiles(e, environment)}>
                         {#snippet icon()}<FolderOpen />{/snippet}Open files
+                      </Button>
+                    </span>
+                  {/if}
+                  {#if onOpenTools}
+                    <span>
+                      <Button aria-label="Server tools on {addr(e)}" onclick={() => onOpenTools(e, environment)}>
+                        {#snippet icon()}<Wrench />{/snippet}Server tools
                       </Button>
                     </span>
                   {/if}

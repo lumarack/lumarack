@@ -38,21 +38,23 @@
   <section aria-labelledby="{uid}-title">
     <h2 id="{uid}-title" class="heading-2">Local terminal</h2>
     {#if setting}
-      <p class="body">Local terminals are {setting.enabled ? 'on' : 'off'}.</p>
-      <p>
-        <Button
-          variant={setting.enabled ? 'secondary' : 'primary'}
-          disabled={waiting}
-          aria-describedby="{uid}-help"
-          onclick={() => void change(!setting?.enabled)}
-        >
-          {setting.enabled ? 'Turn off' : 'Turn on'}
-        </Button>
-      </p>
-      <p id="{uid}-help" class="small muted">
-        Turning them on lets you open shells of this computer, with your user's rights, in Lumarack's terminal tabs.
-        Your system will ask you to confirm: choose “Turn on” there.
-      </p>
+      <div class="group">
+        <p class="body">Local terminals are {setting.enabled ? 'on' : 'off'}.</p>
+        <p>
+          <Button
+            variant={setting.enabled ? 'secondary' : 'primary'}
+            disabled={waiting}
+            aria-describedby="{uid}-help"
+            onclick={() => void change(!setting?.enabled)}
+          >
+            {setting.enabled ? 'Turn off' : 'Turn on'}
+          </Button>
+        </p>
+        <p id="{uid}-help" class="small muted">
+          Turning them on lets you open shells of this computer, with your user's rights, in Lumarack's terminal tabs.
+          Your system will ask you to confirm: choose “Turn on” there.
+        </p>
+      </div>
     {/if}
     {#if waiting}<p class="small" role="status">Waiting for your answer in the dialog…</p>{/if}
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
@@ -70,6 +72,12 @@
     border: 1px solid var(--border-100);
     border-radius: var(--radius-lg);
     flex: none;
+  }
+
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
 
   h2,

@@ -65,6 +65,12 @@ func (s *Service) AddRecent(ctx context.Context, userID, workspaceID, hostID str
 	return s.changeHostList(ctx, userID, workspaceID, KeyRecent, hostID, true, true)
 }
 
+// ClearRecent empties the user's recently opened list in the workspace.
+// Favourites stay.
+func (s *Service) ClearRecent(ctx context.Context, userID, workspaceID string) error {
+	return s.update(ctx, userID, workspaceID, KeyRecent, func([]byte) ([]byte, error) { return nil, nil })
+}
+
 func (s *Service) changeHostList(ctx context.Context, userID, workspaceID string, k Key, hostID string,
 	on, rotate bool) error {
 	if !refPattern.MatchString(hostID) {

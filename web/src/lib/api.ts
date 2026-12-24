@@ -110,6 +110,8 @@ const malformed = 'The server sent an answer the app does not understand. Reload
 const timeoutMs = 30_000;
 /** A text download (a recording) may take longer than a JSON call. */
 const textTimeoutMs = 120_000;
+/** An export is sent for up to ten minutes (maxLogExportTime). */
+const exportTimeoutMs = 11 * 60_000;
 const tooLarge = 'The answer is larger than the app accepts.';
 
 /** Formats a Retry-After wait for people: "1 second", "40 seconds", "15 minutes". */
@@ -505,7 +507,7 @@ export class Api {
    * never written to the file; any failure aborts sink, so a partial file
    * is discarded.
    */
-  async download(path: string, sink: WritableStream<Uint8Array>): Promise<ApiResult<null>> {
+  async download(path: string, sink: WritableStream<Uint8Array>, timeout = textTimeoutMs): Promise<ApiResult<null>> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('download: not an API path');
     const fail = async (out: ApiResult<null>): Promise<ApiResult<null>> => {
       await sink.abort().catch(() => {});
@@ -519,7 +521,7 @@ export class Api {
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        signal: AbortSignal.timeout(textTimeoutMs),
+        signal: AbortSignal.timeout(timeout),
       });
     } catch {
       return fail({ ok: false, kind: 'error', status: 0, message: unreachable });
@@ -536,6 +538,44 @@ export class Api {
       return { ok: false, kind: 'error', status: 0, message: 'The download was interrupted, and the file was not saved.' };
     }
     return { ok: true, status: res.status, data: null };
+  }
+
+  /** download() for an export, which may take as long as the server sends one. */
+  downloadExport(path: string, sink: WritableStream<Uint8Array>): Promise<ApiResult<null>> {
+    return this.download(path, sink, exportTimeoutMs);
+  }
+
+  /**
+   * GETs a file of this server's API as a Blob, which the browser may keep
+   * on disk, so that a refusal can be shown instead of being saved as the
+   * file. filename is what the server suggests, or ''.
+   */
+  async getFile(path: string): Promise<ApiResult<{ blob: Blob; filename: string }>> {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('getFile: not an API path');
+    const since = this.#replaced;
+    const interrupted = 'The download was interrupted, and the file was not saved.';
+    let res: Response;
+    try {
+      res = await this.#fetch(apiHref(path), {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(exportTimeoutMs),
+      });
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: unreachable };
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const data = await readJSON(res);
+      return this.#result<{ blob: Blob; filename: string }>(res.status, data, res.headers.get('Retry-After'), true, since);
+    }
+    const filename = /filename="([A-Za-z0-9._-]{1,128})"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? '';
+    try {
+      return { ok: true, status: res.status, data: { blob: await res.blob(), filename } };
+    } catch {
+      return { ok: false, kind: 'error', status: 0, message: interrupted };
+    }
   }
 
   /**
@@ -714,6 +754,10 @@ export class Api {
     return this.#request('POST', '/api/login/totp/unseal', { passphrase }, false);
   }
 
+  loginUnsealWithRecoveryKey(recoveryKey: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/login/totp/unseal', { recoveryKey }, false);
+  }
+
   /**
    * Confirms an enrolment. The server ends every session of the user and
    * starts a new one, whose CSRF token replaces this one. A new session that
@@ -777,6 +821,10 @@ export class Api {
   /** Unseals the vault with its passphrase; only instance admins may (T6). */
   unseal(passphrase: string): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/vault/unseal', { passphrase }, true);
+  }
+
+  unsealWithRecoveryKey(recoveryKey: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/vault/unseal', { recoveryKey }, true);
   }
 
   /**

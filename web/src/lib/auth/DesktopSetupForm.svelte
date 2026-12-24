@@ -65,7 +65,7 @@
       type="password"
       autocomplete="section-vault new-password"
       required
-      help="12 characters or more. It cannot be recovered: keep it in a password manager or offline."
+      help="12 characters or more. Keep it in a password manager or offline. A recovery key can be made later under Administration; without it a lost passphrase cannot be recovered."
       bind:value={passphrase}
     />
     <Input

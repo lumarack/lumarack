@@ -115,6 +115,9 @@ var reviewedRoutes = map[string]string{
 	"POST /api/totp/recovery-codes": "authenticated",
 	// The state only, so the UI can say connections are disabled.
 	"GET /api/vault/status": "authenticated",
+	// Sends the caller to their own sign-in provider to prove again who they
+	// are (T189): it changes nothing but their own session's confirmation.
+	"POST /api/confirm/provider": "authenticated",
 	// The caller's own memberships only (T2.1a).
 	"GET /api/workspaces": "authenticated",
 	// The caller's own keyword highlighting rules (T9.6): the user comes

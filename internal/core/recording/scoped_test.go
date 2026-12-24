@@ -27,7 +27,7 @@ func TestScopedReads(t *testing.T) {
 	if l, err := e.s.List(ctx, u, e.ws); err != nil || len(l) != 0 {
 		t.Errorf("scoped list = %d, %v; want none", len(l), err)
 	}
-	if _, data, err := e.s.Read(ctx, u, e.ws, theirs, false); !errors.Is(err, ErrNotFound) || data != nil {
+	if _, data, err := e.s.Read(ctx, u, e.ws, theirs, UsePlay); !errors.Is(err, ErrNotFound) || data != nil {
 		t.Errorf("scoped read of another user's recording = %v, want ErrNotFound", err)
 	}
 }

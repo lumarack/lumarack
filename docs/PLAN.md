@@ -153,6 +153,7 @@ User passwords are hashed with Argon2id. TOTP (RFC 6238, T1.8) is optional; an a
 | Connect via SSH, SFTP, BMC panel, KVM | Yes | Yes | No |
 | Power actions, virtual media | Yes | Yes | No |
 | Edit hosts and folders, run discovery | Yes | Yes | No |
+| Server tools: see and change containers, services, cron jobs and logs (when the workspace's policy allows it) | Yes | Yes | No |
 | View or export credential contents | Yes | No | No |
 | View every terminal recording (members see their own) | Yes | No | No |
 | Run one command on many hosts (Run Command, MultiExec) | Yes | By grant | No |
@@ -467,13 +468,19 @@ The maintainer's feedback on `v0.13.0-rc.1`, a page for the audit log, a few fix
 
 ## Release 0.15: server tools
 
-Planned together, not started: Docker containers, cron jobs, and systemd services and logs of a host.
+Docker containers, systemd services, logs and cron jobs of a Linux host in one panel, a recovery key and passphrase change for the vault, and the maintainer's feedback on `v0.14.0-rc.1`, as one branch, one PR and one release (`docs/tasks/R0.15-server-tools.md`, which holds the decisions and the progress table). Security threats T184–T194 (`docs/THREAT_MODEL.md` section 6.20).
+
+- [x] R0.15A Runbooks in the desktop app, and a test that compares what the server and the desktop offer
+- [x] R0.15B Server tools: Docker, services, journal, and cron with plain words, next runs and a way back
+- [x] R0.15C Feedback on 0.14: editable paste, search in Settings, recent hosts, workspaces on the desktop, runbooks with the assistant, recordings as text
+- [x] R0.15D Vault: confirmation before a password is shown, change of the passphrase, recovery key
 
 ## Decisions
 
 - Name: Lumarack.
-- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key.
 - 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: alerts by mail or webhook, scheduled commands, changing passwords on servers.
+- 0.15 decisions (maintainer, 2026-12-24): containers are never deleted, created or entered from Lumarack; no sudo password, ever; cron must explain itself. Not planned now: a process list, ping tools, editing the system's cron.
 - 0.13 decisions (maintainer, 2026-12-23): single sign-on accepted with Keycloak alone; LDAP and Active Directory sign-in with one LDAP library; no sign-in with Claude, Gemini or ChatGPT subscriptions; BMC drivers without a capture only as experimental, off by default. BMC hardware checks, the macOS app and serial hardware wait for devices, and 1.0 waits for them.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.

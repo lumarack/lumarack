@@ -78,7 +78,7 @@ func TestEncryptedBackupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entry, err := b.CreateEncrypted(ctx, "u-root", []byte(testExport))
+	entry, err := b.CreateEncrypted(ctx, "u-root", []byte(testExport), "password")
 	if err != nil {
 		t.Fatalf("CreateEncrypted: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestEncryptedBackupRoundTrip(t *testing.T) {
 
 	created := e.events(t, ActionBackupCreate)
 	if len(created) != 1 || created[0]["result"] != "success" || created[0]["kind"] != "encrypted" ||
-		created[0]["file"] != entry.Name || created[0]["backup_id"] != rb.Meta().ID || len(created[0]["sha256"].(string)) != 64 {
+		created[0]["file"] != entry.Name || created[0]["backup_id"] != rb.Meta().ID || created[0]["confirmed_by"] != "password" || len(created[0]["sha256"].(string)) != 64 {
 		t.Errorf("create events = %v", created)
 	}
 	downloads := e.events(t, ActionBackupDownload)
@@ -165,11 +165,19 @@ func TestEncryptedBackupRefusals(t *testing.T) {
 	e, v, b := encEnv(t)
 	ctx := t.Context()
 	v.Seal()
-	if _, err := b.CreateEncrypted(ctx, "u-root", []byte(testExport)); !errors.Is(err, vault.ErrSealed) {
+	if _, err := b.CreateEncrypted(ctx, "u-root", []byte(testExport), "password"); !errors.Is(err, vault.ErrSealed) {
 		t.Fatalf("sealed: err = %v", err)
 	}
 	if err := v.UnsealWithPassphrase(ctx, []byte(testUnseal)); err != nil {
 		t.Fatal(err)
+	}
+	// Without a confirmation nobody makes one: who may is asked, which is no
+	// event, and who may not is refused.
+	if _, err := b.CreateEncrypted(ctx, "u-root", []byte(testExport), ""); !errors.Is(err, ErrBackupUnconfirmed) {
+		t.Fatalf("unconfirmed: err = %v", err)
+	}
+	if _, err := b.CreateEncrypted(ctx, "u-op", []byte(testExport), ""); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("operator, unconfirmed: err = %v", err)
 	}
 	steps := []struct {
 		user, pass string
@@ -182,12 +190,12 @@ func TestEncryptedBackupRefusals(t *testing.T) {
 		{"u-root", testExport, ErrBackupTooSoon},
 	}
 	for _, s := range steps {
-		if _, err := b.CreateEncrypted(ctx, s.user, []byte(s.pass)); !errors.Is(err, s.want) {
+		if _, err := b.CreateEncrypted(ctx, s.user, []byte(s.pass), "password"); !errors.Is(err, s.want) {
 			t.Fatalf("%s %q: err = %v, want %v", s.user, s.pass, err, s.want)
 		}
 	}
 	evs := e.events(t, ActionBackupCreate)
-	want := []string{"sealed", "forbidden", "weak_passphrase", "passphrase_reused", "too_soon"}
+	want := []string{"sealed", "forbidden", "forbidden", "weak_passphrase", "passphrase_reused", "too_soon"}
 	if len(evs) != len(want) {
 		t.Fatalf("events = %v", evs)
 	}

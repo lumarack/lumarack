@@ -3,6 +3,9 @@
   state: it is cleared after revealMs, when the page is hidden, when the
   dialog closes and when it unmounts (workspace switch, sign-out). It is
   never put in the URL, storage, a log or an error message.
+
+  Before it shows one the server may ask to confirm who the user is (R0.15,
+  T189): ConfirmIdentity.
 -->
 <script lang="ts" module>
   /** How long a revealed secret stays on screen. */
@@ -14,28 +17,34 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
-  import { revealSecret, type Profile } from './api';
+  import { revealSecret, type Confirm, type Profile, type Proof } from './api';
+  import ConfirmIdentity, { type ProofError } from './ConfirmIdentity.svelte';
 
   interface Props {
     workspace: string;
     profile: Profile;
     onClose: () => void;
+    /** Leaves the page for the sign-in provider. */
+    go?: (url: string) => void;
   }
 
-  let { workspace, profile, onClose }: Props = $props();
+  let { workspace, profile, onClose, go }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
 
   let secret = $state('');
   let busy = $state(false);
-  let error = $state('');
+  let error = $state<ProofError | null>(null);
   /** Why a shown secret was cleared, or '' while none was. */
   let cleared = $state('');
   let copied = $state('');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let alive = true;
   let gen = 0;
+
+  /** The confirmation the server asks for, or null. */
+  let ask = $state<Confirm | null>(null);
 
   const word = $derived(profile.secretType === 'private_key' ? 'private key' : 'password');
 
@@ -48,19 +57,26 @@
     copied = '';
   }
 
-  async function reveal() {
+  async function reveal(proof: Proof = {}) {
     wipe('');
     cleared = '';
-    error = '';
+    error = null;
     busy = true;
     const at = gen;
-    const res = await revealSecret(api, workspace, profile.id);
+    const res = await revealSecret(api, workspace, profile.id, proof);
     if (!alive || at !== gen) return;
     busy = false;
     if (!res.ok) {
-      error = errorText(res);
+      if (res.confirm) {
+        ask = res.confirm;
+        return;
+      }
+      // Another way of confirming now applies: ask the server again.
+      if (res.code === 'confirm_method') ask = null;
+      error = { message: errorText(res), code: res.code };
       return;
     }
+    ask = null;
     if (document.visibilityState === 'hidden') {
       cleared = 'It was cleared because the page was hidden.';
       return;
@@ -84,7 +100,10 @@
     const inFlight = busy;
     wipe('It was cleared because the page was hidden.');
     // A reveal answered after this is dropped, but the server has audited it.
-    if (inFlight) cleared = 'It was cleared because the page was hidden.';
+    if (inFlight) {
+      cleared = 'It was cleared because the page was hidden.';
+      ask = null;
+    }
   }
 
   function close() {
@@ -102,15 +121,26 @@
 
 <svelte:document onvisibilitychange={onVisibility} />
 
-<Dialog title="Reveal {word} of {profile.name}" onClose={close}>
+<Dialog title="Reveal {word} of {profile.name}" onClose={close} dirty={false}>
   <p class="lr-dialog__notice">
     This reveal is recorded in the audit log. The {word} is shown for one minute. Copy does not clear the clipboard
-    afterwards.
+    afterwards. One confirmation of who you are holds for 5 minutes in this session.
   </p>
-  {#if busy}
+  {#if ask}
+    <ConfirmIdentity
+      {ask}
+      {busy}
+      {error}
+      {go}
+      action="Confirm and reveal"
+      comeBack="The page then comes back to Credential profiles, and Reveal works for 5 minutes."
+      elsewhere="Reveal it in this server's web app."
+      onProof={(proof) => void reveal(proof)}
+    />
+  {:else if busy}
     <p class="lr-dialog__body" role="status">Revealing…</p>
   {:else if error}
-    <p class="lr-field__error" role="alert">{error}</p>
+    <p class="lr-field__error" role="alert">{error.message}</p>
   {:else if secret}
     <div class="lr-field">
       <label class="lr-field__label" for="{uid}-secret">{profile.secretType === 'private_key' ? 'Private key' : 'Password'}</label>
@@ -127,8 +157,8 @@
   <div class="lr-dialog__actions">
     {#if secret}
       <Button onclick={copy}>Copy</Button>
-    {:else if !busy}
-      <Button onclick={reveal}>Reveal again</Button>
+    {:else if !busy && !ask}
+      <Button onclick={() => reveal()}>Reveal again</Button>
     {/if}
     <Button variant="primary" onclick={close}>Close</Button>
   </div>

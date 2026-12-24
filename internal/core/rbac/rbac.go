@@ -65,6 +65,14 @@ const (
 	// PermViewAudit: read and export the audit events of the workspace, and
 	// the reports made from them (R0.14, T177).
 	PermViewAudit Permission = "view_audit"
+	// PermViewServerTools: see a host's containers, services, cron jobs and
+	// their logs (R0.15, T184, T185). Logs can hold secrets, so it goes to
+	// those who could read them in a terminal: admins and operators.
+	PermViewServerTools Permission = "view_server_tools"
+	// PermChangeServerTools: start, stop and restart containers and services,
+	// and change the login's own crontab. Both also need the workspace's
+	// server tools policy.
+	PermChangeServerTools Permission = "change_server_tools"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -82,9 +90,11 @@ const (
 var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
 		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
-		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true, PermViewAudit: true},
-	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true},
-	RoleViewer:   {PermView: true},
+		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true, PermViewAudit: true,
+		PermViewServerTools: true, PermChangeServerTools: true},
+	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true, PermViewServerTools: true,
+		PermChangeServerTools: true},
+	RoleViewer: {PermView: true},
 }
 
 var instancePermissions = map[Permission]bool{

@@ -77,6 +77,9 @@ func (c *Client) newSession() (*ssh.Session, error) { return c.client.NewSession
 // Close closes the target's connection, then each jump host's, nearest
 // first.
 func (c *Client) Close() error {
+	if c.client == nil {
+		return nil // NewTestClient
+	}
 	err := c.client.Close()
 	for i := len(c.jumps) - 1; i >= 0; i-- {
 		_ = c.jumps[i].Close()

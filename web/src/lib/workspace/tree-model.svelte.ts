@@ -75,7 +75,11 @@ export class TreeModel {
 
   rows = $derived.by(() => this.#flatten());
 
-  constructor(api: Api, workspace: string) {
+  /** Which shortcut sections the user wants in the tree (R0.15). */
+  #shows: () => { favourites: boolean; recent: boolean };
+
+  constructor(api: Api, workspace: string, shows: () => { favourites: boolean; recent: boolean } = () => ({ favourites: true, recent: true })) {
+    this.#shows = shows;
     this.#api = api;
     this.workspace = workspace;
   }
@@ -101,6 +105,13 @@ export class TreeModel {
     if (!res.ok || ask !== this.#shortcutsAsk) return;
     this.favorites = res.data.favorites;
     this.recent = res.data.recent;
+  }
+
+  /** The recent list was cleared elsewhere; a reply still on its way is dropped. */
+  forgetRecent(): void {
+    this.#shortcutsAsk++;
+    this.recent = [];
+    void this.loadShortcuts();
   }
 
   isFavorite(hostId: string): boolean {
@@ -252,9 +263,10 @@ export class TreeModel {
   #flatten(): Row[] {
     const out: Row[] = [];
     const top: Draft[] = [];
-    // Shortcuts first, only when they hold something; open unless closed.
-    for (const [key, label, hosts] of [[favoritesKey, 'Favourites', this.favorites], [recentKey, 'Recent', this.recent]] as const) {
-      if (hosts.length > 0) top.push({ key, kind: key, label, level: 1, parentKey: null, expandable: true, expanded: this.expanded[key] ?? true });
+    // Shortcuts first, only when they hold something and are not turned off; open unless closed.
+    const show = this.#shows();
+    for (const [key, label, hosts, on] of [[favoritesKey, 'Favourites', this.favorites, show.favourites], [recentKey, 'Recent', this.recent, show.recent]] as const) {
+      if (on && hosts.length > 0) top.push({ key, kind: key, label, level: 1, parentKey: null, expandable: true, expanded: this.expanded[key] ?? true });
     }
     top.push(...this.childFolders(null).map((f) => this.#folderDraft(f, 1, null)));
     top.push({ key: unfiledKey, kind: 'unfiled', label: 'Unfiled', level: 1, parentKey: null, expandable: true, expanded: !!this.expanded[unfiledKey] });

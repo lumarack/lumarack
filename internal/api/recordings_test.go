@@ -91,6 +91,17 @@ func TestTerminalRecorded(t *testing.T) {
 			t.Errorf("headers %v", h)
 		}
 	}
+	txt := th.do(t, req{method: "GET", path: th.castPath(id) + "?download=text", cookie: th.ops, header: sameOrigin()})
+	if txt.Code != http.StatusOK || !strings.HasPrefix(txt.Header().Get("Content-Type"), "text/plain") ||
+		!strings.Contains(txt.Header().Get("Content-Disposition"), ".txt") || strings.ContainsAny(txt.Body.String(), "\x1b[{") {
+		t.Fatalf("as text: %d %v %q", txt.Code, txt.Header(), txt.Body)
+	}
+	if rec := th.do(t, req{method: "GET", path: th.castPath(id) + "?download=html", cookie: th.ops, header: sameOrigin()}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("another form: %d", rec.Code)
+	}
+	if rec := th.do(t, req{method: "GET", path: "/api/recordings/folder", cookie: th.ops}); rec.Code != http.StatusForbidden {
+		t.Fatalf("the folder for a member: %d %s", rec.Code, rec.Body)
+	}
 	dl := th.do(t, req{method: "GET", path: th.castPath(id) + "?download=1", cookie: th.ops, header: sameOrigin()})
 	if dl.Code != http.StatusOK || !strings.HasPrefix(dl.Header().Get("Content-Disposition"), "attachment;") {
 		t.Errorf("download %d %v", dl.Code, dl.Header())
@@ -118,7 +129,7 @@ func TestTerminalRecorded(t *testing.T) {
 			failed++
 		}
 	}
-	if ok != 3 || failed < 2 {
+	if ok != 4 || failed < 2 {
 		t.Errorf("read events: %d ok, %d failed: %+v", ok, failed, reads)
 	}
 	for _, e := range th.events(t, recording.ActionRecording, recording.ActionRead, sshx.ActionSession) {

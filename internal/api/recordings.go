@@ -23,21 +23,45 @@ type Recordings interface {
 	PlanLocal(ctx context.Context, actorID, username, workspaceID, shellLabel string) (recording.Plan, error)
 	Start(ctx context.Context, p recording.Plan, endpointID, connectionID string, size recording.Size) (*recording.Recorder, error)
 	List(ctx context.Context, actorID, workspaceID string) ([]recording.Info, error)
-	Read(ctx context.Context, actorID, workspaceID, recID string, download bool) (recording.Info, []byte, error)
+	Read(ctx context.Context, actorID, workspaceID, recID string, use recording.Use) (recording.Info, []byte, error)
 }
 
 // recordingHandlers serves the recording policy and the recordings.
 type recordingHandlers struct {
 	rec    Recordings
 	logger *slog.Logger
+	// dir is where the files are, for instance admins; open shows it in the
+	// file manager (desktop only).
+	dir  string
+	open func(dir string) error
 }
 
 func (h *recordingHandlers) register(rt *router) {
+	rt.handle("GET /api/recordings/folder", instance(rbac.PermManageSettings), h.folder)
+	if h.open != nil {
+		rt.handle("POST /api/desktop/recordings/open", instance(rbac.PermManageSettings), h.openFolder)
+	}
 	rt.handle("GET /api/workspaces/{workspace}/recording-policy", workspace(rbac.PermView), h.policy)
 	rt.handle("PUT /api/workspaces/{workspace}/recording-policy", workspace(rbac.PermManageWorkspace), h.setPolicy)
 	// Scoped members see their own recordings only (T10.1b2c, Decision 6).
 	rt.handle("GET /api/workspaces/{workspace}/recordings", workspace(rbac.PermView).scopedOwn(), h.list)
 	rt.stream("GET /api/workspaces/{workspace}/recordings/{recording}/cast", workspace(rbac.PermView).scopedOwn(), h.cast)
+}
+
+// folder tells an instance admin where the recordings are stored. Everyone
+// else learns only that they are encrypted on the server.
+func (h *recordingHandlers) folder(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"path": h.dir, "canOpen": h.open != nil && h.dir != ""})
+}
+
+// openFolder opens that folder and no other: the request names none.
+func (h *recordingHandlers) openFolder(w http.ResponseWriter, _ *http.Request) {
+	if err := h.open(h.dir); err != nil {
+		h.logger.Warn("opening the recordings folder", "err", err)
+		writeError(w, http.StatusBadGateway, "The folder could not be opened. Open it in your file manager.")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type policyJSON struct {
@@ -131,28 +155,32 @@ func (h *recordingHandlers) cast(w http.ResponseWriter, r *http.Request) {
 	}
 	ws, _ := workspaceFrom(r.Context())
 	recID := r.PathValue("recording")
-	download := false
+	use, contentType, ext := recording.UsePlay, "application/x-asciicast", ".cast"
 	if v := r.URL.Query()["download"]; len(v) > 0 {
-		if len(v) != 1 || v[0] != "1" {
-			writeError(w, http.StatusBadRequest, "download must be 1.")
+		switch {
+		case len(v) == 1 && v[0] == "1":
+			use = recording.UseDownload
+		case len(v) == 1 && v[0] == "text":
+			use, contentType, ext = recording.UseDownloadText, "text/plain; charset=utf-8", ".txt"
+		default:
+			writeError(w, http.StatusBadRequest, "download must be 1 or text.")
 			return
 		}
-		download = true
 	}
-	info, data, err := h.rec.Read(r.Context(), actor(r), ws, recID, download)
+	info, data, err := h.rec.Read(r.Context(), actor(r), ws, recID, use)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	hd := w.Header()
-	hd.Set("Content-Type", "application/x-asciicast")
+	hd.Set("Content-Type", contentType)
 	hd.Set("X-Content-Type-Options", "nosniff")
 	hd.Set("Cache-Control", "no-store")
 	hd.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	hd.Set("Content-Length", strconv.Itoa(len(data)))
 	hd.Set("X-Recording-Status", info.Status)
-	if download {
-		hd.Set("Content-Disposition", attachment("recording-"+info.ID+".cast"))
+	if use != recording.UsePlay {
+		hd.Set("Content-Disposition", attachment("recording-"+info.ID+ext))
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

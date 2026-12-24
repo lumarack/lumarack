@@ -287,6 +287,21 @@ describe('sealed vault', () => {
     expectJSONWrites(srv.writes());
   });
 
+  it('offers a new passphrase after the recovery key, though the banner is gone', async () => {
+    const srv = signedInAs(admin, { 'POST /api/vault/unseal': { status: 204 }, 'POST /api/vault/passphrase': { status: 204 } });
+    start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use the recovery key' }));
+    await type('Recovery key', 'lrk1-typed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Unseal vault' }));
+    await waitFor(() => expect(screen.queryByText('The vault is sealed')).not.toBeInTheDocument());
+    await type('New passphrase', 'a-new-passphrase');
+    await type('Repeat the new passphrase', 'a-new-passphrase');
+    await fireEvent.click(screen.getByRole('button', { name: 'Set new passphrase' }));
+    expect(await screen.findByText('The vault passphrase was changed.')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Set a new vault passphrase' })).not.toBeInTheDocument();
+    expect(srv.bodyOf('POST', '/api/vault/passphrase')).toEqual({ recoveryKey: 'lrk1-typed', newPassphrase: 'a-new-passphrase' });
+  });
+
   it('shows a wrong passphrase and clears the field', async () => {
     const srv = signedInAs(admin, {
       'POST /api/vault/unseal': { status: 400, body: { error: 'The unseal passphrase is wrong.' } },

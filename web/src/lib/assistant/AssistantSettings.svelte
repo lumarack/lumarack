@@ -95,78 +95,80 @@
 
 <section id="assistant" aria-labelledby="{uid}-title">
   <h2 id="{uid}-title" class="heading-2" tabindex="-1">Assistant</h2>
-  <p class="small">
-    It proposes commands, macros and runbooks and explains selected text. Nothing is sent until a user asks and sees what will be sent. This
-    setting holds for everyone on this server.
-  </p>
-  {#if !stored}
-    {#if error}
-      <p class="lr-field__error" role="alert">{error}</p>
-      <Button onclick={load}>Try again</Button>
+  <div class="group">
+    <p class="small">
+      It proposes commands, macros and runbooks and explains selected text. Nothing is sent until a user asks and sees what will be sent. This
+      setting holds for everyone on this server.
+    </p>
+    {#if !stored}
+      {#if error}
+        <p class="lr-field__error" role="alert">{error}</p>
+        <Button onclick={load}>Try again</Button>
+      {:else}
+        <p class="small" role="status">Loading…</p>
+      {/if}
     {:else}
-      <p class="small" role="status">Loading…</p>
-    {/if}
-  {:else}
-    <form class="lr-dialog__form" onsubmit={save}>
-      <label class="check body" for="{uid}-on">
-        <input id="{uid}-on" type="checkbox" bind:checked={enabled} />
-        <span>Turn the assistant on</span>
-      </label>
-      <div class="lr-field">
-        <label class="lr-field__label" for="{uid}-provider">Provider</label>
-        <select
-          id="{uid}-provider"
-          class="lr-input"
-          value={provider}
-          aria-describedby={provider === 'claude' || provider === 'gemini' ? `${uid}-provider-help` : undefined}
-          onchange={(e) => pickProvider(e.currentTarget.value as Provider)}
-        >
-          {#each Object.entries(providerNames) as [value, label] (value)}<option {value}>{label}</option>{/each}
-        </select>
-        {#if provider === 'claude'}
-          <p id="{uid}-provider-help" class="lr-field__help">The model may require 30-day data retention to be turned on for the account.</p>
-        {:else if provider === 'gemini'}
-          <p id="{uid}-provider-help" class="lr-field__help">
-            Create an API key in Google AI Studio and use the model name shown there. On Google's free tier, what you send may be used to improve
-            its products.
-          </p>
-        {/if}
-      </div>
-      <Input label="Address" mono bind:value={address} readonly={provider === 'gemini'} maxlength={300} autocomplete="off" spellcheck={false} required />
-      <Input label="Model" mono bind:value={model} maxlength={120} autocomplete="off" spellcheck={false} required />
-      <Input
-        label="Requests per day"
-        type="number"
-        bind:value={limit}
-        min={1}
-        max={maxDailyLimit}
-        error={limitProblem}
-      />
-      <Input
-        label="API key"
-        type="password"
-        bind:value={key}
-        maxlength={4096}
-        autocomplete="new-password"
-        disabled={removeKey}
-        help="{stored.hasKey ? 'A key is stored. Leave this empty to keep it.' : 'The key is stored encrypted and never shown again.'} Changing the provider or address drops the stored key. A local model on another computer takes a key only over https."
-      />
-      {#if moved}
-        <p class="lr-dialog__notice" role="status">Saving drops the stored key, because the provider or address changed. Enter the key again.</p>
-      {/if}
-      {#if stored.hasKey}
-        <label class="check body" for="{uid}-remove">
-          <input id="{uid}-remove" type="checkbox" bind:checked={removeKey} />
-          <span>Remove the stored key when saving</span>
+      <form class="lr-dialog__form" onsubmit={save}>
+        <label class="check body" for="{uid}-on">
+          <input id="{uid}-on" type="checkbox" bind:checked={enabled} />
+          <span>Turn the assistant on</span>
         </label>
-      {/if}
-      {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
-      <div class="row">
-        <Button type="submit" variant="primary" disabled={busy || !!limitProblem}>{busy ? 'Saving…' : 'Save assistant'}</Button>
-        <span class="small" role="status">{saved}</span>
-      </div>
-    </form>
-  {/if}
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-provider">Provider</label>
+          <select
+            id="{uid}-provider"
+            class="lr-input"
+            value={provider}
+            aria-describedby={provider === 'claude' || provider === 'gemini' ? `${uid}-provider-help` : undefined}
+            onchange={(e) => pickProvider(e.currentTarget.value as Provider)}
+          >
+            {#each Object.entries(providerNames) as [value, label] (value)}<option {value}>{label}</option>{/each}
+          </select>
+          {#if provider === 'claude'}
+            <p id="{uid}-provider-help" class="lr-field__help">The model may require 30-day data retention to be turned on for the account.</p>
+          {:else if provider === 'gemini'}
+            <p id="{uid}-provider-help" class="lr-field__help">
+              Create an API key in Google AI Studio and use the model name shown there. On Google's free tier, what you send may be used to improve
+              its products.
+            </p>
+          {/if}
+        </div>
+        <Input label="Address" mono bind:value={address} readonly={provider === 'gemini'} maxlength={300} autocomplete="off" spellcheck={false} required />
+        <Input label="Model" mono bind:value={model} maxlength={120} autocomplete="off" spellcheck={false} required />
+        <Input
+          label="Requests per day"
+          type="number"
+          bind:value={limit}
+          min={1}
+          max={maxDailyLimit}
+          error={limitProblem}
+        />
+        <Input
+          label="API key"
+          type="password"
+          bind:value={key}
+          maxlength={4096}
+          autocomplete="new-password"
+          disabled={removeKey}
+          help="{stored.hasKey ? 'A key is stored. Leave this empty to keep it.' : 'The key is stored encrypted and never shown again.'} Changing the provider or address drops the stored key. A local model on another computer takes a key only over https."
+        />
+        {#if moved}
+          <p class="lr-dialog__notice" role="status">Saving drops the stored key, because the provider or address changed. Enter the key again.</p>
+        {/if}
+        {#if stored.hasKey}
+          <label class="check body" for="{uid}-remove">
+            <input id="{uid}-remove" type="checkbox" bind:checked={removeKey} />
+            <span>Remove the stored key when saving</span>
+          </label>
+        {/if}
+        {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+        <div class="row">
+          <Button type="submit" variant="primary" disabled={busy || !!limitProblem}>{busy ? 'Saving…' : 'Save assistant'}</Button>
+          <span class="small" role="status">{saved}</span>
+        </div>
+      </form>
+    {/if}
+  </div>
 </section>
 
 <style>
@@ -180,6 +182,12 @@
     border: 1px solid var(--border-100);
     border-radius: var(--radius-lg);
     flex: none;
+  }
+
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
 
   h2,
