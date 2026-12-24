@@ -47,7 +47,7 @@
     hasMenu?: (row: Row) => boolean;
     /** Opens a row's menu at a point; right: x is the menu's right edge. */
     onMenu?: (row: Row, at: { x: number; y: number; right?: boolean }) => void;
-    /** Whether a host's row has its own BMC button: a click on the row opens something else. */
+    /** Whether a host's row has its own BMC button: opening the row opens something else. */
     hasPanelButton?: (row: Row) => boolean;
     onOpenPanel?: (row: Row) => void;
     onRename?: (row: Row) => void;

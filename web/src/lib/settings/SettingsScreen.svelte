@@ -78,6 +78,8 @@
   let error = $state('');
   let saved = $state('');
   let confirmReset = $state(false);
+  /** The last message is a reset's: it shows beside its button, at the bottom. */
+  let atReset = $state(false);
   /** The third-party notices, while their dialog is open. */
   let notices = $state<string | null>(null);
 
@@ -105,6 +107,7 @@
   let gen = 0;
 
   async function save(patch: Settings) {
+    atReset = false;
     saved = '';
     error = await settings.update(patch);
     if (!error) saved = 'Saved.';
@@ -124,6 +127,7 @@
   async function number(input: HTMLInputElement, key: 'fontSize' | 'scrollback', lo: number, hi: number) {
     const n = Number(input.value);
     if (input.value.trim() === '' || !Number.isInteger(n) || n < lo || n > hi) {
+      atReset = false;
       saved = '';
       error = `Give a whole number from ${lo} to ${hi}.`;
       return;
@@ -133,6 +137,7 @@
 
   async function reset() {
     confirmReset = false;
+    atReset = true;
     saved = '';
     chooseTheme('system');
     applyTerminalTheme('app');
@@ -221,13 +226,9 @@
     title={pages.settings.label}
     icon={pages.settings.icon}
     description="These settings are yours. A workspace or instance rule always wins over them."
-  >
-    {#snippet action()}
-      <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
-    {/snippet}
-  </PageHeader>
-  <p class="small muted" role="status">{saved}</p>
-  {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  />
+  <p class="small muted" role="status">{atReset ? '' : saved}</p>
+  {#if error && !atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
 
   <section aria-labelledby="{uid}-look">
     <h2 id="{uid}-look" class="heading-2">Appearance</h2>
@@ -314,10 +315,10 @@
     {@render select(
       'click',
       'A click on a host',
-      v.hostClick ?? 'terminal',
+      settings.hostClick,
       [
+        ['details', 'Shows its details; a double click opens it (default)'],
         ['terminal', 'Opens its terminal or BMC panel'],
-        ['details', 'Shows its details'],
       ],
       (x) => save({ hostClick: x as Settings['hostClick'] }),
     )}
@@ -393,6 +394,7 @@
       ],
       (x) => {
         statsSize.set(x as StatsSize);
+        atReset = false;
         error = '';
         saved = 'Saved on this device.';
       },
@@ -428,6 +430,12 @@
       software Lumarack includes.
     </p>
   </section>
+
+  <div class="reset">
+    <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
+    <p class="small muted" role="status">{atReset ? saved : ''}</p>
+    {#if error && atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  </div>
 </main>
 
 {#if notices !== null}
@@ -484,6 +492,14 @@
     border: 1px solid var(--border-100);
     border-radius: var(--radius-lg);
     /* Sections keep their height; the page scrolls. */
+    flex: none;
+  }
+
+  .reset {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
     flex: none;
   }
 

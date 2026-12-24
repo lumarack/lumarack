@@ -186,10 +186,14 @@ export class UserSettings {
     return this.values.bell ?? 'off';
   }
   get copyOnSelect() {
-    return this.values.copyOnSelect ?? false;
+    return this.values.copyOnSelect ?? true;
   }
   get rightClickPaste() {
-    return this.values.rightClickPaste ?? false;
+    return this.values.rightClickPaste ?? true;
+  }
+  /** What one click on a host does; a saved choice wins over the default. */
+  get hostClick(): NonNullable<Settings['hostClick']> {
+    return this.values.hostClick ?? 'details';
   }
   get recover() {
     return this.values.recover ?? true;

@@ -86,7 +86,7 @@
     type TelnetTarget,
     type Workspace,
   } from './api';
-  import Detail from './Detail.svelte';
+  import Detail, { type HostForm } from './Detail.svelte';
   import { inheritedChanges, sameChanges, type Moved, type MoveStep } from './move';
   import MoveDialog from './MoveDialog.svelte';
   import BulkBar from './BulkBar.svelte';
@@ -590,6 +590,16 @@
     });
   }
 
+  /** A form the row menu asked the detail panel to open, for the selected row only. */
+  let formWanted = $state<{ key: string; form: HostForm } | null>(null);
+
+  /** Selects the host and has its detail panel open the form, on screen. */
+  function editHost(r: Row, form: HostForm) {
+    showDetail();
+    if (selected?.key !== r.key) choose(r);
+    formWanted = { key: r.key, form };
+  }
+
   /** The row menu that is open. */
   let menu = $state<{ row: Row; items: MenuItem[]; at: { x: number; y: number; right?: boolean } } | null>(null);
 
@@ -633,6 +643,8 @@
     if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0, icon: SquareTerminal });
     if (editable && (h || own)) {
       add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0, icon: Pencil });
+      if (h) add('endpoints', 'Edit endpoints…', () => editHost(r, 'endpoints'), { icon: Cable });
+      if (h) add('ssh-settings', 'SSH settings…', () => editHost(r, 'ssh-settings'), { icon: KeyRound });
       if (h) add('duplicate', 'Duplicate', () => void duplicate(h), { icon: Copy });
       add('move', 'Move to…', () => startMove(r), { icon: FolderInput });
       if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id), { icon: SquareCheck });
@@ -1321,6 +1333,7 @@
   /** Selects a row, as the user did, and records it in the history. */
   function choose(row: Row | null) {
     focusEndpoint = null;
+    formWanted = null;
     selectGen++;
     selected = row;
     if (current) writeURL(current.id, row, true);
@@ -1416,6 +1429,7 @@
     menu = null;
     notice = null;
     addEndpointFor = null;
+    formWanted = null;
     void loadShells(ws);
     fleet = null;
     chosen.clear();
@@ -1474,6 +1488,7 @@
     bulk = null;
     relogin = null;
     detail?.closeDialogs();
+    formWanted = null;
     wanted = '';
     redfish?.stop();
   }
@@ -2003,6 +2018,13 @@
       out.push({ id: 'favorite', icon: model?.isFavorite(h.id) ? StarOff : Star, label: `${model?.isFavorite(h.id) ? 'Remove' : 'Add'} ${h.name} ${model?.isFavorite(h.id) ? 'from' : 'to'} favourites`, run: () => void toggleFavorite(h) });
     }
     if (desktop && canConnect) out.push({ id: 'serial', label: 'Open serial console…', icon: Cable, run: () => (serialPicker = true) });
+    // A split tab's panes back into their own tabs (R0.14 A7), still connected.
+    const split = focusedPane;
+    if (split && tabs.maximized === null && tabs.isSplit(split.id)) {
+      const tab = tabs.tabOf(split.id)!.id;
+      out.push({ id: 'own-tab', icon: Columns2, label: `Move to own tab: pane on ${split.hostName || 'the empty pane'}`, run: () => ((fleet = null), void tabs.movePaneOut(split.id)) });
+      out.push({ id: 'unsplit', icon: Columns2, label: 'Unsplit all', run: () => ((fleet = null), void tabs.unsplit(tab)) });
+    }
     // The local terminal (R0.11): only while it is on, in the desktop app.
     if (shellsHere) {
       const at = focusedPane;
@@ -2190,7 +2212,7 @@
         <p class="empty small" role="status">Loading folders…</p>
       {:else if model}
         {#key model}
-          {@const openOnClick = settings.values.hostClick !== 'details'}
+          {@const openOnClick = settings.hostClick === 'terminal'}
           <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
             <Tree
               {model}
@@ -2299,7 +2321,7 @@
         <EmptyState icon={pages.hosts.icon} text="No host open" heading>
           {#if !canConnect}
             Select a host in the tree to see its details.
-          {:else if settings.values.hostClick !== 'details'}
+          {:else if settings.hostClick === 'terminal'}
             Click a host in the tree to open its terminal or BMC panel.
           {:else}
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
@@ -2371,6 +2393,8 @@
           }}
           addEndpoint={addEndpointFor === selected.host?.id && !!addEndpointFor}
           onAddEndpointShown={() => (addEndpointFor = null)}
+          form={formWanted && formWanted.key === selected.key ? formWanted.form : null}
+          onFormShown={() => (formWanted = null)}
           {focusEndpoint}
           onFleet={selectedFleet ? () => (fleet = selectedFleet) : undefined}
           onRedfishChanged={() => void redfish?.refresh()}

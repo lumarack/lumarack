@@ -5,7 +5,7 @@
   every value and still decides who may change a profile.
 -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { settingKeys, type OwnSettings, type ProfileName, type SettingKey, type Settings } from './api';
@@ -26,9 +26,11 @@
     error: string;
     onSave: (own: OwnSettings) => void;
     onClose: () => void;
+    /** Opens at the SSH keys, in view and focused. */
+    atSsh?: boolean;
   }
 
-  let { title, subject, settings, isAdmin, profiles, profilesError, hosts, hostName, busy, error, onSave, onClose }: Props =
+  let { title, subject, settings, isAdmin, profiles, profilesError, hosts, hostName, busy, error, onSave, onClose, atSsh = false }: Props =
     $props();
 
   const uid = $props.id();
@@ -64,6 +66,19 @@
     return `Inherited ${sourceText(r, subject).replace(/^From/, 'from')}: ${valueText(k, r, hostName)}.`;
   }
 
+  const sshKeys: readonly SettingKey[] = ['ssh_credential_profile', 'jump_host', 'ssh_user', 'ssh_port'];
+  let fields = $state<HTMLFormElement>();
+
+  // Runs after the dialog's own focus on its first field.
+  onMount(() => {
+    if (!atSsh) return;
+    // A member who may not set the login starts at the next SSH key.
+    const key = sshKeys.find((k) => !isFixed(k))!;
+    const set = fields?.querySelector<HTMLElement>(`[data-setting="${key}"] input`);
+    set?.focus({ preventScroll: true });
+    set?.closest('fieldset')?.scrollIntoView?.({ block: 'start' });
+  });
+
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
@@ -78,11 +93,11 @@
 </script>
 
 <Dialog {title} {onClose}>
-  <form class="lr-dialog__form" onsubmit={submit}>
+  <form bind:this={fields} class="lr-dialog__form" onsubmit={submit}>
     {#each settingKeys as k (k)}
       {@const id = `${uid}-${k}`}
       {@const helpId = `${uid}-${k}-help`}
-      <fieldset class="lr-setting">
+      <fieldset class="lr-setting" data-setting={k}>
         <legend class="lr-field__label">{settingLabels[k]}</legend>
         <label class="lr-setting__toggle small">
           <input type="checkbox" bind:checked={form[k].set} disabled={isFixed(k)} aria-describedby={helpId} />

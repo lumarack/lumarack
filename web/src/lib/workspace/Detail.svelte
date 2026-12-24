@@ -4,6 +4,11 @@
   admins edit them; viewers only read. Credential profiles appear by name
   only. Every write is checked by the server, whose message is shown.
 -->
+<script module lang="ts">
+  /** A form of the panel that the tree's row menu asks for. */
+  export type HostForm = 'endpoints' | 'ssh-settings';
+</script>
+
 <script lang="ts">
   import Activity from '@lucide/svelte/icons/activity';
   import Star from '@lucide/svelte/icons/star';
@@ -15,7 +20,7 @@
   import ScreenShare from '@lucide/svelte/icons/screen-share';
   import { isRemoteKind, sharedText } from '../remote/remote';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Trash from '@lucide/svelte/icons/trash-2';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -93,6 +98,9 @@
     /** Opens the Add endpoint dialog once loaded, for a role that edits. */
     addEndpoint?: boolean;
     onAddEndpointShown?: () => void;
+    /** A form to open once the host is loaded, for a role that edits. */
+    form?: HostForm | null;
+    onFormShown?: () => void;
     /** Opens the fleet status table of a folder (T5.2b). */
     onFleet?: () => void;
     /** Reads the workspace's Redfish status list again, after a power action (T5.2c). */
@@ -122,6 +130,8 @@
     focusEndpoint = null,
     addEndpoint = false,
     onAddEndpointShown,
+    form = null,
+    onFormShown,
     onFleet,
     onRedfishChanged,
     telnetPolicy = null,
@@ -160,6 +170,9 @@
   }
   let busy = $state(false);
   let formError = $state('');
+  /** The settings dialog opens at the SSH keys. */
+  let atSsh = $state(false);
+  let endpointsSection = $state<HTMLElement>();
   let text = $state('');
   let profiles = $state<ProfileName[] | null>(null);
   let profilesError = $state('');
@@ -240,6 +253,7 @@
   }
 
   function begin(o: Open) {
+    atSsh = false;
     formError = '';
     open = o;
     if (o.kind === 'icon') text = host?.host.icon ?? '';
@@ -358,6 +372,29 @@
     begin({ kind: 'endpoint', endpoint: null });
   });
 
+  /** The only endpoint's dialog, else the Endpoints section in view and focused. */
+  async function showForm(want: HostForm) {
+    // Never over a dialog the user opened while the host was loading.
+    if (document.querySelector('[role="dialog"]')) return;
+    if (want === 'ssh-settings') {
+      begin({ kind: 'settings' });
+      atSsh = true;
+    } else if (host!.endpoints.length === 1) {
+      begin({ kind: 'endpoint', endpoint: host!.endpoints[0] });
+    } else {
+      await tick();
+      endpointsSection?.scrollIntoView?.({ block: 'start' });
+      endpointsSection?.focus({ preventScroll: true });
+    }
+  }
+
+  $effect(() => {
+    if (!form || !host || !settings || !editable) return;
+    const want = form;
+    onFormShown?.();
+    untrack(() => void showForm(want));
+  });
+
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
 
   void load();
@@ -402,7 +439,7 @@
   <p class="small muted" role="status">Loading details…</p>
 {:else}
   {#if host}
-    <section class="section" aria-labelledby="detail-endpoints">
+    <section bind:this={endpointsSection} class="section endpoints" tabindex="-1" aria-labelledby="detail-endpoints">
       <div class="section-head">
         <h3 id="detail-endpoints" class="label section-title">Endpoints</h3>
         {#if editable}
@@ -595,6 +632,7 @@
     {profiles}
     {profilesError}
     hosts={loadedHosts}
+    {atSsh}
     {hostName}
     {busy}
     error={formError}
@@ -715,6 +753,11 @@
 
   .section {
     margin-top: var(--space-6);
+  }
+
+  .endpoints:focus {
+    outline: 2px solid var(--focus);
+    outline-offset: var(--space-1);
   }
 
   .section-head {

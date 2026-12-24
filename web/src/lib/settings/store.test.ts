@@ -17,6 +17,13 @@ describe('user settings', () => {
     expect([s.macroBar, s.recover, s.reconnect, s.scrollback]).toEqual([true, true, true, 5000]);
   });
 
+  it('copies on select, pastes on right click and shows details on a click until told otherwise', () => {
+    const s = new UserSettings(null);
+    expect([s.copyOnSelect, s.rightClickPaste, s.hostClick]).toEqual([true, true, 'details']);
+    s.values = settingsOf({ copyOnSelect: false, rightClickPaste: false, hostClick: 'terminal' });
+    expect([s.copyOnSelect, s.rightClickPaste, s.hostClick]).toEqual([false, false, 'terminal']);
+  });
+
   it('writes the whole merged object, and forgets it at sign-out', async () => {
     const server = fakeServer({
       'GET /api/session': { status: 200, body: operator },
