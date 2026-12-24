@@ -28,6 +28,7 @@
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick, untrack } from 'svelte';
   import { getApi, type SocketTicket } from '../api';
+  import { readClipboard, terminalPasteKeys } from '../clipboard';
   import { getShell } from '../shell';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
@@ -304,7 +305,34 @@
     reconnector.used();
   }
 
-  const onPointer = () => used();
+  const onPointer = (e: Event) => {
+    used();
+    if (e instanceof MouseEvent && e.type === 'pointerdown' && e.button === 0) pressed();
+  };
+
+  /** What was selected when the left button went down, null while it is up. */
+  let selectedBefore: string | null = null;
+
+  /** The button may come up outside the pane, so the window is asked. */
+  function pressed() {
+    selectedBefore = term?.selection() ?? '';
+    window.addEventListener('mouseup', released);
+  }
+
+  function released(e: MouseEvent) {
+    if (e.button !== 0) return;
+    window.removeEventListener('mouseup', released);
+    const before = selectedBefore;
+    selectedBefore = null;
+    if (notice === noSelection) notice = '';
+    if (!settings.copyOnSelect) return;
+    queueMicrotask(() => {
+      const text = term?.selection() ?? '';
+      // A click that a program such as tmux took leaves an older selection
+      // as it was: only a new one is copied over what the user has.
+      if (text !== before || !term?.mouseReporting) void copy(text);
+    });
+  }
 
   // Terminal comforts (R0.10). Each needs the user's own key or mouse:
   // nothing the host prints can copy, paste or open anything (T100, T101).
@@ -345,22 +373,26 @@
     onExplain?.(text);
   }
 
-  const onMouseup = () => {
-    if (notice === noSelection) notice = '';
-    if (settings.copyOnSelect) queueMicrotask(() => void copy(term?.selection() ?? ''));
-  };
-
+  /**
+   * The right mouse button pastes. A program that takes mouse clicks itself
+   * (vim, tmux) gets this one too, as in other terminals; with Shift the
+   * click is the terminal's again and pastes.
+   */
   async function onContextmenu(e: MouseEvent) {
     if (!settings.rightClickPaste) return;
     e.preventDefault();
-    let text: string;
-    try {
-      text = await navigator.clipboard.readText();
-    } catch {
-      notice = 'The browser did not allow reading the clipboard. Paste with the keyboard.';
+    if (term?.mouseReporting && !e.shiftKey) return;
+    const asked = session;
+    if (asked?.phase !== 'connected') return;
+    const clip = await readClipboard(api, webview, `Press ${terminalPasteKeys()} to paste.`);
+    // Only into the session it was asked for: a reconnect is another shell.
+    if (session !== asked) return;
+    if ('problem' in clip) {
+      notice = clip.problem;
       return;
     }
-    pasteFrom(text);
+    pasteFrom(clip.text);
+    if (pasteText === null) term?.focus();
   }
 
   /** Text dropped on the terminal is a paste; the app's own drags are not text. */
@@ -456,7 +488,6 @@
     el.addEventListener('focusout', onFocusout);
     el.addEventListener('paste', onPaste, true);
     el.addEventListener('pointerdown', onPointer, true);
-    el.addEventListener('mouseup', onMouseup);
     el.addEventListener('contextmenu', onContextmenu);
     el.addEventListener('dragover', onDrop);
     el.addEventListener('drop', onDrop);
@@ -596,7 +627,7 @@
       el.removeEventListener('focusout', onFocusout);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('pointerdown', onPointer, true);
-      el.removeEventListener('mouseup', onMouseup);
+      window.removeEventListener('mouseup', released);
       el.removeEventListener('contextmenu', onContextmenu);
       el.removeEventListener('dragover', onDrop);
       el.removeEventListener('drop', onDrop);

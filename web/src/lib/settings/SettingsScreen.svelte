@@ -283,6 +283,9 @@
     {@render check('blink', 'Blink the cursor', settings.cursorBlink, (x) => save({ cursorBlink: x }))}
     {@render check('copy', 'Copy what you select', settings.copyOnSelect, (x) => save({ copyOnSelect: x }))}
     {@render check('paste', 'Paste with the right mouse button', settings.rightClickPaste, (x) => save({ rightClickPaste: x }))}
+    <p class="lr-field__help">
+      In a program that uses the mouse itself, such as vim or tmux, hold Shift to select and to paste. A paste with line breaks always asks first.
+    </p>
     {@render select(
       'bell',
       'Bell',

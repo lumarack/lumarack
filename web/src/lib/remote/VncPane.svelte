@@ -17,6 +17,7 @@
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
   import { errorText, getApi, type SocketTicket } from '../api';
+  import { fieldPasteKeys, readClipboard } from '../clipboard';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -226,14 +227,11 @@
   }
 
   async function sendMine() {
-    let text: string;
-    try {
-      text = await navigator.clipboard.readText();
-    } catch {
-      if (session) session.notice = 'The browser did not allow reading the clipboard. Paste into the field and send it.';
-      return;
-    }
-    if (clipboard) session?.sendClipboard(text);
+    const asked = session;
+    const clip = await readClipboard(api, webview, `Click the field, press ${fieldPasteKeys()} and send the text.`);
+    if (!session || session !== asked) return;
+    if ('problem' in clip) session.notice = clip.problem;
+    else if (clipboard) session.sendClipboard(clip.text);
   }
 </script>
 
