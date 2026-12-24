@@ -25,6 +25,10 @@ type JobLine struct {
 	// Raw is the line byte for byte, which an edit names; Text is the same
 	// without what does not show.
 	Raw, Text string
+	// Name is the job's, from the line above it.
+	Name string
+	// Last is a job's last run, as far as the journal tells; nil for others.
+	Last *LastRun
 	// The rest is a job's.
 	Spec, User, Command, Input string
 	Words                      string
@@ -97,7 +101,7 @@ type tab struct {
 }
 
 func (s *Service) readTab(ctx context.Context, c *conn) (tab, error) {
-	res, err := s.run(ctx, c, sshx.ToolCrontabRead, false, nil, nil)
+	res, err := s.run(ctx, c, sshx.ToolCrontabRead, nil, nil)
 	if err != nil {
 		return tab{}, err
 	}
@@ -143,6 +147,7 @@ func (s *Service) Crontab(ctx context.Context, who Caller) (Crontab, error) {
 			return err
 		}
 		out = s.explainTab(ctx, c, t)
+		s.lastRuns(ctx, c, out.Lines)
 		return nil
 	})
 	return out, err
@@ -229,7 +234,7 @@ func (e *explainer) zone(name string) *time.Location {
 }
 
 func (e *explainer) line(l cron.Line, env cron.Env) JobLine {
-	j := JobLine{Kind: l.Kind, Raw: l.Raw, Text: termtext.Line(l.Raw), Problem: termtext.Line(l.Problem)}
+	j := JobLine{Kind: l.Kind, Raw: l.Raw, Text: termtext.Line(l.Raw), Problem: termtext.Line(l.Problem), Name: termtext.Line(l.Title)}
 	if l.Kind != cron.Job && l.Kind != cron.Off {
 		return j
 	}
@@ -362,7 +367,7 @@ func (s *Service) writeCrontab(ctx context.Context, who Caller, action string, c
 		}
 		details["object"] = "crontab:" + c.probe.user
 		err = s.change(ctx, c, confirm, details, func(ctx context.Context) error {
-			res, err := s.run(ctx, c, sshx.ToolCrontabWrite, false, []string{sum(t.text), sum(text)}, []byte(text))
+			res, err := s.run(ctx, c, sshx.ToolCrontabWrite, []string{sum(t.text), sum(text)}, []byte(text))
 			if err != nil {
 				return err
 			}
@@ -384,6 +389,7 @@ func (s *Service) writeCrontab(ctx context.Context, who Caller, action string, c
 			return err
 		}
 		out = s.explainTab(ctx, c, tab{allowed: true, text: text, previous: t.text, kept: true, editable: true})
+		s.lastRuns(ctx, c, out.Lines)
 		return nil
 	})
 	return out, err
@@ -416,7 +422,7 @@ func (s *Service) SystemCron(ctx context.Context, who Caller) (SystemCron, error
 		if err := s.viewed(ctx, c, "system_cron"); err != nil {
 			return err
 		}
-		res, err := s.run(ctx, c, sshx.ToolSystemCron, c.probe.root == RootSudo, nil, nil)
+		res, err := s.root(ctx, c, sshx.ToolSystemCron, false, nil, nil)
 		if err != nil {
 			return err
 		}

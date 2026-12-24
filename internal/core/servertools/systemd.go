@@ -54,7 +54,7 @@ func (s *Service) Units(ctx context.Context, who Caller) ([]Unit, error) {
 		if err := s.viewed(ctx, c, "services"); err != nil {
 			return err
 		}
-		res, err := s.run(ctx, c, sshx.ToolUnits, false, nil, nil)
+		res, err := s.run(ctx, c, sshx.ToolUnits, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func (s *Service) Unit(ctx context.Context, who Caller, name string) (UnitStatus
 }
 
 func (s *Service) unit(ctx context.Context, c *conn, name string) (UnitStatus, error) {
-	res, err := s.run(ctx, c, sshx.ToolUnit, false, []string{name}, nil)
+	res, err := s.run(ctx, c, sshx.ToolUnit, []string{name}, nil)
 	if err != nil {
 		return UnitStatus{}, err
 	}
@@ -220,9 +220,10 @@ func (s *Service) ChangeUnit(ctx context.Context, who Caller, name, action strin
 		if !c.probe.systemd {
 			return ErrUnavailable
 		}
-		if c.probe.root == RootNone {
+		if !s.canRoot(c) {
 			return ErrNeedsRoot
 		}
+		details["root"] = s.how(c)
 		u, err := s.unit(ctx, c, name)
 		if err != nil {
 			return err
@@ -237,7 +238,7 @@ func (s *Service) ChangeUnit(ctx context.Context, who Caller, name, action strin
 			details["critical_confirmed"] = u.Critical
 		}
 		return s.change(ctx, c, confirm, details, func(ctx context.Context) error {
-			res, err := s.run(ctx, c, sshx.ToolUnitChange, c.probe.root == RootSudo, []string{name, action}, nil)
+			res, err := s.root(ctx, c, sshx.ToolUnitChange, true, []string{name, action}, nil)
 			if err == nil && res.Status != 0 {
 				err = statusError(res.Status)
 			}
@@ -247,10 +248,10 @@ func (s *Service) ChangeUnit(ctx context.Context, who Caller, name, action strin
 }
 
 // JournalQuery asks for the newest Lines entries that match, or with After (a
-// Log's Next) for those that came since. Unit "" is the whole system;
-// Priority is the least important shown, 0 to 7.
+// Log's Next) for those that came since. Unit "" is the whole system, and
+// Source narrows it to "kernel", "ssh" or "cron". Priority is the least important shown, 0 to 7.
 type JournalQuery struct {
-	Unit         string
+	Source, Unit string
 	Since, Until time.Time
 	Priority     int
 	Lines        int
@@ -271,7 +272,7 @@ func validTime(t time.Time) bool { return t.IsZero() || t.Unix() >= 0 && t.Year(
 
 // Journal reads the systemd journal.
 func (s *Service) Journal(ctx context.Context, who Caller, q JournalQuery) (Log, error) {
-	if q.Unit != "" && !unitPattern.MatchString(q.Unit) || !validTime(q.Since) || !validTime(q.Until) || q.Priority < 0 ||
+	if !slices.Contains([]string{"", "kernel", "ssh", "cron"}, q.Source) || q.Unit != "" && !unitPattern.MatchString(q.Unit) || !validTime(q.Since) || !validTime(q.Until) || q.Priority < 0 ||
 		q.Priority > 7 || !validLines(q.Lines) || q.After != "" && !cursorPattern.MatchString(q.After) || !validSearch(q.Search) {
 		return Log{}, ErrInput
 	}
@@ -281,13 +282,16 @@ func (s *Service) Journal(ctx context.Context, who Caller, q JournalQuery) (Log,
 			return ErrUnavailable
 		}
 		source := "system"
-		if q.Unit != "" {
+		switch {
+		case q.Unit != "":
 			source = "unit"
+		case q.Source != "":
+			source = q.Source
 		}
 		if err := s.readLog(ctx, c, source, q.Unit); err != nil {
 			return err
 		}
-		res, err := s.run(ctx, c, sshx.ToolJournal, c.probe.root == RootSudo, []string{q.Unit, epoch(q.Since), epoch(q.Until),
+		res, err := s.root(ctx, c, sshx.ToolJournal, false, []string{q.Source, q.Unit, epoch(q.Since), epoch(q.Until),
 			strconv.Itoa(q.Priority), strconv.Itoa(q.Lines), q.After, jsonText(q.Search)}, nil)
 		if err != nil {
 			return err

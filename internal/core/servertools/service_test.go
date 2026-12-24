@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/servertools/cron"
@@ -30,7 +31,7 @@ var now = time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
 
 const probeText = "os=Linux\nuid=1000\nuser=ops\nroot=sudo\nnow=%d +0100 CET\nzone=/usr/share/zoneinfo/Europe/Berlin\nzonefile=\n" +
 	"docker=sudo\ndockerversion=Docker version 29.0.0\npodman=no\nrootless=no\nsystemd=yes\nsystemdversion=systemd 255\n" +
-	"journal=all\ncrontab=yes\ncron=/usr/sbin/cron\ncrontz=no\n"
+	"journal=all\nsudo=yes\nosname=Ubuntu 24.04 LTS\nkernel=6.8\npackages=apt-get\ncrontab=yes\ncron=/usr/sbin/cron\ncrontz=no\n"
 
 // fakeSSH answers the scripts and plays a host with one crontab.
 type fakeSSH struct {
@@ -44,6 +45,7 @@ type fakeSSH struct {
 	gate     map[sshx.ToolOp]chan struct{}
 	tab, old string
 	oldKept  bool
+	password string
 }
 
 type call struct {
@@ -51,6 +53,14 @@ type call struct {
 	sudo bool
 	args []string
 	body string
+	pw   string
+}
+
+// CheckTools answers what the test says about the login behind a connection.
+func (f *fakeSSH) CheckTools(context.Context, string, string, *sshx.Client) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.errs["check"]
 }
 
 func (f *fakeSSH) Connect(_ context.Context, _, _, _, _ string) (*sshx.Client, error) {
@@ -65,7 +75,7 @@ func (f *fakeSSH) Connect(_ context.Context, _, _, _, _ string) (*sshx.Client, e
 
 func framed(s string) string { return fmt.Sprintf("%d\n%s\n", len(s), s) }
 
-func (f *fakeSSH) RunTool(_ context.Context, _, _ string, _ *sshx.Client, op sshx.ToolOp, sudo bool, args []string,
+func (f *fakeSSH) RunTool(_ context.Context, _, _ string, _ *sshx.Client, op sshx.ToolOp, root sshx.Root, args []string,
 	body []byte, done chan<- struct{}) (sshx.ToolResult, error) {
 	f.mu.Lock()
 	hold, gate := f.hold[op], f.gate[op]
@@ -78,9 +88,12 @@ func (f *fakeSSH) RunTool(_ context.Context, _, _ string, _ *sshx.Client, op ssh
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, call{op, sudo, slices.Clone(args), string(body)})
+	f.calls = append(f.calls, call{op, root.Sudo, slices.Clone(args), string(body), string(root.Password)})
 	if err := f.errs[op]; err != nil {
 		return sshx.ToolResult{}, err
+	}
+	if len(root.Password) > 0 && string(root.Password) != f.password {
+		return sshx.ToolResult{}, sshx.ErrSudoPassword
 	}
 	if r, ok := f.answers[op]; ok {
 		return r, nil
@@ -135,6 +148,10 @@ func (a *fakeAuthz) Authorize(_ context.Context, _ string, p rbac.Permission, _ 
 
 type fakeInventory struct{ env string }
 
+func (i *fakeInventory) Host(context.Context, string, string) (inventory.HostView, []inventory.Endpoint, error) {
+	return inventory.HostView{Host: inventory.Host{ID: "h1", Name: "web-01"}}, nil, nil
+}
+
 func (i *fakeInventory) HostSettings(context.Context, string, string) (org.Settings, org.ResolvedSettings, error) {
 	var r org.ResolvedSettings
 	if i.env != "" {
@@ -170,7 +187,7 @@ func newEnv(t *testing.T, mode Mode) env {
 		errs: map[sshx.ToolOp]error{}, hold: map[sshx.ToolOp]bool{}, gate: map[sshx.ToolOp]chan struct{}{}}, authz: &fakeAuthz{deny: map[rbac.Permission]bool{}}, inv: &fakeInventory{}, db: db,
 		who: Caller{Session: "s1", UserID: "u1", WorkspaceID: "ws", HostID: "h1", EndpointID: "e1"}}
 	e.s = New(Config{DB: db.DB, Audit: audit.New(db.DB), Authz: e.authz, SSH: e.ssh, Inventory: e.inv,
-		Now: func() time.Time { return now }, Idle: time.Hour})
+		Now: func() time.Time { return now }, Idle: time.Hour, SudoWatch: 5 * time.Millisecond})
 	t.Cleanup(e.s.Close)
 	if mode != ModeOff {
 		if err := e.s.SetPolicy(t.Context(), "u1", "ws", mode); err != nil {
@@ -497,12 +514,12 @@ func TestProdNeedsConfirmation(t *testing.T) {
 		"container": func(c Confirm) error { return e.s.ChangeContainer(ctx, e.who, idA, "", "restart", c) },
 		"cron":      func(c Confirm) error { _, err := e.s.EditCrontab(ctx, e.who, sum(e.ssh.tab), edit, c); return err },
 	} {
-		for _, typed := range []string{"", "Prod", "staging"} {
-			if err := do(Confirm{Environment: typed}); !errors.Is(err, ErrProdUnconfirmed) {
+		for _, typed := range []string{"", "prod", "WEB-01", "web-0"} {
+			if err := do(Confirm{Host: typed}); !errors.Is(err, ErrProdUnconfirmed) {
 				t.Errorf("%s with %q: %v", name, typed, err)
 			}
 		}
-		if err := do(Confirm{Environment: "prod"}); err != nil {
+		if err := do(Confirm{Host: "web-01"}); err != nil {
 			t.Errorf("%s confirmed: %v", name, err)
 		}
 	}
@@ -629,7 +646,7 @@ func TestJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := e.ssh.called(sshx.ToolJournal)
-	if a := c[len(c)-1].args; a[0] != "" || a[1] != "50" || a[2] != "" || a[3] != "4" || a[6] != `a\"b\\` {
+	if a := c[len(c)-1].args; a[0] != "" || a[1] != "" || a[2] != "50" || a[3] != "" || a[4] != "4" || a[7] != `a\"b\\` {
 		t.Errorf("arguments %q", a)
 	}
 	for name, q := range map[string]JournalQuery{

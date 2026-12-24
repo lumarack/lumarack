@@ -37,24 +37,41 @@ type Container struct {
 
 var containerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func (p probe) dockerReady() error {
-	if p.docker != DockerDirect && p.docker != DockerSudo {
+// docker is how Docker can be used now: a login that may not use it can with
+// sudo.
+func (s *Service) docker(c *conn) Docker {
+	if c.probe.docker == DockerDenied && s.canRoot(c) {
+		return DockerSudo
+	}
+	return c.probe.docker
+}
+
+func ready(d Docker) error {
+	if d != DockerDirect && d != DockerSudo {
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// dockerRun runs one of Docker's scripts, as root only where Docker needs it.
+func (s *Service) dockerRun(ctx context.Context, c *conn, op sshx.ToolOp, args []string) (sshx.ToolResult, error) {
+	if s.docker(c) == DockerSudo {
+		return s.root(ctx, c, op, true, args, nil)
+	}
+	return s.run(ctx, c, op, args, nil)
 }
 
 // Containers lists the host's containers, stopped ones included. more says
 // that there are others.
 func (s *Service) Containers(ctx context.Context, who Caller) (list []Container, more bool, err error) {
 	err = s.with(ctx, who, false, func(c *conn) error {
-		if err := c.probe.dockerReady(); err != nil {
+		if err := ready(s.docker(c)); err != nil {
 			return err
 		}
 		if err := s.viewed(ctx, c, "docker"); err != nil {
 			return err
 		}
-		res, err := s.run(ctx, c, sshx.ToolContainers, c.probe.docker == DockerSudo, nil, nil)
+		res, err := s.dockerRun(ctx, c, sshx.ToolContainers, nil)
 		if err != nil {
 			return err
 		}
@@ -169,14 +186,14 @@ func (s *Service) ContainerLogs(ctx context.Context, who Caller, q ContainerLogQ
 		return Log{}, ErrInput
 	}
 	err := s.with(ctx, who, false, func(c *conn) error {
-		if err := c.probe.dockerReady(); err != nil {
+		if err := ready(s.docker(c)); err != nil {
 			return err
 		}
 		if err := s.readLog(ctx, c, "container", q.ID); err != nil {
 			return err
 		}
-		res, err := s.run(ctx, c, sshx.ToolContainerLogs, c.probe.docker == DockerSudo,
-			[]string{q.ID, strconv.Itoa(q.Lines), since, q.Search}, nil)
+		res, err := s.dockerRun(ctx, c, sshx.ToolContainerLogs,
+			[]string{q.ID, strconv.Itoa(q.Lines), since, q.Search})
 		if err != nil {
 			return err
 		}
@@ -280,7 +297,7 @@ func (s *Service) ChangeContainer(ctx context.Context, who Caller, id, name, act
 	}
 	details := map[string]any{"tool": "docker", "action": action, "object": id}
 	return s.changing(ctx, who, details, func(c *conn) error {
-		if err := c.probe.dockerReady(); err != nil {
+		if err := ready(s.docker(c)); err != nil {
 			return err
 		}
 		// The name is the host's; one that only the caller gives says so.
@@ -292,8 +309,11 @@ func (s *Service) ChangeContainer(ctx context.Context, who Caller, id, name, act
 		} else if name != "" {
 			details["claimed_name"] = auditText(name)
 		}
+		if s.docker(c) == DockerSudo {
+			details["root"] = s.how(c)
+		}
 		return s.change(ctx, c, confirm, details, func(ctx context.Context) error {
-			res, err := s.run(ctx, c, sshx.ToolContainerChange, c.probe.docker == DockerSudo, []string{id, action}, nil)
+			res, err := s.dockerRun(ctx, c, sshx.ToolContainerChange, []string{id, action})
 			if err == nil && res.Status != 0 {
 				err = statusError(res.Status)
 			}
