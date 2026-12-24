@@ -156,6 +156,7 @@ User passwords are hashed with Argon2id. TOTP (RFC 6238, T1.8) is optional; an a
 | View or export credential contents | Yes | No | No |
 | View every terminal recording (members see their own) | Yes | No | No |
 | Run one command on many hosts (Run Command, MultiExec) | Yes | By grant | No |
+| Read and export the workspace's audit log and connection reports | Yes | No | No |
 | Manage users, roles, vault, workspaces | Yes | No | No |
 
 All permission checks go through a single function in the `rbac` package. Handlers never implement their own checks.
