@@ -645,6 +645,10 @@
       add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0, icon: Pencil });
       if (h) add('endpoints', 'Edit endpoints…', () => editHost(r, 'endpoints'), { icon: Cable });
       if (h) add('ssh-settings', 'SSH settings…', () => editHost(r, 'ssh-settings'), { icon: KeyRound });
+      // Installing a key names a stored login, so it takes the right that changing one does (T45).
+      if (h && current && mayChangeLogin(current.id) && hasKind(h, (k) => k === 'ssh')) {
+        add('install-key', 'Install SSH key…', () => editHost(r, 'install-key'), { icon: KeyRound });
+      }
       if (h) add('duplicate', 'Duplicate', () => void duplicate(h), { icon: Copy });
       add('move', 'Move to…', () => startMove(r), { icon: FolderInput });
       if (h) add('choose', chosen.has(h.id) ? 'Unselect' : 'Select for editing', () => chosen.toggle(h.id), { icon: SquareCheck });
@@ -1511,7 +1515,13 @@
     if (res.ok) workspaces = res.data;
     const q = new URL(location.href).searchParams;
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces.find((w) => w.id === current?.id) ?? workspaces[0];
-    if (!ws) return;
+    if (!ws) {
+      // The last one was deleted, or the user left it.
+      current = null;
+      model = null;
+      selected = null;
+      return;
+    }
     if (ws.id !== current?.id || !model) {
       await open(ws, ws.id === q.get('w'));
       return;
@@ -2173,21 +2183,26 @@
       <h2 class="pane-title label">Organization</h2>
       <p class="empty small"><NoWorkspace ask /></p>
     {:else}
-      <div class="lr-field picker">
-        <label class="lr-field__label" for="workspace-picker">Workspace</label>
-        <select id="workspace-picker" class="lr-input" value={current?.id} onchange={pick}>
-          {#each workspaces as w (w.id)}
-            <option value={w.id}>{w.name} ({roleLabel(w)})</option>
-          {/each}
-        </select>
-        {#if current?.limited}
-          <p class="small muted">Limited access: you see only the folders an admin gave you.</p>
-        {/if}
-      </div>
+      <!-- With one workspace there is nothing to pick. -->
+      {#if workspaces.length > 1 || current?.limited}
+        <div class="lr-field picker">
+          {#if workspaces.length > 1}
+            <label class="lr-field__label" for="workspace-picker">Workspace</label>
+            <select id="workspace-picker" class="lr-input" value={current?.id} onchange={pick}>
+              {#each workspaces as w (w.id)}
+                <option value={w.id}>{w.name} ({roleLabel(w)})</option>
+              {/each}
+            </select>
+          {/if}
+          {#if current?.limited}
+            <p class="small muted">Limited access: you see only the folders an admin gave you.</p>
+          {/if}
+        </div>
+      {/if}
 
       <TotpNotice workspace={current?.id} />
 
-      <div class="actions">
+      <div class="actions" title={workspaces.length === 1 && current ? `Workspace: ${current.name}` : undefined}>
         {#if editable && model}
           <MenuButton label="Add" variant="primary" items={addItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
         {/if}

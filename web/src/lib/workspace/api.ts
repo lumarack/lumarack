@@ -1083,3 +1083,59 @@ export const telnetTerminalPath = (ws: string, host: string, target: string) =>
 
 /** address:port, with an IPv6 address in brackets. */
 export const telnetAddr = (t: { address: string; port: number }) => (t.address.includes(':') ? `[${t.address}]:${t.port}` : `${t.address}:${t.port}`);
+
+/** What installing a key on an SSH endpoint would do (R0.14). profile is the saved login used to do it. */
+export interface KeyPlan {
+  username: string;
+  /** The host sets its own SSH user, so a key credential of any user name fits. */
+  anyUser: boolean;
+  profile: { id: string; name: string; secretType: 'password' | 'private_key' };
+  host: string;
+  address: string;
+  port: number;
+  jumps: number;
+  prod: boolean;
+}
+
+export interface KeyInstalled {
+  /** restricted: the key is there with options such as from=; it was not changed. */
+  state: 'added' | 'present' | 'restricted';
+  fingerprint: string;
+  test: LoginTest;
+}
+
+const keyInstallPath = (ws: string, host: string, endpoint: string) =>
+  `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(endpoint)}/key-install`;
+
+const isTest = (d: unknown): d is LoginTest =>
+  isObj(d) && (d.result === 'accepted' || d.result === 'refused' || d.result === 'unclear') && isStr(d.message);
+
+export function keyPlan(api: Api, ws: string, host: string, endpoint: string): Promise<ApiResult<KeyPlan>> {
+  const ok = (d: unknown): d is KeyPlan =>
+    isObj(d) &&
+    isStr(d.username) &&
+    typeof d.anyUser === 'boolean' &&
+    isObj(d.profile) &&
+    isStr(d.profile.id) &&
+    isStr(d.profile.name) &&
+    (d.profile.secretType === 'password' || d.profile.secretType === 'private_key') &&
+    isStr(d.host) &&
+    isStr(d.address) &&
+    typeof d.port === 'number' &&
+    typeof d.jumps === 'number' &&
+    typeof d.prod === 'boolean';
+  return api.send('GET', keyInstallPath(ws, host, endpoint), undefined, ok);
+}
+
+/** Untimed: a chain of jump hosts, the change and the test can take minutes, and the server bounds each. */
+export function installKey(
+  api: Api,
+  ws: string,
+  host: string,
+  endpoint: string,
+  input: { profileId: string; username: string; confirm?: 'prod' },
+): Promise<ApiResult<KeyInstalled>> {
+  const ok = (d: unknown): d is KeyInstalled =>
+    isObj(d) && (d.state === 'added' || d.state === 'present' || d.state === 'restricted') && isStr(d.fingerprint) && isTest(d.test);
+  return api.sendUntimed(keyInstallPath(ws, host, endpoint), input, ok);
+}

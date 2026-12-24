@@ -94,3 +94,27 @@ describe('the host menu', () => {
     expect(itemNames(await openMenu('Actions for db-01'))).toEqual(expect.arrayContaining(['Edit endpoints…', 'SSH settings…']));
   });
 });
+
+describe('Install SSH key… in the host menu', () => {
+  const item = 'Install SSH key…';
+
+  it('is offered to an admin on a host with an SSH endpoint and opens the dialog', async () => {
+    await ready({ role: 'admin' });
+    await choose('db-01', item);
+    await screen.findByRole('dialog', { name: 'Install SSH key on db-01' });
+  });
+
+  it('is not offered without an SSH endpoint', async () => {
+    await ready({ role: 'admin' });
+    expect(itemNames(await openMenu('Actions for bmc-01'))).not.toContain(item);
+  });
+
+  it.each([
+    ['an operator', {}],
+    ['a viewer', { role: 'viewer' }],
+    ['a folder-scoped admin', { more: limited('admin') }],
+  ] as [string, Options][])('is not offered to %s', async (_, options) => {
+    await ready(options);
+    expect(itemNames(await openMenu('Actions for db-01'))).not.toContain(item);
+  });
+});

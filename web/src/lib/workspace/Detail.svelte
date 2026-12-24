@@ -6,7 +6,7 @@
 -->
 <script module lang="ts">
   /** A form of the panel that the tree's row menu asks for. */
-  export type HostForm = 'endpoints' | 'ssh-settings';
+  export type HostForm = 'endpoints' | 'ssh-settings' | 'install-key';
 </script>
 
 <script lang="ts">
@@ -53,6 +53,7 @@
     type Workspace,
   } from './api';
   import { linesOf, settingLabels, sourceText, valueText, type Subject } from './detail';
+  import InstallKeyDialog from '../credentials/InstallKeyDialog.svelte';
   import LoginDialog from '../credentials/LoginDialog.svelte';
   import type { Kind } from '../credentials/api';
   import EndpointDialog from './EndpointDialog.svelte';
@@ -149,7 +150,8 @@
     | { kind: 'settings' }
     | { kind: 'endpoint'; endpoint: Endpoint | null }
     | { kind: 'delete-endpoint'; endpoint: Endpoint }
-    | { kind: 'login'; of: Kind; endpointId?: string; refused?: boolean };
+    | { kind: 'login'; of: Kind; endpointId?: string; refused?: boolean }
+    | { kind: 'install-key' };
 
   const api = getApi();
   const subject: Subject = $derived(row.kind === 'host' ? { host: row.host!.id } : { folder: row.folder!.id });
@@ -250,6 +252,13 @@
     loginMessage = message;
     await load();
     onChanged();
+  }
+
+  /** From the key installation: the panel's own host key section of that endpoint. */
+  async function showKeyOf(endpointId: string) {
+    open = null;
+    await tick();
+    document.getElementById(`hostkey-${endpointId}`)?.focus();
   }
 
   function begin(o: Open) {
@@ -376,7 +385,9 @@
   async function showForm(want: HostForm) {
     // Never over a dialog the user opened while the host was loading.
     if (document.querySelector('[role="dialog"]')) return;
-    if (want === 'ssh-settings') {
+    if (want === 'install-key') {
+      if (canLogins && host!.endpoints.some((e) => e.kind === 'ssh')) begin({ kind: 'install-key' });
+    } else if (want === 'ssh-settings') {
       begin({ kind: 'settings' });
       atSsh = true;
     } else if (host!.endpoints.length === 1) {
@@ -552,9 +563,14 @@
                 {#if l.from}<span class="small muted">{l.from}</span>{/if}
               </div>
               {#if canLogins}
-                <Button aria-label="Change {l.label} login" onclick={() => begin({ kind: 'login', of: l.of, endpointId: l.endpointId })}>
-                  {l.name === 'None stored' ? 'Enter login' : 'Change login'}
-                </Button>
+                <div class="login-actions">
+                  <Button aria-label="Change {l.label} login" onclick={() => begin({ kind: 'login', of: l.of, endpointId: l.endpointId })}>
+                    {l.name === 'None stored' ? 'Enter login' : 'Change login'}
+                  </Button>
+                  {#if l.of === 'ssh'}
+                    <Button onclick={() => begin({ kind: 'install-key' })}>Install SSH key…</Button>
+                  {/if}
+                </div>
               {/if}
             </li>
           {/each}
@@ -650,6 +666,18 @@
     refused={open.refused}
     onDone={loginSaved}
     onClose={close}
+  />
+{:else if open?.kind === 'install-key' && host}
+  <InstallKeyDialog
+    workspace={workspace.id}
+    hostId={host.host.id}
+    hostName={row.label}
+    {environment}
+    endpoints={host.endpoints.filter((e) => e.kind === 'ssh')}
+    onSwitched={loginSaved}
+    onLogin={(endpointId) => begin({ kind: 'login', of: 'ssh', endpointId })}
+    onHostKey={showKeyOf}
+    onClose={() => (open = null)}
   />
 {:else if open?.kind === 'icon'}
   <Dialog title="Icon of {row.label}" onClose={close}>
@@ -810,6 +838,13 @@
     gap: var(--space-1);
     flex: 1;
     min-width: 0;
+  }
+
+  .login-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-1);
   }
 
   .settings {
