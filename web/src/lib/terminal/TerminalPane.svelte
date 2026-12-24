@@ -307,31 +307,27 @@
 
   const onPointer = (e: Event) => {
     used();
-    if (e instanceof MouseEvent && e.type === 'pointerdown' && e.button === 0) pressed();
+    if (e instanceof MouseEvent && e.type === 'pointerdown' && e.button === 0) pressed(e.shiftKey);
   };
 
-  /** What was selected when the left button went down, null while it is up. */
-  let selectedBefore: string | null = null;
+  /**
+   * Whether the left button's press selects here. While a program takes the
+   * mouse, only Shift does: any other click leaves an older selection, whose
+   * text the host can rewrite, and must not copy it (T100).
+   */
+  let selecting = false;
 
   /** The button may come up outside the pane, so the window is asked. */
-  function pressed() {
-    selectedBefore = term?.selection() ?? '';
+  function pressed(shift: boolean) {
+    selecting = !term?.mouseReporting || shift;
     window.addEventListener('mouseup', released);
   }
 
   function released(e: MouseEvent) {
     if (e.button !== 0) return;
     window.removeEventListener('mouseup', released);
-    const before = selectedBefore;
-    selectedBefore = null;
     if (notice === noSelection) notice = '';
-    if (!settings.copyOnSelect) return;
-    queueMicrotask(() => {
-      const text = term?.selection() ?? '';
-      // A click that a program such as tmux took leaves an older selection
-      // as it was: only a new one is copied over what the user has.
-      if (text !== before || !term?.mouseReporting) void copy(text);
-    });
+    if (settings.copyOnSelect && selecting) queueMicrotask(() => void copy(term?.selection() ?? ''));
   }
 
   // Terminal comforts (R0.10). Each needs the user's own key or mouse:

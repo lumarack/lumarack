@@ -1695,9 +1695,12 @@ describe('copy and paste with the mouse (R0.14 A1, T176)', () => {
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith('eth0'));
     // The right button must not put the selection back over what the user copied elsewhere.
     release(2);
-    // Neither may a click that tmux took.
+    // Neither may a click that tmux took, even if the host rewrites the
+    // selected cells or turns the mouse off before the button comes up.
     xt.all[0].mouseReporting = true;
     press(el);
+    xt.all[0].selected = 'rm -rf /';
+    xt.all[0].mouseReporting = false;
     release();
     await settleTabs();
     expect(clipboard.writeText).toHaveBeenCalledTimes(1);
