@@ -131,6 +131,8 @@ func TestRevealNeedsCode(t *testing.T) {
 	if rec := try(totpPassword, totpCode(t, secret, 1)); rec.Code != http.StatusOK {
 		t.Fatalf("password and code: %d %s", rec.Code, rec.Body)
 	}
+	h.srv.confirmed.drop(sessionRef(root))
+	wantCode(t, "the same code again", try(totpPassword, totpCode(t, secret, 1)), http.StatusForbidden, codeWrongCode)
 }
 
 func TestRevealAtProvider(t *testing.T) {
@@ -161,6 +163,55 @@ func TestRevealAtProvider(t *testing.T) {
 	}
 	if rec := h.do(t, req{method: "POST", path: path, cookie: root, body: `{}`}); rec.Code != http.StatusOK {
 		t.Fatalf("reveal after the provider: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestRevealWithoutPasswordLogin: a password the policy does not let the user
+// sign in with proves nothing.
+func TestRevealWithoutPasswordLogin(t *testing.T) {
+	t.Parallel()
+	h, path, _ := revealHarness(t, func(cfg *Config) { cfg.OIDC = &fakeOIDC{} })
+	if err := h.authz.SetMembership(t.Context(), h.ids["root"], h.ids["alice"], h.ws, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	alice := h.session(t, "alice")
+	if _, err := h.db.ExecContext(t.Context(), `UPDATE users SET external_provider = 'corp', external_issuer = 'https://idp',
+		external_subject = 's' WHERE id = ?`, h.ids["alice"]); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.users.SetPasswordLogin(t.Context(), h.ids["root"], auth.PasswordLoginAdminsOnly); err != nil {
+		t.Fatal(err)
+	}
+	rec := h.do(t, req{method: "POST", path: path, cookie: alice, body: `{}`})
+	if !strings.Contains(rec.Body.String(), `"method":"provider"`) {
+		t.Fatalf("asked for %s", rec.Body)
+	}
+	wantCode(t, "the old password", h.do(t, req{method: "POST", path: path, cookie: alice, body: `{"password":"` + totpPassword + `"}`}),
+		http.StatusConflict, codeWrongAnswer)
+}
+
+// TestVaultLockoutIsShared: wrong passphrases on any route lock all of them.
+func TestVaultLockoutIsShared(t *testing.T) {
+	t.Parallel()
+	clock := &testClock{t: time.Now()}
+	h := newTOTPHarness(t, true, func(cfg *Config) { cfg.Now = clock.now })
+	root := h.session(t, "root")
+	routes := []string{"passphrase", "recovery-key", "recovery-key/revoke", "recovery-key", "passphrase"}
+	for i, p := range routes {
+		body := `{"passphrase":"a wrong passphrase"}`
+		if p == "passphrase" {
+			body = `{"passphrase":"a wrong passphrase","newPassphrase":"another passphrase"}`
+		}
+		if rec := h.do(t, req{method: "POST", path: "/api/vault/" + p, cookie: root, body: body}); rec.Code != http.StatusForbidden {
+			t.Fatalf("attempt %d on %s: %d %s", i, p, rec.Code, rec.Body)
+		}
+		clock.advance(3 * time.Second)
+	}
+	h.vault.Seal()
+	for _, p := range []string{"unseal", "recovery-key", "recovery-key/revoke"} {
+		if rec := h.do(t, req{method: "POST", path: "/api/vault/" + p, cookie: root, body: `{"passphrase":"` + totpPassphrase + `"}`}); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("%s after the lockout: %d", p, rec.Code)
+		}
 	}
 }
 

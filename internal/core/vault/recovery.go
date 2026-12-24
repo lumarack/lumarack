@@ -147,7 +147,7 @@ func ParseRecoveryKey(text []byte) ([]byte, error) {
 // just an unlocked app. record runs in the change's transaction and learns
 // whether a key was replaced.
 func (s *Service) CreateRecoveryKey(ctx context.Context, passphrase []byte, record func(replaced bool) TxHook) (RecoveryKey, error) {
-	_, dek, err := s.provePassphrase(ctx, passphrase)
+	proof, dek, err := s.provePassphrase(ctx, passphrase)
 	if err != nil {
 		return RecoveryKey{}, err
 	}
@@ -160,7 +160,7 @@ func (s *Service) CreateRecoveryKey(ctx context.Context, passphrase []byte, reco
 		return RecoveryKey{}, fmt.Errorf("wrapping key: %w", err)
 	}
 	slot := keySlot{ID: id.New(), Mode: ModeRecovery, WrappedDEK: wrapped, KDFParams: []byte("{}")}
-	if err := s.repo.putSlot(ctx, slot, record); err != nil {
+	if err := s.repo.putSlot(ctx, proof, slot, record); err != nil {
 		return RecoveryKey{}, err
 	}
 	return RecoveryKey{text: formatRecoveryKey(key)}, nil
@@ -169,12 +169,12 @@ func (s *Service) CreateRecoveryKey(ctx context.Context, passphrase []byte, reco
 // RemoveRecoveryKey deletes the recovery key's slot, with the same proof as
 // creating it. Without a recovery key it returns ErrModeNotEnabled.
 func (s *Service) RemoveRecoveryKey(ctx context.Context, passphrase []byte, record TxHook) error {
-	_, dek, err := s.provePassphrase(ctx, passphrase)
+	proof, dek, err := s.provePassphrase(ctx, passphrase)
 	if err != nil {
 		return err
 	}
 	zero(dek)
-	return s.repo.deleteSlot(ctx, ModeRecovery, record)
+	return s.repo.deleteSlot(ctx, &proof, ModeRecovery, record)
 }
 
 // PrepareUnsealWithRecoveryKey checks a written recovery key and unwraps the
@@ -185,7 +185,7 @@ func (s *Service) PrepareUnsealWithRecoveryKey(ctx context.Context, text []byte)
 	if s.unsealed() {
 		return nil, ErrAlreadyUnsealed
 	}
-	dek, err := s.unwrapRecovery(ctx, text)
+	_, dek, err := s.unwrapRecovery(ctx, text)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func (s *Service) SetPassphraseWithRecoveryKey(ctx context.Context, text, next [
 	if err := checkPassphrase(next); err != nil {
 		return err
 	}
-	dek, err := s.unwrapRecovery(ctx, text)
+	proof, dek, err := s.unwrapRecovery(ctx, text)
 	if err != nil {
 		return err
 	}
@@ -217,33 +217,29 @@ func (s *Service) SetPassphraseWithRecoveryKey(ctx context.Context, text, next [
 		if err != nil {
 			return err
 		}
-		return s.repo.putSlot(ctx, fresh, func(bool) TxHook {
-			if record == nil {
-				return noHook
-			}
-			return record
-		})
+		return s.repo.insertSlot(ctx, proof, fresh, record)
 	}
 	if err != nil {
 		return err
 	}
-	return s.rewrapPassphrase(ctx, slot, dek, next, record)
+	return s.rewrapPassphrase(ctx, proof, slot, dek, next, record)
 }
 
-// unwrapRecovery returns the DEK that the written key unwraps.
-func (s *Service) unwrapRecovery(ctx context.Context, text []byte) ([]byte, error) {
+// unwrapRecovery returns the recovery slot and the DEK that the written key
+// unwraps from it.
+func (s *Service) unwrapRecovery(ctx context.Context, text []byte) (keySlot, []byte, error) {
 	slot, err := s.slot(ctx, ModeRecovery)
 	if err != nil {
-		return nil, err
+		return keySlot{}, nil, err
 	}
 	key, err := ParseRecoveryKey(text)
 	if err != nil {
-		return nil, err
+		return keySlot{}, nil, err
 	}
 	defer zero(key)
 	dek, err := unwrapDEK(key, slot.WrappedDEK, ModeRecovery)
 	if err != nil {
-		return nil, ErrUnsealFailed
+		return keySlot{}, nil, ErrUnsealFailed
 	}
-	return dek, nil
+	return slot, dek, nil
 }

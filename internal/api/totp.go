@@ -28,6 +28,8 @@ type TwoFactor interface {
 	CompleteLogin(ctx context.Context, token, code, ip string) (string, auth.Session, auth.CodeResult, error)
 	VaultSealed(ctx context.Context) (bool, error)
 	TOTPStatus(ctx context.Context, userID string) (auth.TOTPStatus, error)
+	// MayUsePassword: the policy lets the user sign in with their own password.
+	MayUsePassword(ctx context.Context, userID string) (bool, error)
 	// Reauthenticate checks the password of an account without a second factor.
 	Reauthenticate(ctx context.Context, userID string, password []byte) error
 	BeginTOTPEnrolment(ctx context.Context, userID, sessionRef string, password []byte) (auth.TOTPSecret, error)

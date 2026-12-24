@@ -483,7 +483,7 @@ func (s *Service) ChangePassphrase(ctx context.Context, current, next []byte, re
 	if subtle.ConstantTimeCompare(current, next) == 1 {
 		return ErrSamePassphrase
 	}
-	return s.rewrapPassphrase(ctx, slot, stored, next, record)
+	return s.rewrapPassphrase(ctx, slot, slot, stored, next, record)
 }
 
 // CheckPassphrase returns nil if passphrase is the vault's unseal
@@ -533,15 +533,16 @@ func (s *Service) matchesDEK(stored []byte) error {
 }
 
 // rewrapPassphrase replaces slot, a passphrase slot, by one that wraps dek
-// under next. A slot that changed since it was read is ErrSlotChanged.
-func (s *Service) rewrapPassphrase(ctx context.Context, slot keySlot, dek, next []byte, record TxHook) error {
+// under next. When it, or proof, the slot whose secret allowed this, changed
+// since it was read, that is ErrSlotChanged.
+func (s *Service) rewrapPassphrase(ctx context.Context, proof, slot keySlot, dek, next []byte, record TxHook) error {
 	// The slow KDF runs outside the DEK's lock, so Seal is never blocked by
 	// Argon2id or the database.
 	fresh, err := s.passphraseSlot(ctx, slot.ID, next, dek)
 	if err != nil {
 		return err
 	}
-	return s.repo.replaceSlot(ctx, slot, fresh, record)
+	return s.repo.replaceSlot(ctx, proof, slot, fresh, record)
 }
 
 // AddKeySlot wraps the DEK under key (the raw 32-byte unseal key, see
@@ -557,7 +558,11 @@ func (s *Service) AddKeySlot(ctx context.Context, passphrase, key []byte) error 
 	if len(key) != keySize {
 		return ErrInvalidKey
 	}
-	_, dek, err := s.provePassphrase(ctx, passphrase)
+	if _, err := s.slot(ctx, ModeKey); err == nil {
+		// Before the passphrase, so that the answer says nothing about it.
+		return ErrSlotExists
+	}
+	proof, dek, err := s.provePassphrase(ctx, passphrase)
 	if err != nil {
 		return err
 	}
@@ -566,7 +571,7 @@ func (s *Service) AddKeySlot(ctx context.Context, passphrase, key []byte) error 
 	if err != nil {
 		return fmt.Errorf("wrapping key: %w", err)
 	}
-	return s.repo.insertSlot(ctx, keySlot{ID: id.New(), Mode: ModeKey, WrappedDEK: wrapped, KDFParams: []byte("{}")})
+	return s.repo.insertSlot(ctx, proof, keySlot{ID: id.New(), Mode: ModeKey, WrappedDEK: wrapped, KDFParams: []byte("{}")}, nil)
 }
 
 // RemoveKeySlot deletes the vault's key slot, so the key no longer unseals
@@ -577,7 +582,7 @@ func (s *Service) RemoveKeySlot(ctx context.Context) error {
 	if !s.unsealed() {
 		return ErrSealed
 	}
-	return s.repo.deleteSlot(ctx, ModeKey, nil)
+	return s.repo.deleteSlot(ctx, nil, ModeKey, nil)
 }
 
 // withDEK runs fn with the DEK held under a read lock, or returns ErrSealed.

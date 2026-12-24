@@ -579,7 +579,7 @@ func (s *Server) routes() http.Handler {
 	}
 	bh.register(rt)
 	if s.cfg.Desktop != nil {
-		dh := &desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal,
+		dh := &desktopHandlers{d: s.cfg.Desktop, logger: s.logger, tickets: s.tickets, onLock: s.endLocal, vault: vh,
 			isWebSocketRoute: rt.isWebSocketRoute}
 		if s.cfg.DesktopDirectSockets {
 			dh.direct = func() string {

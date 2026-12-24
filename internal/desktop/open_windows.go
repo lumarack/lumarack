@@ -45,7 +45,9 @@ func OpenFolder(dir string) error {
 	if err := checkFolder(dir); err != nil {
 		return err
 	}
-	return shellOpen(dir)
+	// With the separator it can only be the folder, never a program of the
+	// same name beside it.
+	return shellOpen(dir + `\`)
 }
 
 // shellOpen hands u to ShellExecuteW's "open" verb.

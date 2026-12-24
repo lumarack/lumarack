@@ -94,7 +94,10 @@ func TestRecoveryKey(t *testing.T) {
 		t.Fatalf("a refused key left modes %v", st.Modes)
 	}
 	var replaced []bool
-	note := func(r bool) TxHook { replaced = append(replaced, r); return noHook }
+	note := func(r bool) TxHook {
+		replaced = append(replaced, r)
+		return func(context.Context, *sql.Tx) error { return nil }
+	}
 	first, err := s.CreateRecoveryKey(ctx, pass, note)
 	if err != nil {
 		t.Fatal(err)
@@ -211,5 +214,44 @@ func TestBackupRefusesRecoveryKey(t *testing.T) {
 	_, err = s.WriteBackup(ctx, &bytes.Buffer{}, strings.NewReader("db"), BackupMeta{AppVersion: "1", SchemaVersion: 1}, k.Text())
 	if !errors.Is(err, ErrExportPassphraseReused) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestRevokedProof: a secret that is revoked or changed while something it
+// allowed is under way allows it no more.
+func TestRevokedProof(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, db := newTestVault(t)
+	if err := s.Initialize(ctx, InitOptions{Passphrase: pass}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRecoveryKey(ctx, pass, nil); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := s.slot(ctx, ModeRecovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := recovery
+	other.WrappedDEK = append([]byte{1}, recovery.WrappedDEK...)
+	newKey := keySlot{ID: "x", Mode: ModeKey, WrappedDEK: []byte{1}, KDFParams: []byte("{}")}
+	for name, do := range map[string]func(proof keySlot) error{
+		"reset":  func(p keySlot) error { return s.repo.replaceSlot(ctx, p, pw, pw, nil) },
+		"create": func(p keySlot) error { return s.repo.putSlot(ctx, p, recovery, nil) },
+		"revoke": func(p keySlot) error { return s.repo.deleteSlot(ctx, &p, ModeRecovery, nil) },
+		"add":    func(p keySlot) error { return s.repo.insertSlot(ctx, p, newKey, nil) },
+	} {
+		if err := do(other); !errors.Is(err, ErrSlotChanged) {
+			t.Errorf("%s with a secret that is gone: %v", name, err)
+		}
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d slots, %v", n, err)
 	}
 }

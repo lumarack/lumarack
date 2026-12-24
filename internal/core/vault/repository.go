@@ -35,16 +35,19 @@ type repository interface {
 	// replaceSlot puts slot in the place of old, whose ID and mode it has,
 	// or returns ErrSlotChanged if the stored one is not old any more. record
 	// (it may be nil) runs in the transaction.
-	replaceSlot(ctx context.Context, old, slot keySlot, record TxHook) error
+	// Every change names proof, the slot whose secret allowed it, and returns
+	// ErrSlotChanged if that is gone: a secret revoked or changed meanwhile
+	// allows nothing any more.
+	replaceSlot(ctx context.Context, proof, old, slot keySlot, record TxHook) error
 	// putSlot adds a slot to an initialized vault, in place of the one its
 	// mode may have, and reports whether there was one.
-	putSlot(ctx context.Context, slot keySlot, record func(replaced bool) TxHook) error
+	putSlot(ctx context.Context, proof, slot keySlot, record func(replaced bool) TxHook) error
 	// insertSlot adds a slot to an initialized vault, or returns
 	// ErrSlotExists if its mode already has one.
-	insertSlot(ctx context.Context, slot keySlot) error
+	insertSlot(ctx context.Context, proof, slot keySlot, record TxHook) error
 	// deleteSlot removes the slot of mode, refusing to remove the last
 	// slot (ErrLastSlot) or a mode without one (ErrModeNotEnabled).
-	deleteSlot(ctx context.Context, mode Mode, record TxHook) error
+	deleteSlot(ctx context.Context, proof *keySlot, mode Mode, record TxHook) error
 	secretRepository
 }
 
@@ -132,13 +135,24 @@ func (r sqlRepository) initialize(ctx context.Context, slots []keySlot) error {
 	return nil
 }
 
-// change runs fn and then record in one transaction.
-func (r sqlRepository) change(ctx context.Context, doing string, record TxHook, fn func(tx *sql.Tx) error) error {
+// change runs fn and then record in one transaction, if proof (when given) is
+// still stored as it was read.
+func (r sqlRepository) change(ctx context.Context, doing string, proof *keySlot, record TxHook, fn func(tx *sql.Tx) error) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", doing, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if proof != nil {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys WHERE id = ? AND mode = ? AND wrapped_dek = ?`,
+			proof.ID, string(proof.Mode), proof.WrappedDEK).Scan(&n); err != nil {
+			return fmt.Errorf("%s: %w", doing, err)
+		}
+		if n != 1 {
+			return ErrSlotChanged
+		}
+	}
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -153,8 +167,8 @@ func (r sqlRepository) change(ctx context.Context, doing string, record TxHook, 
 	return nil
 }
 
-func (r sqlRepository) replaceSlot(ctx context.Context, old, s keySlot, record TxHook) error {
-	return r.change(ctx, "updating vault key", record, func(tx *sql.Tx) error {
+func (r sqlRepository) replaceSlot(ctx context.Context, proof, old, s keySlot, record TxHook) error {
+	return r.change(ctx, "updating vault key", &proof, record, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
 			`UPDATE vault_keys SET wrapped_dek = ?, kdf_params = ? WHERE id = ? AND mode = ? AND wrapped_dek = ?`,
 			s.WrappedDEK, string(s.KDFParams), old.ID, string(old.Mode), old.WrappedDEK)
@@ -165,9 +179,9 @@ func (r sqlRepository) replaceSlot(ctx context.Context, old, s keySlot, record T
 	})
 }
 
-func (r sqlRepository) putSlot(ctx context.Context, s keySlot, record func(bool) TxHook) error {
+func (r sqlRepository) putSlot(ctx context.Context, proof, s keySlot, record func(bool) TxHook) error {
 	var replaced bool
-	return r.change(ctx, "adding vault key", func(ctx context.Context, tx *sql.Tx) error {
+	return r.change(ctx, "adding vault key", &proof, func(ctx context.Context, tx *sql.Tx) error {
 		if record == nil {
 			return nil
 		}
@@ -194,36 +208,26 @@ func (r sqlRepository) putSlot(ctx context.Context, s keySlot, record func(bool)
 	})
 }
 
-func (r sqlRepository) insertSlot(ctx context.Context, s keySlot) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	var total, same int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(s.Mode)).Scan(&total, &same); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
-	}
-	switch {
-	case total == 0:
-		return ErrNotInitialized
-	case same > 0:
-		return ErrSlotExists
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
-		s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("adding vault key: %w", err)
-	}
-	return nil
+func (r sqlRepository) insertSlot(ctx context.Context, proof, s keySlot, record TxHook) error {
+	return r.change(ctx, "adding vault key", &proof, record, func(tx *sql.Tx) error {
+		var same int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_keys WHERE mode = ?`, string(s.Mode)).Scan(&same); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		if same > 0 {
+			return ErrSlotExists
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO vault_keys (id, mode, wrapped_dek, kdf_params) VALUES (?, ?, ?, ?)`,
+			s.ID, string(s.Mode), s.WrappedDEK, string(s.KDFParams)); err != nil {
+			return fmt.Errorf("adding vault key: %w", err)
+		}
+		return nil
+	})
 }
 
-func (r sqlRepository) deleteSlot(ctx context.Context, mode Mode, record TxHook) error {
-	return r.change(ctx, "removing vault key", record, func(tx *sql.Tx) error {
+func (r sqlRepository) deleteSlot(ctx context.Context, proof *keySlot, mode Mode, record TxHook) error {
+	return r.change(ctx, "removing vault key", proof, record, func(tx *sql.Tx) error {
 		var total, same int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT count(*), coalesce(sum(mode = ?), 0) FROM vault_keys`, string(mode)).Scan(&total, &same); err != nil {
@@ -314,6 +318,3 @@ func requireOneRow(res sql.Result, none error) error {
 	}
 	return nil
 }
-
-// noHook records nothing.
-func noHook(context.Context, *sql.Tx) error { return nil }

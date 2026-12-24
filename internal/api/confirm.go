@@ -136,7 +136,13 @@ func (c *confirmer) way(ctx context.Context) (way, error) {
 	if err != nil {
 		return way{}, err
 	}
-	if st.HasPassword {
+	usable := st.DirectoryPassword
+	if st.HasPassword && !usable {
+		if usable, err = c.totp.tf.MayUsePassword(ctx, sess.User.ID); err != nil {
+			return way{}, err
+		}
+	}
+	if usable {
 		m := "password"
 		if st.DirectoryPassword {
 			m = "directory"

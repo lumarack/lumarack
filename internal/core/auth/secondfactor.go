@@ -584,6 +584,20 @@ func (s *Service) Reauthenticate(ctx context.Context, userID string, password []
 	return nil
 }
 
+// MayUsePassword reports whether userID's own password still signs them in:
+// under admins_only it does not for anyone else, and then proves nothing.
+func (s *Service) MayUsePassword(ctx context.Context, userID string) (bool, error) {
+	mode, err := s.PasswordLogin(ctx)
+	if err != nil {
+		return false, err
+	}
+	user, _, err := s.userWhere(ctx, `id = ?`, userID)
+	if err != nil {
+		return false, err
+	}
+	return user.HasPassword && !user.Disabled && (mode != PasswordLoginAdminsOnly || user.InstanceAdmin), nil
+}
+
 // TOTPSecret is a new secret, shown once to its user.
 type TOTPSecret struct {
 	Secret string // base32

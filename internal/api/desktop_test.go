@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -650,5 +651,32 @@ func TestDesktopRecoverStarted(t *testing.T) {
 				t.Fatal("an error kept the body's Content-Disposition")
 			}
 		})
+	}
+}
+
+// TestKeychainSharesTheLockout: turning the keychain on proves the passphrase,
+// so it is no way around the limits of an unseal.
+func TestKeychainSharesTheLockout(t *testing.T) {
+	t.Parallel()
+	clock := &testClock{t: time.Now()}
+	h := newDesktopHarness(t, func(cfg *Config) { cfg.Now = clock.now })
+	h.d.setUp, h.d.keyErr = true, desktop.ErrWrongPassphrase
+	csrf := h.csrf(t)
+	for i := range pairPolicy.lockAfter {
+		if rec := h.do(t, "PUT", "/api/desktop/keychain", `{"enabled":true,"passphrase":"wrong"}`, csrf); rec.Code != http.StatusBadRequest {
+			t.Fatalf("attempt %d: %d %s", i, rec.Code, rec.Body)
+		}
+		clock.advance(3 * time.Second)
+	}
+	h.d.keyErr = nil
+	if rec := h.do(t, "PUT", "/api/desktop/keychain", `{"enabled":true,"passphrase":"right"}`, csrf); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("keychain after the lockout: %d", rec.Code)
+	}
+	if rec := h.do(t, "POST", "/api/vault/unseal", `{"passphrase":"right"}`, csrf); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("unseal after the lockout: %d", rec.Code)
+	}
+	// Turning it off proves nothing and stays possible.
+	if rec := h.do(t, "PUT", "/api/desktop/keychain", `{"enabled":false}`, csrf); rec.Code != http.StatusNoContent {
+		t.Errorf("off: %d %s", rec.Code, rec.Body)
 	}
 }
