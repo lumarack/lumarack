@@ -60,9 +60,11 @@ func (s *Service) purgeWorkspaceIfUnsealed(ctx context.Context, workspaceID stri
 	var ids []string
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id, command_secret, output_bytes FROM fleet_runs
-			WHERE workspace_id = ?1 AND status <> 'running' AND (started_at < ?2 OR id NOT IN
-			(SELECT id FROM fleet_runs WHERE workspace_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?3))
-			ORDER BY started_at LIMIT ?4`, workspaceID, cutoff, MaxRunsPerWorkspace, purgeBatch)
+			WHERE workspace_id = ?1 AND status <> 'running' AND (started_at < ?2
+			OR schedule_id IS NULL AND id NOT IN (SELECT id FROM fleet_runs WHERE workspace_id = ?1 AND schedule_id IS NULL ORDER BY started_at DESC, id DESC LIMIT ?3)
+			OR schedule_id IS NOT NULL AND id NOT IN (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY schedule_id ORDER BY started_at DESC, id DESC) n
+				FROM fleet_runs WHERE workspace_id = ?1 AND schedule_id IS NOT NULL) WHERE n <= ?5))
+			ORDER BY started_at LIMIT ?4`, workspaceID, cutoff, MaxRunsPerWorkspace, purgeBatch, MaxRunsPerSchedule)
 		if err != nil {
 			return fmt.Errorf("listing runs to purge: %w", err)
 		}

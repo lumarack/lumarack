@@ -335,6 +335,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt, Self: self}
 	telnet := compose.Telnet(telnetCfg)
+	// Deferred after the run engine, so it stops first: nothing new begins
+	// while the runs and the database close.
+	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Self: self, Logger: logger})
+	if err != nil {
+		return err
+	}
+	defer stopUnattended()
 	remote := compose.Remote(telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
 	dir := directory.New(directory.Deps{DB: db.DB, Accounts: users, Groups: authz, Vault: vlt, Audit: auditLog, Log: logger})
@@ -415,6 +423,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UserPrefs:      userPrefs,
 		Files:          ssh,
 		ServerTools:    tools,
+		Alerts:         unattended.Alerts,
+		Channels:       unattended.Channels,
+		Schedules:      unattended.Schedules,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,
 		Users:          users,

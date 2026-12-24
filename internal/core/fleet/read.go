@@ -27,7 +27,9 @@ type RunInfo struct {
 	Status                            string
 	OutputBytes                       int64
 	CommandSHA256, TargetsSHA256      string
-	commandSecret                     string
+	// ScheduleID is the schedule that started it, or "".
+	ScheduleID    string
+	commandSecret string
 }
 
 // HostInfo is one host of a run. Head is the start of its output, filled
@@ -60,7 +62,7 @@ type Run struct {
 
 const runColumns = `id, workspace_id, user_id, username, host_count, concurrency, timeout_ms, confirmed_environment,
 	confirmed_destructive, COALESCE(rerun_of, ''), started_at, ended_at, status, output_bytes, command_sha256,
-	targets_sha256, command_secret`
+	targets_sha256, command_secret, coalesce(schedule_id, '')`
 
 func scanRun(sc interface{ Scan(...any) error }) (RunInfo, error) {
 	var i RunInfo
@@ -69,7 +71,7 @@ func scanRun(sc interface{ Scan(...any) error }) (RunInfo, error) {
 	var timeoutMS int64
 	err := sc.Scan(&i.ID, &i.WorkspaceID, &i.UserID, &i.Username, &i.HostCount, &i.Concurrency, &timeoutMS,
 		&i.ConfirmedEnvironment, &i.ConfirmedDestructive, &i.RerunOf, &started, &ended, &i.Status, &i.OutputBytes,
-		&i.CommandSHA256, &i.TargetsSHA256, &i.commandSecret)
+		&i.CommandSHA256, &i.TargetsSHA256, &i.commandSecret, &i.ScheduleID)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -108,7 +110,7 @@ func (s *Service) List(ctx context.Context, actorID, workspaceID string) ([]RunI
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM fleet_runs WHERE workspace_id = ?1
 		AND (?2 OR user_id = ?3) ORDER BY started_at DESC, id DESC LIMIT ?4`, workspaceID, all, actorID,
-		MaxRunsPerWorkspace)
+		3*MaxRunsPerWorkspace)
 	if err != nil {
 		return nil, fmt.Errorf("listing runs: %w", err)
 	}

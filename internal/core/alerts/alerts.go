@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -99,6 +100,9 @@ type Rule struct {
 type limits struct{ least, most, first int }
 
 var kinds = []Kind{Reachable, Disk, Memory, CPU, Services, Cron, Security, Restart, Hardware, Certificate}
+
+// Kinds lists every alert in the order of the page.
+func Kinds() []Kind { return slices.Clone(kinds) }
 
 var levels = map[Kind]limits{Disk: {50, 99, 90}, Memory: {50, 99, 95}, CPU: {50, 100, 95}, Certificate: {1, 90, 14}}
 

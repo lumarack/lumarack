@@ -68,6 +68,8 @@ type run struct {
 
 	mu     sync.Mutex
 	counts map[string]int
+	// good counts the hosts where everything ended with exit code 0.
+	good int
 	// done marks the hosts whose results are written (guarded by mu).
 	done map[int]bool
 }
@@ -258,7 +260,9 @@ func (s *Service) admit(r *run, now time.Time) error {
 	}
 	user, ws := 0, 0
 	for _, o := range s.running {
-		if o.caller.UserID == r.caller.UserID {
+		// What a user starts and what their schedules start do not block each
+		// other.
+		if o.caller.UserID == r.caller.UserID && (o.caller.ScheduleID == "") == (r.caller.ScheduleID == "") {
 			user++
 		}
 		if o.workspaceID == r.workspaceID {
@@ -279,10 +283,13 @@ func (s *Service) admit(r *run, now time.Time) error {
 			s.started[u] = ts[i:]
 		}
 	}
-	if len(s.started[r.caller.UserID]) >= MaxRunsPerHour {
-		return ErrRateLimited
+	// A schedule has its own least time between two runs.
+	if r.caller.ScheduleID == "" {
+		if len(s.started[r.caller.UserID]) >= MaxRunsPerHour {
+			return ErrRateLimited
+		}
+		s.started[r.caller.UserID] = append(s.started[r.caller.UserID], now)
 	}
-	s.started[r.caller.UserID] = append(s.started[r.caller.UserID], now)
 	s.running[r.id] = r
 	// Counted under the lock that Close takes, so Close waits for it.
 	s.wg.Add(1)
@@ -334,6 +341,9 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 	if r.opts.RerunOf != "" {
 		ev.Details["rerun_of"] = r.opts.RerunOf
 	}
+	if r.caller.ScheduleID != "" {
+		ev.Details["schedule"] = r.caller.ScheduleID
+	}
 	if m := r.opts.Macro; m != nil {
 		ev.Details["macro"], ev.Details["macro_revision"] = m.ID, m.Revision
 	}
@@ -356,12 +366,12 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO fleet_runs (id, workspace_id, user_id, username,
 			command_secret, command_sha256, command_bytes, targets_sha256, host_count, concurrency, timeout_ms,
-			confirmed_environment, confirmed_destructive, rerun_of, started_at, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+			confirmed_environment, confirmed_destructive, rerun_of, started_at, status, schedule_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', nullif(?, ''))`,
 			r.id, r.workspaceID, r.caller.UserID, clip(r.caller.Username, 64), commandID,
 			ev.Details["command_sha256"], len(r.command), ev.Details["targets_sha256"], len(r.hosts),
 			r.opts.Concurrency, r.opts.Timeout.Milliseconds(), cf.Environment == envProd, cf.Destructive, rerun,
-			now); err != nil {
+			now, r.caller.ScheduleID); err != nil {
 			return fmt.Errorf("writing run: %w", err)
 		}
 		for i, h := range r.hosts {
@@ -768,6 +778,9 @@ func (s *Service) finishBatch(r *run, results map[int]hostResult, direct bool) {
 	r.mu.Lock()
 	for i, res := range results {
 		r.counts[res.status]++
+		if res.status == HostDone && (res.exit == nil || *res.exit == 0) {
+			r.good++
+		}
 		r.done[i] = true
 	}
 	r.mu.Unlock()
@@ -885,6 +898,16 @@ func (s *Service) endRun(r *run) {
 		s.cfg.Logger.Error("ending run", "run", r.id, "err", err)
 	}
 	s.release(r)
+	if r.caller.ScheduleID != "" && s.onEnd != nil {
+		e := Ended{WorkspaceID: r.workspaceID, ScheduleID: r.caller.ScheduleID, RunID: r.id, Status: status, Hosts: len(r.hosts)}
+		if stopped {
+			e.Status = evStatus
+		}
+		r.mu.Lock()
+		e.Bad = e.Hosts - r.good
+		r.mu.Unlock()
+		s.onEnd(ctx, e)
+	}
 	if _, err := s.purgeWorkspaceIfUnsealed(ctx, r.workspaceID); err != nil {
 		s.cfg.Logger.Warn("purging runs", "err", err)
 	}

@@ -74,6 +74,9 @@ func (m *MacroRef) valid() bool {
 type Caller struct {
 	UserID, Username, SessionKey string
 	Session                      func(ctx context.Context) error
+	// ScheduleID is set for a schedule, which runs without the user being
+	// there (R0.17): Session then asks whether it still may.
+	ScheduleID string
 }
 
 // Target is one resolved host. Reason is "" for a host that can run, else

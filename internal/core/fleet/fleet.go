@@ -68,6 +68,9 @@ const (
 	// MaxRunsPerWorkspace is how many runs a workspace keeps; the purge
 	// deletes the oldest beyond it.
 	MaxRunsPerWorkspace = 100
+	// MaxRunsPerSchedule is how many of a schedule's runs are kept, beside
+	// those that users started.
+	MaxRunsPerSchedule = 20
 	// DefaultRetentionDays and MaxRetentionDays bound a policy.
 	DefaultRetentionDays = 30
 	MaxRetentionDays     = 365
@@ -224,6 +227,7 @@ type Service struct {
 	closing    bool
 	wg         sync.WaitGroup
 	reads      chan struct{}
+	onEnd      func(context.Context, Ended)
 }
 
 // New returns the service and creates its directory.

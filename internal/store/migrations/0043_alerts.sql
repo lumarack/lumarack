@@ -116,3 +116,9 @@ CREATE TABLE notify_outbox (
 	attempts     INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX notify_outbox_due ON notify_outbox (channel_id, not_before);
+
+-- A channel that goes with its workspace takes its secret along.
+CREATE TRIGGER notify_channels_secret AFTER DELETE ON notify_channels WHEN OLD.secret_id IS NOT NULL
+BEGIN
+	DELETE FROM secrets WHERE id = OLD.secret_id;
+END;

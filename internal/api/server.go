@@ -115,6 +115,11 @@ type Config struct {
 	// ServerTools shows and changes a host's containers, services and cron
 	// jobs (R0.15); nil answers 500 on its routes (tests).
 	ServerTools ServerTools
+	// Alerts, Channels and Schedules run without a user (R0.17); nil answers
+	// 500 on their routes (tests).
+	Alerts    Alerts
+	Channels  Channels
+	Schedules Schedules
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// Runs previews and runs commands on many hosts (T9.3b); nil answers
@@ -573,6 +578,8 @@ func (s *Server) routes() http.Handler {
 	}
 	fh.register(rt)
 	newServerToolHandlers(s.cfg.ServerTools, s.logger, s.cfg.Now).register(rt)
+	(&alertHandlers{alerts: s.cfg.Alerts, channels: s.cfg.Channels, logger: s.logger}).register(rt)
+	(&scheduleHandlers{s: s.cfg.Schedules, logger: s.logger, now: s.cfg.Now}).register(rt)
 	files := &fileHandlers{sftp: fh, jobs: s.jobs, authz: s.cfg.RBAC}
 	s.registerLocalFiles(rt, files)
 	files.register(rt)

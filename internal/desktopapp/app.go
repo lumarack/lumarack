@@ -318,6 +318,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt}
 	telnet := compose.Telnet(telnetCfg)
+	// Only while the app is open and unlocked, as the scheduled scans.
+	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger})
+	if err != nil {
+		return nil, err
+	}
+	a.closers = append(a.closers, stopUnattended)
 	remote := compose.Remote(telnetCfg, auditLog)
 	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
 		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
@@ -369,6 +376,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UserPrefs:       userPrefs,
 		Files:           ssh,
 		ServerTools:     tools,
+		Alerts:          unattended.Alerts,
+		Channels:        unattended.Channels,
+		Schedules:       unattended.Schedules,
 		Users:           users,
 		Members:         authz,
 		Audit:           auditLog,
