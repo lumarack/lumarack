@@ -220,8 +220,11 @@ const (
 		`command -v apt-get >/dev/null && command -v dpkg >/dev/null || end 44; `
 
 	// toolAtWork finds a package manager that is running, by the processes'
-	// names, which every login may read.
-	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman|unattended-upgr"; }; `
+	// names, which every login may read. Ubuntu's service that only waits for a
+	// shutdown has the name of the unattended update, cut at 15 characters.
+	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman" && return 0; ` +
+		`for x in $(grep -l -x unattended-upgr /proc/[0-9]*/comm 2>/dev/null </dev/null); do ` +
+		`grep -q -a -F unattended-upgrade-shutdown "${x%comm}cmdline" 2>/dev/null </dev/null || return 0; done; return 1; }; `
 
 	toolUpdates = toolOpen + toolUpdateUnit +
 		`o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | head -c 1500000); part "$o"; ` + toolRestart +
@@ -401,6 +404,9 @@ var (
 	// ErrSudoTerminal: sudo or the shell of the host cannot take the password
 	// this way.
 	ErrSudoTerminal = errors.New("sudo cannot be used without a terminal")
+	// ErrToolNotSent marks an error of RunTool from before anything, such as a
+	// sudo password, went to the host.
+	ErrToolNotSent = errors.New("nothing was sent to the host")
 	// ErrLoginChanged: the host's address, jump hosts or login are not those
 	// the connection was made with.
 	ErrLoginChanged = errors.New("the host's address or login changed")
@@ -459,9 +465,12 @@ type ToolResult struct {
 // keeps its buffers, so the caller counts the script until then. The password
 // is wiped from the script's input at that moment.
 func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *Client, op ToolOp, root Root, args []string,
-	body []byte, done chan<- struct{}) (ToolResult, error) {
+	body []byte, done chan<- struct{}) (_ ToolResult, failed error) {
 	started := false
 	defer func() {
+		if !started && failed != nil {
+			failed = notSent{failed}
+		}
 		if !started && done != nil {
 			close(done)
 		}
@@ -557,6 +566,12 @@ func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *C
 	}
 	return out, nil
 }
+
+// notSent is an error that is ErrToolNotSent as well; its text stays.
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error        { return e.error }
+func (e notSent) Is(target error) bool { return target == ErrToolNotSent }
 
 // CheckTools asks again for everything that lets actorID use a sudo password on
 // c, without running anything (T195).

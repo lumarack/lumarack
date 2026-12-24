@@ -355,6 +355,28 @@ describe('what is not on screen', () => {
     expect(server.calls.some((c) => c.path.endsWith('/services/change'))).toBe(false);
   });
 
+  it('changes nothing when the page is left while its tools are read again', async () => {
+    const { server } = await openPage();
+    await go('Services');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    await type(sudoField(), password);
+    const real = globalThis.fetch;
+    let answer: (() => void) | undefined;
+    vi.stubGlobal('fetch', (path: string, init: RequestInit) => {
+      if (path !== base) return real(path, init);
+      return new Promise((done) => (answer = () => done(real(path, init))));
+    });
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart service' }));
+    await waitFor(() => expect(answer).toBeTruthy());
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await settle();
+    answer!();
+    await settle();
+    expect(server.bodyOf('POST', `${base}/sudo/off`)).toEqual({ left: true });
+    expect(server.calls.some((c) => c.path.endsWith('/services/change'))).toBe(false);
+  });
+
   it('forgets sudo on the way out although the last answer failed', async () => {
     const { server } = await openPage({ [`POST ${base}`]: [ok(overview({ seconds: 200 })), no(502, 'refused', 'The connection was lost.')] });
     await screen.findByText('Sudo on');

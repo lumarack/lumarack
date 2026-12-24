@@ -377,6 +377,7 @@ func TestSudoSentOnce(t *testing.T) {
 		"broke":       {sshx.ErrExecRefused, 1, 1, ErrSudoBroke},
 		"never began": {sshx.ErrExecNotStarted, 2, 0, sshx.ErrExecRefused},
 		"too large":   {sshx.ErrExecTooLarge, 1, 1, sshx.ErrExecTooLarge},
+		"not sent":    {fmt.Errorf("%w: %w", sshx.ErrToolNotSent, context.Canceled), 1, 0, context.Canceled},
 	} {
 		e := sudoEnv(t, ModeChange)
 		e.ssh.fail(sshx.ToolSudoCheck, tc.err)
@@ -414,9 +415,9 @@ func TestSudoOneAtATime(t *testing.T) {
 		}()
 		for {
 			e.s.mu.Lock()
-			n := len(e.s.attempts)
+			trying := e.s.tries["ws\x00h1"] != nil
 			e.s.mu.Unlock()
-			if n == 1 {
+			if trying {
 				break
 			}
 			time.Sleep(time.Millisecond)
@@ -433,6 +434,84 @@ func TestSudoOneAtATime(t *testing.T) {
 		if e.s.grantOf(e.who.key()) != nil {
 			t.Errorf("%s: a password is kept", name)
 		}
+	}
+}
+
+// TestSudoTriesPerLogin: a login that sudo accepts clears its own failures, not
+// those of the host's other login.
+func TestSudoTriesPerLogin(t *testing.T) {
+	t.Parallel()
+	e := sudoEnv(t, ModeChange)
+	a, b := key{ws: "ws", host: "h1", ep: "e1"}, key{ws: "ws", host: "h1", ep: "e2"}
+	fare := func(k key, err error) error {
+		try := e.s.begin(k)
+		defer e.s.forgetAttempt(try)
+		if err := e.s.reserve(try); err != nil {
+			return err
+		}
+		e.s.settle(try, err)
+		return nil
+	}
+	for i, err := range []error{fare(b, sshx.ErrSudoPassword), fare(a, nil), fare(b, sshx.ErrSudoPassword)} {
+		if err != nil {
+			t.Fatalf("try %d: %v", i, err)
+		}
+	}
+	if err := fare(a, nil); !errors.Is(err, ErrSudoWait) {
+		t.Errorf("after two failures of the other login: %v", err)
+	}
+	e.s.mu.Lock()
+	e.s.tries["ws\x00h1"] = &tries{}
+	e.s.tried(b, sshx.ErrSudoCounts)
+	e.s.tried(a, nil)
+	e.s.mu.Unlock()
+	if err := fare(b, nil); !errors.Is(err, ErrSudoWait) {
+		t.Errorf("a counted failure of the other login: %v", err)
+	}
+}
+
+// TestSudoCancelledWhileConnecting: what ends sudo before the password was sent
+// keeps it from being sent.
+func TestSudoCancelledWhileConnecting(t *testing.T) {
+	t.Parallel()
+	e := sudoEnv(t, ModeChange)
+	try := e.s.begin(e.who.key())
+	e.s.TurnOffSudo(e.who, true)
+	if err := e.s.reserve(try); !errors.Is(err, ErrSudoOff) {
+		t.Errorf("a cancelled try begins: %v", err)
+	}
+	e.s.settle(try, errUnsettled)
+	e.s.forgetAttempt(try)
+	if len(e.s.attempts) != 0 || e.s.tries["ws\x00h1"] != nil {
+		t.Errorf("left behind: %v, %v", e.s.attempts, e.s.tries)
+	}
+}
+
+// TestSudoAgainAfterStuck: the clean-up after one password waits while the next
+// one is being tried.
+func TestSudoAgainAfterStuck(t *testing.T) {
+	t.Parallel()
+	e := sudoEnv(t, ModeChange)
+	if _, err := e.s.Overview(t.Context(), e.who); err != nil {
+		t.Fatal(err)
+	}
+	e.s.mu.Lock()
+	c := e.s.conns[e.who.key()]
+	c.secrets++
+	e.s.mu.Unlock()
+	try := e.s.begin(e.who.key())
+	if err := e.s.reserve(try); err != nil {
+		t.Fatal(err)
+	}
+	e.s.dropStuck(c)
+	if ev := strings.Join(e.events(ActionSession), "\n"); strings.Contains(ev, `"reason":"stuck"`) {
+		t.Error("the connection of a running try was cut")
+	}
+	e.s.settle(try, nil)
+	e.s.forgetAttempt(try)
+	e.s.dropStuck(c)
+	if ev := strings.Join(e.events(ActionSession), "\n"); !strings.Contains(ev, `"reason":"stuck"`) {
+		t.Error("the connection stays")
 	}
 }
 

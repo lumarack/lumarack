@@ -159,7 +159,7 @@ type Service struct {
 	// attempts are the passwords being tried now, by whom.
 	grants   map[key]*grant
 	tries    map[string]*tries
-	attempts map[key]*attempt
+	attempts map[*attempt]struct{}
 	wg       sync.WaitGroup // connections being opened or ended
 	changes  sync.WaitGroup
 }
@@ -182,7 +182,7 @@ func New(cfg Config) *Service {
 		cfg.SudoGrace = sudoGrace
 	}
 	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}, grants: map[key]*grant{},
-		tries: map[string]*tries{}, attempts: map[key]*attempt{}}
+		tries: map[string]*tries{}, attempts: map[*attempt]struct{}{}}
 }
 
 // Caller is who asks about which host: the user, in one login session.
@@ -573,7 +573,7 @@ func (s *Service) runRoot(ctx context.Context, c *conn, op sshx.ToolOp, root ssh
 	select {
 	case c.slots <- struct{}{}:
 	case <-ctx.Done():
-		return sshx.ToolResult{}, ctx.Err()
+		return sshx.ToolResult{}, fmt.Errorf("%w: %w", sshx.ErrToolNotSent, ctx.Err())
 	case <-wait.C:
 		return sshx.ToolResult{}, errStuck
 	}

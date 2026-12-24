@@ -91,7 +91,7 @@
 
 <div class="content" class:hidden={!visible || isTabSection(section)} role="region" aria-label="{label} of {page.hostName}" tabindex="-1" data-host-page={page.id}>
   {#if section === 'bmc'}
-    <Bmc {page} {workspace} {onOpenPanel} onAddBmc={onAddEndpoint} {onShowHost} {onRedfishChanged} />
+    <Bmc {page} {workspace} {visible} {onOpenPanel} onAddBmc={onAddEndpoint} {onShowHost} {onRedfishChanged} />
   {:else if needsTools}
     <ToolsBody>
       {#if !page.endpointId}

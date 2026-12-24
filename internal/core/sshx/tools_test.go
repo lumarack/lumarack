@@ -191,7 +191,7 @@ func (b toolBox) runAs(op ToolOp, root, body string, args ...string) ToolResult 
 	b.t.Helper()
 	script := strings.Replace(toolScripts[op], "PATH=", "PATH="+b.bin+":", 1)
 	script = strings.NewReplacer("/var/log", b.home+"/log", "/run/systemd/system", b.home, "/usr/bin/apt-get", "apt-get",
-		"/etc/pam.d", b.home+"/pam", "/proc/[0-9]*/comm", b.home+"/procs/*").Replace(script)
+		"/etc/pam.d", b.home+"/pam", "/proc/[0-9]*/comm", b.home+"/procs/*/comm").Replace(script)
 	cmd := osexec.CommandContext(b.t.Context(), "/bin/sh", "-c", script) // #nosec G204 -- the constant scripts
 	cmd.Dir = b.t.TempDir()                                              // a login whose start files change the directory
 	cmd.Env = []string{"HOME=" + b.home, "PATH=/usr/bin:/bin"}
@@ -539,11 +539,13 @@ func TestUpdateScripts(t *testing.T) {
 		t.Errorf("systemd refused: %d", r.Status)
 	}
 	// The package manager is at work: no restart.
-	if err := os.Mkdir(filepath.Join(b.home, "procs"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"1", "2"} {
+		if err := os.MkdirAll(filepath.Join(b.home, "procs", p), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	put("procs/1", "sh\n")
-	put("procs/2", "dpkg\n")
+	put("procs/1/comm", "sh\n")
+	put("procs/2/comm", "dpkg\n")
 	put("result", "0")
 	put("unit.log", "")
 	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", ""); r.Status != 45 || b.read("unit.log") != "" {
@@ -553,7 +555,18 @@ func TestUpdateScripts(t *testing.T) {
 	if r := b.run(ToolReboot, ""); r.Status != 45 || b.read("restarts") != "" {
 		t.Errorf("restart during an update: %d", r.Status)
 	}
-	put("procs/2", "not-dpkg\n")
+	// The kernel cuts both names to the same 15 characters: the update itself
+	// is work, the service that waits for a shutdown is not.
+	put("procs/2/comm", "unattended-upgr\n")
+	put("procs/2/cmdline", "/usr/bin/python3\x00/usr/bin/unattended-upgrade\x00")
+	if r := b.run(ToolReboot, ""); r.Status != 45 || b.read("restarts") != "" {
+		t.Errorf("restart during an unattended update: %d", r.Status)
+	}
+	put("procs/2/cmdline", "/usr/bin/python3\x00/usr/share/unattended-upgrades/unattended-upgrade-shutdown\x00--wait-for-signal\x00")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", ""); r.Status == 45 {
+		t.Error("the waiting service of unattended-upgrades stops an installation")
+	}
+	put("procs/1/comm", "not-dpkg\n")
 	if r := b.run(ToolReboot, ""); r.Status != 0 || !strings.Contains(b.read("restarts"), "reboot") {
 		t.Errorf("restart: %d, %s", r.Status, b.read("restarts"))
 	}

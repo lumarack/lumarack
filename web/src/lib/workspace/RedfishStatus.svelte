@@ -12,12 +12,14 @@
   They also see each System's virtual media (T9.9c).
 -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import { getEndpointStatus, power, type Condition, type EndpointStatus, type Reading, type ResetType, type System } from '../redfish/api';
   import { resetLabel, resetSent } from '../redfish/power';
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
+  import { attended } from '../servertools/attended';
   import { relativeTime } from '../time';
   import type { Environment, Health } from '../types';
   import { canPower, type Workspace } from './api';
@@ -38,9 +40,11 @@
     onChangeLogin?: (refused: boolean) => void;
     /** Before an action asks: brings the host's environment up to date. */
     beforeAsk?: () => Promise<void>;
+    /** On screen; off it nothing is read. */
+    visible?: boolean;
   }
 
-  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin, beforeAsk }: Props = $props();
+  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin, beforeAsk, visible = true }: Props = $props();
 
   /** The cache changes in the background; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -158,9 +162,11 @@
 
   $effect(() => {
     const timer = setInterval(() => {
-      if (!document.hidden) void load();
+      if (visible && attended()) void load();
     }, REFRESH_MS);
-    const onFocus = () => void load();
+    const onFocus = () => {
+      if (visible) void load();
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
@@ -170,7 +176,10 @@
       clearTimers();
     };
   });
-  void load();
+  // The first read, and one whenever it is on screen again.
+  $effect(() => {
+    if (visible) untrack(() => void load());
+  });
 </script>
 
 {#snippet conditions(key: string, list: Condition[])}

@@ -227,4 +227,29 @@ describe('RedfishStatus', () => {
     expect(screen.getByText('PSU 1 lost input')).toBeInTheDocument();
     expect(server.calls.filter((c) => c.method === 'GET')).toHaveLength(2);
   });
+
+  it('reads nothing while it is not on screen, and reads again when it is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = fakeServer({ [epPath]: { status: 200, body: status() } });
+    const view = show();
+    await screen.findByText('PSU 1 lost input');
+    await view.rerender({ visible: false });
+    await vi.advanceTimersByTimeAsync(90_000);
+    window.dispatchEvent(new Event('focus'));
+    expect(server.calls).toHaveLength(1);
+    await view.rerender({ visible: true });
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  });
+
+  it('stops reading when nobody is at the page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = fakeServer({ [epPath]: { status: 200, body: status() } });
+    show();
+    await screen.findByText('PSU 1 lost input');
+    window.dispatchEvent(new Event('keydown'));
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    const n = server.calls.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(server.calls).toHaveLength(n);
+  });
 });

@@ -20,6 +20,8 @@
   interface Props {
     page: HostPage;
     workspace: Workspace;
+    /** The page is on screen. */
+    visible: boolean;
     onOpenPanel: (e: Endpoint) => void;
     /** Opens the detail panel's form for a new endpoint. */
     onAddBmc: () => void;
@@ -27,7 +29,7 @@
     onRedfishChanged?: () => void;
   }
 
-  let { page, workspace, onOpenPanel, onAddBmc, onShowHost, onRedfishChanged }: Props = $props();
+  let { page, workspace, visible, onOpenPanel, onAddBmc, onShowHost, onRedfishChanged }: Props = $props();
   const api = getApi();
   const changeLogin = getChangeLogin();
 
@@ -78,11 +80,12 @@
         <Button variant="ghost" onclick={onShowHost}>Certificate and login</Button>
       </div>
       {#if connect && e.experimentalLogin}
-        <ConsoleLock {workspace} hostId={page.hostId} hostName={page.hostName} endpointId={e.id} environment={page.environment} />
+        <ConsoleLock {workspace} hostId={page.hostId} hostName={page.hostName} endpointId={e.id} environment={page.environment} {visible} beforeAsk={fresh} />
       {/if}
       {#if e.kind === 'bmc'}
         <RedfishStatus
           {workspace}
+          {visible}
           hostId={page.hostId}
           endpointId={e.id}
           hostName={page.hostName}

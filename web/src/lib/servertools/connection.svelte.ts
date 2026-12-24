@@ -153,12 +153,13 @@ export class ToolsConnection {
     const left = this.#left;
     this.#mayBeOn = this.#sudo;
     const res = await turnOnSudo(this.#api, this.target, password);
+    const gone = { ok: false, kind: 'error', status: 409, message: 'You left the page, so the sudo password was forgotten.' } as const;
     if (left !== this.#left) {
       // The page was left while the host was asked: whatever came of it ends.
       leaveSudo(this.#api, this.target);
       this.#until(0);
       this.#stale = true;
-      return { ok: false, kind: 'error', status: 409, message: 'You left the page, so the sudo password was forgotten.' };
+      return gone;
     }
     if (res.ok) {
       this.#until(res.data.seconds);
@@ -166,7 +167,8 @@ export class ToolsConnection {
     }
     // Docker, the journal and the files a login may read change with it.
     await this.reload();
-    return res;
+    // Left during that: leave has ended sudo, and no change may follow.
+    return left === this.#left ? res : gone;
   };
 
   /** Forgets the password; whether the server said so. */

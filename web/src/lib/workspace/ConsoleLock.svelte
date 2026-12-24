@@ -7,10 +7,12 @@
   no lock. The server still decides.
 -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import { attended } from '../servertools/attended';
   import type { Environment } from '../types';
   import { getConsoleLock, releaseConsole, type ConsoleLock, type Workspace } from './api';
 
@@ -20,9 +22,13 @@
     hostName: string;
     endpointId: string;
     environment: Environment | null;
+    /** On screen; off it nothing is read. */
+    visible?: boolean;
+    /** Before the release asks: brings the host's environment up to date. */
+    beforeAsk?: () => Promise<void>;
   }
 
-  let { workspace, hostId, hostName, endpointId, environment }: Props = $props();
+  let { workspace, hostId, hostName, endpointId, environment, visible = true, beforeAsk }: Props = $props();
 
   /** The lock changes in other browsers; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -51,9 +57,10 @@
     lock = res.ok ? res.data : null;
   }
 
-  function begin() {
+  async function begin() {
     formError = '';
     message = '';
+    await beforeAsk?.();
     open = true;
   }
 
@@ -79,15 +86,22 @@
   }
 
   $effect(() => {
-    const timer = setInterval(() => void load(), REFRESH_MS);
-    const onFocus = () => void load();
+    const timer = setInterval(() => {
+      if (visible && attended()) void load();
+    }, REFRESH_MS);
+    const onFocus = () => {
+      if (visible) void load();
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
   });
-  void load();
+  // The first read, and one whenever it is on screen again.
+  $effect(() => {
+    if (visible) untrack(() => void load());
+  });
 </script>
 
 {#if lock?.inUse}

@@ -412,7 +412,7 @@
   /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
   async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
     const prod = await page.tools.prod();
-    if (hostPages.page === page) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (hostPages.page === page && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
   }
 
   function goSection(page: HostPage, section: Section) {
@@ -1615,7 +1615,11 @@
 
   /** Opens a workspace; with keep, the selection in the URL is restored. */
   async function open(ws: Workspace, keep = false) {
-    if (current && current.id !== ws.id) tabs.recorder.cancel();
+    if (current && current.id !== ws.id) {
+      tabs.recorder.cancel();
+      // A host page of the other workspace would act with this one's rights.
+      if (hostPages.page && hostPages.page.workspace !== ws.id) hostPages.leave();
+    }
     current = ws;
     selectGen++;
     selected = null;

@@ -87,6 +87,11 @@
         error = failureText(sudo);
         return;
       }
+      if (!ctx.onScreen) {
+        pending = false;
+        error = 'You left the page. Nothing was changed.';
+        return;
+      }
     }
     const res = await run({ host: needsProd ? typed.trim() : '', critical: !!why && understood });
     pending = false;
