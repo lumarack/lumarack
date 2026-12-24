@@ -36,6 +36,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -118,7 +119,10 @@ type Options struct {
 
 // App is the assembled desktop app.
 type App struct {
-	handler  http.Handler
+	handler http.Handler
+	// cfg is what the API was built with, for the test that compares it
+	// with the server's.
+	cfg      api.Config
 	desktop  *desktop.Service
 	logger   *slog.Logger
 	closers  []func()
@@ -265,7 +269,8 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	a.closers = append(a.closers, stopRecordings)
 	// Appended after the recordings, so it runs before them: running
 	// command runs end as interrupted before the database closes (T9.3b).
-	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, nil, nil, logger)
+	runbooks := runbook.New(db.DB, auditLog)
+	runs, stopRuns, err := compose.StartRuns(ctx, opts.DataDir, db.DB, auditLog, authz, inv, vlt, ssh, runbooks, orgs, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -338,6 +343,8 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		RDPClient:       rdp,
 		Recordings:      recordings,
 		Runs:            runs,
+		Runbooks:        runbooks,
+		RunbookRuns:     runs,
 		Layouts:         userPrefs,
 		Macros:          macro.New(db.DB, auditLog),
 		MacroPrefs:      userPrefs,
@@ -377,6 +384,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, closeLocal)
 	a.closers = append(a.closers, addLocalFiles(&cfg, opts, auditLog))
+	a.cfg = cfg
 	srv := api.NewServer(cfg)
 	a.handler = srv.Handler()
 	if opts.Listener != nil {
