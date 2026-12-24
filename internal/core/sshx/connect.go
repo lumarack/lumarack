@@ -60,6 +60,8 @@ type Client struct {
 	// actorID and workspaceID are whom and where Connect authenticated
 	// for; RunCommand refuses a client of another user or workspace.
 	actorID, workspaceID string
+	// user is the login user on the target.
+	user string
 	// forHostID is the host the user was authorized to connect to, which
 	// every recheck asks about (T10.1b2): HostID for Connect, the Telnet
 	// target's host for DialThrough, whose chain ends at a jump host the
@@ -345,7 +347,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		return nil, i, kc, err
 	}
 	out := &Client{HostID: hops[len(hops)-1].host.ID, EndpointID: hops[len(hops)-1].ep.ID, actorID: actorID,
-		workspaceID: workspaceID, forHostID: forHostID}
+		workspaceID: workspaceID, forHostID: forHostID, user: hops[len(hops)-1].user}
 	for i := range hops {
 		h := &hops[i]
 		var conn net.Conn
