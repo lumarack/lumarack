@@ -16,6 +16,8 @@
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import SortHeader from '../components/SortHeader.svelte';
+  import { byText, nextSort, sorted, type Sort } from '../sort';
   import {
     failureText,
     installUpdates,
@@ -119,6 +121,14 @@
     notice = '';
     ask = { kind, prod: await ctx.prod() };
   }
+
+  /** The host's order until a header is chosen; it changes what is shown, not what is asked for. */
+  let sort = $state<Sort<'name' | 'security'> | null>(null);
+  const sortOf = (key: 'name' | 'security') => (sort?.key === key ? sort.asc : undefined);
+  const byName = (a: Package, b: Package) => byText(a.name, b.name);
+  const rows = $derived(
+    sort ? sorted(shown, sort.key === 'name' ? byName : (a, b) => Number(b.security) - Number(a.security), sort.asc, byName) : shown,
+  );
 
   const choices = (ps: Package[]) => ps.map((p) => ({ name: p.name, version: p.new }));
 
@@ -232,8 +242,8 @@
     <div class="st-cq">
       <table class="lr-hosttable st-table">
         <thead><tr>
-          <th scope="col">
-            <label class="st-pick">
+          <SortHeader label="Package" asc={sortOf('name')} onSort={() => (sort = nextSort(sort, 'name'))}>
+            {#snippet lead()}
               <input
                 type="checkbox"
                 aria-label="Choose every package shown"
@@ -241,11 +251,13 @@
                 indeterminate={chosen.length > 0 && chosen.length < shown.length}
                 onchange={(e) => (left = { ...left, ...Object.fromEntries(shown.map((p) => [keyOf(p), !e.currentTarget.checked])) })}
               />
-              Package
-            </label>
-          </th><th scope="col">Installed</th><th scope="col">New</th><th scope="col">Why</th></tr></thead>
+            {/snippet}
+          </SortHeader>
+          <th scope="col">Installed</th><th scope="col">New</th>
+          <SortHeader label="Why" asc={sortOf('security')} onSort={() => (sort = nextSort(sort, 'security'))} />
+        </tr></thead>
         <tbody>
-          {#each shown as p (keyOf(p))}
+          {#each rows as p (keyOf(p))}
             <tr>
               <th scope="row">
                 <label class="st-pick">

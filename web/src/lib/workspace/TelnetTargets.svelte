@@ -15,6 +15,7 @@
   import { errorText, getApi } from '../api';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
+  import { pages } from '../pages';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import {
@@ -58,7 +59,7 @@
   let address = $state('');
   let port = $state('');
 
-  const offText = 'Telnet is off in this workspace. Workspace admins turn it on in Recordings.';
+  const offText = 'Telnet is off in this workspace. Workspace admins turn it on in Workspace settings.';
   const addReason = $derived(
     !on ? offText : (targets?.length ?? 0) >= maxTelnetTargets ? `A host has at most ${maxTelnetTargets} Telnet targets.` : '',
   );
@@ -148,7 +149,10 @@
       {/if}
     </div>
     {#if !on}
-      <p class="small muted">{offText}</p>
+      <p class="small muted">
+        Telnet is off in this workspace. Workspace admins turn it on in
+        <a href="{pages.workspaceSettings.href}?{new URLSearchParams({ w: workspace.id })}#telnet">Workspace settings</a>.
+      </p>
     {:else}
       <p class="small muted">Telnet is unencrypted. You type the device's login yourself; Lumarack never sends a stored credential.</p>
     {/if}

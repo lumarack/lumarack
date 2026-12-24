@@ -17,6 +17,7 @@
   import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
+  import { pages } from '../pages';
   import Dialog from '../components/Dialog.svelte';
   import {
     bmcDrivers,
@@ -634,7 +635,10 @@
         {#if err('telnet')}<p class="lr-field__error" role="alert">{err('telnet')}</p>{/if}
       </fieldset>
     {:else if isAdmin && telnetPolicy === 'off'}
-      <p class="small muted">Telnet is off in this workspace. Turn it on in Recordings to add Telnet targets.</p>
+      <p class="small muted">
+        Telnet is off in this workspace. Turn it on in
+        <a href="{pages.workspaceSettings.href}?{new URLSearchParams({ w: workspace.id })}#telnet">Workspace settings</a> to add Telnet targets.
+      </p>
     {/if}
 
     <fieldset class="section">

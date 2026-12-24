@@ -313,7 +313,8 @@ describe('NewHostDialog Telnet targets (T9.7)', () => {
     document.body.innerHTML = '';
     ({ dialog } = await show('admin', {}, 'off'));
     expect(within(dialog).queryByRole('button', { name: 'Add Telnet target' })).toBeNull();
-    expect(within(dialog).getByText(/Telnet is off in this workspace/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Telnet is off in this workspace/)).toHaveTextContent('Turn it on in Workspace settings');
+    expect(within(dialog).getByRole('link', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings?w=w1#telnet');
   });
 });
 

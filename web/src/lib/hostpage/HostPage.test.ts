@@ -386,3 +386,61 @@ describe('what is not on screen', () => {
     expect(server.bodyOf('POST', `${base}/sudo/off`)).toBeTruthy();
   });
 });
+
+describe('sorting', () => {
+  const header = (name: string) => screen.getByRole('columnheader', { name: new RegExp(name) });
+  const sortBy = (name: string) => fireEvent.click(within(header(name)).getByRole('button'));
+  const firstCells = () => screen.getAllByRole('row').slice(1).map((r) => within(r).getByRole('rowheader').textContent?.trim());
+
+  it('lists failed services first, and any column by its header', async () => {
+    const svc = (name: string, active: string) => ({ ...service, name, active });
+    await openPage({ [`POST ${base}/services`]: ok({ services: [svc('a.service', 'active'), svc('b.service', 'failed')] }) });
+    await go('Services');
+    await screen.findByRole('button', { name: 'a.service' });
+    expect(header('State').getAttribute('aria-sort')).toBe('ascending');
+    expect(header('Name').getAttribute('aria-sort')).toBeNull();
+    expect(firstCells()).toEqual(['b.service', 'a.service']);
+    await sortBy('Name');
+    expect(header('Name').getAttribute('aria-sort')).toBe('ascending');
+    expect(firstCells()).toEqual(['a.service', 'b.service']);
+    await sortBy('Name');
+    expect(header('Name').getAttribute('aria-sort')).toBe('descending');
+    expect(firstCells()).toEqual(['b.service', 'a.service']);
+  });
+
+  it('sorts processes by CPU or memory, and updates by name or security', async () => {
+    const proc = (pid: number, name: string, cpu: number, mem: number) => ({ pid, name, user: 'root', cpu, memory: mem });
+    await openPage({ [`POST ${base}/vitals`]: ok({ ...vitals, processes: [proc(1, 'one', 1, 9), proc(2, 'two', 5, 2)] }) });
+    await screen.findByText('two');
+    expect(firstCells()).toEqual(['one', 'two']);
+    await sortBy('CPU');
+    expect(header('CPU').getAttribute('aria-sort')).toBe('descending');
+    expect(firstCells()).toEqual(['two', 'one']);
+    await sortBy('Memory');
+    expect(firstCells()).toEqual(['one', 'two']);
+
+    await go('Updates');
+    await fireEvent.click(await screen.findByRole('button', { name: 'All 2' }));
+    await sortBy('Package');
+    expect(header('Package').getAttribute('aria-sort')).toBe('ascending');
+    expect(firstCells()).toEqual(['curl', 'libc6']);
+    await sortBy('Why');
+    expect(firstCells()).toEqual(['libc6', 'curl']);
+  });
+
+  it('sorts the log files by name, size or time', async () => {
+    const file = (path: string, size: number, changed: string) => ({ path: `/var/log/${path}`, size, changed, readable: true, kind: 'text' });
+    await openPage({
+      [`POST ${base}/files`]: ok({ files: [file('b.log', 1, '2026-12-24T09:00:00Z'), file('a.log', 5, '2026-12-23T09:00:00Z')], hidden: 0, cut: false }),
+      [`POST ${base}/journal`]: ok({ lines: [], cut: false, next: '' }),
+    });
+    await go('Logs');
+    const select = await screen.findByLabelText('Sort files');
+    const names = () => screen.getAllByRole('button', { name: /\.log$/ }).map((b) => b.textContent?.trim());
+    expect(names()).toEqual(['b.log', 'a.log']);
+    for (const [value, want] of [['name', ['a.log', 'b.log']], ['size', ['a.log', 'b.log']], ['changed', ['b.log', 'a.log']]] as const) {
+      await fireEvent.change(select, { target: { value } });
+      expect(names()).toEqual(want);
+    }
+  });
+});

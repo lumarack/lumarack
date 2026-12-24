@@ -8,7 +8,7 @@ The brand idea is in the logo: a dark rack in which one unit is lit. In the prod
 
 - **Light marks focus.** Amber (`accent`) is reserved for what the user is acting on: the selected host, the primary action, the active tab. If two things on a screen are amber, one of them is wrong.
 - **Dense but calm.** Operators look at hundreds of hosts. Rows are compact (14px text, 36px rows), but spacing follows the scale and nothing decorates.
-- **Risk is always visible.** The environment of a host (prod, staging, lab) is shown wherever the host is, as a word plus a colour, never colour alone.
+- **Risk is always visible.** The environment of a host (prod, staging, lab) is shown wherever the host is, as a word plus a colour, never colour alone. One agreed exception (0.17): an inactive tab that is short of room shows the word's first letter; see [EnvironmentTag](components/EnvironmentTag.md).
 - **State is honest.** Status shows what was last observed and when ("Polled 2 min ago"). Unknown is a state of its own (`status-unknown`), never shown as healthy.
 - **Both themes are first-class.** Many operators work in dark rooms. Light and dark are designed together and checked together.
 
@@ -66,4 +66,4 @@ The logo files are in `assets/logo/` at the repository root: the lockup (mark an
 
 ## Components
 
-The first components cover the v1.0 workspace: Button, Badge, EnvironmentTag, Input, HostRow and [Menu](components/Menu.md). Their styles are in `components.css` under the `lr-` prefix and use only the tokens above. [HostPage](components/HostPage.md) describes the page of one host.
+The first components cover the v1.0 workspace: Button, Badge, EnvironmentTag, Input, HostRow and [Menu](components/Menu.md). Their styles are in `components.css` under the `lr-` prefix and use only the tokens above. Tables that sort (`lr-hosttable__sort`) put what needs a look first: failed services, then containers that are restarting, dead, unhealthy or exited with an error. [HostPage](components/HostPage.md) describes the page of one host.

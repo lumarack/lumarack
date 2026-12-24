@@ -221,7 +221,7 @@ func (h *telnetHandlers) remove(w http.ResponseWriter, r *http.Request) {
 
 const (
 	msgNoTelnetTarget = "No such host or Telnet target."
-	msgTelnetDisabled = "Telnet is turned off for this workspace. A workspace admin can turn it on in Recordings."
+	msgTelnetDisabled = "Telnet is turned off for this workspace. A workspace admin can turn it on in Workspace settings."
 )
 
 // telnetRefusal maps a telnetx error to a status, its constant code

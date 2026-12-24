@@ -10,10 +10,13 @@
   import { onMount, untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import SortHeader from '../components/SortHeader.svelte';
+  import { byText, nextSort, sorted, type Sort } from '../sort';
   import { changeContainer, containerLogs, failureText, listContainers, type Container, type ContainerState } from './api';
   import ConfirmStep from './ConfirmStep.svelte';
   import { whyNot, type Outcome, type ToolsContext } from './context';
   import LogView from './LogView.svelte';
+  import { containerRank } from './order';
 
   let { ctx, visible }: { ctx: ToolsContext; visible: boolean } = $props();
 
@@ -41,7 +44,16 @@
     dead: CircleX,
     unknown: CircleQuestion,
   };
-  const rank: Record<ContainerState, number> = { running: 0, restarting: 1, paused: 2, dead: 3, exited: 4, created: 5, unknown: 6 };
+  type Column = 'name' | 'image' | 'state' | 'status';
+  // What needs a look comes first until the user chooses.
+  let sort = $state<Sort<Column>>({ key: 'state', asc: true });
+  const sortOf = (key: Column) => (sort.key === key ? sort.asc : undefined);
+  const columns: Record<Column, (a: Container, b: Container) => number> = {
+    name: (a, b) => byText(a.name, b.name),
+    image: (a, b) => byText(a.image, b.image),
+    state: (a, b) => containerRank(a) - containerRank(b),
+    status: (a, b) => byText(a.status, b.status),
+  };
   const verbs: Record<string, string> = { start: 'Start', stop: 'Stop', restart: 'Restart' };
   const actionsOf = (c: Container) =>
     c.state === 'running' || c.state === 'paused' || c.state === 'restarting'
@@ -52,9 +64,8 @@
 
   const shown = $derived.by(() => {
     const q = search.trim().toLowerCase();
-    return (list ?? [])
-      .filter((c) => !q || [c.name, c.image, c.state, c.status, c.ports, c.project].some((v) => v.toLowerCase().includes(q)))
-      .toSorted((a, b) => rank[a.state] - rank[b.state] || a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
+    const found = (list ?? []).filter((c) => !q || [c.name, c.image, c.state, c.status, c.ports, c.project].some((v) => v.toLowerCase().includes(q)));
+    return sorted(found, columns[sort.key], sort.asc, (a, b) => byText(a.project, b.project) || byText(a.name, b.name));
   });
 
   async function refresh() {
@@ -144,7 +155,10 @@
     <table class="lr-hosttable st-table">
       <thead>
         <tr>
-          <th scope="col">Name</th><th scope="col">Image</th><th scope="col">State</th><th scope="col">Status</th>
+          <SortHeader label="Name" asc={sortOf('name')} onSort={() => (sort = nextSort(sort, 'name'))} />
+          <SortHeader label="Image" asc={sortOf('image')} onSort={() => (sort = nextSort(sort, 'image'))} />
+          <SortHeader label="State" asc={sortOf('state')} onSort={() => (sort = nextSort(sort, 'state'))} />
+          <SortHeader label="Status" asc={sortOf('status')} onSort={() => (sort = nextSort(sort, 'status'))} />
           <th scope="col">Ports</th><th scope="col">Project</th><th scope="col"><span class="lr-visually-hidden">Actions</span></th>
         </tr>
       </thead>

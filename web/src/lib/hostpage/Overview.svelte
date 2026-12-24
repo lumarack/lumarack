@@ -8,6 +8,8 @@
   import { onMount } from 'svelte';
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
+  import SortHeader from '../components/SortHeader.svelte';
+  import { nextSort, sorted, type Sort } from '../sort';
   import { failureText, listUpdates, readCrontab, readVitals, type Crontab, type Updates, type Vitals } from '../servertools/api';
   import type { ToolsContext } from '../servertools/context';
   import { bytes, serverTime } from '../servertools/format';
@@ -63,6 +65,15 @@
     if (f.section === 'services') page.failed++;
     page.section = f.section;
   }
+
+  /** The host's order of processes until CPU or Memory is chosen, the largest first. */
+  let sort = $state<Sort<'cpu' | 'memory'> | null>(null);
+  const sortOf = (key: 'cpu' | 'memory') => (sort?.key === key ? sort.asc : undefined);
+  const processes = $derived.by(() => {
+    const all = vitals?.processes ?? [];
+    const by = sort?.key;
+    return sort && by ? sorted(all, (a, b) => a[by] - b[by], sort.asc) : all;
+  });
 
   const root = $derived(vitals?.disks.find((d) => d.mount === '/') ?? vitals?.disks[0]);
   /** Other file systems that are nearly full, or all of them on request. */
@@ -161,9 +172,12 @@
     {#if vitals.processes.length}
       <div class="st-cq">
         <table class="lr-hosttable st-table">
-          <thead><tr><th scope="col">Process</th><th scope="col">User</th><th scope="col">CPU</th><th scope="col">Memory</th></tr></thead>
+          <thead><tr><th scope="col">Process</th><th scope="col">User</th>
+            <SortHeader label="CPU" asc={sortOf('cpu')} onSort={() => (sort = nextSort(sort, 'cpu', false))} />
+            <SortHeader label="Memory" asc={sortOf('memory')} onSort={() => (sort = nextSort(sort, 'memory', false))} />
+          </tr></thead>
           <tbody>
-            {#each vitals.processes as p (p.pid)}
+            {#each processes as p (p.pid)}
               <tr>
                 <th scope="row" class="mono-small">{p.name}</th>
                 <td data-label="User" class="mono-small">{p.user || 'unknown'}</td>

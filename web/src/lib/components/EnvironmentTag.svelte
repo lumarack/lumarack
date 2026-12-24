@@ -8,12 +8,18 @@
 
   interface Props {
     environment: Environment | null;
+    /** In a tab: a narrow inactive one shows only the first letter. */
+    letter?: boolean;
   }
 
-  let { environment }: Props = $props();
+  let { environment, letter = false }: Props = $props();
 </script>
 
-{#if environment}
+{#if environment && letter}
+  <span class="lr-env lr-env--{environment}" title={environment}
+    >{environment}<span class="lr-env__letter" aria-hidden="true">{environment[0].toUpperCase()}</span></span
+  >
+{:else if environment}
   <span class="lr-env lr-env--{environment}">{environment}</span>
 {:else}
   <span class="lr-env lr-env--none">no env</span>
