@@ -5,7 +5,7 @@
   accepted and the user asks for it. No private key reaches this page.
 -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { errorText, getApi, type ApiError } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -77,6 +77,18 @@
     return out;
   }
 
+  /**
+   * What holds the focus while the preview is read. Without it the focus
+   * would rest on the close button, and Enter would close the dialog.
+   */
+  let waiting = $state<HTMLParagraphElement>();
+  let first = $state<HTMLFormElement>();
+  $effect(() => {
+    const p = waiting;
+    // After the dialog has placed the focus itself; a chosen field keeps it.
+    if (p) void tick().then(() => (!p.closest('[role="dialog"]')?.contains(document.activeElement) || document.activeElement?.closest('.lr-dialog__close')) && p.focus());
+  });
+
   /** Reads the preview and the stored keys; it opens no connection to the host. */
   async function load() {
     const mine = ++turn;
@@ -84,12 +96,16 @@
     failed = null;
     const [p, list] = await Promise.all([keyPlan(api, workspace, hostId, endpointId), listProfiles(api, workspace)]);
     if (mine !== turn) return;
+    const held = !!waiting && document.activeElement === waiting;
     if (!p.ok) failed = p;
     else if (!list.ok) failed = list;
     else {
       profiles = list.data;
       plan = p.data;
     }
+    if (!held) return;
+    await tick();
+    first?.querySelector<HTMLElement>('.lr-btn--primary')?.focus();
   }
 
   function choose() {
@@ -207,8 +223,11 @@
   <p class="small"><span class="lr-dialog__value">{hostName}</span> <EnvironmentTag environment={shown} /></p>
 
   {#if step === 'preview'}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form
       class="lr-dialog__form"
+      bind:this={first}
+      onkeydown={keydown}
       onsubmit={(e) => {
         e.preventDefault();
         choose();
@@ -261,7 +280,7 @@
           {/if}
         </div>
       {:else}
-        <p class="lr-dialog__body" role="status">Reading what would be changed…</p>
+        <p class="lr-dialog__body" role="status" tabindex="-1" bind:this={waiting}>Reading what would be changed…</p>
       {/if}
     </form>
   {:else if step === 'key' && plan}

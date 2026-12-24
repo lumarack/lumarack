@@ -217,7 +217,7 @@
       <div><Button onclick={run}>Try again</Button></div>
     {:else if data}
       <div class="download">
-        <Download from={csvPath(current.id, data.name, applied)} name="lumarack-{data.name}.csv" class="lr-btn lr-btn--secondary">Download CSV</Download>
+        <Download checked from={csvPath(current.id, data.name, applied)} name="lumarack-{data.name}.csv" class="lr-btn lr-btn--secondary">Download CSV</Download>
         <span class="small muted">The download is recorded in the audit log.</span>
       </div>
       {#if data.more}

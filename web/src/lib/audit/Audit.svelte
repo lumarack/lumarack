@@ -311,8 +311,8 @@
     </form>
 
     <div class="actions">
-      <Download from={exportPath(view, applied, 'csv')} name="lumarack-audit.csv" class="lr-btn lr-btn--secondary">Export CSV</Download>
-      <Download from={exportPath(view, applied, 'json')} name="lumarack-audit.jsonl" class="lr-btn lr-btn--secondary">Export JSON</Download>
+      <Download checked from={exportPath(view, applied, 'csv')} name="lumarack-audit.csv" class="lr-btn lr-btn--secondary">Export CSV</Download>
+      <Download checked from={exportPath(view, applied, 'json')} name="lumarack-audit.jsonl" class="lr-btn lr-btn--secondary">Export JSON</Download>
       {#if instance}
         <Button onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Check the log'}</Button>
       {/if}
