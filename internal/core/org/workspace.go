@@ -117,8 +117,9 @@ func (s *Service) UpdateWorkspace(ctx context.Context, actorID, workspaceID stri
 // recordings (kept until their retention ends, T8.D3) or command runs
 // (likewise, T9.3b). Its memberships and policies are deleted with it, and so
 // are its runbooks, macros, schedules and saved layouts, which the event counts
-// (WorkspaceContents, T182).
-func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error {
+// (WorkspaceContents, T182). With seen, the workspace must still have that
+// name and hold no more than that, else ErrWorkspaceChanged.
+func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID string, seen *SeenWorkspace) error {
 	ev := newEvent(ActionWorkspaceDelete, actorID, "", "workspace:"+auditID(workspaceID))
 	return s.write(ctx, &ev, func(tx *sql.Tx) error {
 		w, err := workspace(ctx, tx, workspaceID)
@@ -133,6 +134,9 @@ func (s *Service) DeleteWorkspace(ctx context.Context, actorID, workspaceID stri
 		}
 		if len(c.Blocking) > 0 {
 			return ErrNotEmpty
+		}
+		if seen != nil && !seen.covers(w.Name, c.Lost) {
+			return ErrWorkspaceChanged
 		}
 		// Each removed role is audited like rbac.RemoveMembership, so the
 		// log still shows who had access.

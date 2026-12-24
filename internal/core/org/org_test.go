@@ -129,7 +129,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	e.exec(t, `INSERT INTO users (id, username) VALUES ('u2', 'u2')`)
 	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role) VALUES ('u1', ?, 'viewer')`, w.ID)
 	e.exec(t, `INSERT INTO memberships (user_id, workspace_id, role, fleet) VALUES ('u2', ?, 'operator', 1)`, w.ID)
-	if err := e.s.DeleteWorkspace(ctx, "admin", w.ID); err != nil {
+	if err := e.s.DeleteWorkspace(ctx, "admin", w.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ev := e.lastEvent(t); ev.action != ActionWorkspaceDelete || ev.details["memberships_removed"] != float64(2) {
@@ -176,7 +176,7 @@ func TestWorkspaceRefusals(t *testing.T) {
 			_, err := e.s.UpdateWorkspace(ctx, "u", "nope", WorkspaceUpdate{})
 			return err
 		}, ErrNotFound},
-		{"unknown delete", func() error { return e.s.DeleteWorkspace(ctx, "u", strings.Repeat("z", 100)) }, ErrNotFound},
+		{"unknown delete", func() error { return e.s.DeleteWorkspace(ctx, "u", strings.Repeat("z", 100), nil) }, ErrNotFound},
 	}
 	for _, c := range cases {
 		before := e.eventCount(t)
@@ -195,7 +195,7 @@ func TestWorkspaceRefusals(t *testing.T) {
 
 	// An allowed discovery range alone keeps the workspace (T5.3b).
 	e.exec(t, `INSERT INTO discovery_ranges (workspace_id, cidr, created_at, created_by) VALUES (?, '10.0.0.0/24', 't', 'u')`, a.ID)
-	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID, nil); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with a discovery range: %v", err)
 	}
 	e.exec(t, `DELETE FROM discovery_ranges`)
@@ -204,11 +204,11 @@ func TestWorkspaceRefusals(t *testing.T) {
 	e.exec(t, `INSERT INTO recordings (id, workspace_id, user_id, username, host_id, host_name, environment,
 		endpoint_id, connection_id, key_secret, started_at, status) VALUES ('r1', ?, 'u', 'u', 'h', 'h', '', 'e', 'c',
 		'k1', 't', 'complete')`, a.ID)
-	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID, nil); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with a recording: %v", err)
 	}
 	e.folder(t, a.ID, "", "DC1")
-	if err := e.s.DeleteWorkspace(ctx, "u", a.ID); !errors.Is(err, ErrNotEmpty) {
+	if err := e.s.DeleteWorkspace(ctx, "u", a.ID, nil); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("delete with folders: %v", err)
 	}
 	if ev := e.lastEvent(t); ev.workspace != a.ID || ev.result != "failure" {
@@ -487,7 +487,13 @@ func TestWorkspaceContents(t *testing.T) {
 		t.Fatalf("unknown workspace: %v", err)
 	}
 	e.exec(t, `DELETE FROM folders WHERE id = ?`, folder.ID)
-	if err := e.s.DeleteWorkspace(t.Context(), "admin", a.ID); err != nil {
+	// What the admin was not shown is not deleted.
+	for _, seen := range []SeenWorkspace{{"Client", want}, {a.Name, want[:2]}, {a.Name, []WorkspaceItem{{"members", 1}, {"macros", 1}, {"preferences", 1}}}} {
+		if err := e.s.DeleteWorkspace(t.Context(), "admin", a.ID, &seen); !errors.Is(err, ErrWorkspaceChanged) {
+			t.Fatalf("seen %+v: %v", seen, err)
+		}
+	}
+	if err := e.s.DeleteWorkspace(t.Context(), "admin", a.ID, &SeenWorkspace{a.Name, want}); err != nil {
 		t.Fatal(err)
 	}
 	ev := e.lastEvent(t)

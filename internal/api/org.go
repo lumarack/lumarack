@@ -15,7 +15,7 @@ import (
 type Org interface {
 	CreateWorkspace(ctx context.Context, actorID, name, color string) (org.Workspace, error)
 	UpdateWorkspace(ctx context.Context, actorID, workspaceID string, u org.WorkspaceUpdate) (org.Workspace, error)
-	DeleteWorkspace(ctx context.Context, actorID, workspaceID string) error
+	DeleteWorkspace(ctx context.Context, actorID, workspaceID string, seen *org.SeenWorkspace) error
 	AllWorkspaces(ctx context.Context) ([]org.Workspace, error)
 	WorkspaceContents(ctx context.Context, workspaceID string) (org.WorkspaceContents, error)
 	WorkspacesOf(ctx context.Context, userID string) ([]org.MemberWorkspace, error)
@@ -218,7 +218,19 @@ func (h *orgHandlers) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.org.DeleteWorkspace(r.Context(), actor(r), id); err != nil {
+	// What the admin confirmed: the name they typed and the list they saw.
+	var body struct {
+		Name string              `json:"name"`
+		Lost []workspaceItemJSON `json:"lost"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	seen := org.SeenWorkspace{Name: body.Name}
+	for _, i := range body.Lost {
+		seen.Lost = append(seen.Lost, org.WorkspaceItem(i))
+	}
+	if err := h.org.DeleteWorkspace(r.Context(), actor(r), id, &seen); err != nil {
 		h.orgError(w, "deleting workspace", err)
 		return
 	}
@@ -395,6 +407,8 @@ func (h *orgHandlers) orgError(w http.ResponseWriter, doing string, err error) {
 		writeError(w, http.StatusConflict, "This workspace already holds the maximum number of folders.")
 	case errors.Is(err, org.ErrNotEmpty):
 		writeError(w, http.StatusConflict, "Only empty folders and workspaces can be deleted.")
+	case errors.Is(err, org.ErrWorkspaceChanged):
+		writeError(w, http.StatusConflict, "The workspace changed since you opened this. Look at the list again.")
 	case errors.Is(err, org.ErrInvalidSettings):
 		writeError(w, http.StatusBadRequest, "A setting is not valid: "+settingKey(err)+".")
 	case errors.Is(err, org.ErrUnknownRef):

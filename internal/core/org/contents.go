@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // WorkspaceItem is one kind of thing a workspace holds, with how many.
@@ -17,6 +18,18 @@ type WorkspaceItem struct {
 type WorkspaceContents struct {
 	Blocking []WorkspaceItem
 	Lost     []WorkspaceItem
+}
+
+// SeenWorkspace is what the admin who confirmed a deletion was shown.
+type SeenWorkspace struct {
+	Name string
+	Lost []WorkspaceItem
+}
+
+func (s *SeenWorkspace) covers(name string, lost []WorkspaceItem) bool {
+	return s.Name == name && !slices.ContainsFunc(lost, func(l WorkspaceItem) bool {
+		return !slices.ContainsFunc(s.Lost, func(i WorkspaceItem) bool { return i.Kind == l.Kind && i.Count >= l.Count })
+	})
 }
 
 // contentsOf lists the tables that belong to a workspace. blocks: a workspace
