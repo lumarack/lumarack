@@ -154,6 +154,7 @@ User passwords are hashed with Argon2id. TOTP (RFC 6238, T1.8) is optional; an a
 | Power actions, virtual media | Yes | Yes | No |
 | Edit hosts and folders, run discovery | Yes | Yes | No |
 | Server tools: see and change containers, services, cron jobs and logs (when the workspace's policy allows it) | Yes | Yes | No |
+| Use a sudo password for the server tools (on hosts where a workspace admin allows it) | Yes | Yes | No |
 | View or export credential contents | Yes | No | No |
 | View every terminal recording (members see their own) | Yes | No | No |
 | Run one command on many hosts (Run Command, MultiExec) | Yes | By grant | No |

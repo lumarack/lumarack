@@ -115,7 +115,7 @@ func (a access) scopedFolder(pv string) access {
 // that needs any other cannot serve scoped members.
 var scopedPermissions = map[rbac.Permission]bool{
 	rbac.PermView: true, rbac.PermConnect: true, rbac.PermPower: true, rbac.PermEdit: true, rbac.PermRunFleet: true,
-	rbac.PermViewServerTools: true, rbac.PermChangeServerTools: true,
+	rbac.PermViewServerTools: true, rbac.PermChangeServerTools: true, rbac.PermUseSudo: true,
 }
 
 // public: anyone, without a session.
