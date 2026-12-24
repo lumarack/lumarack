@@ -393,6 +393,58 @@ func TestCloseWaitsForChange(t *testing.T) {
 }
 
 // TestDropWhileOpening: a sign-out during the opening leaves nothing behind.
+// TestReadDoesNotCutAChange: a host that refuses another channel, or whose
+// scripts are stuck, ends the connection only after the change on it.
+func TestReadDoesNotCutAChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeChange)
+	gate := make(chan struct{})
+	e.ssh.gate[sshx.ToolContainerChange] = gate
+	e.ssh.errs[sshx.ToolUnits] = sshx.ErrExecRefused
+	result := make(chan error, 1)
+	go func() { result <- e.s.ChangeContainer(context.Background(), e.who, idA, "", "stop", Confirm{}) }()
+	for len(e.events(ActionChange)) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := e.s.Units(t.Context(), e.who); !errors.Is(err, sshx.ErrExecRefused) {
+		t.Fatal(err)
+	}
+	ends := func(conn string) (n int) {
+		for _, ev := range e.events(ActionSession) {
+			if strings.Contains(ev, `"phase":"end"`) && strings.Contains(ev, conn) {
+				n++
+			}
+		}
+		return n
+	}
+	if ends("conn-1") != 0 {
+		t.Error("the connection ended under the change")
+	}
+	close(gate)
+	if err := <-result; err != nil {
+		t.Errorf("the change: %v", err)
+	}
+	if ends("conn-1") != 1 {
+		t.Errorf("the retired connection ended %d times", ends("conn-1"))
+	}
+}
+
+func TestSignedOutSessionOpensNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeView)
+	e.s.EndSession("s1")
+	if _, err := e.s.Overview(t.Context(), e.who); !errors.Is(err, rbac.ErrForbidden) || e.ssh.connects != 0 {
+		t.Errorf("after sign-out: %v, %d connections", err, e.ssh.connects)
+	}
+	// Lock ends connections, but the same session goes on after it.
+	w := e.who
+	w.Session = "s2"
+	e.s.CloseSession("s2")
+	if _, err := e.s.Overview(t.Context(), w); err != nil {
+		t.Errorf("after Lock: %v", err)
+	}
+}
+
 func TestDropWhileOpening(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ModeView)

@@ -32,6 +32,7 @@ type ServerTools interface {
 	UndoCrontab(ctx context.Context, who servertools.Caller, hash, previousHash string, c servertools.Confirm) (servertools.Crontab, error)
 	SystemCron(ctx context.Context, who servertools.Caller) (servertools.SystemCron, error)
 	CloseSession(session string)
+	EndSession(session string)
 }
 
 const (

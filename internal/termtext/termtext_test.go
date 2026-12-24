@@ -58,7 +58,7 @@ func TestWriter(t *testing.T) {
 // TestWriterBounds: a few bytes cannot ask for much text or work.
 func TestWriterBounds(t *testing.T) {
 	t.Parallel()
-	for name, piece := range map[string]string{"far moves": "\x1b[16383Cx\n", "insert and delete": "\x1b[@\x1b[P", "long lines": strings.Repeat("y", 100)} {
+	for name, piece := range map[string]string{"far moves": "\x1b[16383Cx\n", "insert and delete": "\x1b[@\x1b[P", "far and erased": "\x1b[2Kx", "long lines": strings.Repeat("y", 100)} {
 		var b bytes.Buffer
 		w := NewWriter(&b)
 		w.Output(strings.Repeat("x", maxLine-10) + "\r")

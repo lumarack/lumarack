@@ -67,6 +67,8 @@ func (f *fakeTools) EditCrontab(_ context.Context, who servertools.Caller, _ str
 	return servertools.Crontab{Allowed: true, Lines: []servertools.JobLine{{Kind: cron.Job, Raw: "x"}}}, f.note("edit", who)
 }
 
+func (f *fakeTools) EndSession(ref string) { f.CloseSession(ref) }
+
 func (f *fakeTools) CloseSession(ref string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

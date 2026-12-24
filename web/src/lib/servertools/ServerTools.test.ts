@@ -5,7 +5,8 @@ import { fakeServer, type Reply } from '../fake-server.test-util';
 import { sessionTabs } from '../terminal/last-session';
 import { snapshot } from '../terminal/layouts';
 import { TerminalTabs, type Pane } from '../terminal/tabs.svelte';
-import LogView, { followEveryMs } from './LogView.svelte';
+import ConfirmStep from './ConfirmStep.svelte';
+import LogView, { followEveryMs, unattendedMs } from './LogView.svelte';
 import ServerToolsPane from './ServerToolsPane.svelte';
 
 const host = '/api/workspaces/w1/hosts/h1';
@@ -336,7 +337,45 @@ describe('cron', () => {
   });
 });
 
+describe('the outcome of a change', () => {
+  it.each([
+    [{ ok: false, kind: 'error', status: 503, message: 'x' }, 'unknown'],
+    [{ ok: false, kind: 'error', status: 502, message: 'x' }, 'unknown'],
+    [{ ok: false, kind: 'error', status: 504, message: 'x', code: 'unknown' }, 'unknown'],
+    [{ ok: false, kind: 'error', status: 0, message: 'x' }, 'unknown'],
+    [{ ok: false, kind: 'error', status: 502, message: 'It failed.', code: 'failed' }, 'shown'],
+  ] as const)('of %o is %s', async (res, want) => {
+    const onDone = vi.fn();
+    render(ConfirmStep, {
+      props: { hostName: 'h', object: 'o', command: 'c', prod: false, submit: 'Go', run: async () => ({ ...res }), onDone, onCancel: () => {} },
+    });
+    await click('Go');
+    if (want === 'unknown') await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unknown' })));
+    else {
+      await screen.findByText('It failed.');
+      expect(onDone).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('following a log', () => {
+  it('stops on a page nobody uses, so that the session can end', async () => {
+    vi.useFakeTimers();
+    const load = vi.fn().mockResolvedValue(answer([], 'c1'));
+    render(LogView, { props: { label: 'x', visible: true, load } });
+    await vi.advanceTimersByTimeAsync(0);
+    await click('Follow');
+    await vi.advanceTimersByTimeAsync(unattendedMs / 2);
+    await fireEvent.keyDown(window, { key: 'a' });
+    await vi.advanceTimersByTimeAsync(unattendedMs - followEveryMs);
+    expect(screen.queryByText(/nobody used the page/)).toBeNull();
+    await vi.advanceTimersByTimeAsync(followEveryMs * 2);
+    expect(screen.getByText(/nobody used the page/)).toBeTruthy();
+    const calls = load.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(followEveryMs * 5);
+    expect(load).toHaveBeenCalledTimes(calls);
+  });
+
   const line = (text: string) => ({ time: '2026-12-24T10:00:00Z', text, priority: 6 });
   const answer = (lines: string[], next: string) => ({ ok: true as const, status: 200, data: { lines: lines.map(line), cut: false, next } });
 

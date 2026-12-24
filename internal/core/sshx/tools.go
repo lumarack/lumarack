@@ -118,7 +118,7 @@ const (
 	// as status 47 and never written.
 	toolCrontab = `case "$LRH" in /*) ;; *) end 48;; esac; f="$LRH/.lumarack-crontab.previous"; ` +
 		`now() { c=$(crontab -l 2>/dev/null </dev/null; echo x); c=${c%x}; ` +
-		`[ "$(crontab -l 2>/dev/null </dev/null | wc -c)" -eq "${#c}" ] || end 47; }; ` +
+		`[ "$(crontab -l 2>/dev/null </dev/null | wc -c)" -eq "${#c}" ] || end "${x:-47}"; }; ` +
 		`sum() { printf "%s" "$1" | sha256sum | head -c 64; }; `
 
 	toolCrontabRead = toolOpen + toolCrontab +
@@ -134,7 +134,7 @@ const (
 		`IFS= read -r w; IFS= read -r h; n=$(cat; echo x); n=${n%x}; ` +
 		`[ "$(sum "$n")" = "$h" ] || end 45; now; [ "$(sum "$c")" = "$w" ] || end 46; ` +
 		`umask 077; t="$f.$$"; if [ -d "$f" ]; then end 48; fi; (set -C; printf "%s" "$c" >"$t") 2>/dev/null || { rm -f "$t"; end 48; }; ` +
-		`printf "%s" "$n" | crontab - >/dev/null 2>&1 || { rm -f "$t"; end 49; }; mv -f "$t" "$f" || end 50; ` +
+		`printf "%s" "$n" | crontab - >/dev/null 2>&1 || { rm -f "$t"; end 49; }; x=50; mv -f "$t" "$f" || end 50; ` +
 		`now; [ "$(sum "$c")" = "$h" ] || end 50; end 0` + toolClose
 
 	toolSystemCron = toolOpen +

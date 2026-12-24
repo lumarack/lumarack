@@ -20,6 +20,7 @@
   const docker = $derived(ctx.overview.docker);
   const usable = $derived(docker.state === 'direct' || docker.state === 'sudo');
 
+  let pending = $state(false);
   let list = $state.raw<Container[] | null>(null);
   let more = $state(false);
   let error = $state('');
@@ -158,7 +159,7 @@
 
 {#if change}
   {@const { container: c, action, prod } = change}
-  <Dialog title="{verbs[action]} container {c.name}?" onClose={() => (change = null)} dirty={false}>
+  <Dialog title="{verbs[action]} container {c.name}?" onClose={() => (change = null)} dirty={false} locked={pending}>
     <ConfirmStep
       hostName={ctx.hostName}
       object="{c.name} ({c.image})"
@@ -167,6 +168,7 @@
       submit="{verbs[action]} container"
       run={(confirm) => changeContainer(ctx.api, ctx.target, c.id, c.name, action, confirm)}
       onDone={done}
+      bind:pending
       onCancel={() => (change = null)}
     />
   </Dialog>

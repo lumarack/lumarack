@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -44,8 +45,13 @@ const (
 	maxSeen = 256
 	// envProd is the environment whose changes need a typed confirmation.
 	envProd = "prod"
-	// endIdle is the end of a connection nobody used.
-	endIdle = "idle"
+	// Ends of a connection that wait for a change under way on it.
+	endIdle  = "idle"
+	endLost  = "connection_lost"
+	endStuck = "stuck"
+	// endedFor is how long a signed-out session is remembered: longer than a
+	// request takes.
+	endedFor = time.Minute
 )
 
 // Errors.
@@ -131,7 +137,10 @@ type Service struct {
 	conns map[key]*conn
 	// closing: Close began; changes counts those running, which it waits for.
 	closing bool
-	wg      sync.WaitGroup
+	// ended are the login sessions that signed out a moment ago: a request of
+	// theirs that was under way opens nothing any more.
+	ended   map[string]time.Time
+	wg      sync.WaitGroup // connections being opened or ended
 	changes sync.WaitGroup
 }
 
@@ -146,7 +155,7 @@ func New(cfg Config) *Service {
 	if cfg.Idle <= 0 {
 		cfg.Idle = idleTimeout
 	}
-	return &Service{cfg: cfg, conns: map[key]*conn{}}
+	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}}
 }
 
 // Caller is who asks about which host: the user, in one login session.
@@ -170,7 +179,11 @@ type conn struct {
 	timer  *time.Timer
 	opened bool // open handed the connection over; drop ends it from then on
 	gone   bool
-	seen   map[string]bool
+	// changing counts the changes under way. Trouble with something else on
+	// the connection only retires it then: it ends with the last of them.
+	changing int
+	retired  string
+	seen     map[string]bool
 	// names are the containers' names by ID, as the host last gave them.
 	names map[string]string
 }
@@ -262,19 +275,13 @@ func (s *Service) allowed(ctx context.Context, who Caller, change bool) error {
 // with runs fn on the caller's connection to the host, opening it if there is
 // none. A connection found dead is replaced once, but never for a change.
 func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*conn) error) error {
-	if change {
-		s.mu.Lock()
-		if s.closing {
-			s.mu.Unlock()
-			return ErrClosing
-		}
-		s.changes.Add(1)
-		s.mu.Unlock()
-		defer s.changes.Done()
-	}
 	for attempt := 0; ; attempt++ {
 		if err := s.allowed(ctx, who, change); err != nil {
-			s.forget(who)
+			gone := errors.Is(err, ErrDisabled) || errors.Is(err, rbac.ErrNotMember) || errors.Is(err, sshx.ErrNotFound)
+			if gone || !change && errors.Is(err, rbac.ErrForbidden) {
+				// They may not look either, so nothing stays open for them.
+				s.forget(who)
+			}
 			return err
 		}
 		c, err := s.acquire(ctx, who)
@@ -286,11 +293,11 @@ func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*co
 			return fn(c)
 		}()
 		if errors.Is(err, errStuck) {
-			s.drop(c, "stuck")
+			s.drop(c, endStuck)
 			return sshx.ErrExecTimeout
 		}
 		if change && errors.Is(err, ErrUnknownOutcome) {
-			s.drop(c, "connection_lost")
+			s.drop(c, endLost)
 			return err
 		}
 		if errors.Is(err, sshx.ErrPinRevoked) || errors.Is(err, sshx.ErrSealed) || errors.Is(err, rbac.ErrForbidden) {
@@ -300,7 +307,7 @@ func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*co
 		if !errors.Is(err, sshx.ErrExecRefused) {
 			return err
 		}
-		s.drop(c, "connection_lost")
+		s.drop(c, endLost)
 		if change || attempt > 0 {
 			return err
 		}
@@ -313,6 +320,10 @@ func (s *Service) acquire(ctx context.Context, who Caller) (*conn, error) {
 	if s.closing {
 		s.mu.Unlock()
 		return nil, ErrClosing
+	}
+	if at, ok := s.ended[who.Session]; ok && time.Since(at) < endedFor {
+		s.mu.Unlock()
+		return nil, rbac.ErrForbidden
 	}
 	c := s.conns[k]
 	if c == nil {
@@ -411,6 +422,16 @@ func (s *Service) drop(c *conn, reason string) {
 		s.mu.Unlock()
 		return
 	}
+	if c.changing > 0 && (reason == endLost || reason == endStuck) {
+		c.retired = reason
+		if s.conns[c.key] == c {
+			delete(s.conns, c.key)
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.wg.Add(1)
+	defer s.wg.Done()
 	c.gone = true
 	if c.timer != nil {
 		c.timer.Stop()
@@ -445,7 +466,21 @@ func (s *Service) forget(who Caller) {
 	}
 }
 
-// CloseSession ends the connections of a login session (sign-out, Lock).
+// EndSession is CloseSession for a session that is over: nothing opens for it
+// any more.
+func (s *Service) EndSession(session string) {
+	s.mu.Lock()
+	for k, at := range s.ended {
+		if time.Since(at) >= endedFor {
+			delete(s.ended, k)
+		}
+	}
+	s.ended[session] = time.Now()
+	s.mu.Unlock()
+	s.CloseSession(session)
+}
+
+// CloseSession ends the connections of a login session that goes on (Lock).
 func (s *Service) CloseSession(session string) {
 	s.closeWhere("signed_out", func(k key) bool { return k.session == session })
 }
@@ -463,10 +498,14 @@ func (s *Service) Close() {
 	}()
 	select {
 	case <-ended:
-	case <-time.After(sshx.ToolTimeout + auditTimeout):
+	case <-time.After(slotWait + sshx.ToolTimeout + 2*auditTimeout):
 		s.cfg.Logger.Error("a change on a host did not end before the shutdown")
 	}
 	s.closeWhere("shutdown", func(key) bool { return true })
+	select { // a change that was cut off still records that
+	case <-ended:
+	case <-time.After(auditTimeout):
+	}
 	s.wg.Wait()
 }
 
@@ -575,7 +614,7 @@ func reason(err error) string {
 		err  error
 		word string
 	}{
-		{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "not_member"}, {ErrInvalidPolicy, "invalid_policy"},
+		{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "not_member"}, {sshx.ErrNotFound, "not_found"}, {ErrInvalidPolicy, "invalid_policy"},
 		{ErrViewOnly, "view_only"}, {ErrDisabled, "tools_off"}, {ErrNeedsRoot, "needs_root"}, {ErrGone, "gone"}, {ErrChanged, "changed"}, {ErrFailed, "failed"}, {ErrNoWayBack, "no_way_back"},
 		{ErrNotEditable, "not_editable"}, {ErrUnknownOutcome, "unknown"}, {sshx.ErrExecRefused, "refused"},
 		{sshx.ErrPinRevoked, "pin_revoked"}, {sshx.ErrSealed, "sealed"},
@@ -595,11 +634,22 @@ type Confirm struct {
 	Critical bool
 }
 
+// recorded is the error of a change whose two events are written.
+type recorded struct{ error }
+
+func (r recorded) Unwrap() error { return r.error }
+
 // changing is with for a change. One that the policy or the login's rights
 // refuse is recorded; the questions for a confirmation are not refusals.
 func (s *Service) changing(ctx context.Context, who Caller, details map[string]any, fn func(*conn) error) error {
 	err := s.with(ctx, who, true, fn)
-	if errors.Is(err, ErrViewOnly) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrNeedsRoot) || errors.Is(err, rbac.ErrForbidden) {
+	var done recorded
+	if errors.As(err, &done) {
+		return done.error
+	}
+	refused := []error{ErrViewOnly, ErrDisabled, ErrNeedsRoot, rbac.ErrForbidden, rbac.ErrNotMember, sshx.ErrNotFound, sshx.ErrPinRevoked,
+		sshx.ErrSealed}
+	if slices.ContainsFunc(refused, func(r error) bool { return errors.Is(err, r) }) {
 		ev := s.event(&conn{key: key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}}, ActionChange)
 		for k, v := range details {
 			ev.Details[k] = v
@@ -632,6 +682,31 @@ func (s *Service) change(ctx context.Context, c *conn, confirm Confirm, details 
 	if err := s.allowed(ctx, Caller{c.key.session, c.key.user, c.key.ws, c.key.host, c.key.ep}, true); err != nil {
 		return err
 	}
+	// From here on Close waits, and trouble elsewhere on the connection does
+	// not cut it.
+	s.mu.Lock()
+	if s.closing || c.gone {
+		closing := s.closing
+		s.mu.Unlock()
+		if closing {
+			return ErrClosing
+		}
+		return sshx.ErrExecRefused
+	}
+	s.changes.Add(1)
+	c.changing++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		c.changing--
+		retired := c.retired
+		last := c.changing == 0
+		s.mu.Unlock()
+		if last && retired != "" {
+			s.drop(c, retired)
+		}
+		s.changes.Done()
+	}()
 	if err := s.append(ctx, event("start")); err != nil {
 		return err
 	}
@@ -646,11 +721,14 @@ func (s *Service) change(ctx context.Context, c *conn, confirm Confirm, details 
 	}
 	if err := s.append(ctx, ev); err != nil {
 		if cause == nil {
-			return errors.Join(ErrUnrecorded, err)
+			return recorded{errors.Join(ErrUnrecorded, err)}
 		}
-		return errors.Join(cause, sshx.ErrNotAudited)
+		return recorded{errors.Join(cause, sshx.ErrNotAudited)}
 	}
-	return cause
+	if cause != nil {
+		return recorded{cause}
+	}
+	return nil
 }
 
 func auditID(v string) string {

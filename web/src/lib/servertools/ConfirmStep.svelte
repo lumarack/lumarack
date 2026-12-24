@@ -25,14 +25,15 @@
     run: (confirm: Confirm) => Promise<ApiResult<unknown>>;
     onDone: (outcome: Outcome) => void;
     onCancel: () => void;
+    /** The change is under way; the dialog around stays until its result is known. */
+    pending?: boolean;
     children?: Snippet;
   }
 
-  let { hostName, object, command, prod, critical = '', submit, cancel = 'Cancel', run, onDone, onCancel, children }: Props = $props();
+  let { hostName, object, command, prod, critical = '', submit, cancel = 'Cancel', run, onDone, onCancel, pending = $bindable(false), children }: Props = $props();
 
   let typed = $state('');
   let understood = $state(false);
-  let pending = $state(false);
   let error = $state('');
   let prodAsked = $state(false);
   let criticalAsked = $state('');

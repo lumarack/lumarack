@@ -131,6 +131,8 @@
     ['Weekday', '0 to 7 or sun to sat (0 and 7 are Sunday)', 'mon-fri is Monday to Friday'],
   ];
 
+  let pending = $state(false);
+
   async function save(confirm: Confirm) {
     const res = await editCrontab(
       ctx.api,
@@ -156,7 +158,7 @@
   }
 </script>
 
-<Dialog title={line ? 'Change cron job' : 'Add cron job'} {onClose} {dirty} wide>
+<Dialog title={line ? 'Change cron job' : 'Add cron job'} {onClose} {dirty} locked={pending} wide>
   {#if step === 'edit'}
     <form
       class="lr-dialog__form"
@@ -257,6 +259,7 @@
       cancel="Back"
       run={save}
       onDone={(o) => void done(o)}
+      bind:pending
       onCancel={() => (step = 'edit')}
     >
       <div class="st-compare">

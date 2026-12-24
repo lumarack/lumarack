@@ -8,6 +8,8 @@
   export const followEveryMs = 3000;
   export const followForMs = 30 * 60_000;
   export const maxLines = 5000;
+  /** Below the shortest idle limit of a session, which following must not outlast. */
+  export const unattendedMs = 10 * 60_000;
 </script>
 
 <script lang="ts">
@@ -104,7 +106,12 @@
     timer = setTimeout(step, after);
   }
 
+  let lastInput = Date.now();
+  const used = () => (lastInput = Date.now());
+
   async function step() {
+    if (Date.now() - lastInput >= unattendedMs) return stop('Following stopped because nobody used the page for 10 minutes.');
+    if (box?.closest('[hidden]')) return stop('Following stopped while the pane was hidden.');
     if (Date.now() - since >= followForMs) return stop('Following stopped after 30 minutes.');
     const mine = loop;
     const after = next;
@@ -129,6 +136,7 @@
     note = '';
     following = true;
     since = Date.now();
+    used();
     if (!loading) schedule();
   }
 
@@ -165,6 +173,8 @@
 
   untrack(() => void reload());
 </script>
+
+<svelte:window onpointermove={used} onkeydown={used} onwheel={used} />
 
 <div class="st-log" role="group" aria-label={label}>
   <form class="st-bar" onsubmit={submit}>

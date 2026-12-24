@@ -12,6 +12,7 @@
 
   let { ctx, visible }: { ctx: ToolsContext; visible: boolean } = $props();
 
+  let pending = $state(false);
   let list = $state.raw<Service[] | null>(null);
   let error = $state('');
   let notice = $state('');
@@ -185,7 +186,7 @@
 
 {#if change}
   {@const { status: s, action, prod } = change}
-  <Dialog title="{verbs[action]} {s.name}?" onClose={() => (change = null)} dirty={false}>
+  <Dialog title="{verbs[action]} {s.name}?" onClose={() => (change = null)} dirty={false} locked={pending}>
     <ConfirmStep
       hostName={ctx.hostName}
       object={s.name}
@@ -195,6 +196,7 @@
       submit="{verbs[action]} service"
       run={(confirm) => changeService(ctx.api, ctx.target, s.name, action, confirm)}
       onDone={done}
+      bind:pending
       onCancel={() => (change = null)}
     />
   </Dialog>

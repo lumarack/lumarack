@@ -35,7 +35,10 @@
   let notice = $state('');
   let plain = $state(false);
   let editing = $state<{ line: JobLine | null; tab: Crontab; prod: boolean } | null>(null);
-  let change = $state<{ kind: 'remove' | 'off' | 'on'; line: JobLine; prod: boolean } | { kind: 'undo'; prod: boolean } | null>(null);
+  /** A change being confirmed, with the crontab it was asked for: a later read does not swap it. */
+  type Change = { tab: Crontab; prod: boolean } & ({ kind: 'remove' | 'off' | 'on'; line: JobLine } | { kind: 'undo' });
+  let change = $state.raw<Change | null>(null);
+  let pending = $state(false);
   let result: Crontab | null = null;
   let reading = 0;
 
@@ -71,17 +74,19 @@
 
   async function ask(kind: 'remove' | 'off' | 'on', line: JobLine) {
     notice = '';
-    change = { kind, line, prod: await ctx.prod() };
+    const prod = await ctx.prod();
+    if (tab) change = { kind, line, tab, prod };
   }
 
   async function askUndo() {
     notice = '';
-    change = { kind: 'undo', prod: await ctx.prod() };
+    const prod = await ctx.prod();
+    if (tab) change = { kind: 'undo', tab, prod };
   }
 
   async function apply(confirm: Confirm) {
     const c = change!;
-    const t = tab!;
+    const t = c.tab;
     const res =
       c.kind === 'undo'
         ? await undoCrontab(ctx.api, ctx.target, t.hash, t.previousHash, confirm)
@@ -93,6 +98,8 @@
   /** What a finished write leaves behind: the new crontab, or a fresh read. */
   function settle(next: Crontab | null, message: string) {
     notice = message;
+    // A refresh that began before the change shows the old crontab.
+    reading++;
     if (next) tab = next;
     else void refresh();
   }
@@ -105,7 +112,9 @@
 
   const newLine = (kind: 'remove' | 'off' | 'on', raw: string) => (kind === 'remove' ? null : kind === 'off' ? `# ${raw}` : turnedOn(raw));
   const diff = $derived(
-    tab && tab.previous !== null ? diffLines(tab.lines.map((l) => l.raw).join('\n'), tab.previous.replace(/\n$/, '')) : [],
+    change && change.tab.previous !== null
+      ? diffLines(change.tab.lines.map((l) => l.raw).join('\n'), change.tab.previous.replace(/\n$/, ''))
+      : [],
   );
   const signs = { same: ' ', add: '+', del: '-' };
   const titles = { remove: 'Delete this cron job?', off: 'Turn this cron job off?', on: 'Turn this cron job on?', undo: 'Undo the last change?' };
@@ -243,17 +252,18 @@
   />
 {/if}
 
-{#if change && tab}
+{#if change}
   {@const c = change}
-  <Dialog title={titles[c.kind]} onClose={() => (change = null)} dirty={false} wide>
+  <Dialog title={titles[c.kind]} onClose={() => (change = null)} dirty={false} locked={pending} wide>
     <ConfirmStep
       hostName={ctx.hostName}
-      object="crontab of {tab.user}"
-      command="The crontab is written with the crontab command as {tab.user}, without sudo. The previous content is kept on the host as ~/.lumarack-crontab.previous."
+      object="crontab of {c.tab.user}"
+      command="The crontab is written with the crontab command as {c.tab.user}, without sudo. The previous content is kept on the host as ~/.lumarack-crontab.previous."
       prod={c.prod}
       submit={submits[c.kind]}
       run={apply}
       onDone={done}
+      bind:pending
       onCancel={() => (change = null)}
     >
       {#if c.kind === 'undo'}

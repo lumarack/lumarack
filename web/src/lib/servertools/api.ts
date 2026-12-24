@@ -254,6 +254,8 @@ export const failureText = <T>(res: ApiResult<T>) => (res.ok ? '' : errorText(re
 
 /**
  * Whether a change may have happened although it failed: the server says it
- * does not know, or its answer never came.
+ * does not know, its answer never came or is not understood, or something in
+ * between gave up on it (a time limit or a proxy, which send no code).
  */
-export const unknownOutcome = <T>(res: ApiResult<T>) => !res.ok && (res.status === 0 || (res.kind === 'error' && res.code === 'unknown'));
+export const unknownOutcome = <T>(res: ApiResult<T>) =>
+  !res.ok && (res.status === 0 || res.status < 300 || (res.kind === 'error' && (res.code === 'unknown' || (res.status >= 500 && !res.code))));

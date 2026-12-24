@@ -216,7 +216,7 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 - **Docker:** containers with their state, image and ports, their logs, and start, stop and restart. The login needs to be in the `docker` group, root, or to have sudo as above. Nothing is deleted or created, and environment variables are not shown. Rootless Docker and Podman are not supported yet.
 - **Services:** state, search, failed ones, and start, stop, restart, enable and disable. Before you stop something your connection may depend on, such as SSH or the network, Lumarack warns you.
 - **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
-- **Logs:** the systemd journal by service, time, priority and text, and the logs of containers. **Follow** asks every 3 seconds; nothing stays running on the host.
+- **Logs:** the systemd journal by service, time, priority and text, and the logs of containers. **Follow** asks every 3 seconds, and stops after 30 minutes or when nobody used the page for 10; nothing stays running on the host.
 - **On prod hosts** every change asks you to type `prod`. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
 
 ## Telnet

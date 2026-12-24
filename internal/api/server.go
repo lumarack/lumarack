@@ -442,7 +442,9 @@ func (s *Server) routes() http.Handler {
 	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
-		s.closeTools(ref)
+		if s.cfg.ServerTools != nil {
+			go s.cfg.ServerTools.EndSession(ref)
+		}
 		s.confirmed.drop(ref)
 		s.terminals.closeSession(ref)
 		s.endAssistant(ref)
@@ -718,7 +720,7 @@ func (s *Server) endLocal(ref string) {
 	}
 }
 
-// closeTools ends the server tools' connections of a session that ended.
+// closeTools ends the server tools' connections of a session at Lock.
 func (s *Server) closeTools(ref string) {
 	if s.cfg.ServerTools != nil {
 		go s.cfg.ServerTools.CloseSession(ref)

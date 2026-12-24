@@ -33,9 +33,11 @@
      * fields; search fields and anything inside [data-transient] do not count.
      */
     dirty?: boolean;
+    /** Nothing closes it: a change is under way, and its result is shown here. */
+    locked?: boolean;
   }
 
-  let { title, onClose, children, wide = false, dirty }: Props = $props();
+  let { title, onClose, children, wide = false, dirty, locked = false }: Props = $props();
 
   let panel = $state<HTMLDivElement>();
   let asking = $state(false);
@@ -100,6 +102,7 @@
   }
 
   async function requestClose() {
+    if (locked) return;
     if (!unsaved()) return onClose();
     asking = true;
     await tick();

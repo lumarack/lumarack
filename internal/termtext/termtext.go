@@ -228,6 +228,10 @@ func (t *Writer) stop() {
 }
 
 func (t *Writer) put(r rune) {
+	if t.work += max(t.at-len(t.buf), 0); t.work > maxWork {
+		t.stop()
+		return
+	}
 	for len(t.buf) < t.at {
 		t.buf = append(t.buf, ' ')
 	}
