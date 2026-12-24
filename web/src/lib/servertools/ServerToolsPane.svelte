@@ -338,6 +338,13 @@
 
   .tools :global(.st-table td) {
     padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border-100);
+  }
+
+  /* Short words stay whole; long names may break anywhere. */
+  .tools :global(.st-table thead th),
+  .tools :global(.st-table .st-state) {
+    white-space: nowrap;
   }
 
   .tools :global(.st-actions) {

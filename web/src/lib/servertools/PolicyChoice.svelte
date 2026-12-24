@@ -60,3 +60,35 @@
 {:else if mode}
   <p class="small">Server tools are set to "{words[mode]}" in this workspace. Only workspace admins change this.</p>
 {/if}
+
+<style>
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+
+  legend {
+    margin-bottom: var(--space-1);
+    color: var(--ink-200);
+  }
+
+  label {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+
+  p {
+    margin: 0;
+  }
+</style>

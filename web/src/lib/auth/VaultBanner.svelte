@@ -67,6 +67,7 @@
           spellcheck="false"
           autocapitalize="off"
           maxlength={256}
+          size={76}
           mono
           required
           help="Starts with LRK1. Spaces and dashes do not matter."

@@ -318,7 +318,7 @@ describe('cron', () => {
     expect(command().value).toBe('date +%F');
     await click('Escape %', within(dialog()));
     expect(command().value).toBe('date +\\%F');
-    await waitFor(() => expect(server.bodyOf('POST', `${base}/cron/check`).line).toBe('0 2 * * * date +\\%F'), { timeout: 2000 });
+    await waitFor(() => expect(server.bodyOf('POST', `${base}/cron/check`).line).toBe('0 4 * * * date +\\%F'), { timeout: 2000 });
   });
 
   it('undoes with the difference shown', async () => {

@@ -127,6 +127,7 @@
         spellcheck="false"
         autocapitalize="off"
         maxlength={256}
+        size={76}
         mono
         required
         bind:value={key}

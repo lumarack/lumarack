@@ -117,7 +117,7 @@
     <p class="small">{s.description}</p>
     <dl class="st-facts small">
       <dt>State</dt>
-      <dd><span class="st-state st-state--{s.active}">{s.active} ({s.sub})</span>{#if s.since} since {s.since}{/if}</dd>
+      <dd><span class="st-state st-state--{s.active}">{s.active} ({s.sub})</span>{s.since ? ` since ${s.since}` : ''}</dd>
       <dt>At start</dt>
       <dd>{s.enabled || 'unknown'}</dd>
       <dt>Last result</dt>

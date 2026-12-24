@@ -15,7 +15,8 @@ export interface ScheduleForm {
   day: number;
 }
 
-export const defaultForm = (): ScheduleForm => ({ every: 'daily', step: 5, minute: 0, hour: 2, days: [1], day: 1 });
+// 04:00 is quiet, and outside the hours in which clocks change.
+export const defaultForm = (): ScheduleForm => ({ every: 'daily', step: 5, minute: 0, hour: 4, days: [1], day: 1 });
 
 export const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
