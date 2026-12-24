@@ -112,7 +112,8 @@ export function sessionTabs(tabs: TerminalTabs): SessionTab[] {
   const walk = (l: Layout): SessionNode | null => {
     if ('pane' in l) {
       const p = tabs.pane(l.pane);
-      if (!p || p.kind === 'empty') return null;
+      // Server tools panes (R0.15) are not a kind the server keeps.
+      if (!p || p.kind === 'empty' || p.kind === 'tools') return null;
       const pane = sessionPaneOf(
         p.kind === 'local'
           ? { workspace: p.workspace, kind: p.kind, shell: p.local?.shellId }

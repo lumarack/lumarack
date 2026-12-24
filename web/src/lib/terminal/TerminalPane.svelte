@@ -17,6 +17,7 @@
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
+  import Wrench from '@lucide/svelte/icons/wrench';
   import Search from '@lucide/svelte/icons/search';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
@@ -70,6 +71,8 @@
 
   interface Props {
     pane: Pane;
+    /** Opens the host's server tools (R0.15): SSH terminals only. */
+    onTools?: () => void;
     visible: boolean;
     /** The focused pane of a split tab: marked, and it takes the keyboard. */
     focused?: boolean;
@@ -121,6 +124,7 @@
     focusAsk = 0,
     isShortcut,
     onSplit,
+    onTools,
     onClose,
     ownTab,
     onRecording,
@@ -797,6 +801,11 @@
         onclick={pickBroadcast}
       >
         <Radio size={16} aria-hidden="true" />
+      </button>
+    {/if}
+    {#if onTools && session?.phase === 'connected'}
+      <button type="button" class="act extra" aria-label="Server tools of {tab.hostName}" title="Server tools: Docker, services, cron and logs" onclick={onTools}>
+        <Wrench size={16} aria-hidden="true" />
       </button>
     {/if}
     {#if move}

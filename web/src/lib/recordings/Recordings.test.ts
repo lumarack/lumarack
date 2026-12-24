@@ -60,6 +60,7 @@ function routes(role: 'admin' | 'operator', extra: Record<string, Reply | Reply[
     [`GET ${ws}/recording-policy`]: { status: 200, body: { mode: 'prod', retentionDays: 90 } },
     [`GET ${ws}/recordings`]: { status: 200, body: [rec, { id: 'bad id', status: 'complete' }] },
     [`GET ${ws}/recordings/${id}/cast`]: { status: 200, text: castText, headers: { 'Content-Type': 'application/x-asciicast' } },
+    [`GET ${ws}/server-tools-policy`]: { status: 200, body: { mode: 'off' } },
     ...extra,
   });
 }

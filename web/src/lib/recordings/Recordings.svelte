@@ -16,6 +16,7 @@
   import Download from '../save/Download.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
+  import PolicyChoice from '../servertools/PolicyChoice.svelte';
   import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
   import { clockText, parseCast, type Cast } from './cast';
   import {
@@ -316,6 +317,17 @@
         </form>
       {:else if telnet}
         <p class="small">Telnet is {telnet} in this workspace. Only workspace admins change this.</p>
+      {/if}
+    </section>
+
+    <section class="card" aria-labelledby="tools-title">
+      <h2 class="heading-2" id="tools-title">Server tools</h2>
+      <p class="small muted">
+        Docker, services, cron and logs of Linux hosts over SSH, for members with connect. View only shows them; view and change also lets
+        those members start, stop and edit.
+      </p>
+      {#if current}
+        {#key current.id}<PolicyChoice workspace={current.id} {admin} />{/key}
       {/if}
     </section>
 

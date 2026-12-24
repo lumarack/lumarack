@@ -139,7 +139,7 @@
               disabled={i < 0 && chosen.length >= maxPanes}
               onchange={(e) => toggle(c, e.currentTarget.checked)}
             />
-            <span class="name">{c.name}{'pane' in c && c.pane.kind === 'sftp' ? ' (files)' : ''}</span>
+            <span class="name">{c.name}{'pane' in c && c.pane.kind === 'sftp' ? ' (files)' : 'pane' in c && c.pane.kind === 'tools' ? ' (server tools)' : ''}</span>
             {@render tags(c)}
             {#if i >= 0}<span class="small muted">pane {i + 1}</span>{/if}
           </label>

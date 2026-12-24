@@ -258,7 +258,7 @@ export class Recovery {
         offer.panes.push({ name: got.hostName, environment: null, local: true, detail: 'local terminal, waits for Open again' });
       } else {
         const waits = (got.kind === 'telnet' || got.kind === 'serial') && got.environment === 'prod';
-        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', empty: '' }[got.kind];
+        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', tools: 'server tools', empty: '' }[got.kind];
         const wait = got.kind === 'vnc' ? ', waits for Connect' : waits ? ', waits for Reconnect' : '';
         offer.panes.push({ name: got.hostName, environment: got.environment, detail: `${what} ${got.endpoint}${wait}` });
       }

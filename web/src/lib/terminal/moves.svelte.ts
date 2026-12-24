@@ -594,7 +594,7 @@ export class PopoutWindow {
     if (!w) return;
     // A descriptor is opened again as a terminal: a VNC screen (R0.11) is left
     // out, and comes back from the last session or a saved layout.
-    const panes = this.#tabs.panes.filter((p) => p.kind !== 'vnc').map(toDescriptor);
+    const panes = this.#tabs.panes.filter((p) => p.kind !== 'vnc' && p.kind !== 'tools').map(toDescriptor);
     try {
       if (panes.length && this.#user) sessionStorage.setItem(rememberKey(w), JSON.stringify({ user: this.#user, panes }));
       else sessionStorage.removeItem(rememberKey(w));

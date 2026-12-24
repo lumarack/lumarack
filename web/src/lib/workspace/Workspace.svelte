@@ -457,10 +457,30 @@
 
   function openTerminal(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, kind: PaneKind = 'terminal') {
     if (!current || !canConnect) return;
+    // A host's server tools are open once (R0.15).
+    const tools = kind === 'tools' ? paneOf(h.id, 'tools') : undefined;
+    if (tools) return showPane(tools);
     // A new pane must show with its environment: the fleet view gives way.
     fleet = null;
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
     noteRecent(current.id, h.id);
+  }
+
+  /**
+   * The server tools of a terminal pane's host (R0.15): beside the terminal
+   * while its tab has room, else in a tab of their own.
+   */
+  function toolsBeside(p: Pane) {
+    const ws = workspaces.find((w) => w.id === p.workspace);
+    if (!ws || !canEdit(ws.role)) {
+      tabs.notice = 'You cannot connect in this workspace.';
+      return;
+    }
+    const open = tabs.panes.find((q) => q.kind === 'tools' && q.workspace === p.workspace && q.hostId === p.hostId);
+    if (open) return showPane(open);
+    const { workspace, hostId, hostName, environment, endpointId, endpoint } = p;
+    const target = { workspace, hostId, hostName, environment, endpointId, endpoint };
+    if (!tabs.split(p.id, 'right', target, 'tools')) tabs.open(target, 'tools');
   }
 
   /** The open terminal (or VNC screen) of a host of this workspace, if any. */
@@ -477,7 +497,7 @@
   }
 
   interface Wish {
-    kind: 'ssh' | 'sftp' | 'panel' | 'vnc' | 'rdp';
+    kind: 'ssh' | 'sftp' | 'tools' | 'panel' | 'vnc' | 'rdp';
     endpointId?: string;
   }
 
@@ -560,7 +580,7 @@
     }
     drop();
     if (kind === 'rdp') openRdp(h.id, e.id);
-    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'vnc' ? kind : 'terminal');
+    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'vnc' || kind === 'tools' ? kind : 'terminal');
   }
 
   /** What opens a host by itself, of the endpoints it has. */
@@ -623,6 +643,7 @@
       if (pane) add('show', 'Show open terminal', () => showPane(pane), { icon: Eye });
       for (const e of ssh) add(`ssh:${e.id}`, `Open ${pane ? 'new ' : ''}terminal${which(ssh, e)}`, () => void connect(h, { kind: 'ssh', endpointId: e.id }), { icon: Terminal });
       for (const e of ssh) add(`sftp:${e.id}`, `Open files${which(ssh, e)}`, () => void connect(h, { kind: 'sftp', endpointId: e.id }), { icon: FolderOpen });
+      for (const e of ssh) add(`tools:${e.id}`, `Server tools${which(ssh, e)}…`, () => void connect(h, { kind: 'tools', endpointId: e.id }), { icon: Wrench });
       for (const e of panels) add(`panel:${e.id}`, `Open BMC panel${which(panels, e)}`, () => void connect(h, { kind: 'panel', endpointId: e.id }), { icon: Monitor });
       for (const e of vnc) add(`vnc:${e.id}`, `Open VNC${which(vnc, e)}`, () => void connect(h, { kind: 'vnc', endpointId: e.id }), { icon: ScreenShare });
       for (const e of rdps) add(`rdp:${e.id}`, `Open Remote Desktop${which(rdps, e)}`, () => void connect(h, { kind: 'rdp', endpointId: e.id }), { icon: AppWindow });
@@ -971,7 +992,7 @@
     };
     const open = new Map<string, Host>();
     for (const p of tabs.panes) {
-      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'vnc')) continue;
+      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'tools' && p.kind !== 'vnc')) continue;
       const h = known.get(p.hostId) ?? ({ id: p.hostId, name: p.hostName, folderId: null } as Host);
       // The pane read the environment when it opened: newer than the tree's row.
       open.set(h.id, { ...h, environment: p.environment } as Host);
@@ -2002,6 +2023,10 @@
         const files = selectedSsh.length === 1 ? `Open files on ${h.name}` : `Open files on ${h.name} (${addr(e)})`;
         out.push({ id: `files:${e.id}`, label: files, icon: FolderOpen, run: () => openTerminal(h, env, e, 'sftp') });
       }
+      for (const e of selectedSsh) {
+        const label = selectedSsh.length === 1 ? `Server tools of ${h.name}` : `Server tools of ${h.name} (${addr(e)})`;
+        out.push({ id: `tools:${e.id}`, label, icon: Wrench, run: () => openTerminal(h, env, e, 'tools') });
+      }
       // Telnet (T9.7): every label says it is unencrypted; prod asks first.
       for (const t of envKnown ? selectedTelnet : []) {
         out.push({ id: `telnet:${t.id}`, icon: Unplug, label: `Open Telnet (unencrypted) to ${telnetAddr(t)} on ${h.name}`, run: () => openTelnet(h, env, t) });
@@ -2335,6 +2360,7 @@
         localItems={shellsHere ? localItems : undefined}
         newTabItems={canConnect || shellsHere ? newTabItems : undefined}
         onDuplicate={(id) => void duplicateTab(id)}
+        onTools={canConnect ? toolsBeside : undefined}
         onExplain={assistantOn ? explain : undefined}
       />
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
@@ -2410,6 +2436,7 @@
           onChanged={() => refresh(m)}
           onOpenTerminal={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e) : undefined}
           onOpenFiles={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'sftp') : undefined}
+          onOpenTools={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'tools') : undefined}
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
           onOpenRemote={canConnect && selected.host ? (e, env) => openRemote(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => {

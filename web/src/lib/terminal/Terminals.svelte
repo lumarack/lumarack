@@ -12,6 +12,8 @@
   import Radio from '@lucide/svelte/icons/radio';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Undo2 from '@lucide/svelte/icons/undo-2';
+  import Wrench from '@lucide/svelte/icons/wrench';
+  import ServerToolsPane from '../servertools/ServerToolsPane.svelte';
   import { tick, untrack, type Snippet } from 'svelte';
   import { strip } from '../strip';
   import X from '@lucide/svelte/icons/x';
@@ -98,6 +100,8 @@
     onDuplicate?: (tab: number) => void;
     /** Moves a VNC pane to another window, where it waits disconnected (R0.11). */
     onVncWindow?: (pane: Pane) => void;
+    /** Opens the server tools of a terminal pane's host (R0.15); absent in pop-out windows. */
+    onTools?: (pane: Pane) => void;
     /** The hosts a new pane can open on; absent where none can be chosen. */
     hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
@@ -108,7 +112,7 @@
     onExplain?: (pane: Pane, text: string) => void;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, hosts, tools, iconOf, onExplain }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, onTools, hosts, tools, iconOf, onExplain }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -500,6 +504,9 @@
           {#if tabs.panesOf(t).some((p) => p.kind === 'sftp')}
             <FolderOpen size={16} aria-hidden="true" /><span class="lr-visually-hidden">Files:</span>
           {/if}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'tools')}
+            <Wrench size={16} aria-hidden="true" /><span class="lr-visually-hidden">Server tools:</span>
+          {/if}
           {#if oneHost(t)}
             {@const marks = iconOf?.(oneHost(t))}
             <HostIcon icon={marks?.icon} detected={marks?.detectedIcon} />
@@ -550,7 +557,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
+          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen', tools: 'server tools' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
           title="Close"
           onclick={() => tabs.close(t.id)}
         >
@@ -632,6 +639,18 @@
               {hosts}
             />
           {/key}
+          {:else if p.kind === 'tools'}
+          {#key p.generation}
+            <ServerToolsPane
+              pane={p}
+              visible={visible && shown && pageVisible && (tabs.maximized === null || tabs.maximized === p.id)}
+              focused={multi && tab.focused === p.id}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              ownTab={ownTab(p, tab)}
+              onShowHostKey={() => onShowHostKey(p)}
+            />
+          {/key}
           {:else if p.kind === 'vnc'}
           {#key p.generation}
             <VncPane
@@ -676,6 +695,7 @@
               onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
               recorder={tabs.recorder}
               onExplain={onExplain ? (text) => onExplain(p, text) : undefined}
+              onTools={onTools && p.kind === 'terminal' ? () => onTools(p) : undefined}
             />
           {/key}
           {/if}

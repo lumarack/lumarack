@@ -320,7 +320,7 @@ func fieldText(raw json.RawMessage) string {
 func parseJournal(out string, q JournalQuery) Log {
 	l := Log{Lines: []LogLine{}, Next: q.After}
 	n := 0
-	entries := slices.Collect(strings.Lines(out))
+	entries := strings.SplitAfter(strings.TrimSuffix(out, "\n"), "\n")
 	if q.After != "" {
 		slices.Reverse(entries)
 	}
