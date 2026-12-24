@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -121,7 +122,8 @@ func (h *serverToolHandlers) on(fn func(http.ResponseWriter, *http.Request, serv
 			h.fail(w, sshx.ErrNotFound)
 			return
 		}
-		if ok, wait := h.rate.take(who.UserID); !ok {
+		// Forgetting a password is never refused.
+		if ok, wait := h.rate.take(who.UserID); !ok && !strings.HasSuffix(r.URL.Path, "/tools/sudo/off") {
 			tooMany(w, wait)
 			return
 		}
@@ -582,6 +584,8 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 		{servertools.ErrSudoOff, http.StatusForbidden, "sudo_off", "Sudo is off, or its time is over. Type the password again."},
 		{servertools.ErrSudoNotAllowed, http.StatusForbidden, "sudo_not_allowed", "A workspace admin has not allowed sudo for this host."},
 		{servertools.ErrSudoWait, http.StatusTooManyRequests, "sudo_wait", "Too many wrong sudo passwords for this host. Lumarack waits so that the host does not lock the account."},
+		{servertools.ErrSudoTrying, http.StatusConflict, "sudo_trying", "Somebody is typing a sudo password for this host right now. Try again in a moment."},
+		{servertools.ErrSudoBroke, http.StatusBadGateway, "sudo_broke", "The connection broke while sudo was asked. It may count as a wrong password. Try again."},
 		{servertools.ErrSudoNeedless, http.StatusConflict, "sudo_not_needed", "This login has root without a password."},
 		{sshx.ErrSudoCounts, http.StatusForbidden, "sudo_wrong_last", "sudo did not accept the password. This host counts wrong passwords and may lock the account, so Lumarack tries again only after 15 minutes. sudo in a terminal still works."},
 		{sshx.ErrSudoPassword, http.StatusForbidden, "sudo_wrong", "sudo did not accept the password."},

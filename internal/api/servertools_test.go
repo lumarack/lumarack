@@ -195,6 +195,9 @@ func TestServerToolsLimit(t *testing.T) {
 	if rec := oh.do(t, req{method: "POST", path: path, cookie: oh.ops, body: `{}`}); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("over the limit: %d", rec.Code)
 	}
+	if rec := oh.do(t, req{method: "POST", path: path + "/sudo/off", cookie: oh.ops, body: `{"left":true}`}); rec.Code != http.StatusNoContent {
+		t.Errorf("forgetting a password over the limit: %d", rec.Code)
+	}
 }
 
 func TestSudoRoutes(t *testing.T) {

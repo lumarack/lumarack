@@ -139,8 +139,9 @@ type Config struct {
 	// Logger gets what cannot be recorded; nil discards it.
 	Logger *slog.Logger
 	Now    func() time.Time
-	// Idle and SudoWatch override idleTimeout and sudoWatch (tests).
-	Idle, SudoWatch time.Duration
+	// Idle, SudoWatch and SudoGrace override idleTimeout, sudoWatch and
+	// sudoGrace (tests).
+	Idle, SudoWatch, SudoGrace time.Duration
 }
 
 // Service holds the connections and runs the tools.
@@ -155,10 +156,12 @@ type Service struct {
 	// theirs that was under way opens nothing any more.
 	ended map[string]time.Time
 	// grants are the kept sudo passwords, tries the wrong ones by host.
-	grants  map[key]*grant
-	tries   map[string]*tries
-	wg      sync.WaitGroup // connections being opened or ended
-	changes sync.WaitGroup
+	// attempts are the passwords being tried now, by whom.
+	grants   map[key]*grant
+	tries    map[string]*tries
+	attempts map[key]*attempt
+	wg       sync.WaitGroup // connections being opened or ended
+	changes  sync.WaitGroup
 }
 
 // New returns a service.
@@ -175,8 +178,11 @@ func New(cfg Config) *Service {
 	if cfg.SudoWatch <= 0 {
 		cfg.SudoWatch = sudoWatch
 	}
+	if cfg.SudoGrace <= 0 {
+		cfg.SudoGrace = sudoGrace
+	}
 	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}, grants: map[key]*grant{},
-		tries: map[string]*tries{}}
+		tries: map[string]*tries{}, attempts: map[key]*attempt{}}
 }
 
 // Caller is who asks about which host: the user, in one login session.
@@ -203,8 +209,10 @@ type conn struct {
 	// changing counts the changes under way. Trouble with something else on
 	// the connection only retires it then: it ends with the last of them.
 	changing int
-	retired  string
-	seen     map[string]bool
+	// secrets counts the scripts that were given a password and are not over.
+	secrets int
+	retired string
+	seen    map[string]bool
 	// names are the containers' names by ID, as the host last gave them.
 	names map[string]string
 }
@@ -508,8 +516,8 @@ func (s *Service) EndSession(session string) {
 // CloseSession ends the connections of a login session that goes on (Lock).
 func (s *Service) CloseSession(session string) {
 	match := func(k key) bool { return k.session == session }
-	s.endSudoWhere("signed_out", match)
 	s.closeWhere("signed_out", match)
+	s.endSudoWhere("signed_out", match)
 }
 
 // Close lets running changes end and record their result, for at most the
@@ -569,9 +577,19 @@ func (s *Service) runRoot(ctx context.Context, c *conn, op sshx.ToolOp, root ssh
 	case <-wait.C:
 		return sshx.ToolResult{}, errStuck
 	}
+	secret := 0
+	if len(root.Password) > 0 {
+		secret = 1
+	}
+	s.mu.Lock()
+	c.secrets += secret
+	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		<-done
+		s.mu.Lock()
+		c.secrets -= secret
+		s.mu.Unlock()
 		<-c.slots
 	}()
 	return s.cfg.SSH.RunTool(ctx, c.key.user, c.key.ws, c.client, op, root, args, body, done)
@@ -620,6 +638,10 @@ func (s *Service) once(ctx context.Context, c *conn, name string, ev audit.Event
 func (s *Service) viewed(ctx context.Context, c *conn, tool string) error {
 	ev := s.event(c, ActionView)
 	ev.Details["tool"] = tool
+	if c.probe.root == RootNone && s.grantOf(c.key) != nil {
+		ev.Details["root"] = s.how(c)
+		tool += " sudo"
+	}
 	return s.once(ctx, c, "view "+tool, ev)
 }
 
@@ -657,7 +679,7 @@ func reason(err error) string {
 		{sshx.ErrPinRevoked, "pin_revoked"}, {sshx.ErrSealed, "sealed"}, {ErrSudoOff, "sudo_off"},
 		{ErrSudoNotAllowed, "sudo_not_allowed"}, {ErrSudoWait, "too_many_tries"}, {ErrSudoNeedless, "not_needed"},
 		{sshx.ErrSudoPassword, "wrong_password"}, {sshx.ErrSudoDenied, "not_in_sudoers"}, {sshx.ErrSudoTerminal, "needs_terminal"},
-		{sshx.ErrLoginChanged, "login_changed"}, {ErrBusy, "busy"}, {ErrPlanChanged, "plan_changed"}, {ErrRemovals, "removals"},
+		{sshx.ErrLoginChanged, "login_changed"}, {ErrSudoBroke, "connection_lost"}, {ErrSudoTrying, "being_tried"}, {ErrBusy, "busy"}, {ErrPlanChanged, "plan_changed"}, {ErrRemovals, "removals"},
 	} {
 		if errors.Is(err, r.err) {
 			return r.word

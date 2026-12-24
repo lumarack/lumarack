@@ -294,3 +294,29 @@ func TestLastRuns(t *testing.T) {
 		t.Errorf("no answer: %+v, %v", tab.Lines[1].Last, err)
 	}
 }
+
+// TestLargeInstallIsRecorded: hundreds of long names fit both events.
+func TestLargeInstallIsRecorded(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, ModeChange)
+	var plan []string
+	var list []Choice
+	for i := range 1500 {
+		c := Choice{fmt.Sprintf("%s%d", strings.Repeat("long-name", 11), i), strings.Repeat("1.2.3~", 25) + "4"}
+		list = append(list, c)
+		plan = append(plan, "Inst "+c.Name+" [1] ("+c.Version+" x:1/y [all])")
+	}
+	text := strings.Join(plan, "\n") + "\nPurg old [1]"
+	e.ssh.answers[sshx.ToolUpdatePlan] = sshx.ToolResult{Output: []byte(strings.TrimSuffix(framed(text), "\n"))}
+	e.ssh.answers[sshx.ToolUpdateInstall] = sshx.ToolResult{Status: 49}
+	if err := e.s.InstallUpdates(t.Context(), e.who, list, sum(text), false, Confirm{}); !errors.Is(err, ErrRemovals) {
+		t.Errorf("a purge is a removal: %v", err)
+	}
+	if err := e.s.InstallUpdates(t.Context(), e.who, list, sum(text), true, Confirm{}); !errors.Is(err, ErrFailed) {
+		t.Fatal(err)
+	}
+	ev := e.events(ActionChange)
+	if len(ev) != 2 || !strings.Contains(ev[1], `"packages_more":`) || !strings.Contains(ev[1], `"error":"failed"`) || !strings.Contains(ev[1], `"upgraded":1500`) {
+		t.Errorf("%d events: %.300s", len(ev), ev)
+	}
+}

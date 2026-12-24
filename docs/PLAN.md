@@ -476,12 +476,23 @@ Docker containers, systemd services, logs and cron jobs of a Linux host in one p
 - [x] R0.15C Feedback on 0.14: editable paste, search in Settings, recent hosts, workspaces on the desktop, runbooks with the assistant, recordings as text
 - [x] R0.15D Vault: confirmation before a password is shown, change of the passphrase, recovery key
 
+## Release 0.16: host page
+
+One page for each host with everything about it, actions as root with a sudo password that is asked for and never stored, updates with apt, log files, a page for the workspace's settings and several AI providers, as one branch, one PR and one release (`docs/tasks/R0.16-host-page.md`, which holds the decisions and the progress table). Security threats T195–T201 (`docs/THREAT_MODEL.md` section 6.21).
+
+- [x] R0.16A Host page: overview, terminal, files, Docker, services, logs, cron, updates and BMC in the full window
+- [x] R0.16B Sudo: allowed host by host, asked for each time, kept for five minutes in memory
+- [x] R0.16C Updates with apt, in a unit of their own on the host, and a restart of the server
+- [x] R0.16D Logs by source and files below `/var/log`; names and last runs of cron jobs
+- [x] R0.16E Workspace settings page; several AI providers
+
 ## Decisions
 
 - Name: Lumarack.
-- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates.
 - 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: alerts by mail or webhook, scheduled commands, changing passwords on servers.
-- 0.15 decisions (maintainer, 2026-12-24): containers are never deleted, created or entered from Lumarack; no sudo password, ever; cron must explain itself. Not planned now: a process list, ping tools, editing the system's cron.
+- 0.16 decisions (maintainer, 2026-12-24): Lumarack asks for the sudo password every time, never stores it and never takes it from the saved login; a workspace admin allows it host by host. Planned for 0.17: alerts, scheduled commands, an overview of all hosts, a security check.
+- 0.15 decisions (maintainer, 2026-12-24): containers are never deleted, created or entered from Lumarack; no sudo password, ever (replaced in 0.16); cron must explain itself. Not planned now: a process list, ping tools, editing the system's cron.
 - 0.13 decisions (maintainer, 2026-12-23): single sign-on accepted with Keycloak alone; LDAP and Active Directory sign-in with one LDAP library; no sign-in with Claude, Gemini or ChatGPT subscriptions; BMC drivers without a capture only as experimental, off by default. BMC hardware checks, the macOS app and serial hardware wait for devices, and 1.0 waits for them.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.

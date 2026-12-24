@@ -363,3 +363,97 @@ func (f *fakeSSH) fail(op sshx.ToolOp, err error) {
 	}
 	f.errs[op] = err
 }
+
+// TestSudoSentOnce: a connection that breaks does not send the password again,
+// one that could not begin does, without counting.
+func TestSudoSentOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err   error
+		sent  int
+		tries int
+		want  error
+	}{
+		"broke":       {sshx.ErrExecRefused, 1, 1, ErrSudoBroke},
+		"never began": {sshx.ErrExecNotStarted, 2, 0, sshx.ErrExecRefused},
+		"too large":   {sshx.ErrExecTooLarge, 1, 1, sshx.ErrExecTooLarge},
+	} {
+		e := sudoEnv(t, ModeChange)
+		e.ssh.fail(sshx.ToolSudoCheck, tc.err)
+		_, err := e.s.TurnOnSudo(t.Context(), e.who, []byte(sudoPassword), alive)
+		if n := len(e.ssh.called(sshx.ToolSudoCheck)); !errors.Is(err, tc.want) || n != tc.sent {
+			t.Errorf("%s: %v, sent %d times", name, err, n)
+		}
+		if tr := e.s.tries["ws\x00h1"]; len(tr.at) != tc.tries || tr.trying {
+			t.Errorf("%s: %+v", name, tr)
+		}
+	}
+}
+
+// TestSudoOneAtATime: while one password is with the host no other is sent, and
+// what ends sudo ends a try, too.
+func TestSudoOneAtATime(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(env){
+		"turned off": func(e env) { e.s.TurnOffSudo(e.who, true) },
+		"locked":     func(e env) { e.s.CloseSession("s1") },
+		"policy":     func(e env) { _ = e.s.SetPolicy(context.Background(), "u1", "ws", ModeView) },
+	} {
+		e := sudoEnv(t, ModeChange)
+		if _, err := e.s.Overview(t.Context(), e.who); err != nil {
+			t.Fatal(err)
+		}
+		gate := make(chan struct{})
+		e.ssh.mu.Lock()
+		e.ssh.gate[sshx.ToolSudoCheck] = gate
+		e.ssh.mu.Unlock()
+		result := make(chan error, 1)
+		go func() {
+			_, err := e.s.TurnOnSudo(context.Background(), e.who, []byte(sudoPassword), alive)
+			result <- err
+		}()
+		for {
+			e.s.mu.Lock()
+			n := len(e.s.attempts)
+			e.s.mu.Unlock()
+			if n == 1 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		other := Caller{"s9", "u9", "ws", "h1", "e1"}
+		if _, err := e.s.TurnOnSudo(t.Context(), other, []byte("wrong"), alive); !errors.Is(err, ErrSudoTrying) {
+			t.Errorf("%s: a second one: %v", name, err)
+		}
+		end(e)
+		close(gate)
+		if err := <-result; err == nil {
+			t.Errorf("%s: sudo is on", name)
+		}
+		if e.s.grantOf(e.who.key()) != nil {
+			t.Errorf("%s: a password is kept", name)
+		}
+	}
+}
+
+// TestSudoStuckScript: a script that never ends does not keep its password
+// longer than the grant, except where a change runs.
+func TestSudoStuckScript(t *testing.T) {
+	t.Parallel()
+	e := sudoEnv(t, ModeChange)
+	e.on(t)
+	e.ssh.mu.Lock()
+	e.ssh.hold[sshx.ToolJournal] = true
+	e.ssh.mu.Unlock()
+	if _, err := e.s.Journal(t.Context(), e.who, JournalQuery{Lines: 10, Priority: 7}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.TurnOffSudo(e.who, false)
+	for range 400 {
+		if strings.Contains(strings.Join(e.events(ActionSession), "\n"), `"reason":"stuck"`) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Error("the connection stays")
+}

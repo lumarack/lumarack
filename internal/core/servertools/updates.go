@@ -65,7 +65,11 @@ type Plan struct {
 	Conflicts []string
 }
 
-const maxPackages = 2000
+const (
+	maxPackages = 2000
+	// maxEventNames bounds the names in an event, in bytes.
+	maxEventNames = 2 << 10
+)
 
 var (
 	// packageName and version are what dpkg allows, without the signs that apt
@@ -73,7 +77,7 @@ var (
 	packageName = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,126}(:[a-z0-9]{1,16})?$`)
 	version     = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+:~-]{0,198}[0-9A-Za-z.~]$|^[0-9A-Za-z]$`)
 
-	planLine = regexp.MustCompile(`^(Inst|Remv) (\S+)(?: \[([^\]\s]+)\])?(?: \((\S+) (.*?) \[[a-z0-9]+\]\))?`)
+	planLine = regexp.MustCompile(`^(Inst|Remv|Purg) (\S+)(?: \[([^\]\s]+)\])?(?: \((\S+) (.*?) \[[a-z0-9]+\]\))?`)
 )
 
 // parsePlan reads apt's "Inst" and "Remv" lines. A line that is not understood
@@ -83,7 +87,7 @@ func parsePlan(text string) (list []Package, ok bool) {
 	list = []Package{}
 	for line := range strings.Lines(text) {
 		line = strings.TrimRight(line, "\n")
-		if !strings.HasPrefix(line, "Inst ") && !strings.HasPrefix(line, "Remv ") {
+		if !strings.HasPrefix(line, "Inst ") && !strings.HasPrefix(line, "Remv ") && !strings.HasPrefix(line, "Purg ") {
 			continue
 		}
 		m := planLine.FindStringSubmatch(line)
@@ -351,6 +355,7 @@ func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice,
 		if hash == "" || p.Hash != hash {
 			return "", nil, ErrPlanChanged
 		}
+		size := 0
 		word, counts := "", map[string]int{"upgraded": 0, "new": 0, "removed": 0}
 		names := []string{}
 		for _, x := range p.Packages {
@@ -363,14 +368,19 @@ func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice,
 			default:
 				counts["upgraded"]++
 			}
-			if len(names) < 100 {
-				names = append(names, auditText(x.Name+" "+x.New))
+			// An event holds 4 KiB. The counts and the plan's hash name the rest.
+			if n := auditText(x.Name + " " + x.New); size+len(n) <= maxEventNames {
+				size += len(n) + 3
+				names = append(names, n)
 			}
 		}
 		if word != "" && !removals {
 			return "", nil, ErrRemovals
 		}
 		details["counts"], details["packages"], details["plan"] = counts, names, hash
+		if more := len(p.Packages) - len(names); more > 0 {
+			details["packages_more"] = more
+		}
 		return sshx.ToolUpdateInstall, append([]string{hash, word}, args...), nil
 	})
 }

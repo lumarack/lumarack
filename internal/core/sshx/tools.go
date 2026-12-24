@@ -217,6 +217,10 @@ const (
 		`busy() { case "$(systemctl show -p ActiveState -- "$U" </dev/null 2>/dev/null)" in *=active|*=activating|*=deactivating|*=reloading) return 0;; esac; return 1; }; ` +
 		`command -v apt-get >/dev/null && command -v dpkg >/dev/null || end 44; `
 
+	// toolAtWork finds a package manager that is running, by the processes'
+	// names, which every login may read.
+	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman|unattended-upgr"; }; `
+
 	toolUpdates = toolOpen + toolUpdateUnit +
 		`o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | head -c 1500000); part "$o"; ` + toolRestart +
 		`t=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists; do x=$(stat -c %Y "$f" 2>/dev/null || echo 0); ` +
@@ -227,12 +231,14 @@ const (
 		`echo "@@LRT:history@@"; tail -c 200000 /var/log/apt/history.log 2>/dev/null; end 0` + toolClose
 
 	// toolPackages reads "name=version" lines up to an empty one, and P plans
-	// their installation: every package it would install, upgrade or remove.
+	// their installation: every package it would install, upgrade or remove. Q
+	// says as whom: the installation plans as root, who may read more of apt's
+	// configuration.
 	toolPackages = `set --; while IFS= read -r x && [ -n "$x" ]; do set -- "$@" "$x"; done; [ "$#" -gt 0 ] || end 43; ` +
-		`P() { apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>/dev/null </dev/null | grep -E "^(Inst|Remv) " | head -c 1000000; }; `
+		`P() { Q /usr/bin/env LC_ALL=C apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>/dev/null | grep -E "^(Inst|Remv|Purg) " | head -c 1000000; }; `
 
 	toolUpdatePlan = toolOpen + toolUpdateUnit + toolPackages +
-		`o=$(P "$@"); if [ -z "$o" ]; then ` +
+		`Q() { "$@" </dev/null; }; o=$(P "$@"); if [ -z "$o" ]; then ` +
 		`part "$(apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>&1 </dev/null | grep -E "^ [a-z0-9][^ ]* : " | head -n 20)"; end 49; fi; ` +
 		`part "$o"; end 0` + toolClose
 
@@ -240,23 +246,25 @@ const (
 		`go() { d="$1"; shift; R systemd-run --quiet --no-ask-password --unit="$U" --description="$d" -p KillMode=process -p TimeoutStopSec=900 ` +
 		`--setenv=DEBIAN_FRONTEND=noninteractive --setenv=DEBIAN_PRIORITY=critical --setenv=APT_LISTCHANGES_FRONTEND=none ` +
 		`--setenv=UCF_FORCE_CONFFOLD=1 --setenv=NEEDRESTART_MODE=l --setenv=LC_ALL=C -- /usr/bin/apt-get -q -y -o Lumarack::Update=1 ` +
-		`-o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=300 "$@" >/dev/null 2>&1 && end 0; busy && end 45; end 49; }; `
+		`-o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=10 "$@" >/dev/null 2>&1 && end 0; busy && end 45; end 49; }; `
 
 	toolUpdateRefresh = toolOpen + toolUpdateUnit +
 		`[ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; ` + toolUpdateStart +
 		`go "Lumarack: refresh the package list" -o APT::Update::Error-Mode=any update` + toolClose
 
-	// The plan is made again and must be the one that was shown. A removal
-	// needs its own word; without it apt refuses one by itself, too.
-	toolUpdateInstall = toolOpen + toolUpdateUnit +
+	// The plan is made again and must be the one that was shown. While another
+	// package manager works nothing starts, since the plan would be old when it
+	// is done. A removal needs its own word; without it apt refuses one by
+	// itself, too.
+	toolUpdateInstall = toolOpen + toolUpdateUnit + toolAtWork +
 		`IFS= read -r h; IFS= read -r a; ` + toolPackages +
-		`[ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; ` +
-		`o=$(P "$@"); [ "$(printf "%s" "$o" | sha256sum | head -c 64)" = "$h" ] || end 46; ` + toolUpdateStart +
+		`[ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; atwork && end 45; ` +
+		`Q() { R "$@"; }; o=$(P "$@"); [ "$(printf "%s" "$o" | sha256sum | head -c 64)" = "$h" ] || end 46; ` + toolUpdateStart +
 		`case "$a" in remove) ;; "") set -- --no-remove "$@";; *) end 43;; esac; ` +
 		`go "Lumarack: install updates" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "$@"` + toolClose
 
-	toolReboot = toolOpen +
-		`if pgrep -x "apt|apt-get|dpkg|dnf|yum|rpm|zypper|pacman|unattended-upgr" >/dev/null 2>&1; then end 45; fi; ` +
+	toolReboot = toolOpen + toolAtWork +
+		`atwork && end 45; ` +
 		`[ -d /run/systemd/system ] || end 42; R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
 
 	// Regular files below /var/log, each ended by a NUL, and how many folders
@@ -267,13 +275,14 @@ const (
 
 	// The file is opened first and judged after: what the open file really is
 	// must be the path that was asked for, so that neither a symbolic link in
-	// it nor a swap between a check and the opening reads anything else. What
-	// is read ends at the size the answer names. In: path, lines, inode and
+	// it nor a swap between a check and the opening reads anything else. A file
+	// with a second name is refused, too, and the time limit is for a pipe put
+	// in its place. What is read ends at the size the answer names. In: path, lines, inode and
 	// offset to go on from, search.
 	toolLogFile = toolOpen +
 		`IFS= read -r f; IFS= read -r n; IFS= read -r a; IFS= read -r b; IFS= read -r q; ` +
-		`R /bin/sh -c "p=/proc/self/fd/3; [ -f \"\$1\" ] || exit 44; [ -r \"\$1\" ] || exit 42; exec 3<\"\$1\"; ` +
-		`[ -f \$p ] && [ \"\$(readlink \$p)\" = \"\$(readlink -f /var/log)/\${1#/var/log/}\" ] || exit 43; ` +
+		`R timeout 20 /bin/sh -c "p=/proc/self/fd/3; [ -f \"\$1\" ] || exit 44; [ -r \"\$1\" ] || exit 42; exec 3<\"\$1\"; ` +
+		`[ -f \$p ] && [ \"\$(readlink \$p)\" = \"\$(readlink -f /var/log)/\${1#/var/log/}\" ] && [ \"\$(stat -L -c %h \$p)\" = 1 ] || exit 43; ` +
 		`[ \"\$(head -c 8192 \$p | wc -c)\" -eq \"\$(head -c 8192 \$p | tr -d \"\\000\" | wc -c)\" ] || exit 47; ` +
 		`i=\$(stat -L -c %i \$p); s=\$(stat -L -c %s \$p); g=; ` +
 		`o=0; [ \"\$s\" -le 1000000 ] || o=\$((s - 1000000)); ` +

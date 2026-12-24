@@ -191,7 +191,7 @@ func (b toolBox) runAs(op ToolOp, root, body string, args ...string) ToolResult 
 	b.t.Helper()
 	script := strings.Replace(toolScripts[op], "PATH=", "PATH="+b.bin+":", 1)
 	script = strings.NewReplacer("/var/log", b.home+"/log", "/run/systemd/system", b.home, "/usr/bin/apt-get", "apt-get",
-		"/etc/pam.d", b.home+"/pam").Replace(script)
+		"/etc/pam.d", b.home+"/pam", "/proc/[0-9]*/comm", b.home+"/procs/*").Replace(script)
 	cmd := osexec.CommandContext(b.t.Context(), "/bin/sh", "-c", script) // #nosec G204 -- the constant scripts
 	cmd.Dir = b.t.TempDir()                                              // a login whose start files change the directory
 	cmd.Env = []string{"HOME=" + b.home, "PATH=/usr/bin:/bin"}
@@ -435,6 +435,10 @@ func TestLogFileScript(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Link(filepath.Join(log, "with space"), filepath.Join(log, "second name")); err != nil {
+		t.Fatal(err)
+	}
+	put("alone", "yes\n")
 	for link, to := range map[string]string{"link": secret, "dir": b.home, "inside": filepath.Join(log, "a/x.log")} {
 		if err := os.Symlink(to, filepath.Join(log, link)); err != nil {
 			t.Fatal(err)
@@ -456,15 +460,15 @@ func TestLogFileScript(t *testing.T) {
 	if r := read("a/x.log", "", "", "three"); !strings.HasSuffix(string(r.Output), " 24 0\nTHREE\n") {
 		t.Errorf("search: %q", r.Output)
 	}
-	if r := read("with space", "", "", "$(touch pwned)`touch pwned`"); r.Status != 0 || strings.Contains(string(r.Output), "yes") {
+	if r := read("alone", "", "", "$(touch pwned)`touch pwned`"); r.Status != 0 || strings.Contains(string(r.Output), "yes") {
 		t.Errorf("hostile search: %d %q", r.Status, r.Output)
 	}
-	for name, want := range map[string]int{"link": 43, "dir/secret": 43, "inside": 43, "../secret": 43, "bin": 47, "none": 44, "a": 44} {
+	for name, want := range map[string]int{"link": 43, "dir/secret": 43, "inside": 43, "../secret": 43, "bin": 47, "none": 44, "a": 44, "second name": 43} {
 		if r := read(name, "", "", ""); r.Status != want || strings.Contains(string(r.Output), "secret") {
 			t.Errorf("%s: %d %q, want %d", name, r.Status, r.Output, want)
 		}
 	}
-	if r := b.run(ToolLogFiles, ""); r.Status != 0 || strings.Count(string(r.Output), "\x00") != 3 || strings.Contains(string(r.Output), "link") {
+	if r := b.run(ToolLogFiles, ""); r.Status != 0 || strings.Count(string(r.Output), "\x00") != 5 || strings.Contains(string(r.Output), "link") {
 		t.Errorf("list: %d %q", r.Status, r.Output)
 	}
 }
@@ -534,12 +538,21 @@ func TestUpdateScripts(t *testing.T) {
 		t.Errorf("systemd refused: %d", r.Status)
 	}
 	// The package manager is at work: no restart.
-	b.program("pgrep", "exit 0")
+	if err := os.Mkdir(filepath.Join(b.home, "procs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put("procs/1", "sh\n")
+	put("procs/2", "dpkg\n")
+	put("result", "0")
+	put("unit.log", "")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", ""); r.Status != 45 || b.read("unit.log") != "" {
+		t.Errorf("an installation beside another: %d", r.Status)
+	}
 	b.program("systemctl", `echo "$*" >>"`+b.home+`/restarts"`)
 	if r := b.run(ToolReboot, ""); r.Status != 45 || b.read("restarts") != "" {
 		t.Errorf("restart during an update: %d", r.Status)
 	}
-	b.program("pgrep", "exit 1")
+	put("procs/2", "not-dpkg\n")
 	if r := b.run(ToolReboot, ""); r.Status != 0 || !strings.Contains(b.read("restarts"), "reboot") {
 		t.Errorf("restart: %d, %s", r.Status, b.read("restarts"))
 	}

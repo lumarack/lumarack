@@ -30,6 +30,8 @@ const (
 	SudoFor = 5 * time.Minute
 	// sudoWatch is how often a kept password's rights are checked again.
 	sudoWatch = 3 * time.Second
+	// sudoGrace is how long a script may take to end after its password did.
+	sudoGrace = 5 * time.Second
 	// sudoWindow and maxSudoTries: so many wrong passwords for one host in
 	// that time, whoever typed them, and no other is sent. Common systems lock
 	// an account at the third failure in 15 minutes.
@@ -46,6 +48,11 @@ var (
 	ErrSudoOff = errors.New("sudo is off")
 	// ErrSudoWait: too many wrong passwords for the host.
 	ErrSudoWait = errors.New("too many wrong sudo passwords for this host")
+	// ErrSudoTrying: another password is being tried on the host right now.
+	ErrSudoTrying = errors.New("a sudo password is being tried on this host")
+	// ErrSudoBroke: the connection broke while the password was tried. It is
+	// not sent again by itself.
+	ErrSudoBroke = errors.New("the connection broke while sudo was asked")
 	// ErrSudoNeedless: the login has root without a password.
 	ErrSudoNeedless = errors.New("the login needs no sudo password")
 )
@@ -78,80 +85,99 @@ func (g *grant) wipe() {
 	g.password = nil
 }
 
-// tries counts the wrong passwords for a host, those being tried included.
+// tries counts the wrong passwords for a host.
 type tries struct {
 	at      []time.Time
 	blocked time.Time
+	// trying: one password is with the host. A second would be sent without
+	// knowing whether the host counts failures.
+	trying bool
 }
 
-// reserve counts a try before it is made, or answers how long to wait.
-func (s *Service) reserve(k key) (time.Duration, bool) {
+// attempt is a password being tried for key. Whatever ends sudo ends it, too.
+type attempt struct{ cancelled bool }
+
+// wait is how long no password may be tried, or 0.
+func (t *tries) wait(now time.Time) time.Duration {
+	t.at = slices.DeleteFunc(t.at, func(a time.Time) bool { return now.Sub(a) >= sudoWindow })
+	if d := t.blocked.Sub(now); d > 0 {
+		return d
+	}
+	if len(t.at) >= maxSudoTries {
+		return sudoWindow - now.Sub(t.at[0])
+	}
+	return 0
+}
+
+func (k key) hostKey() string { return k.ws + "\x00" + k.host }
+
+// reserve begins a try for k's host.
+func (s *Service) reserve(k key) (*attempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.cfg.Now()
 	for h, t := range s.tries {
-		t.at = slices.DeleteFunc(t.at, func(a time.Time) bool { return now.Sub(a) >= sudoWindow })
-		if len(t.at) == 0 && !now.Before(t.blocked) {
+		if t.wait(now) == 0 && len(t.at) == 0 && !t.trying {
 			delete(s.tries, h)
 		}
 	}
-	h := k.ws + "\x00" + k.host
-	t := s.tries[h]
-	if t == nil {
-		t = &tries{}
-		s.tries[h] = t
+	t := s.triesOf(k)
+	switch {
+	case t.wait(now) > 0:
+		return nil, ErrSudoWait
+	case t.trying:
+		return nil, ErrSudoTrying
 	}
-	if now.Before(t.blocked) {
-		return t.blocked.Sub(now), false
-	}
-	if len(t.at) >= maxSudoTries {
-		return sudoWindow - now.Sub(t.at[0]), false
-	}
-	t.at = append(t.at, now)
-	return 0, true
+	t.trying = true
+	a := &attempt{}
+	s.attempts[k] = a
+	return a, nil
 }
 
-// tried settles a reserved try by its result. Only a password that sudo
-// refused stays counted; one it accepted clears the host's count, as it does
-// on the host.
-func (s *Service) tried(k key, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t := s.tries[k.ws+"\x00"+k.host]
+func (s *Service) triesOf(k key) *tries {
+	t := s.tries[k.hostKey()]
 	if t == nil {
-		return
+		t = &tries{}
+		s.tries[k.hostKey()] = t
 	}
+	return t
+}
+
+// tried counts how a password fared. One that sudo accepted clears the host's
+// count, as it does on the host. Whatever else may have reached sudo counts:
+// a refusal, and every end that nobody knows.
+func (s *Service) tried(k key, err error) {
+	t := s.triesOf(k)
+	notWrong := []error{sshx.ErrExecNotStarted, sshx.ErrSudoDenied, sshx.ErrSudoTerminal, sshx.ErrLoginChanged, sshx.ErrToolInput,
+		sshx.ErrPinRevoked, sshx.ErrSealed, sshx.ErrNotFound, rbac.ErrForbidden, rbac.ErrNotMember, errStuck}
 	switch {
 	case err == nil:
 		t.at, t.blocked = nil, time.Time{}
 	case errors.Is(err, sshx.ErrSudoCounts):
 		// One wrong password is two failures there: a second could lock it.
 		t.blocked = s.cfg.Now().Add(sudoWindow)
-	case errors.Is(err, sshx.ErrSudoPassword), errors.Is(err, sshx.ErrExecTimeout), errors.Is(err, sshx.ErrExecRefused),
-		errors.Is(err, sshx.ErrToolOutput):
-		// Nobody knows how the last three ended: they count.
-	default:
-		if n := len(t.at); n > 0 {
-			t.at = t.at[:n-1]
-		}
+	case !slices.ContainsFunc(notWrong, func(n error) bool { return errors.Is(err, n) }):
+		t.at = append(t.at, s.cfg.Now())
 	}
+}
+
+// settle ends a try that reserve began.
+func (s *Service) settle(k key, a *attempt, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.triesOf(k).trying = false
+	if s.attempts[k] == a {
+		delete(s.attempts, k)
+	}
+	s.tried(k, err)
 }
 
 // SudoWait is how long no password is tried on the caller's host, or 0.
 func (s *Service) SudoWait(who Caller) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t := s.tries[who.WorkspaceID+"\x00"+who.HostID]
-	if t == nil {
-		return 0
-	}
-	now := s.cfg.Now()
-	if d := t.blocked.Sub(now); d > 0 {
-		return d
-	}
-	at := slices.DeleteFunc(slices.Clone(t.at), func(a time.Time) bool { return now.Sub(a) >= sudoWindow })
-	if len(at) >= maxSudoTries {
-		return sudoWindow - now.Sub(at[0])
+	if t := s.tries[who.key().hostKey()]; t != nil {
+		return t.wait(s.cfg.Now())
 	}
 	return 0
 }
@@ -189,7 +215,9 @@ func (s *Service) maySudo(ctx context.Context, who Caller) error {
 // takes it (T195). password stays the caller's, who wipes it. valid says
 // whether the login session still is; it is asked while the password is kept.
 func (s *Service) TurnOnSudo(ctx context.Context, who Caller, password []byte, valid func(context.Context) bool) (time.Time, error) {
-	var until time.Time
+	// Five minutes from the entry, by the wall clock: a computer that slept
+	// does not add its sleep.
+	until := s.cfg.Now().Add(SudoFor).Round(0)
 	ev := s.event(&conn{key: who.key()}, ActionSudo)
 	ev.Details["phase"] = "on"
 	refuse := func(err error) (time.Time, error) { return time.Time{}, s.failure(ctx, ev, err) }
@@ -207,29 +235,43 @@ func (s *Service) TurnOnSudo(ctx context.Context, who Caller, password []byte, v
 			return sshx.ErrSudoDenied
 		}
 		ev.Details["connection"] = c.client.ID
-		if _, ok := s.reserve(c.key); !ok {
-			return ErrSudoWait
-		}
-		_, err := s.runRoot(ctx, c, sshx.ToolSudoCheck, sshx.Root{Password: password}, nil, nil)
-		s.tried(c.key, err)
+		try, err := s.reserve(c.key)
 		if err != nil {
+			return err
+		}
+		_, err = s.runRoot(ctx, c, sshx.ToolSudoCheck, sshx.Root{Password: password}, nil, nil)
+		if errors.Is(err, sshx.ErrExecRefused) && !errors.Is(err, sshx.ErrExecNotStarted) {
+			// It may have reached sudo: with must not send it again.
+			s.settle(c.key, try, err)
+			s.drop(c, endLost)
+			return ErrSudoBroke
+		}
+		if err != nil {
+			s.settle(c.key, try, err)
 			return err
 		}
 		// Recorded first: what cannot be recorded is not kept.
 		ev.Details["seconds"] = int(SudoFor / time.Second)
 		if err := s.append(ctx, ev); err != nil {
+			s.settle(c.key, try, nil)
 			return err
 		}
-		g := &grant{key: c.key, conn: c, until: s.cfg.Now().Add(SudoFor), stop: make(chan struct{}), use: make(chan struct{}, 1),
+		g := &grant{key: c.key, conn: c, until: until, stop: make(chan struct{}), use: make(chan struct{}, 1),
 			password: bytes.Clone(password)}
 		s.mu.Lock()
-		// The session may have ended, or the connection, since the try.
+		// The user may have left or given up, and the session or the connection
+		// ended, since the try.
 		at, over := s.ended[c.key.session]
-		if s.closing || c.gone || over && time.Since(at) < endedFor {
+		s.triesOf(c.key).trying = false
+		s.tried(c.key, nil)
+		if s.attempts[c.key] == try {
+			delete(s.attempts, c.key)
+		}
+		if s.closing || c.gone || try.cancelled || ctx.Err() != nil || over && time.Since(at) < endedFor {
 			s.mu.Unlock()
 			g.wipe()
-			s.sudoEnded(g, "session_ended")
-			return rbac.ErrForbidden
+			s.sudoEnded(g, "left_meanwhile")
+			return ErrSudoOff
 		}
 		old := s.grants[c.key]
 		s.grants[c.key] = g
@@ -238,11 +280,13 @@ func (s *Service) TurnOnSudo(ctx context.Context, who Caller, password []byte, v
 		if old != nil {
 			s.end(old, "replaced")
 		}
-		until = g.until
 		go s.watchSudo(context.WithoutCancel(ctx), g, valid)
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrSudoOff) {
+			return time.Time{}, err // on and off are recorded
+		}
 		return refuse(err)
 	}
 	return until, nil
@@ -253,7 +297,7 @@ func (s *Service) TurnOnSudo(ctx context.Context, who Caller, password []byte, v
 // host's pins, its address or its login.
 func (s *Service) watchSudo(ctx context.Context, g *grant, valid func(context.Context) bool) {
 	defer s.wg.Done()
-	over := time.NewTimer(SudoFor)
+	over := time.NewTimer(g.until.Sub(s.cfg.Now()))
 	defer over.Stop()
 	tick := time.NewTicker(s.cfg.SudoWatch)
 	defer tick.Stop()
@@ -275,7 +319,8 @@ func (s *Service) watchSudo(ctx context.Context, g *grant, valid func(context.Co
 
 // sudoLost says why a grant must end now, or "".
 func (s *Service) sudoLost(ctx context.Context, g *grant, valid func(context.Context) bool) string {
-	ctx, cancel := context.WithTimeout(ctx, auditTimeout)
+	// A request that was given up says nothing about the password.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 	defer cancel()
 	k := g.key
 	if !s.cfg.Now().Before(g.until) {
@@ -313,9 +358,25 @@ func (s *Service) end(g *grant, why string) {
 	default:
 		close(g.stop)
 	}
+	c := s.conns[g.key]
 	s.mu.Unlock()
 	g.wipe()
+	if c != nil {
+		time.AfterFunc(s.cfg.SudoGrace, func() { s.dropStuck(c) })
+	}
 	s.sudoEnded(g, why)
+}
+
+// dropStuck ends a connection on which a script still holds a password for its
+// input although no password is kept any more: the host does not end it. A
+// change on the connection is not cut.
+func (s *Service) dropStuck(c *conn) {
+	s.mu.Lock()
+	stuck := c.secrets > 0 && s.grants[c.key] == nil
+	s.mu.Unlock()
+	if stuck {
+		s.drop(c, endStuck)
+	}
 }
 
 func (s *Service) sudoEnded(g *grant, why string) {
@@ -334,6 +395,11 @@ func (s *Service) endSudoWhere(why string, match func(key) bool) {
 		if match(k) {
 			delete(s.grants, k)
 			list = append(list, g)
+		}
+	}
+	for k, a := range s.attempts {
+		if match(k) {
+			a.cancelled = true
 		}
 	}
 	s.mu.Unlock()
@@ -418,9 +484,9 @@ func (s *Service) root(ctx context.Context, c *conn, op sshx.ToolOp, must bool, 
 	if errors.Is(err, sshx.ErrSudoPassword) || errors.Is(err, sshx.ErrSudoDenied) || errors.Is(err, sshx.ErrSudoTerminal) ||
 		errors.Is(err, sshx.ErrLoginChanged) {
 		if errors.Is(err, sshx.ErrSudoPassword) {
-			if _, ok := s.reserve(c.key); ok {
-				s.tried(c.key, err)
-			}
+			s.mu.Lock()
+			s.tried(c.key, err)
+			s.mu.Unlock()
 		}
 		s.endSudo(g, reason(err))
 	}

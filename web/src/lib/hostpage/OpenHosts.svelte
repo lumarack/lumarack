@@ -33,6 +33,11 @@
 </nav>
 
 <style>
+  .hosts > :global(.lr-btn) {
+    flex: none;
+    white-space: nowrap;
+  }
+
   .hosts {
     display: flex;
     align-items: center;

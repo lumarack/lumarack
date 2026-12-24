@@ -187,7 +187,7 @@ func newEnv(t *testing.T, mode Mode) env {
 		errs: map[sshx.ToolOp]error{}, hold: map[sshx.ToolOp]bool{}, gate: map[sshx.ToolOp]chan struct{}{}}, authz: &fakeAuthz{deny: map[rbac.Permission]bool{}}, inv: &fakeInventory{}, db: db,
 		who: Caller{Session: "s1", UserID: "u1", WorkspaceID: "ws", HostID: "h1", EndpointID: "e1"}}
 	e.s = New(Config{DB: db.DB, Audit: audit.New(db.DB), Authz: e.authz, SSH: e.ssh, Inventory: e.inv,
-		Now: func() time.Time { return now }, Idle: time.Hour, SudoWatch: 5 * time.Millisecond})
+		Now: func() time.Time { return now }, Idle: time.Hour, SudoWatch: 5 * time.Millisecond, SudoGrace: 5 * time.Millisecond})
 	t.Cleanup(e.s.Close)
 	if mode != ModeOff {
 		if err := e.s.SetPolicy(t.Context(), "u1", "ws", mode); err != nil {
