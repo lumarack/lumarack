@@ -27,6 +27,8 @@
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import ListX from '@lucide/svelte/icons/list-x';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Ungroup from '@lucide/svelte/icons/ungroup';
   import Dialog from '../components/Dialog.svelte';
   import Input from '../components/Input.svelte';
   import HostIcon from '../workspace/HostIcon.svelte';
@@ -48,6 +50,7 @@
   import StatsBar from './StatsBar.svelte';
   import { loadPrefs, savePrefs, type BarPrefs } from './stats';
   import TerminalPane from './TerminalPane.svelte';
+  import type { OwnTab } from './OwnTabButtons.svelte';
   import VncPane from '../remote/VncPane.svelte';
 
   interface Props {
@@ -236,6 +239,19 @@
   let tabMenu = $state<{ tab: number; name: string; items: MenuItem[]; at: { x: number; y: number } } | null>(null);
   let renaming = $state<{ tab: number; names: string; label: string } | null>(null);
 
+  /** A pop-out keeps its arrangement, and a maximized pane covers the tabs. */
+  const offersOwnTab = (t: TerminalTab) => move?.kind !== 'back' && tabs.maximized === null && paneIds(t.layout).length > 1;
+  /** "Move to own tab" and "Unsplit all" for a pane's header. */
+  const ownTab = (p: Pane, t: TerminalTab): OwnTab | undefined =>
+    offersOwnTab(t)
+      ? {
+          moveBlocked: tabs.moveOutBlocked(p.id),
+          unsplitBlocked: tabs.unsplitBlocked(t.id),
+          moveOut: () => tabs.movePaneOut(p.id),
+          unsplit: () => tabs.unsplit(t.id),
+        }
+      : undefined;
+
   const canMoveTab = (t: TerminalTab) => !!move && tabs.panesOf(t).every((p) => p.kind === 'terminal') && move.can(paneIds(t.layout));
 
   function tabItems(t: TerminalTab): MenuItem[] {
@@ -263,6 +279,11 @@
       };
       out.push({ id: 'right', label: 'Split right', icon: Columns2, separator: true, run: split('right') });
       out.push({ id: 'down', label: 'Split down', icon: Rows2, run: split('bottom') });
+    }
+    if (offersOwnTab(t)) {
+      const focused = t.focused;
+      out.push({ id: 'own-tab', label: 'Move to own tab', icon: ExternalLink, separator: true, run: () => tabs.movePaneOut(focused) });
+      out.push({ id: 'unsplit', label: 'Unsplit all', icon: Ungroup, run: () => tabs.unsplit(t.id) });
     }
     if (canMoveTab(t)) {
       out.push({
@@ -605,6 +626,7 @@
               focused={multi && tab.focused === p.id}
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              ownTab={ownTab(p, tab)}
               onShowHostKey={() => onShowHostKey(p)}
               onReconnect={() => tabs.reconnect(p.id)}
               {hosts}
@@ -620,6 +642,7 @@
               {isShortcut}
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              ownTab={ownTab(p, tab)}
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
               onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
@@ -636,6 +659,7 @@
               {isShortcut}
               onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              ownTab={ownTab(p, tab)}
               takeTicket={() => tabs.takeTicket(p.id)}
               onMove={move && multi && p.kind === 'terminal' && move.can([p.id]) ? () => move.run([p.id]) : undefined}
               moveKind={move?.kind}

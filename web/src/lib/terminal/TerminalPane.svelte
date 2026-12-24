@@ -63,6 +63,7 @@
   import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
+  import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
   import type { Xterm } from './xterm';
 
   interface Props {
@@ -76,6 +77,8 @@
     onSplit?: (edge: Edge) => void;
     /** Closes this pane; absent when it is the tab's only pane. */
     onClose?: () => void;
+    /** Move to own tab and Unsplit all; absent where they do not apply. */
+    ownTab?: OwnTab;
     /** Told whether the server records this pane's terminal (T8.D3). */
     onRecording?: (recording: boolean) => void;
     /** Keys the workspace handles (tab shortcuts); xterm leaves them alone. */
@@ -117,6 +120,7 @@
     isShortcut,
     onSplit,
     onClose,
+    ownTab,
     onRecording,
     onReconnect,
     onShowHostKey,
@@ -765,6 +769,7 @@
         <Rows2 size={16} aria-hidden="true" />
       </button>
     {/if}
+    {#if ownTab}<OwnTabButtons {ownTab} name={tab.hostName} />{/if}
     {#if onClose}
       <button type="button" class="act" aria-label="Close pane on {tab.hostName}" title="Close pane (Alt+Shift+W)" onclick={onClose}>
         <X size={16} aria-hidden="true" />

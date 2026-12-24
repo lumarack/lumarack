@@ -26,6 +26,7 @@
   import FileQueue from './FileQueue.svelte';
   import FileSide from './FileSide.svelte';
   import HostChooser from './HostChooser.svelte';
+  import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
   import { chooseFolder, forgetFolder, maxNames, openFolders, type Conflict, type LocalFolder, type Row } from './files';
   import { Jobs } from './file-jobs.svelte';
   import { Side, type HostRef } from './file-side.svelte';
@@ -42,6 +43,8 @@
     onSplit?: (edge: Edge) => void;
     /** Closes this pane; absent when it is the tab's only pane. */
     onClose?: () => void;
+    /** Move to own tab and Unsplit all; absent where they do not apply. */
+    ownTab?: OwnTab;
     onShowHostKey: () => void;
     /** Connect on a pane from a saved layout (T9.2d), which lists nothing until then. */
     onReconnect?: () => void;
@@ -49,7 +52,7 @@
     hosts?: PaneHosts;
   }
 
-  let { pane, visible, focused = false, onSplit, onClose, onShowHostKey, onReconnect, hosts }: Props = $props();
+  let { pane, visible, focused = false, onSplit, onClose, ownTab, onShowHostKey, onReconnect, hosts }: Props = $props();
   const changeLogin = getChangeLogin();
 
   const api = getApi();
@@ -442,6 +445,7 @@
         <Rows2 size={16} aria-hidden="true" />
       </button>
     {/if}
+    {#if ownTab}<OwnTabButtons {ownTab} name={pane.hostName} />{/if}
     {#if onClose}
       <button type="button" class="act" aria-label="Close pane on {pane.hostName}" title="Close pane (Alt+Shift+W)" onclick={onClose}>
         <X size={16} aria-hidden="true" />
@@ -515,7 +519,7 @@
     </div>
     <FileQueue {uploads} {jobs} {hostName} onRetryUpload={retryUpload} onRetryJob={retryJob} />
     <p class="keys small">
-      Keys: arrows move, Space select, Enter open, Backspace up, F2 rename, Delete delete, F5 copy to the other side, F7 new folder.
+      Keys: arrows move, Space select, Enter open, Backspace up, F2 rename, Delete delete, F5 copy to the other side, F7 new folder, Shift+F10 menu.
     </p>
   {/if}
 </section>

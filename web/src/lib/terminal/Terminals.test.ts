@@ -634,6 +634,18 @@ describe('split panes', () => {
     expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
   });
 
+  it('moves a split pane back to its own tab from the palette (R0.14 A7)', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Split right: terminal on db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: 'Unsplit all' }));
+    await waitFor(() => expect(within(bar()).getAllByRole('listitem')).toHaveLength(2));
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all.map((s) => s.closedWith)).toEqual([undefined, undefined]);
+  });
+
   it('keeps refusals, activity and Reconnect to their own pane', async () => {
     await start();
     const one = await openFromDetail('10.0.0.5');

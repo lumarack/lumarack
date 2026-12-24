@@ -100,6 +100,19 @@ describe('a VNC pane', () => {
     expect(s.sent.every((d) => typeof d !== 'string')).toBe(true);
   });
 
+  it('moves out of a split tab with its socket and screen', async () => {
+    await start();
+    const s = await connect();
+    tabs.split(tabs.panes[0].id, 'right', { ...target, hostName: 'kvm-02' }, 'vnc');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    const canvas = region().querySelector('canvas');
+    await fireEvent.click(within(region()).getByRole('button', { name: 'Move to own tab: pane on kvm-01' }));
+    expect(tabs.tabs).toHaveLength(2);
+    expect(region().querySelector('canvas')).toBe(canvas);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(s.closedWith).toBeUndefined();
+  });
+
   it('gives no warning on an encrypted path and says which it is', async () => {
     await start();
     await connect(true, 'ssh');

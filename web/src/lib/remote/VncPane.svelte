@@ -28,6 +28,7 @@
   import { getHost, resolvedSettings } from '../workspace/api';
   import { vncPath } from './remote';
   import RemoteConfirm from './RemoteConfirm.svelte';
+  import OwnTabButtons, { type OwnTab } from '../terminal/OwnTabButtons.svelte';
   import { loadRFB } from './rfb';
   import { VncSession } from './vnc-session.svelte';
 
@@ -39,6 +40,8 @@
     isShortcut: (e: KeyboardEvent) => boolean;
     onSplit?: (edge: Edge) => void;
     onClose?: () => void;
+    /** Move to own tab and Unsplit all; absent where they do not apply. */
+    ownTab?: OwnTab;
     onReconnect: () => void;
     onShowHostKey: () => void;
     onMaximize?: () => void;
@@ -46,7 +49,7 @@
     onNewWindow?: () => void;
   }
 
-  let { pane, visible, focused = false, focusAsk = 0, isShortcut, onSplit, onClose, onReconnect, onShowHostKey, onMaximize, onNewWindow }: Props = $props();
+  let { pane, visible, focused = false, focusAsk = 0, isShortcut, onSplit, onClose, ownTab, onReconnect, onShowHostKey, onMaximize, onNewWindow }: Props = $props();
   const changeLogin = getChangeLogin();
 
   const api = getApi();
@@ -274,6 +277,7 @@
         <Rows2 size={16} aria-hidden="true" />
       </button>
     {/if}
+    {#if ownTab}<OwnTabButtons {ownTab} name={pane.hostName} />{/if}
     {#if onClose}
       <button type="button" class="act" aria-label="Close pane on {pane.hostName}" title="Close pane (Alt+Shift+W)" onclick={onClose}>
         <X size={16} aria-hidden="true" />
