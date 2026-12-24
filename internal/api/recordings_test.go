@@ -129,7 +129,7 @@ func TestTerminalRecorded(t *testing.T) {
 			failed++
 		}
 	}
-	if ok != 3 || failed < 2 {
+	if ok != 4 || failed < 2 {
 		t.Errorf("read events: %d ok, %d failed: %+v", ok, failed, reads)
 	}
 	for _, e := range th.events(t, recording.ActionRecording, recording.ActionRead, sshx.ActionSession) {
