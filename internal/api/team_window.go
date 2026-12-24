@@ -38,7 +38,9 @@ func teamWindowMay(method, path, id string) bool {
 		// handlers.
 		return path == "/api/desktop/servers/"+id+"/web" || path == "/api/desktop/open-link" ||
 			path == "/api/desktop/socket-ticket" ||
-			path == "/api/desktop/save"
+			path == "/api/desktop/save" ||
+			// A paste into a team server's terminal (T176).
+			path == "/api/desktop/clipboard"
 	}
 	return false
 }

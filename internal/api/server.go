@@ -128,6 +128,9 @@ type Config struct {
 	// DesktopOpenLink opens an http or https link from a terminal in the
 	// default browser, after the user confirmed it; nil on the server.
 	DesktopOpenLink func(url string) error
+	// DesktopClipboard reads the clipboard's text for a paste with the right
+	// mouse button, or answers ErrClipboardNotAsked; nil on the server.
+	DesktopClipboard func(ctx context.Context) (string, error)
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -496,6 +499,9 @@ func (s *Server) routes() http.Handler {
 	(&userPrefHandlers{prefs: s.cfg.UserPrefs, hosts: s.cfg.Inventory, logger: s.logger}).register(rt)
 	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
 		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
+	}
+	if s.cfg.Desktop != nil && s.cfg.DesktopClipboard != nil {
+		newClipboardHandlers(s.cfg.DesktopClipboard, s.logger, s.cfg.Now).register(rt)
 	}
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval

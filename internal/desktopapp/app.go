@@ -85,6 +85,9 @@ type Options struct {
 	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
 	// the route out.
 	OpenLink func(string) error
+	// Clipboard reads the clipboard's text for a paste with the right mouse
+	// button (api.Config DesktopClipboard); nil leaves the route out.
+	Clipboard func(ctx context.Context) (string, error)
 	// OpenRelease opens a release page in the default browser for the
 	// update notice (desktop.OpenReleasePage, T8.D6); nil leaves the
 	// notice without its button.
@@ -347,9 +350,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UsernameKey:     userKey,
 		Desktop:         a.desktop,
 		DesktopOpen:     opts.OpenURL,
-		DesktopOpenLink: opts.OpenLink,
-		DesktopWindows:  opts.Windows,
-		DesktopOrigin:   opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
+		DesktopOpenLink: opts.OpenLink, DesktopClipboard: opts.Clipboard,
+		DesktopWindows: opts.Windows,
+		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,
 		BMC:         bmc,
 		Forwards:    ssh,
 		Serial:      serial,
