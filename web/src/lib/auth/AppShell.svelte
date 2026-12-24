@@ -17,6 +17,7 @@
   import { teamId } from '../team/team';
   import { pages } from '../pages';
   import Highlighter from '@lucide/svelte/icons/highlighter';
+  import Info from '@lucide/svelte/icons/info';
   import Moon from '@lucide/svelte/icons/moon';
   import Sun from '@lucide/svelte/icons/sun';
   import RectangleEllipsis from '@lucide/svelte/icons/rectangle-ellipsis';
@@ -40,6 +41,7 @@
   import { canEdit, listWorkspaces } from '../workspace/api';
   import LoginForm from './LoginForm.svelte';
   import PasswordForm from './PasswordForm.svelte';
+  import AboutDialog from './AboutDialog.svelte';
   import DesktopSetupForm from './DesktopSetupForm.svelte';
   import SetupForm from './SetupForm.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
@@ -82,6 +84,9 @@
   let unseen = $state(0);
   /** Whether the user is admin of some workspace: the Members link (T9.3c), not on desktop. */
   let canManageMembers = $state(false);
+  /** Whether the user is in some workspace: there is then a report for them (R0.14). */
+  let hasWorkspace = $state(false);
+  let aboutOpen = $state(false);
 
   /** setTimeout's largest delay; a longer session is checked again then. */
   const maxTimerMs = 2 ** 31 - 1;
@@ -104,6 +109,7 @@
     highlightRules.forget();
     userSettings.forget();
     highlightOpen = false;
+    aboutOpen = false;
     forgetHandoff();
     forgetJobs();
     setChannelUser('');
@@ -128,6 +134,7 @@
     badgeIds = [];
     clearInterval(badgeTimer);
     canManageMembers = false;
+    hasWorkspace = false;
     notice = '';
     // A team window has no login of its own: the main window signs in.
     error = teamId ? message || 'You are signed out of this server. Sign in again from the main window.' : message;
@@ -204,6 +211,7 @@
       highlightRules.forget();
       userSettings.forget();
       highlightOpen = false;
+      aboutOpen = false;
       forgetHandoff();
       forgetJobs();
       openTerminals = 0;
@@ -240,6 +248,7 @@
     if (gen !== generation || !session) return;
     canDiscover = res.ok && res.data.some((w) => canEdit(w.role));
     canManageMembers = res.ok && res.data.some((w) => w.role === 'admin');
+    hasWorkspace = res.ok && res.data.length > 0;
     if (res.ok) void refreshUnseen(res.data.filter((w) => canEdit(w.role)).map((w) => w.id));
   }
 
@@ -483,11 +492,19 @@
     }
     out.push({ id: 'settings', label: pages.settings.label, icon: pages.settings.icon, href: link('/settings'), separator: out.length > 0 });
     out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
-    if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members'), separator: true });
+    const own = out.length;
+    if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members') });
+    if (hasWorkspace) out.push({ id: 'reports', label: pages.reports.label, icon: pages.reports.icon, href: link('/reports') });
+    // A team window reads the server's log one workspace at a time.
+    if (canManageMembers || (s.user.instanceAdmin && !teamId)) {
+      out.push({ id: 'audit', label: pages.audit.label, icon: pages.audit.icon, href: link('/audit') });
+    }
     // A server's administration is its own web app's (R0.12).
     if (s.user.instanceAdmin && !teamId) {
-      out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin'), separator: !(canManageMembers && !desktop) });
+      out.push({ id: 'admin', label: pages.admin.label, icon: pages.admin.icon, href: link('/admin') });
     }
+    if (out.length > own) out[own] = { ...out[own], separator: true };
+    out.push({ id: 'about', label: 'About', icon: Info, run: () => (aboutOpen = true), separator: true });
     return out.map((i) => (i.href?.split('?')[0] === path ? { ...i, current: true } : i));
   }
 
@@ -605,6 +622,10 @@
 
 {#if highlightOpen && session}
   <HighlightDialog store={highlightRules} onClose={() => (highlightOpen = false)} />
+{/if}
+
+{#if aboutOpen && session}
+  <AboutDialog onClose={() => (aboutOpen = false)} />
 {/if}
 
 <style>
