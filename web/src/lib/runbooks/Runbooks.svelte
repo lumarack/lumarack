@@ -12,6 +12,13 @@
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
   import Plus from '@lucide/svelte/icons/plus';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
+  import { tick } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { assistantEnabled } from '../assistant/api';
+  import AssistantDialog from '../assistant/AssistantDialog.svelte';
+  import SetupHint from '../assistant/SetupHint.svelte';
+  import { getShell } from '../shell';
   import NoWorkspace from '../components/NoWorkspace.svelte';
   import { replaceState } from '$app/navigation';
   import { errorText, getApi } from '../api';
@@ -40,6 +47,8 @@
   import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
+  const shell = getShell();
+  const desktop = shell?.desktop?.() ?? false;
   const template = `name: my-runbook
 description: What it does
 strategy:
@@ -67,6 +76,35 @@ steps:
   let gen = 0;
 
   const admin = $derived(!!current && current.role === 'admin' && !current.limited);
+
+  /** Whether the assistant of the open workspace is on; null while unknown. */
+  let assistant = $state<boolean | null>(null);
+  // As on the Hosts page: while it is off, only who can set it up is told.
+  const canSetUp = $derived(!teamId && (desktop || (shell?.instanceAdmin() ?? false)));
+  const offerAssistant = $derived(admin && (assistant === true || (assistant === false && canSetUp)));
+  let hinting = $state(false);
+  /** The workspace the open assistant panel asks in. */
+  let asking = $state<string | null>(null);
+
+  async function readAssistant(ws: string) {
+    const on = await assistantEnabled(api, ws);
+    if (current?.id === ws) assistant = on;
+  }
+
+  /** The assistant's draft (R0.12): filled into the editor, saved only by the user. */
+  function useDraft(draft: string) {
+    begin();
+    body = draft;
+    saveMessage = 'This draft came from the assistant. Read every step before you create the runbook.';
+  }
+
+  async function takeAnswer(draft: string) {
+    asking = null;
+    useDraft(draft);
+    // The panel gives the focus back before the editor takes it.
+    await tick();
+    document.getElementById('rb-body')?.focus();
+  }
   const dirty = $derived(creating ? body !== '' : !!opened && body !== opened.body);
   const hidden = $derived(hiddenChars(body));
   const bytes = $derived(new TextEncoder().encode(body).length);
@@ -98,13 +136,9 @@ steps:
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces[0];
     if (!ws) return;
     await open(ws, q.get('runbook'));
-    // The assistant's draft (R0.12): filled into the editor, saved only by the user.
+    // A draft handed over by the assistant on the Hosts page.
     const draft = takeRunbookDraft(ws.id);
-    if (draft !== null && current?.id === ws.id && ws.role === 'admin' && !ws.limited) {
-      begin();
-      body = draft;
-      saveMessage = 'This draft came from the assistant. Read every step before you create the runbook.';
-    }
+    if (draft !== null && current?.id === ws.id && ws.role === 'admin' && !ws.limited) useDraft(draft);
   }
 
   async function open(ws: Workspace, id: string | null = null) {
@@ -114,6 +148,9 @@ steps:
     creating = false;
     runbooks = [];
     error = '';
+    assistant = null;
+    asking = null;
+    if (ws.role === 'admin' && !ws.limited) void readAssistant(ws.id);
     const res = await listRunbooks(api, ws.id);
     if (at !== gen) return;
     if (res.ok) runbooks = res.data;
@@ -287,6 +324,9 @@ steps:
       {#if admin}
         <Button variant={opened || creating ? 'secondary' : 'primary'} onclick={begin}>{#snippet icon()}<Plus />{/snippet}New runbook</Button>
       {/if}
+      {#if offerAssistant}
+        <Button onclick={() => (assistant ? (asking = current!.id) : (hinting = true))}>{#snippet icon()}<Sparkles />{/snippet}Create with AI</Button>
+      {/if}
     {/snippet}
   </PageHeader>
 
@@ -448,6 +488,20 @@ steps:
     {/if}
   {/if}
 </main>
+
+{#if hinting}
+  <SetupHint
+    onClose={() => (hinting = false)}
+    onSettings={() => {
+      hinting = false;
+      void goto('/settings#assistant');
+    }}
+  />
+{/if}
+
+{#if asking}
+  <AssistantDialog workspace={asking} hosts={[]} initialKind="runbook" onClose={() => (asking = null)} onRunbook={(yaml) => void takeAnswer(yaml)} />
+{/if}
 
 <style>
   .runbooks {
