@@ -429,7 +429,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, typed: h.typed, kc: kc}
+			profileID: h.profile.ID, typed: h.typed, kc: kc, address: h.ep.Address, port: h.ep.Port}
 		secretType := h.profile.SecretType
 		if h.typed != nil {
 			secretType = h.typed.SecretType
@@ -485,6 +485,8 @@ type hopAuth struct {
 	actorID, workspaceID, forHostID, profileID string
 	typed                                      *credential.Credential
 	kc                                         *keyCheck
+	address                                    string
+	port                                       int
 	used                                       bool
 	err                                        error
 	edKey                                      ed25519.PrivateKey
@@ -513,14 +515,16 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		c.Secret = bytes.Clone(c.Secret)
 		return c, nil
 	}
-	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH)
+	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH,
+		credential.Address{Host: a.address, Port: a.port, Key: ssh.FingerprintSHA256(a.kc.seen)})
 	switch {
 	case err == nil:
 		return c, nil
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrWrongKind),
 		errors.Is(err, credential.ErrUnreadable):
 		a.err = ErrNoCredential
-	case errors.Is(err, vault.ErrSealed), errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
+	case errors.Is(err, vault.ErrSealed), errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember),
+		errors.Is(err, credential.ErrNewAddress):
 		a.err = err
 	default:
 		a.err = fmt.Errorf("using credential: %w", err)

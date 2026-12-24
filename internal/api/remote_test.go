@@ -126,7 +126,7 @@ func newRemoteRig(t *testing.T, greeting string) remoteRig {
 	lazy := &lazyRemote{}
 	th := newTerminalHarnessWith(t, func(cfg *Config) { cfg.Remote = lazy })
 	lazy.Service = remotex.New(remotex.Config{Inventory: th.inv, Authz: th.rbac, Vault: seal, Audit: audit.New(th.db.DB),
-		Creds: credential.New(th.db.DB, audit.New(th.db.DB), th.vault, th.rbac),
+		Creds: credential.NewForTests(th.db.DB, audit.New(th.db.DB), th.vault, th.rbac),
 		Guard: netguard.Guard{Resolver: f, Dialer: f, Own: func() ([]netip.Prefix, error) { return nil, nil }}})
 	r := remoteRig{terminalHarness: th, f: f, seal: seal}
 	var err error
@@ -346,7 +346,7 @@ func TestVNCStoredPassword(t *testing.T) {
 		}
 	}
 	refused("no_stored_password")
-	p, err := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID, credential.NewProfile{Name: "screen", Kind: credential.KindVNC,
+	p, err := credential.NewForTests(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID, credential.NewProfile{Name: "screen", Kind: credential.KindVNC,
 		SecretType: credential.SecretPassword, Secret: []byte("s3cretpw")})
 	if err != nil {
 		t.Fatal(err)
@@ -413,7 +413,7 @@ func TestVNCStoredPasswordConsentIsBound(t *testing.T) {
 	t.Parallel()
 	r := newRemoteRig(t, rfb)
 	r.f.challenge = true
-	store := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac)
+	store := credential.NewForTests(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac)
 	profile := func(ws, name string, k credential.Kind, user string) string {
 		t.Helper()
 		p, err := store.CreateProfile(t.Context(), "u-root", ws, credential.NewProfile{Name: name, Kind: k,

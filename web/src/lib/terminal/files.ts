@@ -324,6 +324,7 @@ const codeText: Record<string, string> = {
   jump_auth_failed: 'A jump host rejected its login.',
   jump_no_credential: 'A jump host has no login.',
   auth_failed: 'The host rejected the login.',
+  new_address: 'An admin must confirm first that the saved password may go to this address.',
   no_credential: 'No credential profile is assigned.',
   host_key_unconfirmed: 'The host key is not confirmed.',
   host_key_changed: 'The host key changed.',

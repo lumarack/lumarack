@@ -3,6 +3,7 @@ package redfish
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 
@@ -79,6 +80,10 @@ var (
 	// ErrResetRefused: the BMC refused the reset.
 	ErrResetRefused = errors.New("the BMC refused the reset")
 )
+
+// ErrNewAddress is an ErrCredential: nobody confirmed that the BMC's saved
+// password may go to its address (T211).
+var ErrNewAddress = fmt.Errorf("nobody confirmed the BMC's address for the saved password: %w", ErrCredential)
 
 // Target names a BMC endpoint. Fingerprint and ProfileID are what the
 // collector keyed it by; Collect refuses when they are no longer current.

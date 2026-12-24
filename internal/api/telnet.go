@@ -260,6 +260,8 @@ func telnetRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, code, msgJumpChain
 	case "jump_no_credential":
 		return http.StatusConflict, code, msgNoJumpCred
+	case "jump_new_address":
+		return http.StatusConflict, code, msgNewAddress
 	case "jump_auth_failed":
 		return http.StatusBadGateway, code, msgJumpAuth
 	case "jump_handshake":

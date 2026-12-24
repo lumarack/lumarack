@@ -77,6 +77,9 @@ type Config struct {
 	// Logins enters and tries the logins of hosts (R0.13); nil answers 500
 	// on its routes and refuses logins with a new host (tests).
 	Logins Logins
+	// LoginAddresses confirms where saved passwords may go (R0.17); nil
+	// answers 500 on its routes (tests).
+	LoginAddresses LoginAddresses
 	// HostKeys manages SSH host keys; nil answers 500 on its routes
 	// (tests).
 	HostKeys HostKeys
@@ -504,6 +507,7 @@ func (s *Server) routes() http.Handler {
 		ch.users = s.cfg.Inventory
 	}
 	ch.register(rt)
+	(&loginAddressHandlers{s: s.cfg.LoginAddresses, confirm: ch.confirm, logger: s.logger}).register(rt)
 	newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)

@@ -61,7 +61,7 @@ var ErrNotAudited = errors.New("failure event not written")
 // a write while sealed is a refusal, not a fault.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrNameTaken, ErrInvalidKind, ErrInvalidUsername,
 	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable, ErrChanged, ErrNoPrevious,
-	ErrInvalidGenerate, ErrInvalidComment, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrInvalidGenerate, ErrInvalidComment, ErrNewAddress, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -128,6 +128,8 @@ type Service struct {
 	vault Vault
 	authz Authorizer
 	now   func() time.Time
+	// anyAddress is for tests of what comes after the check.
+	anyAddress bool
 }
 
 // New returns a service on db that encrypts secrets with v, checks reveal

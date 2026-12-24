@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -89,6 +90,7 @@ var codes = []struct {
 	{sshx.ErrHostKeyType, "jump_host_key_type"},
 	{sshx.ErrJumpChain, "jump_chain"},
 	{sshx.ErrNoCredential, "jump_no_credential"},
+	{credential.ErrNewAddress, "jump_new_address"},
 	{sshx.ErrAuthFailed, "jump_auth_failed"},
 	{sshx.ErrHandshake, "jump_handshake"},
 	{sshx.ErrBadDestination, "invalid_address"},

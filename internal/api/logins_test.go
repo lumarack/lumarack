@@ -36,7 +36,7 @@ func newLoginHarness(t *testing.T) (credentialHarness, *fakeTester, *fakeTester)
 	t.Helper()
 	ssh, bmc := &fakeTester{}, &fakeTester{}
 	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service, v *vault.Service) {
-		cfg.Logins = &login.Service{Creds: credential.New(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz), Authz: authz,
+		cfg.Logins = &login.Service{Creds: credential.NewForTests(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz), Authz: authz,
 			SSH: ssh, BMC: bmc}
 	})
 	return ch, ssh, bmc
@@ -342,7 +342,7 @@ func TestVNCLoginTest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := credential.New(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID,
+	if _, err := credential.NewForTests(r.db.DB, audit.New(r.db.DB), r.vault, r.rbac).CreateProfile(t.Context(), "u-root", r.a.ID,
 		credential.NewProfile{Name: "screen", Kind: credential.KindVNC, SecretType: credential.SecretPassword, Secret: []byte("s3cretpw")}); err != nil {
 		t.Fatal(err)
 	}

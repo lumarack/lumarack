@@ -11,6 +11,7 @@
   import IdentityHelp from './IdentityHelp.svelte';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
+  import { addressesChanged } from '../credentials/addresses.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { relativeTime } from '../time';
@@ -132,6 +133,7 @@
       return;
     }
     message = open === 'confirm' ? 'The certificate is pinned.' : 'The pin is removed.';
+    if (open === 'confirm') addressesChanged(hostId);
     open = null;
     await load();
     busy = false;

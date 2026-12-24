@@ -29,6 +29,7 @@ const reasons: Record<string, string> = {
   host_key_unconfirmed: 'No admin has confirmed the host key yet.',
   host_key_changed: 'The host key changed since it was confirmed.',
   host_key_type: 'The host offered a key of another type than the confirmed one.',
+  new_address: 'An admin must confirm first that the saved password may go to this address.',
   no_profile: 'No credential profile applies to the endpoint.',
   auth_failed: 'The host refused the credential.',
   jump_chain: 'The jump host chain failed.',

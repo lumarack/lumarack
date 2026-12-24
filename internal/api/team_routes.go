@@ -33,6 +33,8 @@ var teamForwarded = []string{
 	"GET /api/workspaces/{workspace}/reports/quiet-hosts",
 	"GET /api/workspaces/{workspace}/reports/quiet-hosts/csv",
 	"POST /api/workspaces/{workspace}/connection-test",
+	"GET /api/workspaces/{workspace}/login-addresses",
+	"POST /api/workspaces/{workspace}/login-addresses/confirm",
 	"GET /api/workspaces/{workspace}/credential-profiles",
 	"POST /api/workspaces/{workspace}/credential-profiles",
 	"PATCH /api/workspaces/{workspace}/credential-profiles/{profile}",

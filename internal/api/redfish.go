@@ -202,6 +202,8 @@ func (h *redfishHandlers) powerError(w http.ResponseWriter, err error) {
 		code, status, msg = "pin_unconfirmed", http.StatusConflict, "The endpoint's certificate is not confirmed."
 	case errors.Is(err, rf.ErrNotAllowed):
 		code, status, msg = "not_allowed", http.StatusConflict, "The BMC does not offer this reset type for this system."
+	case errors.Is(err, rf.ErrNewAddress):
+		code, status, msg = "new_address", http.StatusConflict, msgNewAddress
 	case errors.Is(err, rf.ErrNoProfile), errors.Is(err, rf.ErrCredential):
 		code, status, msg = "no_profile", http.StatusConflict, "The host has no usable BMC credential profile."
 	case errors.Is(err, rf.ErrAuth):

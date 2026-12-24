@@ -50,8 +50,8 @@ type Inventory interface {
 
 // Credentials reads BMC credentials.
 type Credentials interface {
-	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
-	UseUnattended(ctx context.Context, workspaceID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
+	UseUnattended(ctx context.Context, workspaceID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
 }
 
 // Reader implements rf.Reader.
@@ -137,7 +137,16 @@ func (r *Reader) base(ctx context.Context, t rf.Target) (url.URL, error) {
 func hostPort(addr string, port int) string { return net.JoinHostPort(addr, strconv.Itoa(port)) }
 
 // password checks the credential is a password, clearing it if not.
+// bmcAddress is where a BMC's password goes (T211).
+func bmcAddress(base url.URL, fingerprint string) credential.Address {
+	port, _ := strconv.Atoi(base.Port())
+	return credential.Address{Host: base.Hostname(), Port: port, Key: fingerprint}
+}
+
 func password(c *credential.Credential, err error) error {
+	if errors.Is(err, credential.ErrNewAddress) {
+		return rf.ErrNewAddress
+	}
 	if err != nil {
 		if errors.Is(err, credential.ErrNotFound) || errors.Is(err, credential.ErrWrongKind) ||
 			errors.Is(err, credential.ErrUnreadable) {
@@ -170,7 +179,7 @@ func (r *Reader) Collect(ctx context.Context, t rf.Target) (rf.Snapshot, error) 
 		return rf.Snapshot{}, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cred, err := r.creds.UseUnattended(ctx, t.WorkspaceID, profile, credential.KindBMC)
+	cred, err := r.creds.UseUnattended(ctx, t.WorkspaceID, profile, credential.KindBMC, bmcAddress(base, t.Fingerprint))
 	if err := password(&cred, err); err != nil {
 		return rf.Snapshot{}, err
 	}
@@ -354,7 +363,8 @@ func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system,
 	if err != nil {
 		return "", err
 	}
-	if _, err := r.pins.Ready(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID); err != nil {
+	ready, err := r.pins.Ready(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID)
+	if err != nil {
 		return profile, mapErr(err)
 	}
 	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.config())
@@ -362,7 +372,7 @@ func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system,
 		return profile, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC)
+	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC, bmcAddress(base, ready.Fingerprint))
 	if err := password(&cred, err); err != nil {
 		return profile, err
 	}

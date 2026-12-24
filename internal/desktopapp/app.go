@@ -210,6 +210,11 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
+	if err != nil {
+		stopBG()
+		return nil, err
+	}
 	expired := make(chan struct{})
 	go func() {
 		defer close(expired)
@@ -329,21 +334,22 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		}
 	})
 	cfg := api.Config{
-		Logger:       logger,
-		UI:           opts.UI,
-		Auth:         users,
-		Vault:        api.VaultService(vlt),
-		VaultKeys:    vaultkeys.New(vlt, auditLog),
-		RBAC:         authz,
-		Org:          orgs,
-		Inventory:    inv,
-		Credentials:  creds,
-		HostKeys:     ssh,
-		Logins:       compose.Logins(creds, inv, authz, ssh, redfish, remote),
-		TLSPins:      pins,
-		Redfish:      redfish,
-		Discovery:    disc,
-		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
+		Logger:         logger,
+		UI:             opts.UI,
+		Auth:           users,
+		Vault:          api.VaultService(vlt),
+		VaultKeys:      vaultkeys.New(vlt, auditLog),
+		RBAC:           authz,
+		Org:            orgs,
+		Inventory:      inv,
+		Credentials:    creds,
+		HostKeys:       ssh,
+		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
+		LoginAddresses: addresses,
+		TLSPins:        pins,
+		Redfish:        redfish,
+		Discovery:      disc,
+		ImportExport:   ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
 		Terminals:     ssh,

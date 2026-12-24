@@ -605,7 +605,7 @@ func NewEnvWith(t testing.TB, o EnvOptions) *Env {
 	lg := audit.New(db.DB)
 	authz := rbac.New(db.DB, lg)
 	og, inv := org.New(db.DB, lg, allowAll{}), inventory.New(db.DB, lg, allowAll{})
-	creds := credential.New(db.DB, lg, v, authz)
+	creds := credential.NewForTests(db.DB, lg, v, authz)
 	n := &pipeNet{ch: make(chan net.Conn), done: make(chan struct{})}
 	e := &Env{DB: db, Audit: lg, RBAC: authz, Vault: v, Inventory: inv, Creds: creds,
 		certs: [2]tls.Certificate{selfSigned(t), selfSigned(t)}}

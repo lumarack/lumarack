@@ -214,6 +214,8 @@ func (h *redfishHandlers) mediaError(w http.ResponseWriter, err error) {
 		code, status, msg = "inserted", http.StatusConflict, "The slot already holds media. Eject it first."
 	case errors.Is(err, rf.ErrPin):
 		code, status, msg = "pin_unconfirmed", http.StatusConflict, "The endpoint's certificate is not confirmed."
+	case errors.Is(err, rf.ErrNewAddress):
+		code, status, msg = "new_address", http.StatusConflict, msgNewAddress
 	case errors.Is(err, rf.ErrNoProfile), errors.Is(err, rf.ErrCredential):
 		code, status, msg = "no_profile", http.StatusConflict, "The host has no usable BMC credential profile."
 	case errors.Is(err, rf.ErrAuth):

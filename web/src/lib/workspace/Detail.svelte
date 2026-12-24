@@ -62,6 +62,7 @@
   import HostIcon from './HostIcon.svelte';
   import { hostIcon } from './host-icons';
   import IconPicker from './IconPicker.svelte';
+  import AddressNotice from '../credentials/AddressNotice.svelte';
   import HostKey from './HostKey.svelte';
   import PortForwards from './PortForwards.svelte';
   import { getShell } from '../shell';
@@ -470,6 +471,7 @@
           </Button>
         {/if}
       </div>
+      {#if canLogins}{#key host}<AddressNotice workspace={workspace.id} hostId={row.host!.id} />{/key}{/if}
       {#if host.endpoints.length === 0}
         <p class="small muted">No endpoints yet.</p>
       {:else}

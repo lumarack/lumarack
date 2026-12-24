@@ -210,7 +210,7 @@ const badAnswer = 'The server sent an answer that cannot be used.';
  * Where to confirm at the sign-in provider; only an https address is
  * accepted. purpose decides the page the provider comes back to.
  */
-export async function confirmAtProvider(api: Api, purpose?: 'backup'): Promise<ApiResult<string>> {
+export async function confirmAtProvider(api: Api, purpose?: 'backup' | 'address'): Promise<ApiResult<string>> {
   const ok = (d: unknown): d is { url: string } => isObj(d) && isStr(d.url);
   const res = await api.send('POST', '/api/confirm/provider', purpose ? { for: purpose } : {}, ok);
   if (!res.ok) return res;

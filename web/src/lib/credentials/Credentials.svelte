@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
   import PageHeader from '../components/PageHeader.svelte';
+  import AddressNotice from './AddressNotice.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { pages } from '../pages';
   import Plus from '@lucide/svelte/icons/plus';
@@ -225,6 +226,7 @@
   </PageHeader>
 
   <TotpNotice workspace={current?.id} />
+  {#if admin && current}{#key current.id}<AddressNotice workspace={current.id} />{/key}{/if}
 
   {#if phase === 'loading'}
     <p class="small muted" role="status">Loading workspaces…</p>

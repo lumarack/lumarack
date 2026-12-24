@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -376,6 +377,8 @@ func (h *hostKeyHandlers) keyError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusConflict, msgDenied)
 	case errors.Is(err, sshx.ErrJumpChain):
 		writeError(w, http.StatusConflict, msgJumpChain)
+	case errors.Is(err, credential.ErrNewAddress):
+		writeErrorCode(w, http.StatusConflict, "new_address", msgNewAddress)
 	case errors.Is(err, sshx.ErrNoCredential):
 		writeError(w, http.StatusConflict, msgNoJumpCred)
 	case errors.Is(err, sshx.ErrAuthFailed):

@@ -22,6 +22,8 @@ import (
 var unattended = map[string][]string{
 	"CollectorClient": {"internal/bmc/redfish"},
 	"UseUnattended":   {"internal/bmc/redfish"},
+	// NewForTests leaves out the check where a password goes (T211).
+	"NewForTests": {"internal/core/credential/testaddress.go", "internal/bmc/drivers/drivertest"},
 	// Reader.Collect polls with the host's credential and no user.
 	"Collect": {collectorGo},
 	// BMCEndpoints lists every workspace's BMCs; PinState reads a pin

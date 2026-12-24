@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -657,7 +658,7 @@ func failReason(err error) string {
 	}{
 		{sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrHostKeyChanged, "host_key_changed"},
 		{sshx.ErrHostKeyType, "host_key_type"}, {sshx.ErrAuthFailed, "auth_failed"},
-		{sshx.ErrNoCredential, "no_profile"}, {sshx.ErrJumpChain, "jump_chain"},
+		{sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"},
 		{sshx.ErrHandshake, "handshake"}, {sshx.ErrEndpointChanged, "endpoint_changed"},
 		{sshx.ErrChainChanged, "chain_changed"}, {sshx.ErrNotFound, "not_found"},

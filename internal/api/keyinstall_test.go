@@ -42,7 +42,7 @@ func TestKeyInstallRoutes(t *testing.T) {
 	t.Parallel()
 	keys := &fakeInstaller{}
 	ch := newCredentialHarnessWith(t, func(cfg *Config, db *store.DB, log *audit.Log, authz *rbac.Service, v *vault.Service) {
-		cfg.Logins = &login.Service{Creds: credential.New(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz), Authz: authz, Keys: keys}
+		cfg.Logins = &login.Service{Creds: credential.NewForTests(db.DB, log, v, authz), Inv: inventory.New(db.DB, log, authz), Authz: authz, Keys: keys}
 	})
 	ws := "/api/workspaces/" + ch.a.ID
 	path := ws + "/hosts/h1/endpoints/e1/key-install"

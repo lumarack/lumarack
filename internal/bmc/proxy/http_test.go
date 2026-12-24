@@ -147,7 +147,7 @@ func newBMCEnv(t *testing.T) *bmcEnv {
 	og, inv := org.New(db.DB, lg, allowAll{}), inventory.New(db.DB, lg, allowAll{})
 	e := &bmcEnv{db: db, rbac: authz, vault: v, net: &pipeNet{ch: make(chan net.Conn), done: make(chan struct{})}}
 	e.pins = tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: lg, Authz: authz, Inventory: inv,
-		Credentials: credential.New(db.DB, lg, v, authz), Vault: v, Resolver: e.net, Dialer: e.net,
+		Credentials: credential.NewForTests(db.DB, lg, v, authz), Vault: v, Resolver: e.net, Dialer: e.net,
 		HandshakeTimeout: 2 * time.Second})
 
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
