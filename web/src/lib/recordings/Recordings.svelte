@@ -18,11 +18,42 @@
   import type { Environment } from '../types';
   import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
   import { clockText, parseCast, type Cast } from './cast';
-  import { downloadHref, fetchCast, getPolicy, listRecordings, setPolicy, type Mode, type Policy, type Recording } from './api';
+  import {
+    downloadHref,
+    fetchCast,
+    getPolicy,
+    listRecordings,
+    openRecordingFolder,
+    recordingFolder,
+    setPolicy,
+    textHref,
+    type Folder,
+    type Mode,
+    type Policy,
+    type Recording,
+  } from './api';
+  import { getShell } from '../shell';
+  import { teamId } from '../team/team';
   import Player from './Player.svelte';
   import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
+  // A team window never asks where the server keeps its files: the route is refused there.
+  const instanceAdmin = (getShell()?.instanceAdmin() ?? false) && !teamId;
+  let folder = $state<Folder | null>(null);
+  let folderError = $state('');
+
+  async function loadFolder() {
+    const res = await recordingFolder(api);
+    if (res.ok) folder = res.data;
+  }
+  if (instanceAdmin) void loadFolder();
+
+  async function openFolder() {
+    folderError = '';
+    const res = await openRecordingFolder(api);
+    if (!res.ok) folderError = errorText(res);
+  }
 
   let workspaces = $state<Workspace[]>([]);
   let current = $state<Workspace | null>(null);
@@ -249,8 +280,8 @@
             {#if !retentionOk}<p class="lr-field__error">Enter 1 to 3650 days.</p>{/if}
           </div>
           <p class="small muted">
-            Only output is recorded, never what is typed. Recordings are encrypted with the vault, and every playback and
-            download is audited. Users see a Recording label on recorded terminals.
+            What appears on the screen is recorded, not the keys pressed. Recordings are encrypted with the vault, and
+            every playback and download is audited. Users see a Recording label on recorded terminals.
           </p>
           <div><Button type="submit" variant="primary" disabled={saving || !retentionOk}>Save policy</Button></div>
           {#if saved}<p class="small" role="status">{saved}</p>{/if}
@@ -290,6 +321,21 @@
 
     <section class="card" aria-labelledby="list-title">
       <h2 class="heading-2" id="list-title">{admin ? 'All recordings' : 'Your recordings'}</h2>
+      <p class="small muted">
+        A recording holds what appears on the screen, not the keys pressed. Anything the screen shows while you type,
+        commands for example, is included. Passwords typed at a hidden prompt are not.
+      </p>
+      <p class="small muted">
+        The files are encrypted with the vault's key, so opening them in their folder shows nothing readable. Use the
+        downloads.
+      </p>
+      {#if folder}
+        <p class="small">Recordings are stored in <span class="mono-small path">{folder.path}</span></p>
+        {#if folder.canOpen}<div><Button onclick={openFolder}>Open folder</Button></div>{/if}
+        {#if folderError}<p class="lr-field__error" role="alert">{folderError}</p>{/if}
+      {:else}
+        <p class="small muted">Recordings are stored encrypted on the server.</p>
+      {/if}
       {#if listError}
         <p class="lr-field__error" role="alert">{listError}</p>
       {:else if !recordings}
@@ -326,13 +372,14 @@
                       {loadingId === r.id ? 'Loading…' : 'Play'}
                     </Button>
                     <Download from={downloadHref(current.id, r.id)} name="recording-{r.id}.cast" label="Download recording of {r.hostName} from {when(r.startedAt)}">Download</Download>
+                    <Download from={textHref(current.id, r.id)} name="recording-{r.id}.txt" label="Download as text the recording of {r.hostName} from {when(r.startedAt)}">Download as text</Download>
                   {/if}
                 </td>
               </tr>
             {/each}
           </tbody>
         </table>
-        <p class="small muted">Downloads are .cast files (asciinema v2) and are audited.</p>
+        <p class="small muted">Download gives a .cast file (asciinema v2), Download as text a .txt file. Both are audited.</p>
       {/if}
       {#if playError}
         <p class="lr-field__error" role="alert">{playError}</p>
@@ -422,6 +469,10 @@
     padding: var(--space-2) var(--space-3);
     border-bottom: 1px solid var(--border-100);
     vertical-align: top;
+  }
+
+  .path {
+    overflow-wrap: anywhere;
   }
 
   .actions {

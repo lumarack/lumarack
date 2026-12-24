@@ -434,6 +434,28 @@ describe('terminal tabs', () => {
     expect(prod.input()).toBe('x[201~y201~');
   });
 
+  it('checks an edited paste again: escapes dropped, the size cap, and Enter pastes nothing', async () => {
+    await start();
+    const prod = await openFromDetail('10.0.0.5');
+    prod.receive('{"type":"connected"}');
+    await within(pane('db-01')).findByText('Connected');
+    const edit = async (value: string) => {
+      paste('db-01', 'a\nb');
+      const dialog = await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' });
+      const box = within(dialog).getByRole('textbox');
+      await fireEvent.input(box, { target: { value } });
+      await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Paste' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    };
+    await edit('y'.repeat((1 << 20) + 1));
+    expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent('larger than 1 MiB');
+    expect(prod.input()).toBe('');
+    await edit('x\x1b[201~y\x9bz');
+    expect(prod.input()).toBe('x[201~yz');
+  });
+
   it('binds a waiting paste to the session it was asked for', async () => {
     await start();
     const prod = await openFromDetail('10.0.0.5');

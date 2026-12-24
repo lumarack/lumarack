@@ -41,6 +41,7 @@
   import type { Environment } from '../types';
   import { beep } from './bell';
   import LinkDialog from './LinkDialog.svelte';
+  import PasteDialog from './PasteDialog.svelte';
   import { localPromptQuery, sshPromptQuery } from './prompt';
   import { checkLink, type Link } from './links';
   import { delays, Reconnector } from './reconnect.svelte';
@@ -254,7 +255,6 @@
     onRecording?.(session?.recording ?? false);
     return () => onRecording?.(false);
   });
-  const lineCount = (t: string) => t.replace(/(\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length;
   const clamp = (n: number, max: number) => Math.min(Math.max(Math.floor(n) || 1, 1), max);
 
   /**
@@ -270,27 +270,40 @@
     pasteFrom(e.clipboardData?.getData('text/plain') ?? '');
   }
 
-  function pasteFrom(raw: string) {
+  /**
+   * What of raw would be sent, and why it must not be. A fresh paste and one
+   * edited in the confirmation both go through here.
+   */
+  function checkPaste(raw: string): { text: string; refused: string; asks: boolean } {
     const text = raw.replace(/[\x1b\x80-\x9f]/g, '');
+    const asks = /[\x00-\x08\x0a-\x1f\x7f]/.test(text);
+    let refused = '';
+    if (text.length > maxPaste) refused = 'The paste is larger than 1 MiB and was not sent.';
+    // Live broadcast (T9.4): a paste with line breaks or controls would run
+    // on every member, prod ones included, audited by byte count only.
+    else if (broadcastMode === 'live' && asks)
+      refused = 'In live mode, a paste with line breaks or control characters is not sent. Use the broadcast line instead.';
+    return { text, refused, asks };
+  }
+
+  function pasteFrom(raw: string) {
+    const { text, refused, asks } = checkPaste(raw);
     used();
     notice = '';
     if (!text || session?.phase !== 'connected') return;
-    if (text.length > maxPaste) notice = 'The paste is larger than 1 MiB and was not sent.';
-    // Live broadcast (T9.4): a paste with line breaks or controls would run
-    // on every member, prod ones included, audited by byte count only.
-    else if (broadcastMode === 'live' && /[\x00-\x08\x0a-\x1f\x7f]/.test(text))
-      notice = 'In live mode, a paste with line breaks or control characters is not sent. Use the broadcast line instead.';
-    else if (/[\x00-\x08\x0a-\x1f\x7f]/.test(text)) [pasteText, pasteFor] = [text, session];
+    if (refused) notice = refused;
+    else if (asks) [pasteText, pasteFor] = [text, session];
     else byUser(() => term?.paste(text));
   }
 
-  function confirmPaste() {
-    const text = pasteText;
+  function confirmPaste(edited: string) {
+    const waiting = pasteText !== null;
     pasteText = null;
     // Only into the session it was asked for: a reconnect is another shell.
-    if (text === null || session !== pasteFor || session?.phase !== 'connected') return;
-    if (broadcastMode === 'live') notice = 'In live mode, a paste with line breaks or control characters is not sent.';
-    else byUser(() => term?.paste(text));
+    if (!waiting || session !== pasteFor || session?.phase !== 'connected') return;
+    const { text, refused } = checkPaste(edited);
+    notice = refused;
+    if (text && !refused) byUser(() => term?.paste(text));
   }
 
   /** The session a waiting paste was asked for. */
@@ -956,18 +969,7 @@
 {/if}
 
 {#if pasteText !== null}
-  {@const n = lineCount(pasteText)}
-  <Dialog title="Paste into {prod ? 'prod host ' : ''}{tab.hostName}?" onClose={() => (pasteText = null)}>
-    <p class="lr-dialog__body">
-      The text has {n} line{n === 1 ? '' : 's'} and contains line breaks or control characters, so it may run commands{prod
-        ? ' on a production host'
-        : ''}.
-    </p>
-    <div class="lr-dialog__actions">
-      <Button onclick={() => (pasteText = null)}>Cancel</Button>
-      <Button variant={prod ? 'danger' : 'primary'} onclick={confirmPaste}>Paste</Button>
-    </div>
-  </Dialog>
+  <PasteDialog text={pasteText} {prod} hostName={tab.hostName} onCancel={() => (pasteText = null)} onPaste={confirmPaste} />
 {/if}
 
 <style>
