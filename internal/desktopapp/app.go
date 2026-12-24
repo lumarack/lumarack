@@ -40,6 +40,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
@@ -324,6 +325,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UI:           opts.UI,
 		Auth:         users,
 		Vault:        api.VaultService(vlt),
+		VaultKeys:    vaultkeys.New(vlt, auditLog),
 		RBAC:         authz,
 		Org:          orgs,
 		Inventory:    inv,

@@ -1059,6 +1059,39 @@ func TestLinkModeNeedsFreshAuthTime(t *testing.T) {
 	}
 }
 
+// TestConfirm: the session's user proves who they are at the provider, with
+// a fresh sign-in of the linked account and no other.
+func TestConfirm(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	uid := f.addUser("alice", "sub-alice")
+	f.addUser("bob", "sub-bob")
+	confirm := func(sub string, mut func(map[string]any)) (oidc.Outcome, error) {
+		t.Helper()
+		authURL, handle, err := f.svc.StartConfirm(t.Context(), "corp", uid, "ref-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pu, _ := url.Parse(authURL)
+		if q := pu.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" {
+			t.Fatalf("the provider is not asked for a fresh sign-in: %s", authURL)
+		}
+		code := f.idp.issue(authURL, tokenSpec{sub: sub, mut: mut})
+		return f.svc.Callback(t.Context(), "corp", handle, pu.Query().Get("state"), code, "", "192.0.2.1")
+	}
+	_, err := confirm("sub-alice", nil)
+	f.wantRefusal(err, oidc.ReasonTokenInvalid)
+	_, err = confirm("sub-bob", authNow(f))
+	f.wantRefusal(err, oidc.ReasonOtherAccount)
+	out, err := confirm("sub-alice", authNow(f))
+	if err != nil || out.ConfirmedSession != "ref-a" || out.Token != "" || out.Link {
+		t.Fatalf("confirm: %+v, %v", out, err)
+	}
+	if ok, _ := f.audit.HasEvent(t.Context(), oidc.ActionConfirm, map[string]string{"subject": "sub-alice"}); !ok {
+		t.Error("no event")
+	}
+}
+
 // TestCrossSiteCallbackCannotCancel: a callback with the cookie but the
 // wrong state leaves the attempt in place (review L2).
 func TestCrossSiteCallbackCannotCancel(t *testing.T) {

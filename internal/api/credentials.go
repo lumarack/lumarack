@@ -24,7 +24,8 @@ type Credentials interface {
 	Usage(ctx context.Context, workspaceID, profileID string) (credential.Usage, error)
 	// Reveal is the one method that returns a secret: to an admin, checked
 	// and audited by the service.
-	Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error)
+	// ErrUnconfirmed asks for a fresh confirmation first.
+	Reveal(ctx context.Context, actorID, workspaceID, profileID string, confirmedBy credential.Confirmation) ([]byte, error)
 	// PublicKey returns a key profile's public half, never the private one.
 	PublicKey(ctx context.Context, actorID, workspaceID, profileID string) (string, error)
 	// RestorePrevious puts back the login before the last change.
@@ -46,9 +47,11 @@ const msgNoProfile = "No such credential profile."
 
 // credentialHandlers serves credential profiles.
 type credentialHandlers struct {
-	creds  Credentials
-	users  loginUsers // nil: usage lists no inheriting hosts
-	logger *slog.Logger
+	creds Credentials
+	users loginUsers // nil: usage lists no inheriting hosts
+	// confirm asks the user to prove again who they are before a reveal.
+	confirm *confirmer
+	logger  *slog.Logger
 }
 
 func newCredentialHandlers(c Credentials, logger *slog.Logger) *credentialHandlers {
@@ -339,13 +342,27 @@ func (h *credentialHandlers) publicKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"publicKey": line})
 }
 
-// reveal answers the profile's secret to an admin; no cache may keep it.
+// reveal answers the profile's secret to an admin who has just proved again
+// who they are (T189); no cache may keep it. Without a proof it answers which
+// one is needed.
 func (h *credentialHandlers) reveal(w http.ResponseWriter, r *http.Request) {
 	ws, id, ok := profilePath(w, r)
 	if !ok {
 		return
 	}
-	secret, err := h.creds.Reveal(r.Context(), actor(r), ws, id)
+	var body confirmBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	by, ok := h.confirm.confirmed(w, r, body)
+	if !ok {
+		return
+	}
+	secret, err := h.creds.Reveal(r.Context(), actor(r), ws, id, by)
+	if errors.Is(err, credential.ErrUnconfirmed) {
+		h.confirm.ask(w, r)
+		return
+	}
 	if err != nil {
 		h.credentialError(w, "revealing credential", err)
 		return

@@ -215,6 +215,59 @@ func TestDesktopRunbooks(t *testing.T) {
 	}
 }
 
+// TestDesktopWorkspacesAndReveal: a new workspace can be used at once, and a
+// stored password is shown only after the vault passphrase.
+func TestDesktopWorkspacesAndReveal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs Argon2id at the default cost")
+	}
+	t.Parallel()
+	dir, err := desktop.PrepareDataDir(filepath.Join(t.TempDir(), "Lumarack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := open(t, dir, &memKeychain{items: map[string][]byte{}}, io.Discard).Handler()
+	if rec := call(t, h, http.MethodPost, "/api/desktop/setup", `{"passphrase":"correct horse battery staple"}`, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body)
+	}
+	csrf := http.Header{api.CSRFHeader: {jsonField(t, call(t, h, http.MethodGet, "/api/session", "", nil), "csrfToken")}}
+	rec := call(t, h, http.MethodPost, "/api/admin/workspaces", `{"name":"Second"}`, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create workspace: %d %s", rec.Code, rec.Body)
+	}
+	base := "/api/workspaces/" + jsonField(t, rec, "id")
+	if rec := call(t, h, http.MethodGet, "/api/workspaces", "", nil); strings.Count(rec.Body.String(), `"id"`) != 2 {
+		t.Fatalf("workspaces: %s", rec.Body)
+	}
+	rec = call(t, h, http.MethodPost, base+"/credential-profiles",
+		`{"name":"p","kind":"ssh","username":"root","secret":"stored-secret"}`, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create profile in the new workspace: %d %s", rec.Code, rec.Body)
+	}
+	reveal := base + "/credential-profiles/" + jsonField(t, rec, "id") + "/reveal"
+	for _, tc := range []struct {
+		body, want string
+		code       int
+	}{
+		{`{}`, `"method":"passphrase"`, http.StatusForbidden},
+		{`{"passphrase":"not the passphrase"}`, "wrong_passphrase", http.StatusForbidden},
+		{`{"passphrase":"correct horse battery staple"}`, "stored-secret", http.StatusOK},
+		{`{}`, "stored-secret", http.StatusOK},
+	} {
+		if rec := call(t, h, http.MethodPost, reveal, tc.body, csrf); rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("reveal: %d %s, want %d %s", rec.Code, rec.Body, tc.code, tc.want)
+		}
+	}
+	// Lock ends the confirmation, also after the vault is open again.
+	call(t, h, http.MethodPost, "/api/desktop/lock", "{}", csrf)
+	if rec := call(t, h, http.MethodPost, "/api/vault/unseal", `{"passphrase":"correct horse battery staple"}`, csrf); rec.Code != http.StatusNoContent {
+		t.Fatalf("unseal: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(t, h, http.MethodPost, reveal, `{}`, csrf); rec.Code != http.StatusForbidden {
+		t.Fatalf("reveal after Lock: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // jsonField is the first string field named key anywhere in rec's body.
 func jsonField(t *testing.T, rec *httptest.ResponseRecorder, key string) string {
 	t.Helper()

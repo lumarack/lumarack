@@ -44,7 +44,7 @@ func TestReveal(t *testing.T) {
 	otherAdmin := e.member(t, other, rbac.RoleAdmin)
 	p := e.mkProfile(t, ws, "DC1 iDRAC root", KindBMC, "calvin-Secret-77")
 
-	got, err := e.s.Reveal(t.Context(), admin, ws, p.ID)
+	got, err := e.s.Reveal(t.Context(), admin, ws, p.ID, ConfirmedPassword)
 	if err != nil || string(got) != "calvin-Secret-77" {
 		t.Fatalf("Reveal = %q, %v", got, err)
 	}
@@ -66,7 +66,7 @@ func TestReveal(t *testing.T) {
 		{"no actor", "", ws, p.ID, rbac.ErrForbidden},
 	}
 	for _, tc := range tests {
-		got, err := e.s.Reveal(t.Context(), tc.actor, tc.ws, tc.id)
+		got, err := e.s.Reveal(t.Context(), tc.actor, tc.ws, tc.id, ConfirmedPassword)
 		if !errors.Is(err, tc.want) || got != nil {
 			t.Errorf("%s: %q, %v, want %v", tc.name, got, err, tc.want)
 			continue
@@ -78,7 +78,7 @@ func TestReveal(t *testing.T) {
 	}
 
 	e.vault.Seal()
-	if got, err := e.s.Reveal(t.Context(), admin, ws, p.ID); !errors.Is(err, vault.ErrSealed) || got != nil {
+	if got, err := e.s.Reveal(t.Context(), admin, ws, p.ID, ConfirmedPassword); !errors.Is(err, vault.ErrSealed) || got != nil {
 		t.Fatalf("sealed: %q, %v", got, err)
 	}
 	if ev := e.wantEvent(t, ActionReveal, "failure"); ev.details["error"] != vault.ErrSealed.Error() {
@@ -109,7 +109,7 @@ func TestSecretBoundToProfile(t *testing.T) {
 
 	wantUnreadable := func(what string, p Profile, k Kind) {
 		t.Helper()
-		if got, err := e.s.Reveal(t.Context(), admin, ws, p.ID); !errors.Is(err, ErrUnreadable) || got != nil {
+		if got, err := e.s.Reveal(t.Context(), admin, ws, p.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 			t.Errorf("%s: reveal %q, %v", what, got, err)
 		}
 		if c, err := e.s.Use(t.Context(), ops, ws, p.ID, k); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
@@ -142,7 +142,7 @@ func TestSecretBoundToProfile(t *testing.T) {
 	if _, err := e.s.UpdateProfile(t.Context(), "actor", ws, b.ID, ProfileUpdate{Secret: []byte("new-pass")}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.s.Reveal(t.Context(), admin, ws, b.ID); err != nil || string(got) != "new-pass" {
+	if got, err := e.s.Reveal(t.Context(), admin, ws, b.ID, ConfirmedPassword); err != nil || string(got) != "new-pass" {
 		t.Fatalf("after replace: %q, %v", got, err)
 	}
 }
@@ -162,7 +162,7 @@ func TestSecretBoundToWorkspaceAndType(t *testing.T) {
 	typed := e.mkProfile(t, ws, "typed", KindSSH, "secret-typed")
 
 	e.exec(t, `UPDATE credential_profiles SET workspace_id = ? WHERE id = ?`, other, moved.ID)
-	if got, err := e.s.Reveal(t.Context(), otherAdmin, other, moved.ID); !errors.Is(err, ErrUnreadable) || got != nil {
+	if got, err := e.s.Reveal(t.Context(), otherAdmin, other, moved.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 		t.Errorf("moved workspace: reveal %q, %v", got, err)
 	}
 	if c, err := e.s.Use(t.Context(), otherOps, other, moved.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
@@ -170,7 +170,7 @@ func TestSecretBoundToWorkspaceAndType(t *testing.T) {
 	}
 
 	e.exec(t, `UPDATE credential_profiles SET secret_type = 'private_key' WHERE id = ?`, typed.ID)
-	if got, err := e.s.Reveal(t.Context(), admin, ws, typed.ID); !errors.Is(err, ErrUnreadable) || got != nil {
+	if got, err := e.s.Reveal(t.Context(), admin, ws, typed.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 		t.Errorf("type changed: reveal %q, %v", got, err)
 	}
 	if c, err := e.s.Use(t.Context(), ops, ws, typed.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {

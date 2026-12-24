@@ -23,6 +23,9 @@ type Mode string
 const (
 	ModePassphrase Mode = "passphrase"
 	ModeKey        Mode = "key"
+	// ModeRecovery is the recovery key's slot (R0.15): a random key kept
+	// offline, beside the key slot that the keychain and key files use.
+	ModeRecovery Mode = "recovery"
 )
 
 // State is the vault's lifecycle state.
@@ -456,56 +459,89 @@ func (s *Service) SetupWithPassphrase(ctx context.Context, passphrase []byte) er
 	})
 }
 
+// TxHook runs inside the transaction that changes a slot, before it commits:
+// an audit event written there stands or falls with the change (T18).
+type TxHook func(ctx context.Context, tx *sql.Tx) error
+
 // ChangePassphrase rewraps the DEK under a new passphrase with a fresh salt.
 // Secrets are not re-encrypted. The vault must be unsealed, and current must
 // unwrap the same DEK that is in memory. While sealed it returns ErrSealed
-// before looking at either passphrase.
-func (s *Service) ChangePassphrase(ctx context.Context, current, next []byte) error {
+// before looking at either passphrase. record, if not nil, runs in the
+// change's transaction.
+func (s *Service) ChangePassphrase(ctx context.Context, current, next []byte, record TxHook) error {
 	if !s.unsealed() {
 		return ErrSealed
 	}
 	if err := checkPassphrase(next); err != nil {
 		return err
 	}
-	if len(current) == 0 || len(current) > MaxPassphraseLen {
-		return ErrUnsealFailed
-	}
-	slot, err := s.slot(ctx, ModePassphrase)
-	if err != nil {
-		return err
-	}
-	stored, err := s.unwrapPassphrase(ctx, slot, current)
+	slot, stored, err := s.provePassphrase(ctx, current)
 	if err != nil {
 		return err
 	}
 	defer zero(stored)
+	if subtle.ConstantTimeCompare(current, next) == 1 {
+		return ErrSamePassphrase
+	}
+	return s.rewrapPassphrase(ctx, slot, stored, next, record)
+}
 
-	// The slow KDF runs outside the lock; only the compare and the cheap
-	// AES wrap hold it, so Seal is never blocked by Argon2id or the database.
-	params := newKDFParams(s.cost)
-	kek, err := s.deriveKEK(ctx, params, next)
+// CheckPassphrase returns nil if passphrase is the vault's unseal
+// passphrase. The vault must be unsealed (ErrSealed), so that this is no way
+// to guess at a sealed vault; the caller limits attempts as for an unseal.
+func (s *Service) CheckPassphrase(ctx context.Context, passphrase []byte) error {
+	_, stored, err := s.provePassphrase(ctx, passphrase)
 	if err != nil {
 		return err
 	}
-	defer zero(kek)
+	zero(stored)
+	return nil
+}
 
-	var wrapped []byte
-	err = s.withDEK(func(dek []byte) error {
+// provePassphrase returns the passphrase slot and the DEK that passphrase
+// unwraps from it, which is the one in memory. The caller zeroes the DEK.
+func (s *Service) provePassphrase(ctx context.Context, passphrase []byte) (keySlot, []byte, error) {
+	if !s.unsealed() {
+		return keySlot{}, nil, ErrSealed
+	}
+	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseLen {
+		return keySlot{}, nil, ErrUnsealFailed
+	}
+	slot, err := s.slot(ctx, ModePassphrase)
+	if err != nil {
+		return keySlot{}, nil, err
+	}
+	stored, err := s.unwrapPassphrase(ctx, slot, passphrase)
+	if err != nil {
+		return keySlot{}, nil, err
+	}
+	if err := s.matchesDEK(stored); err != nil {
+		zero(stored)
+		return keySlot{}, nil, err
+	}
+	return slot, stored, nil
+}
+
+// matchesDEK returns ErrUnsealFailed unless stored is the DEK in memory.
+func (s *Service) matchesDEK(stored []byte) error {
+	return s.withDEK(func(dek []byte) error {
 		if subtle.ConstantTimeCompare(stored, dek) != 1 {
 			return ErrUnsealFailed
 		}
-		var err error
-		wrapped, err = wrapDEK(kek, dek, ModePassphrase)
-		return err
+		return nil
 	})
+}
+
+// rewrapPassphrase replaces slot, a passphrase slot, by one that wraps dek
+// under next. A slot that changed since it was read is ErrSlotChanged.
+func (s *Service) rewrapPassphrase(ctx context.Context, slot keySlot, dek, next []byte, record TxHook) error {
+	// The slow KDF runs outside the DEK's lock, so Seal is never blocked by
+	// Argon2id or the database.
+	fresh, err := s.passphraseSlot(ctx, slot.ID, next, dek)
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return fmt.Errorf("encoding kdf params: %w", err)
-	}
-	return s.repo.updateSlot(ctx, keySlot{ID: slot.ID, Mode: ModePassphrase, WrappedDEK: wrapped, KDFParams: raw})
+	return s.repo.replaceSlot(ctx, slot, fresh, record)
 }
 
 // AddKeySlot wraps the DEK under key (the raw 32-byte unseal key, see
@@ -521,29 +557,14 @@ func (s *Service) AddKeySlot(ctx context.Context, passphrase, key []byte) error 
 	if len(key) != keySize {
 		return ErrInvalidKey
 	}
-	if len(passphrase) == 0 || len(passphrase) > MaxPassphraseLen {
-		return ErrUnsealFailed
-	}
-	slot, err := s.slot(ctx, ModePassphrase)
+	_, dek, err := s.provePassphrase(ctx, passphrase)
 	if err != nil {
 		return err
 	}
-	stored, err := s.unwrapPassphrase(ctx, slot, passphrase)
+	defer zero(dek)
+	wrapped, err := wrapDEK(key, dek, ModeKey)
 	if err != nil {
-		return err
-	}
-	defer zero(stored)
-	var wrapped []byte
-	err = s.withDEK(func(dek []byte) error {
-		if subtle.ConstantTimeCompare(stored, dek) != 1 {
-			return ErrUnsealFailed
-		}
-		var err error
-		wrapped, err = wrapDEK(key, dek, ModeKey)
-		return err
-	})
-	if err != nil {
-		return err
+		return fmt.Errorf("wrapping key: %w", err)
 	}
 	return s.repo.insertSlot(ctx, keySlot{ID: id.New(), Mode: ModeKey, WrappedDEK: wrapped, KDFParams: []byte("{}")})
 }
@@ -556,7 +577,7 @@ func (s *Service) RemoveKeySlot(ctx context.Context) error {
 	if !s.unsealed() {
 		return ErrSealed
 	}
-	return s.repo.deleteSlot(ctx, ModeKey)
+	return s.repo.deleteSlot(ctx, ModeKey, nil)
 }
 
 // withDEK runs fn with the DEK held under a read lock, or returns ErrSealed.

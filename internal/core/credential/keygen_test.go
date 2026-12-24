@@ -40,7 +40,7 @@ func TestGeneratedKey(t *testing.T) {
 		}
 		e.wantEvent(t, ActionPublicKey, "success")
 		// The stored key is the private half of the line shown.
-		secret, err := e.s.Reveal(t.Context(), admin, ws, p.ID)
+		secret, err := e.s.Reveal(t.Context(), admin, ws, p.ID, ConfirmedPassword)
 		if err != nil {
 			t.Fatal(err)
 		}

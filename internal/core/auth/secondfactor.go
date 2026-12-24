@@ -567,6 +567,23 @@ func (s *Service) reauthenticate(ctx context.Context, userID string, password []
 	return user, hash, nil
 }
 
+// Reauthenticate checks userID's current password again, the directory's for
+// an account that has only that one, without starting a session (R0.15,
+// T189). An account with a second factor is refused with ErrTOTPEnabled:
+// VerifySecondFactor checks both. The caller throttles it like a login.
+func (s *Service) Reauthenticate(ctx context.Context, userID string, password []byte) error {
+	user, _, err := s.reauthenticate(ctx, userID, password)
+	switch {
+	case err != nil:
+		return err
+	case user.Disabled:
+		return ErrInvalidCredentials
+	case user.TOTPEnabled:
+		return ErrTOTPEnabled
+	}
+	return nil
+}
+
 // TOTPSecret is a new secret, shown once to its user.
 type TOTPSecret struct {
 	Secret string // base32

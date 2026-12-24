@@ -2,6 +2,8 @@ package vault
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -335,13 +337,27 @@ func TestChangePassphrase(t *testing.T) {
 	secretID, _ := s.PutSecret(ctx, []byte("kept"))
 	next := []byte("a new passphrase")
 
-	if err := s.ChangePassphrase(ctx, []byte("wrong"), next); !errors.Is(err, ErrUnsealFailed) {
+	if err := s.ChangePassphrase(ctx, []byte("wrong"), next, nil); !errors.Is(err, ErrUnsealFailed) {
 		t.Fatalf("wrong current: %v", err)
 	}
-	if err := s.ChangePassphrase(ctx, pass, nil); !errors.Is(err, ErrEmptyPassphrase) {
+	if err := s.ChangePassphrase(ctx, pass, nil, nil); !errors.Is(err, ErrEmptyPassphrase) {
 		t.Fatalf("empty next: %v", err)
 	}
-	if err := s.ChangePassphrase(ctx, pass, next); err != nil {
+	if err := s.ChangePassphrase(ctx, pass, pass, nil); !errors.Is(err, ErrSamePassphrase) {
+		t.Fatalf("same passphrase: %v", err)
+	}
+	// A change whose event cannot be written does not happen.
+	noAudit := errors.New("no audit")
+	if err := s.ChangePassphrase(ctx, pass, next, func(context.Context, *sql.Tx) error { return noAudit }); !errors.Is(err, noAudit) {
+		t.Fatalf("change without its event: %v", err)
+	}
+	if err := s.CheckPassphrase(ctx, next); !errors.Is(err, ErrUnsealFailed) {
+		t.Fatalf("the unrecorded change took effect: %v", err)
+	}
+	if err := s.CheckPassphrase(ctx, pass); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if err := s.ChangePassphrase(ctx, pass, next, nil); err != nil {
 		t.Fatalf("change: %v", err)
 	}
 
@@ -356,14 +372,14 @@ func TestChangePassphrase(t *testing.T) {
 		t.Fatalf("secret after change = %q, %v", got, err)
 	}
 
-	if err := s.ChangePassphrase(ctx, next, []byte("short")); !errors.Is(err, ErrWeakPassphrase) {
+	if err := s.ChangePassphrase(ctx, next, []byte("short"), nil); !errors.Is(err, ErrWeakPassphrase) {
 		t.Fatalf("short next: %v", err)
 	}
 
 	// While sealed it must not reveal whether a passphrase is right.
 	s.Seal()
 	for _, current := range [][]byte{next, []byte("a wrong passphrase")} {
-		if err := s.ChangePassphrase(ctx, current, pass); !errors.Is(err, ErrSealed) {
+		if err := s.ChangePassphrase(ctx, current, pass, nil); !errors.Is(err, ErrSealed) {
 			t.Fatalf("change while sealed: %v", err)
 		}
 	}
@@ -457,9 +473,13 @@ func TestConcurrentChangePassphraseAndSeal(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	current, next := pass, []byte("the other passphrase")
 	wg.Go(func() {
 		for range 10 {
-			if err := s.ChangePassphrase(ctx, pass, pass); err != nil && !errors.Is(err, ErrSealed) {
+			switch err := s.ChangePassphrase(ctx, current, next, nil); {
+			case err == nil:
+				current, next = next, current
+			case !errors.Is(err, ErrSealed):
 				t.Errorf("change: %v", err)
 			}
 		}
@@ -473,7 +493,7 @@ func TestConcurrentChangePassphraseAndSeal(t *testing.T) {
 	wg.Wait()
 
 	s.Seal()
-	if err := s.UnsealWithPassphrase(ctx, pass); err != nil {
+	if err := s.UnsealWithPassphrase(ctx, current); err != nil {
 		t.Fatalf("passphrase after concurrent changes: %v", err)
 	}
 }

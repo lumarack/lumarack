@@ -47,6 +47,9 @@ func newCredentialHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit
 	return credentialHarness{orgHarness: oh, vault: v}
 }
 
+// confirm counts the session as having just confirmed who it is.
+func (ch credentialHarness) confirm(cookie string) { ch.srv.confirmed.grant(sessionRef(cookie)) }
+
 func (ch credentialHarness) mkProfile(t *testing.T, cookie, ws, body string) profileJSON {
 	t.Helper()
 	rec := ch.do(t, req{method: "POST", path: "/api/workspaces/" + ws + "/credential-profiles", cookie: cookie, body: body})
@@ -225,7 +228,9 @@ func TestCredentialReveal(t *testing.T) {
 	other := ch.mkProfile(t, ch.otherTeam, ch.b.ID, `{"name":"x","kind":"bmc","username":"root","secret":"other-pass"}`)
 	reveal := "/api/workspaces/" + ch.a.ID + "/credential-profiles/" + p.ID + "/reveal"
 
-	rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root})
+	ch.confirm(ch.root)
+	ch.confirm(ch.otherTeam)
+	rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root, body: `{}`})
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("reveal: %d %v %s", rec.Code, rec.Header(), rec.Body)
 	}
@@ -239,7 +244,7 @@ func TestCredentialReveal(t *testing.T) {
 	// Every refused attempt is its own event naming the profile.
 	for i := range 2 {
 		for _, tok := range []string{ch.ops, ch.viewer} {
-			if rec := ch.do(t, req{method: "POST", path: reveal, cookie: tok}); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), bmcPassword) {
+			if rec := ch.do(t, req{method: "POST", path: reveal, cookie: tok, body: `{}`}); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), bmcPassword) {
 				t.Fatalf("non-admin reveal: %d %s", rec.Code, rec.Body)
 			}
 			if ev := ch.lastEvent(t, credential.ActionReveal); !strings.HasPrefix(ev, "failure u-") || !strings.Contains(ev, " credential:"+p.ID+" ") ||
@@ -254,15 +259,15 @@ func TestCredentialReveal(t *testing.T) {
 		t.Fatalf("denial events = %d, %v", denials, err)
 	}
 	for _, r := range []req{
-		{method: "POST", path: reveal, cookie: ch.otherTeam},
-		{method: "POST", path: "/api/workspaces/" + ch.b.ID + "/credential-profiles/" + p.ID + "/reveal", cookie: ch.otherTeam},
-		{method: "POST", path: "/api/workspaces/" + ch.a.ID + "/credential-profiles/" + other.ID + "/reveal", cookie: ch.root},
+		{method: "POST", path: reveal, cookie: ch.otherTeam, body: `{}`},
+		{method: "POST", path: "/api/workspaces/" + ch.b.ID + "/credential-profiles/" + p.ID + "/reveal", cookie: ch.otherTeam, body: `{}`},
+		{method: "POST", path: "/api/workspaces/" + ch.a.ID + "/credential-profiles/" + other.ID + "/reveal", cookie: ch.root, body: `{}`},
 	} {
 		if rec := ch.do(t, r); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d %s", r.path, rec.Code, rec.Body)
 		}
 	}
-	if rec := ch.do(t, req{method: "GET", path: reveal, cookie: ch.root}); rec.Code == http.StatusOK {
+	if rec := ch.do(t, req{method: "GET", path: reveal, cookie: ch.root, body: `{}`}); rec.Code == http.StatusOK {
 		t.Errorf("GET reveal: %d", rec.Code)
 	}
 
@@ -280,20 +285,20 @@ func TestCredentialReveal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root}); rec.Code != http.StatusConflict ||
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root, body: `{}`}); rec.Code != http.StatusConflict ||
 		strings.Contains(rec.Body.String(), "q-pass") {
 		t.Fatalf("moved secret: %d %s", rec.Code, rec.Body)
 	}
 
 	ch.vault.Seal()
-	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root}); rec.Code != http.StatusServiceUnavailable {
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.root, body: `{}`}); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("sealed reveal: %d %s", rec.Code, rec.Body)
 	}
 	if ev := ch.lastEvent(t, credential.ActionReveal); !strings.HasPrefix(ev, "failure u-root ") || !strings.Contains(ev, "vault is sealed") {
 		t.Fatalf("sealed event %s", ev)
 	}
 	// Authorization comes before the vault: a non-admin learns nothing.
-	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.ops}); rec.Code != http.StatusForbidden {
+	if rec := ch.do(t, req{method: "POST", path: reveal, cookie: ch.ops, body: `{}`}); rec.Code != http.StatusForbidden {
 		t.Fatalf("sealed operator reveal: %d %s", rec.Code, rec.Body)
 	}
 	if strings.Contains(ch.logs.String(), bmcPassword) || strings.Contains(ch.logs.String(), "q-pass") {

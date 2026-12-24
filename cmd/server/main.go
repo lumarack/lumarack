@@ -40,6 +40,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
+	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
 )
@@ -373,6 +374,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
+		VaultKeys:      vaultkeys.New(vlt, auditLog),
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,

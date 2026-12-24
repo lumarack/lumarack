@@ -18,6 +18,7 @@ import (
 type OIDC interface {
 	Providers() []oidc.Public
 	Start(ctx context.Context, provider, heldRef string) (authURL, handle string, err error)
+	StartConfirm(ctx context.Context, provider, userID, sessionRef string) (authURL, handle string, err error)
 	StartLink(ctx context.Context, provider, userID, sessionRef string, password []byte) (authURL, handle string, err error)
 	Callback(ctx context.Context, provider, handle, state, code, idpError, ip string) (oidc.Outcome, error)
 	// CallbackThrottled audits a callback refused by the per-client limit.
@@ -58,6 +59,8 @@ type oidcHandlers struct {
 	// throttled bounds the events of refused callbacks: one per client and
 	// window, and one shared by all clients past failureEventKeys.
 	throttled *refusalGate
+	// confirmed keeps the sessions whose user proved again who they are.
+	confirmed *confirmations
 }
 
 func newOIDCHandlers(svc OIDC, ah *authHandlers, logger *slog.Logger, now func() time.Time) *oidcHandlers {
@@ -243,6 +246,13 @@ func (h *oidcHandlers) callbackHandler(w http.ResponseWriter, r *http.Request) {
 	case out.Link:
 		// The attempt cookie stays: it names the pending link.
 		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, "/?oidc=link", "/?oidc=link"))
+	case out.ConfirmedSession != "":
+		h.callback.refund(ip)
+		clearOIDCCookie(w)
+		if h.confirmed != nil {
+			h.confirmed.grant(out.ConfirmedSession)
+		}
+		writePage(w, http.StatusOK, fmt.Sprintf(signedInPage, "/credentials", "/credentials"))
 	default:
 		h.callback.refund(ip)
 		clearOIDCCookie(w)

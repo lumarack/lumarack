@@ -36,6 +36,10 @@ import (
 // ActionLogin is the audit action of every OIDC sign-in attempt.
 const ActionLogin = "auth.oidc_login"
 
+// ActionConfirm is the audit action of a signed-in user who proved again at
+// their provider who they are (StartConfirm). Its refusals are ActionLogin's.
+const ActionConfirm = "auth.oidc_confirm"
+
 // Constant refusal reasons (T10.3 decision 7). They are all that reaches the
 // audit log, the browser and the log about a failed sign-in.
 const (
@@ -50,6 +54,9 @@ const (
 	ReasonThrottled       = "throttled"
 	ReasonAlreadyLinked   = "already_linked"
 	ReasonIdentityTaken   = "identity_taken"
+	// ReasonOtherAccount: another account signed in where the session's user
+	// was to confirm.
+	ReasonOtherAccount = "other_account"
 )
 
 // Refusal is a sign-in refused for a constant reason. Consumed reports whether
@@ -147,6 +154,7 @@ type Accounts interface {
 	LinkOwnIdentity(ctx context.Context, userID, sessionRef string, identity auth.Identity) error
 	VerifyPassword(ctx context.Context, userID string, password []byte) error
 	Revoke(ctx context.Context, token string) error
+	User(ctx context.Context, userID string) (auth.User, error)
 }
 
 // Auditor writes audit events.
@@ -437,6 +445,16 @@ func (s *Service) StartLink(ctx context.Context, id, userID, sessionRef string, 
 	return s.start(ctx, id, modeLink, userID, sessionRef)
 }
 
+// StartConfirm sends the signed-in user userID, whose session has hash
+// sessionRef, to their provider to prove again who they are (T189): as in link
+// mode they must authenticate there now. The callback answers the session.
+func (s *Service) StartConfirm(ctx context.Context, id, userID, sessionRef string) (authURL, handle string, err error) {
+	if userID == "" || sessionRef == "" {
+		return "", "", ErrUnknownProvider
+	}
+	return s.start(ctx, id, modeConfirm, userID, sessionRef)
+}
+
 func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionRef string) (string, string, error) {
 	p, ok := s.providers[id]
 	if !ok {
@@ -450,7 +468,7 @@ func (s *Service) start(ctx context.Context, id string, m mode, userID, sessionR
 	a := &attempt{provider: id, mode: m, state: randomToken(32), nonce: randomToken(32),
 		verifier: oauth2.GenerateVerifier(), userID: userID, sessionRef: sessionRef}
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(a.verifier), gooidc.Nonce(a.nonce)}
-	if m == modeLink {
+	if m == modeLink || m == modeConfirm {
 		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
 	handle, err := s.attempts.add(a)
@@ -480,6 +498,9 @@ type Outcome struct {
 	// HeldSession is the reference (token hash) of the session the browser
 	// held when the sign-in began, for a login only; the caller revokes it.
 	HeldSession string
+	// ConfirmedSession is the reference of the session whose user proved
+	// again who they are (StartConfirm).
+	ConfirmedSession string
 }
 
 // Callback completes the sign-in the browser holding handle began at
@@ -498,6 +519,13 @@ func (s *Service) Callback(ctx context.Context, id, handle, state, code, idpErro
 		return Outcome{}, &Refusal{Reason: reason, Consumed: consumed}
 	case out.Link:
 		return out, nil // the user.link event is written at confirmation
+	case out.ConfirmedSession != "":
+		ev := loginEvent(id, "success", "", userID, subject, ip)
+		ev.Action = ActionConfirm
+		if aerr := s.write(ctx, ev); aerr != nil {
+			return Outcome{}, fmt.Errorf("recording confirmation: %w", aerr)
+		}
+		return out, nil
 	}
 	if aerr := s.record(ctx, id, "success", "", out.Session.User.ID, subject, ip); aerr != nil {
 		// An unrecorded login must not be usable (G4).
@@ -568,7 +596,7 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 	raw, _ := tok.Extra("id_token").(string)
 	asked := s.now()
 	var freshSince time.Time
-	if a.mode == modeLink {
+	if a.mode != modeLogin {
 		freshSince = a.started
 	}
 	claims, err := s.verify(ctx, p, d, raw, a.nonce, freshSince)
@@ -584,6 +612,18 @@ func (s *Service) callback(ctx context.Context, id, handle, state, code, idpErro
 		a.pending, a.pendingName = &identity, claims.Name
 		s.attempts.putPending(handle, a)
 		return Outcome{Link: true}, "", a.userID, subject, true, nil
+	}
+	if a.mode == modeConfirm {
+		// The same person at the provider, or nothing: another account of
+		// theirs proves nothing about this session's user.
+		user, uerr := s.accounts.User(ctx, a.userID)
+		if uerr != nil {
+			return Outcome{}, "", a.userID, subject, true, fmt.Errorf("reading user: %w", uerr)
+		}
+		if user.Disabled || user.External == nil || *user.External != identity {
+			return fail(ReasonOtherAccount)
+		}
+		return Outcome{ConfirmedSession: a.sessionRef, Session: auth.Session{User: user}}, "", a.userID, subject, true, nil
 	}
 	token, sess, err := s.accounts.LoginExternal(ctx, identity, ip)
 	if errors.Is(err, auth.ErrUnknownIdentity) {

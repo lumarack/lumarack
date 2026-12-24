@@ -28,6 +28,8 @@ type TwoFactor interface {
 	CompleteLogin(ctx context.Context, token, code, ip string) (string, auth.Session, auth.CodeResult, error)
 	VaultSealed(ctx context.Context) (bool, error)
 	TOTPStatus(ctx context.Context, userID string) (auth.TOTPStatus, error)
+	// Reauthenticate checks the password of an account without a second factor.
+	Reauthenticate(ctx context.Context, userID string, password []byte) error
 	BeginTOTPEnrolment(ctx context.Context, userID, sessionRef string, password []byte) (auth.TOTPSecret, error)
 	ConfirmTOTPEnrolment(ctx context.Context, userID, sessionRef, code, ip string) (auth.Enrolled, error)
 	DisableTOTP(ctx context.Context, userID string, password []byte, code, ip string) error
@@ -354,7 +356,7 @@ func (h *totpHandlers) unseal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
 		return
 	}
-	h.vault.unsealAs(w, r, unsealAttempt{userID: p.UserID, ip: clientIP(r), via: viaPendingLogin}, req.Passphrase)
+	h.vault.unsealAs(w, r, unsealAttempt{userID: p.UserID, ip: clientIP(r), via: viaPendingLogin}, req)
 }
 
 // --- the user's own second factor ---
@@ -504,9 +506,14 @@ func (h *totpHandlers) reauthenticated(w http.ResponseWriter, r *http.Request, a
 	do func(userID string, password []byte, code, ip string) error,
 ) bool {
 	var req reauthBody
-	if !decodeJSON(w, r, &req) {
-		return false
-	}
+	return decodeJSON(w, r, &req) && h.reauthenticatedWith(w, r, action, req, do)
+}
+
+// reauthenticatedWith is reauthenticated for a password and code that were
+// read already.
+func (h *totpHandlers) reauthenticatedWith(w http.ResponseWriter, r *http.Request, action string, req reauthBody,
+	do func(userID string, password []byte, code, ip string) error,
+) bool {
 	ctx := r.Context()
 	sess, ev := h.event(r, action)
 	pair := ev.IP + "\x00" + ev.UserHash

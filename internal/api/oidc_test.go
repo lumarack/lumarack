@@ -45,6 +45,14 @@ func (f *fakeOIDC) Start(_ context.Context, _, heldRef string) (string, string, 
 	return "https://idp.example.com/authorize?state=s", "handle-1", nil
 }
 
+func (f *fakeOIDC) StartConfirm(_ context.Context, provider, _, sessionRef string) (string, string, error) {
+	f.gotSession = sessionRef
+	if f.startErr != nil {
+		return "", "", f.startErr
+	}
+	return "https://idp.example.com/authorize?prompt=login&confirm=" + provider, "handle-3", nil
+}
+
 func (f *fakeOIDC) StartLink(_ context.Context, _, _, sessionRef string, pw []byte) (string, string, error) {
 	f.gotSession = sessionRef
 	if string(pw) != "right" && (f.linkPassword == "" || string(pw) != f.linkPassword) {

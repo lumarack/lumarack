@@ -251,8 +251,8 @@ func (s *Service) takeBackupTurn() error {
 }
 
 // refuseUnsealSecret returns ErrExportPassphraseReused if p unwraps the
-// passphrase slot, or is a key (as in a key file) that unwraps the key
-// slot. A mode that is not enabled has nothing to compare.
+// passphrase slot, or is a key (as in a key file, or a recovery key) that
+// unwraps the key or the recovery slot. A mode that is not enabled has nothing to compare.
 func (s *Service) refuseUnsealSecret(ctx context.Context, p []byte) error {
 	slots, err := s.repo.keySlots(ctx)
 	if err != nil {
@@ -266,6 +266,17 @@ func (s *Service) refuseUnsealSecret(ctx context.Context, p []byte) error {
 				continue
 			}
 			dek, err := unwrapDEK(k, slot.WrappedDEK, ModeKey)
+			zero(k)
+			if err == nil {
+				zero(dek)
+				return ErrExportPassphraseReused
+			}
+		case ModeRecovery:
+			k, err := ParseRecoveryKey(p)
+			if err != nil {
+				continue
+			}
+			dek, err := unwrapDEK(k, slot.WrappedDEK, ModeRecovery)
 			zero(k)
 			if err == nil {
 				zero(dek)

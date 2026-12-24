@@ -55,6 +55,7 @@ var scopedRoutes = map[string]string{
 	"PUT /api/workspaces/{workspace}/favorites/{host}":                     "workspace(view).scoped(own)",
 	"DELETE /api/workspaces/{workspace}/favorites/{host}":                  "workspace(view).scoped(own)",
 	"POST /api/workspaces/{workspace}/recent":                              "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/recent":                            "workspace(view).scoped(own)",
 	"POST /api/workspaces/{workspace}/hosts/bulk/preview":                  "workspace(edit).scoped(create)",
 	"POST /api/workspaces/{workspace}/hosts/bulk/apply":                    "workspace(edit).scoped(create)",
 	"POST /api/workspaces/{workspace}/hosts/{host}/move":                   "workspace(edit).scoped(host {host})",

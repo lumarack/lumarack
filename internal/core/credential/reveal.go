@@ -16,19 +16,48 @@ import (
 // ActionReveal is the audit action for showing a profile's secret.
 const ActionReveal = "credential.reveal"
 
+// Confirmation is how a user proved again who they are before a reveal.
+type Confirmation string
+
+// Confirmations. ConfirmedEarlier is one of the others, a few minutes ago in
+// the same session.
+const (
+	ConfirmedPassphrase   Confirmation = "passphrase"
+	ConfirmedPassword     Confirmation = "password"
+	ConfirmedSecondFactor Confirmation = "password_and_code"
+	ConfirmedProvider     Confirmation = "sign_in_provider"
+	ConfirmedEarlier      Confirmation = "earlier"
+)
+
+// ErrUnconfirmed means the user may see the secret but has not proved again
+// who they are.
+var ErrUnconfirmed = errors.New("the reveal needs a fresh confirmation")
+
 // Reveal returns a profile's secret to a workspace admin. It checks
 // view_credentials through rbac.Authorize itself, whatever the caller
 // checked, and writes credential.reveal on success and on every failure
 // (denied, sealed, not found), never with the secret. The success event
 // commits in the transaction that reads the secret, and the secret is
 // returned only after that commit. The caller clears the returned slice.
-func (s *Service) Reveal(ctx context.Context, actorID, workspaceID, profileID string) ([]byte, error) {
+//
+// confirmedBy is how the user just proved again who they are (T189), for the
+// event. With none, a user who may see the secret gets ErrUnconfirmed: the
+// question, not a refusal, so it is no event. Everyone else is refused and
+// audited as ever.
+func (s *Service) Reveal(ctx context.Context, actorID, workspaceID, profileID string, confirmedBy Confirmation) ([]byte, error) {
+	if confirmedBy == "" && s.authorize(ctx, actorID, rbac.PermViewCredentials, workspaceID) == nil {
+		return nil, ErrUnconfirmed
+	}
 	var secret []byte
 	ev := newEvent(ActionReveal, actorID, workspaceID, target(profileID))
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
 		if err := s.authorize(ctx, actorID, rbac.PermViewCredentials, workspaceID); err != nil {
 			return err
 		}
+		if confirmedBy == "" { // allowed only since the check above
+			return ErrUnconfirmed
+		}
+		ev.Details["confirmed_by"] = string(confirmedBy)
 		p, secretRef, err := profileRow(ctx, tx, workspaceID, profileID)
 		if err != nil {
 			return err

@@ -186,7 +186,7 @@ func (f restoreFixture) checkSecrets(t *testing.T, db *store.DB, v *vault.Servic
 	if got, err := v.GetSecret(t.Context(), f.secretID); err != nil || string(got) != "TOPSECRET-cli-backup" {
 		t.Fatalf("secret = %q, %v", got, err)
 	}
-	got, err := credential.New(db.DB, audit.New(db.DB), v, allowAllAuthz{}).Reveal(t.Context(), "actor", f.ws, f.profile)
+	got, err := credential.New(db.DB, audit.New(db.DB), v, allowAllAuthz{}).Reveal(t.Context(), "actor", f.ws, f.profile, credential.ConfirmedPassword)
 	if err != nil || string(got) != profileSecret {
 		t.Fatalf("profile secret = %q, %v", got, err)
 	}
