@@ -95,8 +95,11 @@ const (
 		`case "$a" in start|stop|restart|enable|disable) ;; *) end 43;; esac; ` +
 		`$S systemctl --no-ask-password --no-pager "$a" -- "$u" </dev/null >/dev/null 2>&1; end "$?"` + toolClose
 
-	// The newest entries first, or those after a cursor. With a search text
-	// the last 50,000 entries are looked through.
+	// The newest entries first; those after a cursor come oldest first, since
+	// "-r" would turn "after" round. With a search text the last 50,000
+	// entries are looked through. The journal writes a message with control
+	// characters, colours for example, as a list of bytes, which a search
+	// cannot match: those come along, and the caller looks into them.
 	toolJournal = toolOpen +
 		`IFS= read -r u; IFS= read -r a; IFS= read -r b; IFS= read -r p; IFS= read -r n; IFS= read -r c; IFS= read -r q; ` +
 		`set -- --no-pager -q -o json -p "$p"; ` +
@@ -105,9 +108,10 @@ const (
 		`if [ -n "$u" ]; then set -- "$@" -u "$u"; fi; ` +
 		`if [ -n "$a" ]; then set -- "$@" --since "@$a"; fi; ` +
 		`if [ -n "$b" ]; then set -- "$@" --until "@$b"; fi; ` +
-		`if [ -n "$c" ]; then set -- "$@" --after-cursor "$c"; fi; ` +
-		`if [ -n "$q" ]; then $S journalctl "$@" -r -n 50000 </dev/null 2>/dev/null | grep -iF -e "$q" | head -n "$n" | head -c 1500000; ` +
-		`else $S journalctl "$@" -r -n "$n" </dev/null 2>/dev/null | head -c 1500000; fi; end 0` + toolClose
+		`find() { if [ -n "$q" ]; then grep -iF -e "$q" -e "\"MESSAGE\":[" -e "\"MESSAGE\" : ["; else cat; fi; }; ` +
+		`if [ -n "$q" ]; then n=50000; fi; ` +
+		`if [ -n "$c" ]; then $S journalctl "$@" --after-cursor "$c" -n "$n" </dev/null 2>/dev/null | find | tail -c 3000000; ` +
+		`else $S journalctl "$@" -r -n "$n" </dev/null 2>/dev/null | find | head -c 3000000; fi; end 0` + toolClose
 
 	// c holds the crontab byte for byte: the "x" keeps the line feeds at its
 	// end. A crontab with a NUL, which a variable cannot hold, is reported

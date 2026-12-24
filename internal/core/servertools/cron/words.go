@@ -66,6 +66,9 @@ func (s Schedule) Words() string {
 	if s.Reboot {
 		return "Each time the server starts"
 	}
+	if s.Never() {
+		return "Never: this date does not exist"
+	}
 	times, at := s.times()
 	days := s.days()
 	switch {

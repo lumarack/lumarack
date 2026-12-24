@@ -402,6 +402,17 @@ func TestJournal(t *testing.T) {
 	if l, err := e.s.Journal(ctx, e.who, JournalQuery{Unit: "web.service", Priority: 7, Lines: 100, After: l.Next}); err != nil || l.Next != "s=c;i=1" || len(l.Lines) != 0 {
 		t.Fatalf("%+v, %v", l, err)
 	}
+	// What came after a cursor is oldest first.
+	e.ssh.answers[sshx.ToolJournal] = sshx.ToolResult{Output: []byte(line(4, "d", `"fourth"`) + line(5, "e", `"fifth"`))}
+	if l, err := e.s.Journal(ctx, e.who, JournalQuery{Unit: "web.service", Priority: 7, Lines: 100, After: l.Next}); err != nil ||
+		len(l.Lines) != 2 || l.Lines[1].Text != "fifth" || l.Next != "s=e;i=1" {
+		t.Fatalf("follow: %+v, %v", l, err)
+	}
+	// A coloured message is a list of bytes, which only we can search.
+	e.ssh.answers[sshx.ToolJournal] = sshx.ToolResult{Output: []byte(line(7, "g", `[27,91,51,49,109,114,101,100]`) + line(6, "f", `[27,91,51,49,109,111,107]`))}
+	if l, err := e.s.Journal(ctx, e.who, JournalQuery{Unit: "web.service", Priority: 7, Lines: 100, Search: "RED"}); err != nil || len(l.Lines) != 1 || l.Cut {
+		t.Fatalf("search: %+v, %v", l, err)
+	}
 	if ev := e.events(ActionLogs); len(ev) != 1 || !strings.Contains(ev[0], "web.service") {
 		t.Errorf("events %v", ev)
 	}
@@ -409,7 +420,7 @@ func TestJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := e.ssh.called(sshx.ToolJournal)
-	if a := c[2].args; a[0] != "" || a[1] != "50" || a[2] != "" || a[3] != "4" || a[6] != `a\"b\\` {
+	if a := c[len(c)-1].args; a[0] != "" || a[1] != "50" || a[2] != "" || a[3] != "4" || a[6] != `a\"b\\` {
 		t.Errorf("arguments %q", a)
 	}
 	for name, q := range map[string]JournalQuery{

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/sshx"
+	"github.com/lumarack/lumarack/internal/termtext"
 )
 
 // Unit is one systemd service in the list.
@@ -314,13 +315,16 @@ func fieldText(raw json.RawMessage) string {
 	return string(out)
 }
 
-// parseJournal reads entries, newest first, and turns them round. A line that
-// is no entry, such as the last one of an answer cut at its size, is left out.
+// parseJournal reads entries: newest first, or oldest first after a cursor. A
+// line that is no entry, such as the one where an answer was cut, is left out.
 func parseJournal(out string, q JournalQuery) Log {
 	l := Log{Lines: []LogLine{}, Next: q.After}
 	n := 0
-	for line := range strings.Lines(out) {
-		n++
+	entries := slices.Collect(strings.Lines(out))
+	if q.After != "" {
+		slices.Reverse(entries)
+	}
+	for _, line := range entries {
 		var e journalEntry
 		if json.Unmarshal([]byte(line), &e) != nil {
 			continue
@@ -343,8 +347,12 @@ func parseJournal(out string, q JournalQuery) Log {
 				break
 			}
 		}
-		if q.Search != "" && !containsFold(text, q.Search) {
+		if q.Search != "" && !containsFold(termtext.Line(strings.ReplaceAll(text, "\n", " ")), q.Search) &&
+			!containsFold(text, q.Search) {
 			continue
+		}
+		if n++; n > q.Lines {
+			break
 		}
 		parts := strings.Split(strings.TrimRight(text, "\n"), "\n")
 		slices.Reverse(parts)

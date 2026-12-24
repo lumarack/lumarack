@@ -50,6 +50,7 @@ func TestWords(t *testing.T) {
 		"0 0 * * tue-thu":         "Every day from Tuesday to Thursday at 00:00",
 		"0 0 * * 1,3 ":            "Every Monday and Wednesday at 00:00",
 		"0 0 1-31 * 1":            "Every day at 00:00",
+		"0 0 31 2 *":              "Never: this date does not exist",
 		"@reboot":                 "Each time the server starts",
 		"@daily":                  "Every day at 00:00",
 		"@Weekly":                 "Every Sunday at 00:00",
