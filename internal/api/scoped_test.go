@@ -77,6 +77,7 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/refresh":   "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/install":   "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/restart":           "workspace(change_server_tools).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/shut-down":         "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/sudo":              "workspace(use_sudo).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/server-tools-policy":                                        "workspace(view).scoped(own)",
 	"DELETE /api/workspaces/{workspace}/recent":                                                  "workspace(view).scoped(own)",

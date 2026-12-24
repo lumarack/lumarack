@@ -268,9 +268,10 @@ const (
 		`case "$a" in remove) ;; "") set -- --no-remove "$@";; *) end 43;; esac; ` +
 		`go "Lumarack: install updates" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "$@"` + toolClose
 
-	toolReboot = toolOpen + toolAtWork +
-		`atwork && end 45; ` +
-		`[ -d /run/systemd/system ] || end 42; R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
+	// Restart and shut down. Neither begins while a package manager works.
+	toolPowerReady = toolOpen + toolAtWork + `atwork && end 45; [ -d /run/systemd/system ] || end 42; `
+	toolReboot     = toolPowerReady + `R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
+	toolPoweroff   = toolPowerReady + `R systemctl --no-ask-password poweroff >/dev/null 2>&1; end "$?"` + toolClose
 
 	// Regular files below /var/log, each ended by a NUL, and how many folders
 	// could not be looked into.
@@ -322,6 +323,7 @@ const (
 	ToolUpdateRefresh   ToolOp = "update_refresh" //
 	ToolUpdateInstall   ToolOp = "update_install" // SHA-256 of the plan, "remove" or "", then as the plan
 	ToolReboot          ToolOp = "reboot"
+	ToolPoweroff        ToolOp = "poweroff"
 	ToolLogFiles        ToolOp = "log_files"
 	ToolLogFile         ToolOp = "log_file" // path, lines, inode, offset, search
 )
@@ -348,6 +350,7 @@ var toolScripts = map[ToolOp]string{
 	ToolUpdateRefresh:   toolUpdateRefresh,
 	ToolUpdateInstall:   toolUpdateInstall,
 	ToolReboot:          toolReboot,
+	ToolPoweroff:        toolPoweroff,
 	ToolLogFiles:        toolLogFiles,
 	ToolLogFile:         toolLogFile,
 }
@@ -356,7 +359,7 @@ var toolScripts = map[ToolOp]string{
 // change_server_tools.
 func (op ToolOp) Changes() bool {
 	switch op {
-	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot:
+	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff:
 		return true
 	}
 	return false
@@ -367,7 +370,7 @@ func (op ToolOp) Changes() bool {
 func (op ToolOp) AsRoot() bool {
 	switch op {
 	case ToolContainers, ToolContainerLogs, ToolContainerChange, ToolUnitChange, ToolJournal, ToolSystemCron, ToolSudoCheck,
-		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolLogFiles, ToolLogFile:
+		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff, ToolLogFiles, ToolLogFile:
 		return true
 	}
 	return false

@@ -161,11 +161,19 @@ func TestUpdates(t *testing.T) {
 	if err := install(p.Hash, true); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second one: %v", err)
 	}
-	if err := e.s.RestartHost(ctx, e.who, Confirm{Host: "web-01"}); !errors.Is(err, ErrCritical) {
-		t.Errorf("restart without the tick: %v", err)
-	}
-	if err := e.s.RestartHost(ctx, e.who, Confirm{Host: "web-01", Critical: true}); err != nil {
-		t.Errorf("restart: %v", err)
+	for off, op := range map[bool]sshx.ToolOp{false: sshx.ToolReboot, true: sshx.ToolPoweroff} {
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Host: "web-01"}); !errors.Is(err, ErrCritical) {
+			t.Errorf("%s without the tick: %v", op, err)
+		}
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Critical: true}); !errors.Is(err, ErrProdUnconfirmed) {
+			t.Errorf("%s without the name: %v", op, err)
+		}
+		if n := len(e.ssh.called(op)); n != 0 {
+			t.Errorf("%s ran unconfirmed", op)
+		}
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Host: "web-01", Critical: true}); err != nil || len(e.ssh.called(op)) != 1 {
+			t.Errorf("%s: %v", op, err)
+		}
 	}
 }
 

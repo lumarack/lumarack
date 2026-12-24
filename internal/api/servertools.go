@@ -40,7 +40,7 @@ type ServerTools interface {
 	PlanUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice) (servertools.Plan, error)
 	RefreshUpdates(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
 	InstallUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice, hash string, removals bool, c servertools.Confirm) error
-	RestartHost(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
+	PowerHost(ctx context.Context, who servertools.Caller, off bool, c servertools.Confirm) error
 	TurnOnSudo(ctx context.Context, who servertools.Caller, password []byte, valid func(context.Context) bool) (time.Time, error)
 	TurnOffSudo(who servertools.Caller, left bool)
 	SudoWait(who servertools.Caller) time.Duration
@@ -96,7 +96,8 @@ func (h *serverToolHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/updates/plan", view, h.on(h.planUpdates))
 	rt.handle("POST "+base+"/updates/refresh", change, h.on(h.refreshUpdates))
 	rt.handle("POST "+base+"/updates/install", change, h.on(h.installUpdates))
-	rt.handle("POST "+base+"/restart", change, h.on(h.restart))
+	rt.handle("POST "+base+"/restart", change, h.on(h.power(false)))
+	rt.handle("POST "+base+"/shut-down", change, h.on(h.power(true)))
 	sudo := workspace(rbac.PermUseSudo).scopedHost("host")
 	rt.handle("POST "+base+"/sudo", sudo, h.on(h.turnOnSudo))
 	// Forgetting a password needs no more than the right to see the tools.
@@ -872,12 +873,14 @@ func (h *serverToolHandlers) installUpdates(w http.ResponseWriter, r *http.Reque
 	h.done(w, h.s.InstallUpdates(r.Context(), who, toChoices(in.Packages), in.Hash, in.Removals, in.Confirm.confirm()))
 }
 
-func (h *serverToolHandlers) restart(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
-	var in struct {
-		Confirm toolConfirmJSON `json:"confirm"`
+func (h *serverToolHandlers) power(off bool) func(http.ResponseWriter, *http.Request, servertools.Caller) {
+	return func(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+		var in struct {
+			Confirm toolConfirmJSON `json:"confirm"`
+		}
+		if !decodeJSONMax(w, r, &in, maxToolBody) {
+			return
+		}
+		h.done(w, h.s.PowerHost(r.Context(), who, off, in.Confirm.confirm()))
 	}
-	if !decodeJSONMax(w, r, &in, maxToolBody) {
-		return
-	}
-	h.done(w, h.s.RestartHost(r.Context(), who, in.Confirm.confirm()))
 }

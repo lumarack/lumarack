@@ -385,14 +385,18 @@ func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice,
 	})
 }
 
-// RestartHost restarts the server.
-func (s *Service) RestartHost(ctx context.Context, who Caller, confirm Confirm) error {
-	return s.asRoot(ctx, who, confirm, map[string]any{"tool": "updates", "action": "restart_server", "object": "server"},
+// PowerHost restarts the server or, with off, shuts it down.
+func (s *Service) PowerHost(ctx context.Context, who Caller, off bool, confirm Confirm) error {
+	op, action := sshx.ToolReboot, "restart_server"
+	if off {
+		op, action = sshx.ToolPoweroff, "shut_down_server"
+	}
+	return s.asRoot(ctx, who, confirm, map[string]any{"tool": "power", "action": action, "object": "server"},
 		false, func(*conn, map[string]any) (sshx.ToolOp, []string, error) {
 			if !confirm.Critical {
 				return "", nil, ErrCritical
 			}
-			return sshx.ToolReboot, nil, nil
+			return op, nil, nil
 		})
 }
 
