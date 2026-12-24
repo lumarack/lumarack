@@ -1385,6 +1385,16 @@
     }
   }
 
+  // Settings cleared the recent hosts: the tree held here forgets them too.
+  onMount(() => {
+    const onCleared = (e: Event) => {
+      const m = model;
+      if (m && (e as CustomEvent<string[]>).detail.includes(m.workspace)) m.forgetRecent();
+    };
+    window.addEventListener('lumarack:recent-cleared', onCleared);
+    return () => window.removeEventListener('lumarack:recent-cleared', onCleared);
+  });
+
   // Back and forward: a new workspace opens; otherwise the selection follows the URL.
   onMount(() => {
     const onPop = () => {
@@ -1458,7 +1468,7 @@
     void readAssistant(ws.id);
     macros = new MacroStore(api, ws.id);
     void macros.load();
-    const m = new TreeModel(api, ws.id);
+    const m = new TreeModel(api, ws.id, () => ({ favourites: settings.showFavourites, recent: settings.showRecent }));
     opening = m;
     const err = await m.load();
     if (opening !== m) return;

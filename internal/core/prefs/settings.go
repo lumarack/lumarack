@@ -58,6 +58,10 @@ type Settings struct {
 	StatsPlacement    *string `json:"statsPlacement,omitempty"`
 	MacroBar          *bool   `json:"macroBar,omitempty"`
 	MacroBarPlacement *string `json:"macroBarPlacement,omitempty"`
+	// ShowRecent and ShowFavourites show or hide the two shortcut
+	// sections of the host tree; unset shows them.
+	ShowRecent     *bool `json:"showRecent,omitempty"`
+	ShowFavourites *bool `json:"showFavourites,omitempty"`
 	// NewHostFolders maps a workspace ID to the folder a new host starts
 	// in. The IDs are only stored and compared.
 	NewHostFolders map[string]string `json:"newHostFolders,omitempty"`

@@ -15,7 +15,9 @@ func TestParseSettings(t *testing.T) {
 		{"all", `{"theme":"midnight","terminalTheme":"nord","fontSize":14,"cursorStyle":"bar","cursorBlink":true,` +
 			`"scrollback":5000,"copyOnSelect":true,"rightClickPaste":false,"bell":"visual","hostClick":"details",` +
 			`"newHostEnvironment":"lab","recover":false,"reconnect":true,"statsBar":true,"statsPlacement":"top",` +
-			`"macroBar":true,"macroBarPlacement":"bottom","newHostFolders":{"w1":"f1"}}`, true},
+			`"macroBar":true,"macroBarPlacement":"bottom","showRecent":false,"showFavourites":true,` +
+			`"newHostFolders":{"w1":"f1"}}`, true},
+		{"show recent not a bool", `{"showRecent":"no"}`, false},
 		{"unknown field", `{"nope":1}`, false},
 		{"unknown theme", `{"theme":"pink"}`, false},
 		{"font too small", `{"fontSize":7}`, false},

@@ -15,12 +15,16 @@
   import { forgetPromptPrefs } from '../terminal/prompt';
   import { statsSize, type StatsSize } from '../terminal/stats-size.svelte';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import EmptyState from '../components/EmptyState.svelte';
+  import SearchIcon from '@lucide/svelte/icons/search';
+  import { tick } from 'svelte';
+  import { filterSettings, firstControl } from './search';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import ThirdPartyNotices from '../auth/ThirdPartyNotices.svelte';
   import { applyTerminalTheme, chooseTheme, type ThemeChoice } from '../shell';
-  import { listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
+  import { clearRecent, listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
   import {
     defaultScrollback,
     getUserSettings,
@@ -85,6 +89,68 @@
   let workspace = $state('');
   let folders = $state<Folder[]>([]);
   let gen = 0;
+
+  /** What is typed in the search box; the filter works on what is on the page. */
+  let query = $state('');
+  /** How many settings match; null while nothing is searched. */
+  let matches = $state<number | null>(null);
+  let page = $state<HTMLElement>();
+  let box = $state<HTMLInputElement>();
+
+  $effect(() => {
+    const root = page;
+    const wanted = query;
+    if (!root) return;
+    const apply = () => (matches = filterSettings(root, wanted));
+    apply();
+    // Sections read from the server arrive later: they are filtered too.
+    const observer = new MutationObserver(apply);
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  });
+
+  async function clearSearch() {
+    query = '';
+    await tick();
+    box?.focus();
+  }
+
+  function searchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && query) {
+      e.preventDefault();
+      query = '';
+    } else if (e.key === 'ArrowDown' && page) {
+      e.preventDefault();
+      firstControl(page)?.focus();
+    }
+  }
+
+  let clearing = $state(false);
+  let recentSaid = $state('');
+  let recentFailed = $state(false);
+
+  /** Empties the recent hosts of every workspace; favourites stay. */
+  async function clearRecentHosts() {
+    if (clearing) return;
+    clearing = true;
+    recentSaid = '';
+    recentFailed = false;
+    const all = await listWorkspaces(api);
+    if (!all.ok) {
+      recentFailed = true;
+      recentSaid = errorText(all);
+    } else {
+      const results = await Promise.all(all.data.map(async (w) => ({ w, res: await clearRecent(api, w.id) })));
+      const cleared = results.filter((r) => r.res.ok).map((r) => r.w.id);
+      window.dispatchEvent(new CustomEvent('lumarack:recent-cleared', { detail: cleared }));
+      const failed = results.find((r) => !r.res.ok);
+      if (failed && !failed.res.ok) {
+        recentFailed = true;
+        recentSaid = `The recent hosts of ${failed.w.name} were not cleared. ${errorText(failed.res)}`;
+      } else recentSaid = 'Recent hosts are cleared.';
+    }
+    clearing = false;
+  }
 
   async function save(patch: Settings) {
     atReset = false;
@@ -201,12 +267,33 @@
   </label>
 {/snippet}
 
-<main class="settings lr-page">
+<main class="settings lr-page" bind:this={page}>
   <PageHeader
     title={pages.settings.label}
     icon={pages.settings.icon}
     description="These settings are yours. A workspace or instance rule always wins over them."
   />
+  <div class="search">
+    <label class="lr-field__label" for="{uid}-search">Search settings</label>
+    <input
+      id="{uid}-search"
+      class="lr-input"
+      type="search"
+      autocomplete="off"
+      spellcheck="false"
+      bind:this={box}
+      bind:value={query}
+      onkeydown={searchKey}
+    />
+    <p class="small muted" role="status">
+      {matches === null ? '' : matches === 0 ? 'No setting matches.' : matches === 1 ? '1 setting matches.' : `${matches} settings match.`}
+    </p>
+  </div>
+  {#if matches === 0}
+    <EmptyState icon={SearchIcon} text="Nothing matches your search.">
+      <Button onclick={clearSearch}>Clear search</Button>
+    </EmptyState>
+  {/if}
   <p class="small muted" role="status">{atReset ? '' : saved}</p>
   {#if error && !atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
 
@@ -261,11 +348,13 @@
       (x) => save({ cursorStyle: x as Settings['cursorStyle'] }),
     )}
     {@render check('blink', 'Blink the cursor', settings.cursorBlink, (x) => save({ cursorBlink: x }))}
-    {@render check('copy', 'Copy what you select', settings.copyOnSelect, (x) => save({ copyOnSelect: x }))}
-    {@render check('paste', 'Paste with the right mouse button', settings.rightClickPaste, (x) => save({ rightClickPaste: x }))}
-    <p class="lr-field__help">
-      In a program that uses the mouse itself, such as vim or tmux, hold Shift to select and to paste. A paste with line breaks always asks first.
-    </p>
+    <div class="group">
+      {@render check('copy', 'Copy what you select', settings.copyOnSelect, (x) => save({ copyOnSelect: x }))}
+      {@render check('paste', 'Paste with the right mouse button', settings.rightClickPaste, (x) => save({ rightClickPaste: x }))}
+      <p class="lr-field__help">
+        In a program that uses the mouse itself, such as vim or tmux, hold Shift to select and to paste. A paste with line breaks always asks first.
+      </p>
+    </div>
     {@render select(
       'bell',
       'Bell',
@@ -335,6 +424,15 @@
         (x) => pickFolder(x),
       )}
     {/if}
+    {@render check('show-recent', 'Show recent hosts in the host tree', settings.showRecent, (x) => save({ showRecent: x }))}
+    {@render check('show-favourites', 'Show favourites in the host tree', settings.showFavourites, (x) => save({ showFavourites: x }))}
+    <div class="group">
+      <div>
+        <Button disabled={clearing} aria-describedby="{uid}-clear-help" onclick={clearRecentHosts}>Clear recent hosts</Button>
+      </div>
+      <p id="{uid}-clear-help" class="lr-field__help">Empties your list of recent hosts in every workspace. Favourites stay.</p>
+      <p class={recentFailed ? 'lr-field__error' : 'small muted'} role={recentFailed ? 'alert' : 'status'}>{recentSaid}</p>
+    </div>
   </section>
 
   <section aria-labelledby="{uid}-sessions">
@@ -387,17 +485,19 @@
 
   <section aria-labelledby="{uid}-keys">
     <h2 id="{uid}-keys" class="heading-2">Keyboard shortcuts</h2>
-    <dl>
+    <dl data-settings-group>
       {#each shortcuts as [keys, what] (keys)}
-        <dt class="mono-small">{keys}</dt>
-        <dd class="body">{what}</dd>
+        <div class="shortcut">
+          <dt class="mono-small">{keys}</dt>
+          <dd class="body">{what}</dd>
+        </div>
       {/each}
     </dl>
   </section>
 
   <section aria-labelledby="{uid}-elsewhere">
     <h2 id="{uid}-elsewhere" class="heading-2">Set elsewhere</h2>
-    <ul>
+    <ul data-settings-group>
       {#if !desktop && !teamId}<li><a href="/account">Password and two-factor sign-in</a></li>{/if}
       <li><a href="/">Terminal type, font size and jump host of a host or folder</a>: its settings on the Hosts page</li>
       <li>Highlighting of terminal output: your user menu, Highlighting</li>
@@ -413,7 +513,7 @@
     </p>
   </section>
 
-  <div class="reset">
+  <div class="reset" data-settings-section="Reset">
     <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
     <p class="small muted" role="status">{atReset ? saved : ''}</p>
     {#if error && atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
@@ -471,6 +571,31 @@
     align-items: flex-start;
     gap: var(--space-2);
     flex: none;
+  }
+
+  /* What the search leaves out stays in the page, so nothing typed is lost. */
+  .settings :global([data-filtered]) {
+    display: none !important;
+  }
+
+  .search,
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    max-width: 40rem;
+  }
+
+  .search {
+    flex: none;
+  }
+
+  .group {
+    gap: var(--space-3);
+  }
+
+  .shortcut {
+    display: contents;
   }
 
   .check {

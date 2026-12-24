@@ -399,6 +399,10 @@ export function setFavorite(api: Api, ws: string, id: string, on: boolean) {
   return api.send<undefined>(on ? 'PUT' : 'DELETE', `${base(ws)}/favorites/${enc(id)}`);
 }
 
+export function clearRecent(api: Api, ws: string) {
+  return api.send<undefined>('DELETE', `${base(ws)}/recent`);
+}
+
 export function addRecent(api: Api, ws: string, id: string) {
   return api.send<undefined>('POST', `${base(ws)}/recent`, { hostId: id });
 }

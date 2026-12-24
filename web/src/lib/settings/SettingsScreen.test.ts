@@ -103,3 +103,131 @@ describe('the Settings page', () => {
     expect([copy.checked, paste.checked]).toEqual([false, false]);
   });
 });
+
+describe('searching the settings', () => {
+  const box = () => screen.getByRole('searchbox', { name: 'Search settings' });
+  const search = (value: string) => fireEvent.input(box(), { target: { value } });
+  async function loaded() {
+    start();
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Scrollback lines').value).toBe('2000'));
+  }
+
+  it('keeps the settings that hold every word, in any case, and counts them', async () => {
+    await loaded();
+    await search('TERMINAL font');
+    expect(screen.getByLabelText('Font size')).toBeVisible();
+    expect(screen.getByLabelText('Scrollback lines')).not.toBeVisible();
+    expect(screen.getByLabelText('Theme')).not.toBeVisible();
+    expect(screen.getByRole('region', { name: 'Terminal' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Appearance' })).not.toBeInTheDocument();
+  });
+
+  it('matches help text and shows a whole section for its title', async () => {
+    await loaded();
+    await search('tmux');
+    expect(screen.getByLabelText('Copy what you select')).toBeVisible();
+    expect(screen.getByLabelText('Font size')).not.toBeVisible();
+    expect(screen.getByText('1 setting matches.')).toBeInTheDocument();
+    await search('appearance');
+    expect(screen.getByLabelText('Theme')).toBeVisible();
+    expect(screen.getByLabelText('Terminal colours')).toBeVisible();
+    expect(screen.getByText('2 settings match.')).toBeInTheDocument();
+  });
+
+  it('covers the other components, the shortcuts, Set elsewhere, About and Reset', async () => {
+    await loaded();
+    await search('prompt style');
+    expect(screen.getByLabelText('Prompt style')).toBeVisible();
+    await search('command palette');
+    expect(screen.getByText('Ctrl+K')).toBeVisible();
+    expect(screen.getByText('Alt+Shift+T')).not.toBeVisible();
+    await search('highlighting of terminal');
+    expect(screen.getByText(/your user menu, Highlighting/)).toBeVisible();
+    await search('licences');
+    expect(screen.getByRole('link', { name: 'Third-party notices' })).toBeVisible();
+    await search('reset defaults');
+    expect(screen.getByRole('button', { name: 'Reset to defaults' })).toBeVisible();
+    expect(screen.getByText('1 setting matches.')).toBeInTheDocument();
+  });
+
+  it('keeps what was typed, and clears on Escape', async () => {
+    await loaded();
+    const font = screen.getByLabelText<HTMLInputElement>('Font size');
+    font.value = '1';
+    await search('theme');
+    expect(font).not.toBeVisible();
+    await fireEvent.keyDown(box(), { key: 'Escape' });
+    expect(box()).toHaveValue('');
+    expect(screen.getByLabelText('Font size')).toBe(font);
+    expect(font).toBeVisible();
+    expect(font.value).toBe('1');
+    expect(document.querySelector('[data-filtered]')).toBeNull();
+  });
+
+  it('goes to the first match with ArrowDown', async () => {
+    await loaded();
+    await search('scrollback');
+    await fireEvent.keyDown(box(), { key: 'ArrowDown' });
+    expect(screen.getByLabelText('Scrollback lines')).toHaveFocus();
+  });
+
+  it('says when nothing matches and offers to clear', async () => {
+    await loaded();
+    await search('zebra');
+    expect(screen.getByText('No setting matches.')).toHaveAttribute('role', 'status');
+    expect(screen.getByText('Nothing matches your search.')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(box()).toHaveValue('');
+    expect(box()).toHaveFocus();
+    expect(screen.queryByText('Nothing matches your search.')).not.toBeInTheDocument();
+  });
+});
+
+describe('recent hosts and favourites', () => {
+  const two = { status: 200, body: { workspaces: [{ id: 'w1', name: 'Lab', role: 'admin' }, { id: 'w2', name: 'Prod', role: 'viewer' }] } };
+  const routes = (more: Record<string, { status: number; body?: unknown }> = {}) =>
+    fakeServer({
+      [`GET ${path}`]: { status: 200, body: { settings: {} } },
+      [`PUT ${path}`]: { status: 204 },
+      'GET /api/workspaces': two,
+      'GET /api/workspaces/w1/folders': { status: 200, body: { folders: [] } },
+      'DELETE /api/workspaces/w1/recent': { status: 204 },
+      'DELETE /api/workspaces/w2/recent': { status: 204 },
+      ...more,
+    });
+
+  it('are both shown unless turned off', async () => {
+    const server = routes();
+    render(SettingsScreen, { context: apiContext(new Api(() => {})) });
+    const recent = screen.getByLabelText<HTMLInputElement>('Show recent hosts in the host tree');
+    const favourites = screen.getByLabelText<HTMLInputElement>('Show favourites in the host tree');
+    await waitFor(() => expect(recent).toBeEnabled());
+    expect(recent.checked).toBe(true);
+    expect(favourites.checked).toBe(true);
+    await fireEvent.click(recent);
+    await waitFor(() => expect(server.bodyOf('PUT', path)).toEqual({ showRecent: false }));
+  });
+
+  it('clears the recent hosts of every workspace and tells an open tree', async () => {
+    const server = routes();
+    const told = vi.fn();
+    const listen = (e: Event) => told((e as CustomEvent).detail);
+    window.addEventListener('lumarack:recent-cleared', listen);
+    render(SettingsScreen, { context: apiContext(new Api(() => {})) });
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear recent hosts' }));
+    expect(await screen.findByText('Recent hosts are cleared.')).toBeInTheDocument();
+    expect(server.writes().map((c) => `${c.method} ${c.path}`).sort()).toEqual([
+      'DELETE /api/workspaces/w1/recent',
+      'DELETE /api/workspaces/w2/recent',
+    ]);
+    expect(told).toHaveBeenCalledWith(['w1', 'w2']);
+    window.removeEventListener('lumarack:recent-cleared', listen);
+  });
+
+  it('says which workspace was not cleared', async () => {
+    routes({ 'DELETE /api/workspaces/w2/recent': { status: 500, body: { error: 'Something went wrong.' } } });
+    render(SettingsScreen, { context: apiContext(new Api(() => {})) });
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear recent hosts' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recent hosts of Prod were not cleared. Something went wrong.');
+  });
+});
