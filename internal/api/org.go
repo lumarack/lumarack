@@ -38,7 +38,10 @@ type orgHandlers struct {
 	// objects checks single hosts for a folder-scoped member (T10.1); nil
 	// hides every jump host from them.
 	objects objectAuthorizer
-	logger  *slog.Logger
+	// join makes the desktop's user a member of a workspace they created; nil
+	// on a server, where the page asks for it.
+	join   func(ctx context.Context) error
+	logger *slog.Logger
 }
 
 func newOrgHandlers(o Org, logger *slog.Logger) *orgHandlers {
@@ -189,6 +192,14 @@ func (h *orgHandlers) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.orgError(w, "creating workspace", err)
 		return
+	}
+	if h.join != nil {
+		if err := h.join(r.Context()); err != nil {
+			h.logger.Error("joining a new workspace", "err", err)
+			writeError(w, http.StatusInternalServerError,
+				"The workspace was created, but it cannot be opened yet. Start Lumarack again.")
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, toWorkspaceJSON(ws))
 }

@@ -1,10 +1,10 @@
 <!--
   The Workspaces section of the admin page, for instance admins: every
-  workspace, also those they are not a member of, with rename and delete
-  (R0.14). On a server also their own membership and the two-factor
-  requirement (T1.8b), and a workspace they create they join as its admin, so
-  hosts can be added to it. The desktop app has no membership routes, so it
-  only renames and deletes.
+  workspace, also those they are not a member of, with create, rename and
+  delete (R0.14, R0.15). On a server also their own membership and the
+  two-factor requirement (T1.8b), and a workspace they create they join as
+  its admin, so hosts can be added to it. The desktop app has no membership
+  routes: the server makes its one user the admin of a new workspace.
 -->
 <script lang="ts">
   import { tick } from 'svelte';
@@ -63,7 +63,12 @@
     error = notice = '';
     const res = await createWorkspace(api, wanted);
     if (!res.ok) error = errorText(res);
-    else {
+    else if (desktop) {
+      name = '';
+      notice = `${res.data.name} was created.`;
+      shell?.membershipChanged?.();
+      await load();
+    } else {
       name = '';
       const failed = await join(res.data);
       if (failed) error = `${res.data.name} was created, but you could not join it. ${failed} Use "Join as admin" to try again.`;
@@ -117,12 +122,10 @@
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   {#if notice}<p class="body" role="status">{notice}</p>{/if}
 
-  {#if !desktop}
-    <form class="lr-formrow" onsubmit={create} aria-label="Create workspace">
-      <Input label="New workspace name" name="workspace-name" autocomplete="off" maxlength={128} required bind:value={name} />
-      <Button type="submit" variant="primary" disabled={busy}>Create workspace</Button>
-    </form>
-  {/if}
+  <form class="lr-formrow" onsubmit={create} aria-label="Create workspace">
+    <Input label="New workspace name" name="workspace-name" autocomplete="off" maxlength={128} required bind:value={name} />
+    <Button type="submit" variant="primary" disabled={busy}>Create workspace</Button>
+  </form>
 
   {#if workspaces}
     <ul aria-label="All workspaces">
@@ -146,7 +149,7 @@
       {:else}
         <li>
           <EmptyState icon={Folder} text="There are no workspaces yet.">
-            {desktop ? 'Start Lumarack again to get an empty one named Local.' : 'Enter a name above and choose Create workspace.'}
+            Enter a name above and choose Create workspace.
           </EmptyState>
         </li>
       {/each}
