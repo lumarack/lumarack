@@ -59,8 +59,10 @@ type Updates struct {
 // Plan is everything an installation would change.
 type Plan struct {
 	Packages []Package
-	// Hash names the plan; the installation gives it back.
-	Hash string
+	// Hash names the plan; the installation gives it back. It is empty when
+	// apt cannot install the choice by itself; Conflicts are its reasons then.
+	Hash      string
+	Conflicts []string
 }
 
 const maxPackages = 2000
@@ -253,8 +255,7 @@ func (s *Service) plan(ctx context.Context, c *conn, list []Choice) (Plan, error
 	}
 	switch res.Status {
 	case 0:
-	case 49: // apt has no such plan: the versions changed, or they conflict
-		return Plan{}, ErrPlanChanged
+	case 49:
 	default:
 		return Plan{}, ErrUnavailable
 	}
@@ -262,6 +263,16 @@ func (s *Service) plan(ctx context.Context, c *conn, list []Choice) (Plan, error
 	text := p.part()
 	if !p.ok {
 		return Plan{}, sshx.ErrToolOutput
+	}
+	if res.Status == 49 {
+		out := Plan{Packages: []Package{}, Conflicts: []string{}}
+		for line := range strings.Lines(text) {
+			out.Conflicts = append(out.Conflicts, short(strings.Join(strings.Fields(line), " ")))
+		}
+		if len(out.Conflicts) == 0 { // the versions are gone from the list
+			return Plan{}, ErrPlanChanged
+		}
+		return out, nil
 	}
 	pkgs, ok := parsePlan(text)
 	if !ok {
@@ -337,7 +348,7 @@ func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice,
 		if err != nil {
 			return "", nil, err
 		}
-		if p.Hash != hash {
+		if hash == "" || p.Hash != hash {
 			return "", nil, ErrPlanChanged
 		}
 		word, counts := "", map[string]int{"upgraded": 0, "new": 0, "removed": 0}

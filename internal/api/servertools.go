@@ -842,7 +842,7 @@ func (h *serverToolHandlers) planUpdates(w http.ResponseWriter, r *http.Request,
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"packages": toPackages(p.Packages), "hash": p.Hash})
+	writeJSON(w, http.StatusOK, map[string]any{"packages": toPackages(p.Packages), "hash": p.Hash, "conflicts": append([]string{}, p.Conflicts...)})
 }
 
 func (h *serverToolHandlers) refreshUpdates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {

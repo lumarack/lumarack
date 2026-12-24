@@ -27,9 +27,11 @@
     load: (q: Omit<JournalQuery, 'unit' | 'source'>) => Promise<ApiResult<Log>>;
     /** A text to begin with. */
     find?: string;
+    /** Follow from the start: something is writing it now. */
+    live?: boolean;
   }
 
-  let { label, journal = false, visible, load, find = '' }: Props = $props();
+  let { label, journal = false, visible, load, find = '', live = false }: Props = $props();
   const uid = $props.id();
 
   let range = $state('60');
@@ -188,7 +190,10 @@
     }
   }
 
-  untrack(() => void reload());
+  untrack(() => {
+    if (live) start();
+    void reload();
+  });
 </script>
 
 <svelte:window onpointermove={used} onkeydown={used} onwheel={used} />

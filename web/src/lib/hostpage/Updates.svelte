@@ -49,6 +49,8 @@
   type Ask = { prod: boolean } & ({ kind: 'install'; plan: Plan; chosen: Package[] } | { kind: 'refresh' } | { kind: 'restart' });
   let ask = $state.raw<Ask | null>(null);
   let removals = $state(false);
+  /** Why apt cannot install the choice by itself. */
+  let conflicts = $state.raw<string[]>([]);
   let pending = $state(false);
   let showLog = $state(false);
   let reading = 0;
@@ -93,11 +95,16 @@
     if (planning || !chosen.length) return;
     planning = true;
     notice = error = '';
+    conflicts = [];
     const packages = chosen;
     const [plan, prod] = await Promise.all([planUpdates(ctx.api, ctx.target, choices(packages)), ctx.prod()]);
     planning = false;
     if (!plan.ok) {
       error = failureText(plan);
+      return;
+    }
+    if (!plan.data.hash) {
+      conflicts = plan.data.conflicts;
       return;
     }
     removals = false;
@@ -154,6 +161,15 @@
 </div>
 {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
 {#if notice}<p class="st-note small" role="status">{notice}</p>{/if}
+{#if conflicts.length}
+  <div class="st-note run" role="alert">
+    <p><strong>These updates cannot be installed on their own:</strong> they need other packages to change, too. Nothing was started. apt says:</p>
+    <ul class="names mono-small">{#each conflicts as c, i (i)}<li>{c}</li>{/each}</ul>
+    {#if view === 'security' || chosen.length < (list?.packages.length ?? 0)}
+      <div><Button onclick={() => ((view = 'all'), (left = {}), (conflicts = []))}>Choose all updates</Button></div>
+    {/if}
+  </div>
+{/if}
 
 {#if !list}
   {#if loading}<p class="small st-muted" role="status">Asking the host what is waiting…</p>{/if}
@@ -194,7 +210,7 @@
           <p class="small st-muted">This login cannot read the log without sudo.</p>
           {#if ctx.askSudo && ctx.root.state === 'ask'}<div><Button onclick={ctx.askSudo}>Turn on sudo</Button></div>{/if}
         {:else}
-          <LogView label="Log of the update" journal {visible} load={(q) => readJournal(ctx.api, ctx.target, { ...q, source: '', unit: updateUnit })} />
+          <LogView label="Log of the update" journal live={l.run.state === 'running'} {visible} load={(q) => readJournal(ctx.api, ctx.target, { ...q, source: '', unit: updateUnit })} />
         {/if}
       {/if}
     </section>
@@ -210,7 +226,19 @@
   {#if shown.length}
     <div class="st-cq">
       <table class="lr-hosttable st-table">
-        <thead><tr><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">New</th><th scope="col">Why</th></tr></thead>
+        <thead><tr>
+          <th scope="col">
+            <label class="st-pick">
+              <input
+                type="checkbox"
+                aria-label="Choose every package shown"
+                checked={chosen.length === shown.length}
+                indeterminate={chosen.length > 0 && chosen.length < shown.length}
+                onchange={(e) => (left = { ...left, ...Object.fromEntries(shown.map((p) => [keyOf(p), !e.currentTarget.checked])) })}
+              />
+              Package
+            </label>
+          </th><th scope="col">Installed</th><th scope="col">New</th><th scope="col">Why</th></tr></thead>
         <tbody>
           {#each shown as p (keyOf(p))}
             <tr>

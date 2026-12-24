@@ -238,6 +238,11 @@
     text-decoration: line-through;
   }
 
+  /* On a wide table the actions stay on one line. */
+  .tools-body :global(.st-table .st-actions) {
+    flex-wrap: nowrap;
+  }
+
   /* The queries measure a table's own box, never one a dialog sits in. */
   .tools-body :global(.st-cq) {
     container: st / inline-size;
@@ -262,6 +267,7 @@
 
     .tools-body :global(.st-table .st-actions) {
       display: flex;
+      flex-wrap: wrap;
     }
   }
 

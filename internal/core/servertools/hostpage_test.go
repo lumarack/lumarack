@@ -117,6 +117,15 @@ func TestUpdates(t *testing.T) {
 			t.Errorf("install %+v: %v", bad, err)
 		}
 	}
+	e.ssh.answers[sshx.ToolUpdatePlan] = sshx.ToolResult{Status: 49, Output: []byte(strings.TrimSuffix(framed(" amber : Breaks: mesa"), "\n"))}
+	if c, err := e.s.PlanUpdates(ctx, e.who, want); err != nil || c.Hash != "" || len(c.Conflicts) != 1 || c.Conflicts[0] != "amber : Breaks: mesa" {
+		t.Errorf("conflict: %+v, %v", c, err)
+	}
+	e.ssh.answers[sshx.ToolUpdatePlan] = sshx.ToolResult{Status: 49, Output: []byte("0\n")}
+	if _, err := e.s.PlanUpdates(ctx, e.who, want); !errors.Is(err, ErrPlanChanged) {
+		t.Errorf("versions that are gone: %v", err)
+	}
+	e.ssh.answers[sshx.ToolUpdatePlan] = sshx.ToolResult{Output: []byte(strings.TrimSuffix(framed(plan), "\n"))}
 	install := func(hash string, removals bool) error {
 		return e.s.InstallUpdates(ctx, e.who, want, hash, removals, Confirm{Host: "web-01"})
 	}

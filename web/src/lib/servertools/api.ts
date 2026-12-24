@@ -236,7 +236,9 @@ export interface Updates {
 }
 export interface Plan {
   packages: Package[];
+  /** '' when apt cannot install the choice by itself; conflicts says why. */
   hash: string;
+  conflicts: string[];
 }
 export interface SudoHost {
   id: string;
@@ -363,7 +365,7 @@ const isUpdates = (d: unknown): d is Updates =>
   bool(d.canInstall) &&
   bool(d.broken) &&
   isRunState(d.run);
-const isPlan = (d: unknown): d is Plan => isObj(d) && listOf(d.packages, 2000, isPackage) && str(d.hash);
+const isPlan = (d: unknown): d is Plan => isObj(d) && listOf(d.packages, 2000, isPackage) && str(d.hash) && listOf(d.conflicts, 50, str);
 const isSudoHosts = (d: unknown): d is { hosts: SudoHost[] } =>
   isObj(d) && listOf(d.hosts, 10_000, (v): v is SudoHost => isObj(v) && strs(v, 'id', 'name', 'allowedAt'));
 

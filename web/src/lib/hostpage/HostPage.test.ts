@@ -211,7 +211,7 @@ describe('sudo', () => {
 
 describe('updates', () => {
   it('shows everything that changes and needs a tick for a removal', async () => {
-    const plan = { hash: 'p1', packages: [pkg('libc6', true), { ...pkg('libnew', false), old: '' }, { ...pkg('oldpkg', false), new: '' }] };
+    const plan = { hash: 'p1', conflicts: [], packages: [pkg('libc6', true), { ...pkg('libnew', false), old: '' }, { ...pkg('oldpkg', false), new: '' }] };
     const { server } = await openPage({
       [`POST ${base}`]: ok(overview({ seconds: 300 })),
       [`POST ${base}/updates/plan`]: ok(plan),

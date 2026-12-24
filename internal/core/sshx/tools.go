@@ -232,7 +232,9 @@ const (
 		`P() { apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>/dev/null </dev/null | grep -E "^(Inst|Remv) " | head -c 1000000; }; `
 
 	toolUpdatePlan = toolOpen + toolUpdateUnit + toolPackages +
-		`o=$(P "$@"); [ -n "$o" ] || end 49; part "$o"; end 0` + toolClose
+		`o=$(P "$@"); if [ -z "$o" ]; then ` +
+		`part "$(apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>&1 </dev/null | grep -E "^ [a-z0-9][^ ]* : " | head -n 20)"; end 49; fi; ` +
+		`part "$o"; end 0` + toolClose
 
 	toolUpdateStart = `R systemctl --no-ask-password reset-failed "$U" >/dev/null 2>&1; ` +
 		`go() { d="$1"; shift; R systemd-run --quiet --no-ask-password --unit="$U" --description="$d" -p KillMode=process -p TimeoutStopSec=900 ` +
