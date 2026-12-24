@@ -1,9 +1,9 @@
 <!--
   Find a host by name, above the tree. While the field holds a query, the
   server's matches replace the tree (which stays as it was underneath). A
-  click on a match selects it; Enter or a double click also opens it, and so
-  does a single click where the user's settings say so, as in the tree. Down and Up
-  move between the field and the matches, and Escape clears.
+  click or Space on a match selects it; Enter or a double click also opens it,
+  and so does a single click where the user's settings say so, as in the tree.
+  Down and Up move between the field and the matches, and Escape clears.
 -->
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
@@ -65,7 +65,19 @@
     field?.focus();
   }
 
+  /** Some browsers click a button on Space's release, which would open it. */
+  function keyup(event: KeyboardEvent) {
+    if (event.key === ' ' && event.target instanceof HTMLButtonElement) event.preventDefault();
+  }
+
   function keydown(event: KeyboardEvent) {
+    // Space on a match only selects, as in the tree; Enter opens.
+    const at = rows().indexOf(event.target as HTMLButtonElement);
+    if (event.key === ' ' && at >= 0) {
+      event.preventDefault();
+      if (!event.repeat) onPick(found[at]);
+      return;
+    }
     // A held Enter opens once, not once per repeat.
     if (event.key === 'Enter' && event.repeat) return event.preventDefault();
     if (event.key === 'Escape' && text) {
@@ -83,7 +95,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="finder" onkeydown={keydown}>
+<div class="finder" onkeydown={keydown} onkeyup={keyup}>
   <label class="lr-visually-hidden" for="{uid}-find">Find a host</label>
   <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Find a host" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
   <p class="small status" role="status">{query ? status : ''}</p>

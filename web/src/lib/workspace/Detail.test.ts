@@ -920,3 +920,16 @@ describe('Telnet targets (T9.7)', () => {
     expect(within(detail()).queryByRole('button', { name: /Edit Telnet/ })).toBeNull();
   });
 });
+
+describe('Install SSH key… beside the SSH login', () => {
+  it('is offered to an admin and opens the dialog', async () => {
+    await openHost('admin');
+    await fireEvent.click(within(detail()).getByRole('button', { name: 'Install SSH key…' }));
+    expect(await screen.findByRole('dialog', { name: 'Install SSH key on db-01' })).toBeInTheDocument();
+  });
+
+  it.each(['operator', 'viewer'])('is not offered to the role %s', async (role) => {
+    await openHost(role);
+    expect(within(detail()).queryByRole('button', { name: 'Install SSH key…' })).not.toBeInTheDocument();
+  });
+});

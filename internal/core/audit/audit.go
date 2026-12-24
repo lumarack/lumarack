@@ -326,6 +326,11 @@ func (l *Log) Head(ctx context.Context) (Head, error) {
 
 // Report is the result of Verify.
 type Report struct {
+	// Missing is how many events a partial export leaves out between its
+	// first and its last one.
+	Missing int64
+	// Unseen are the anchors of events that a partial export does not have.
+	Unseen []Head
 	// Events is the number of events checked before the first break, or
 	// all of them.
 	Events int64

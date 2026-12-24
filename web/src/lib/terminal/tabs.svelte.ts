@@ -124,6 +124,8 @@ export interface Divider {
 }
 
 export const maxPanes = 8;
+/** Most tabs that moving panes out makes: what the last session and saved layouts keep. */
+export const maxTabs = 32;
 export const minRatio = 0.2;
 export const maxRatio = 0.8;
 
@@ -282,6 +284,70 @@ export class TerminalTabs {
     else {
       tab.layout = rest;
       if (tab.focused === pane) tab.focused = paneIds(rest)[0];
+    }
+    return true;
+  }
+
+  /** Whether the pane's tab holds more than this pane. */
+  isSplit(pane: number): boolean {
+    const tab = this.tabOf(pane);
+    return !!tab && !isPane(tab.layout);
+  }
+
+  /** Why "Move to own tab" cannot run for the pane, or ''. */
+  moveOutBlocked(pane: number): string {
+    if (!this.isSplit(pane)) return 'The pane is already alone in its tab.';
+    if (this.maximized !== null) return 'Exit full screen first.';
+    return this.tabs.length >= maxTabs ? `At most ${maxTabs} tabs: close one first.` : '';
+  }
+
+  /** Why "Unsplit all" cannot run for the tab, or ''. */
+  unsplitBlocked(id: number): string {
+    const tab = this.tab(id);
+    if (!tab || isPane(tab.layout)) return 'The tab is not split.';
+    if (this.maximized !== null) return 'Exit full screen first.';
+    return this.tabs.length + paneIds(tab.layout).length - 1 > maxTabs ? `At most ${maxTabs} tabs: close some first.` : '';
+  }
+
+  /**
+   * Gives a pane of a split tab its own tab, next to that one and in front.
+   * The pane stays in the flat list, so it stays connected with its screen.
+   */
+  movePaneOut(pane: number): boolean {
+    const tab = this.tabOf(pane);
+    this.notice = this.moveOutBlocked(pane);
+    if (!tab || this.notice) return false;
+    const order = paneIds(tab.layout);
+    const focused = tab.focused;
+    this.#detach(pane);
+    if (focused === pane) {
+      const left = paneIds(tab.layout);
+      tab.focused = left[Math.min(order.indexOf(pane), left.length - 1)];
+    }
+    const id = this.#next++;
+    this.tabs.splice(this.tabs.indexOf(tab) + 1, 0, { id, layout: { pane }, focused: pane });
+    this.active = id;
+    this.focusAsks++;
+    return true;
+  }
+
+  /**
+   * Every pane of a split tab becomes its own tab, in layout order: the first
+   * keeps the tab (and its name), the others follow it. All stay connected.
+   */
+  unsplit(id: number): boolean {
+    const tab = this.tab(id);
+    this.notice = this.unsplitBlocked(id);
+    if (!tab || this.notice) return false;
+    const [first, ...rest] = paneIds(tab.layout);
+    const focused = tab.focused;
+    const made = rest.map((pane) => ({ id: this.#next++, layout: { pane }, focused: pane }));
+    tab.layout = { pane: first };
+    tab.focused = first;
+    this.tabs.splice(this.tabs.indexOf(tab) + 1, 0, ...made);
+    if (this.active === id) {
+      this.active = made.find((t) => t.focused === focused)?.id ?? id;
+      this.focusAsks++;
     }
     return true;
   }

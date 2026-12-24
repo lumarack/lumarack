@@ -104,6 +104,26 @@ describe('a host with SSH', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it.each(['unset', 'terminal'] as const)('hostClick %s: a double click opens one session, however slowly the host is read', async (hostClick) => {
+    const { server } = await ready({ hostClick });
+    // The panel's read of the selected host, and the connection's, answer late.
+    const real = globalThis.fetch;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      await held;
+      return real(...args);
+    });
+    await click('db-01');
+    await click('db-01', { detail: 2 });
+    release();
+    await socket(1);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(within(bar()).getAllByRole('button', { name: /^db-01/ })).toHaveLength(1);
+    expect(server.writes().filter((c) => c.path === `${ws}/recent`).length).toBeLessThanOrEqual(1);
+  });
+
   it('opens on Enter; Space only selects', async () => {
     const { server } = await ready();
     await press(hostRow('db-01'), ' ');

@@ -3,6 +3,7 @@ package audit
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 )
 
@@ -149,6 +151,18 @@ func ParseLine(line []byte) (Record, error) {
 // first copy, and every anchor is in the export with its hash. Blank lines
 // are skipped.
 func VerifyExport(r io.Reader, anchors ...Head) (Report, error) {
+	return verifyExport(r, false, anchors)
+}
+
+// VerifyPartialExport checks a file of the audit page, which a filter or a
+// workspace may have thinned out: every hash recomputes, the events are in
+// order, and neighbours link to each other. Events that are not in the file
+// are counted in Report.Missing: it cannot tell left out from deleted.
+func VerifyPartialExport(r io.Reader, anchors ...Head) (Report, error) {
+	return verifyExport(r, true, anchors)
+}
+
+func verifyExport(r io.Reader, partial bool, anchors []Head) (Report, error) {
 	want := make(map[int64]string, len(anchors))
 	for _, a := range anchors {
 		if h, dup := want[a.Seq]; dup && h != a.Hash {
@@ -183,6 +197,8 @@ func VerifyExport(r io.Reader, anchors ...Head) (Report, error) {
 		switch {
 		case rep.Events == 0 && rec.Seq == 1 && rec.PrevHash != "":
 			return rep.broken(rec.Seq, "first event has a prev_hash"), nil
+		case partial && rep.Events > 0 && rec.Seq > rep.Head.Seq+1:
+			rep.Missing += rec.Seq - rep.Head.Seq - 1
 		case rep.Events > 0 && rec.Seq != rep.Head.Seq+1:
 			return rep.broken(rep.Head.Seq+1, fmt.Sprintf("expected seq %d, found %d (event missing or reordered)",
 				rep.Head.Seq+1, rec.Seq)), nil
@@ -201,6 +217,13 @@ func VerifyExport(r io.Reader, anchors ...Head) (Report, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return Report{}, fmt.Errorf("reading export: %w", err)
+	}
+	if partial {
+		for seq, hash := range want {
+			rep.Unseen = append(rep.Unseen, Head{Seq: seq, Hash: hash})
+		}
+		slices.SortFunc(rep.Unseen, func(a, b Head) int { return cmp.Compare(a.Seq, b.Seq) })
+		return rep, nil
 	}
 	if len(want) > 0 {
 		var seq int64

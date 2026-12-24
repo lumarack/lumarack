@@ -3,9 +3,11 @@
 import BookOpen from '@lucide/svelte/icons/book-open';
 import CirclePlay from '@lucide/svelte/icons/circle-play';
 import CircleUser from '@lucide/svelte/icons/circle-user';
+import ClipboardList from '@lucide/svelte/icons/clipboard-list';
 import KeyRound from '@lucide/svelte/icons/key-round';
 import PictureInPicture from '@lucide/svelte/icons/picture-in-picture-2';
 import Radar from '@lucide/svelte/icons/radar';
+import ScrollText from '@lucide/svelte/icons/scroll-text';
 import Server from '@lucide/svelte/icons/server';
 import Settings from '@lucide/svelte/icons/settings';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -20,6 +22,8 @@ export const pages = {
   recordings: { href: '/recordings', label: 'Recordings', icon: CirclePlay },
   runbooks: { href: '/runbooks', label: 'Runbooks', icon: BookOpen },
   members: { href: '/members', label: 'Members', icon: Users },
+  reports: { href: '/reports', label: 'Reports', icon: ClipboardList },
+  audit: { href: '/audit', label: 'Audit log', icon: ScrollText },
   admin: { href: '/admin', label: 'Administration', icon: ShieldCheck },
   account: { href: '/account', label: 'Account', icon: CircleUser },
   settings: { href: '/settings', label: 'Settings', icon: Settings },

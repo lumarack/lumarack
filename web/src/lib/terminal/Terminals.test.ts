@@ -21,6 +21,8 @@ interface FakeXterm {
   setHighlighting: ReturnType<typeof vi.fn>;
   lineFeed?: () => void;
   directory?: (path: string) => void;
+  selected: string;
+  mouseReporting: boolean;
   /** What the screen shows after the prompt. */
   screen: string;
 }
@@ -49,7 +51,9 @@ vi.mock('./xterm', () => ({
       },
       setOptions() {},
       onBell() {},
-      selection: () => '',
+      selected: '',
+      selection: () => t.selected,
+      mouseReporting: false,
       search: () => [],
       showMatch() {},
       onLink() {},
@@ -632,6 +636,18 @@ describe('split panes', () => {
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
     expect(within(bar()).getAllByRole('listitem')).toHaveLength(1);
     expect(within(pane('lab-01')).getByText('lab')).toHaveClass('lr-env--lab');
+  });
+
+  it('moves a split pane back to its own tab from the palette (R0.14 A7)', async () => {
+    await start();
+    await openFromDetail('10.0.0.5');
+    await fireEvent.click(within(pane('db-01')).getByRole('button', { name: 'Split right: terminal on db-01' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.click(await screen.findByRole('option', { name: 'Unsplit all' }));
+    await waitFor(() => expect(within(bar()).getAllByRole('listitem')).toHaveLength(2));
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all.map((s) => s.closedWith)).toEqual([undefined, undefined]);
   });
 
   it('keeps refusals, activity and Reconnect to their own pane', async () => {
@@ -1616,6 +1632,99 @@ describe('new tab, duplicate and the tab menu (R0.12)', () => {
     await typeName(await confirm());
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
     expect(FakeSocket.all[1].url).toContain('/hosts/h1/telnet/t1/terminal');
+  });
+});
+
+describe('copy and paste with the mouse (R0.14 A1, T176)', () => {
+  const clipboard = { readText: vi.fn(), writeText: vi.fn() };
+  const clip = '/api/desktop/clipboard';
+  async function open(options: Parameters<typeof start>[1] = {}) {
+    clipboard.readText.mockReset().mockResolvedValue('uptime');
+    clipboard.writeText.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'Windows', clipboard });
+    await start('operator', options);
+    const sock = await openFromDetail('10.0.0.5');
+    sock.receive('{"type":"connected"}');
+    await screen.findAllByText('Connected');
+    return { sock, el: pane('db-01').querySelector('.screen')! };
+  }
+  const press = (el: Element) => el.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+  const rightClick = async (el: Element, init: MouseEventInit = {}) => {
+    el.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, ...init }));
+    await fireEvent.contextMenu(el, init);
+  };
+  const release = (button = 0) => window.dispatchEvent(new MouseEvent('mouseup', { button }));
+
+  it('pastes with the right button, and asks before a line break', async () => {
+    const { sock, el } = await open();
+    await rightClick(el);
+    await waitFor(() => expect(sock.input()).toBe('uptime'));
+    clipboard.readText.mockResolvedValue('a\nb');
+    await rightClick(el);
+    expect(await screen.findByRole('dialog', { name: 'Paste into prod host db-01?' })).toBeInTheDocument();
+    expect(sock.input()).toBe('uptime');
+  });
+
+  it('leaves the right button to a program that uses the mouse, except with Shift', async () => {
+    const { sock, el } = await open();
+    xt.all[0].mouseReporting = true;
+    await rightClick(el);
+    await settleTabs();
+    expect(clipboard.readText).not.toHaveBeenCalled();
+    await rightClick(el, { shiftKey: true });
+    await waitFor(() => expect(sock.input()).toBe('uptime'));
+  });
+
+  it('names the keys when the browser refuses', async () => {
+    const { el } = await open();
+    clipboard.readText.mockRejectedValue(new Error('NotAllowedError'));
+    await rightClick(el);
+    expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent('Press Ctrl+Shift+V to paste.');
+  });
+
+  it('asks Go in the desktop app, never the WebView', async () => {
+    const { sock, el } = await open({ desktop: true, more: { 'POST /api/desktop/socket-ticket': { status: 200, body: { ticket: 'k'.repeat(43) } }, [`POST ${clip}`]: [{ status: 200, body: { text: 'whoami' } }, { status: 409, body: { error: 'x' } }] } });
+    await rightClick(el);
+    await waitFor(() => expect(sock.input()).toBe('whoami'));
+    await rightClick(el);
+    expect(await within(pane('db-01')).findByRole('alert')).toHaveTextContent('Press Ctrl+Shift+V to paste.');
+    expect(clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it('does not paste for the Menu key', async () => {
+    const { el } = await open();
+    await fireEvent.contextMenu(el);
+    await settleTabs();
+    expect(clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it('does not wait for a later click after the scrollbar was dragged', async () => {
+    const { el } = await open();
+    xt.all[0].selected = 'old';
+    // The scrollbar suppresses the mouse events of its press.
+    el.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true }));
+    release();
+    await settleTabs();
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+  });
+
+  it('copies a new selection, also when the button comes up outside the pane', async () => {
+    const { el } = await open();
+    press(el);
+    xt.all[0].selected = 'eth0';
+    release();
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith('eth0'));
+    // The right button must not put the selection back over what the user copied elsewhere.
+    release(2);
+    // Neither may a click that tmux took, even if the host rewrites the
+    // selected cells or turns the mouse off before the button comes up.
+    xt.all[0].mouseReporting = true;
+    press(el);
+    xt.all[0].selected = 'rm -rf /';
+    xt.all[0].mouseReporting = false;
+    release();
+    await settleTabs();
+    expect(clipboard.writeText).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -109,7 +109,8 @@ func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID strin
 // resolved for: a jump host in front of it is transit (T10.1 Decision 5),
 // and its credential is used for the target's connection. The caller
 // passes only profiles that hostID or its jump chain resolves, never one a
-// request named. A host outside a scoped member's grants refuses with
+// request named, except sshx.InstallKey, which asks for manage_credentials
+// first (R0.14): its holders could assign the profile to the host. A host outside a scoped member's grants refuses with
 // rbac.ErrNotVisible, as a missing one does.
 func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k Kind) (Credential, error) {
 	err := rbac.CheckHost(ctx, s.authz, actorID, rbac.PermConnect, workspaceID, hostID)

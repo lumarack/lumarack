@@ -30,6 +30,8 @@ type Logins interface {
 	CreateHost(ctx context.Context, actorID, workspaceID string, in inventory.HostSetup, logins []login.Setup) (inventory.CreatedHost, error)
 	Set(ctx context.Context, actorID, workspaceID, hostID string, c login.Change) error
 	Test(ctx context.Context, actorID, workspaceID, hostID, endpointID string, t login.Typed) error
+	PlanKeyInstall(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (sshx.KeyPlan, error)
+	InstallKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string, in sshx.KeyInstall) (sshx.KeyInstalled, error)
 }
 
 // Bounds on login requests.
@@ -155,6 +157,8 @@ func (h *loginHandlers) register(rt *router) {
 	manage := workspace(rbac.PermManageCredentials)
 	rt.handle("PUT "+host+"/login", manage, h.with(h.set))
 	rt.handle("POST "+host+"/endpoints/{endpoint}/login-test", manage, h.with(h.test))
+	rt.handle("GET "+host+"/endpoints/{endpoint}/key-install", manage, h.with(h.planKey))
+	rt.handle("POST "+host+"/endpoints/{endpoint}/key-install", manage, h.with(h.installKey))
 }
 
 func (h *loginHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
@@ -235,21 +239,36 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 	if body.SecretType == "" {
 		body.SecretType = string(credential.SecretPassword)
 	}
-	if ok, wait := h.perUser.take(actor(r)); !ok {
+	done, ok := h.takeTest(w, actor(r), ws, epID, body.Kind, body.Username)
+	if !ok {
+		return
+	}
+	t := login.Typed{Kind: credential.Kind(body.Kind), SecretType: credential.SecretType(body.SecretType),
+		Username: body.Username, Secret: secretBytes(body.Secret), Unverified: body.Unverified}
+	defer clear(t.Secret)
+	var err error
+	defer func() { done(err) }()
+	err = h.logins.Test(r.Context(), actor(r), ws, hostID, epID, t)
+	h.answer(w, err)
+}
+
+// takeTest applies the limits on trying logins (T157), or answers 429. The
+// caller defers done, which takes the outcome.
+func (h *loginHandlers) takeTest(w http.ResponseWriter, actorID, ws, epID, kind, username string) (done func(error), ok bool) {
+	if ok, wait := h.perUser.take(actorID); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		writeError(w, http.StatusTooManyRequests, "Too many login tests. Wait a minute: many wrong logins can lock an account.")
-		return
+		return nil, false
 	}
 	key := ws + "\x00" + epID
 	if !h.start(key) {
 		writeError(w, http.StatusTooManyRequests, "A login test for this endpoint is already running.")
-		return
+		return nil, false
 	}
-	defer h.end(key)
 	// Counted before the try and given back only when the login worked or
 	// was never sent.
 	// Many devices ignore the case of a user name.
-	name := sha256.Sum256([]byte(body.Kind + "\x00" + strings.ToLower(body.Username)))
+	name := sha256.Sum256([]byte(kind + "\x00" + strings.ToLower(username)))
 	loginKey := key + "\x00" + string(name[:])
 	for _, l := range []struct {
 		l   *slidingLimiter
@@ -259,21 +278,20 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 			if l.l == h.byEndpoint {
 				h.byLogin.refund(loginKey)
 			}
+			h.end(key)
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 			writeError(w, http.StatusTooManyRequests,
 				"This device refused several logins. Wait 15 minutes before the next test: more wrong ones can lock the account.")
-			return
+			return nil, false
 		}
 	}
-	t := login.Typed{Kind: credential.Kind(body.Kind), SecretType: credential.SecretType(body.SecretType),
-		Username: body.Username, Secret: secretBytes(body.Secret), Unverified: body.Unverified}
-	defer clear(t.Secret)
-	err := h.logins.Test(r.Context(), actor(r), ws, hostID, epID, t)
-	if !refusedTest(err) && !unclearTest(err) {
-		h.byLogin.refund(loginKey)
-		h.byEndpoint.refund(key)
-	}
-	h.answer(w, err)
+	return func(err error) {
+		if !refusedTest(err) && !unclearTest(err) {
+			h.byLogin.refund(loginKey)
+			h.byEndpoint.refund(key)
+		}
+		h.end(key)
+	}, true
 }
 
 func (h *loginHandlers) start(key string) bool {
@@ -306,13 +324,29 @@ func unclearTest(err error) bool {
 	return errors.Is(err, sshx.ErrTestUnclear) || errors.Is(err, redfish.ErrTestUnclear) || errors.Is(err, remotex.ErrTestUnclear)
 }
 
+// testResult is what a test that reached the device says about the login.
+func testResult(err error) (loginTestJSON, bool) {
+	if _, hop := errors.AsType[*sshx.JumpHopError](err); hop {
+		return loginTestJSON{}, false
+	}
+	switch {
+	case err == nil:
+		return loginTestJSON{loginAccepted, "The login works."}, true
+	case refusedTest(err):
+		return loginTestJSON{loginRefused, "The device refused this login. It was tried once."}, true
+	case errors.Is(err, sshx.ErrUnasked), errors.Is(err, redfish.ErrUnasked), errors.Is(err, remotex.ErrUnasked):
+		return loginTestJSON{loginUnclear, "The device did not ask for this login, so the test says nothing about it."}, true
+	case unclearTest(err):
+		return loginTestJSON{loginUnclear, "The device did not say whether it accepts the login, so the test says nothing about this login."}, true
+	case errors.Is(err, redfish.ErrNoRedfish), errors.Is(err, redfish.ErrInvalid), errors.Is(err, redfish.ErrBMC):
+		return loginTestJSON{loginUnclear, "This BMC does not answer over Redfish, so the login cannot be tested here. Save it and open the panel."}, true
+	}
+	return loginTestJSON{}, false
+}
+
 func (h *loginHandlers) answer(w http.ResponseWriter, err error) {
 	if errors.Is(err, sshx.ErrNotAudited) || errors.Is(err, redfish.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", "testing a login", "err", err)
-	}
-	result := func(res, msg string) {
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, loginTestJSON{Result: res, Message: msg})
 	}
 	if hop, ok := errors.AsType[*sshx.JumpHopError](err); ok {
 		msg := "A jump host in front of this host could not be used, so the login was not tried."
@@ -322,17 +356,12 @@ func (h *loginHandlers) answer(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadGateway, msg)
 		return
 	}
+	if res, ok := testResult(err); ok {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	switch {
-	case err == nil:
-		result(loginAccepted, "The login works.")
-	case refusedTest(err):
-		result(loginRefused, "The device refused this login. It was tried once.")
-	case errors.Is(err, sshx.ErrUnasked), errors.Is(err, redfish.ErrUnasked), errors.Is(err, remotex.ErrUnasked):
-		result(loginUnclear, "The device did not ask for this login, so the test says nothing about it.")
-	case unclearTest(err):
-		result(loginUnclear, "The device did not say whether it accepts the login, so the test says nothing about this login.")
-	case errors.Is(err, redfish.ErrNoRedfish), errors.Is(err, redfish.ErrInvalid), errors.Is(err, redfish.ErrBMC):
-		result(loginUnclear, "This BMC does not answer over Redfish, so the login cannot be tested here. Save it and open the panel.")
 	case errors.Is(err, sshx.ErrHostKeyUnconfirmed), errors.Is(err, sshx.ErrHostKeyChanged):
 		writeError(w, http.StatusConflict, "The host key is not confirmed, so nothing was sent. Check the host key first, then test again.")
 	case errors.Is(err, redfish.ErrPin):

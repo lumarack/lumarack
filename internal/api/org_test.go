@@ -173,14 +173,19 @@ func TestWorkspaceAdminEndpoints(t *testing.T) {
 	}
 
 	oh.mkFolder(t, oh.a.ID, `{"name":"DC1"}`)
-	if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + oh.a.ID, cookie: oh.root}); rec.Code != http.StatusConflict {
+	if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + oh.a.ID, cookie: oh.root, body: `{"name":"x","lost":[]}`}); rec.Code != http.StatusConflict {
 		t.Errorf("delete non-empty: %d", rec.Code)
 	}
-	if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + c.ID, cookie: oh.root}); rec.Code != http.StatusNoContent {
+	for body, want := range map[string]int{`{}`: http.StatusConflict, `{"name":"Client C","lost":[]}`: http.StatusConflict, `{"lose":1}`: http.StatusBadRequest} {
+		if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + c.ID, cookie: oh.root, body: body}); rec.Code != want {
+			t.Errorf("delete with %s: %d", body, rec.Code)
+		}
+	}
+	if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + c.ID, cookie: oh.root, body: `{"name":"Client D","lost":[]}`}); rec.Code != http.StatusNoContent {
 		t.Errorf("delete: %d %s", rec.Code, rec.Body)
 	}
 	for _, id := range []string{c.ID, "missing", strings.Repeat("x", 65)} {
-		if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + id, cookie: oh.root}); rec.Code != http.StatusNotFound {
+		if rec := oh.do(t, req{method: "DELETE", path: "/api/admin/workspaces/" + id, cookie: oh.root, body: `{"name":"Client D","lost":[]}`}); rec.Code != http.StatusNotFound {
 			t.Errorf("delete %q: %d", id, rec.Code)
 		}
 	}

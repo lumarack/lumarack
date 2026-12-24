@@ -19,6 +19,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/sshx"
 )
 
 // ErrInvalid refuses a login that names both a stored profile and a new one,
@@ -62,6 +63,12 @@ type (
 	}
 )
 
+// Keys adds a public key to the login user of a host (R0.14).
+type Keys interface {
+	PlanKeyInstall(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (sshx.KeyPlan, error)
+	InstallKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string, in sshx.KeyInstall) (sshx.KeyInstalled, error)
+}
+
 // Authorizer is the rbac service.
 type Authorizer interface {
 	Authorize(ctx context.Context, userID string, perm rbac.Permission, workspaceID string) error
@@ -75,6 +82,7 @@ type Service struct {
 	SSH   SSH
 	BMC   BMC
 	VNC   VNC
+	Keys  Keys
 
 	// generate lets one key be made at a time: an RSA key takes seconds of
 	// a processor.
@@ -259,4 +267,22 @@ func (s *Service) Test(ctx context.Context, actorID, workspaceID, hostID, endpoi
 		return s.VNC.TestLogin(ctx, actorID, workspaceID, hostID, endpointID, c.Secret, t.Unverified, vncTimeout)
 	}
 	return fmt.Errorf("%w: %s", ErrNoTester, t.Kind)
+}
+
+// PlanKeyInstall says which login user of a host would get a key (R0.14). The
+// SSH service checks every right.
+func (s *Service) PlanKeyInstall(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (sshx.KeyPlan, error) {
+	if s.Keys == nil {
+		return sshx.KeyPlan{}, ErrNoTester
+	}
+	return s.Keys.PlanKeyInstall(ctx, actorID, workspaceID, hostID, endpointID)
+}
+
+// InstallKey installs the public key of a stored profile and tries it. The
+// host's login stays as it is; Set changes it when the user asks for it.
+func (s *Service) InstallKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string, in sshx.KeyInstall) (sshx.KeyInstalled, error) {
+	if s.Keys == nil {
+		return sshx.KeyInstalled{}, ErrNoTester
+	}
+	return s.Keys.InstallKey(ctx, actorID, workspaceID, hostID, endpointID, in)
 }

@@ -13,6 +13,9 @@ export default defineConfig({
       // The root page is prerendered to index.html; every other path falls
       // back to 200.html and is routed in the browser.
       adapter: adapter({ pages: 'build', fallback: '200.html', strict: true }),
+      // The default is the time of the build, which would tell anyone who
+      // asks for version.json which release this is (T183).
+      version: { name: 'lumarack' },
       // Absolute asset paths, so the fallback page works at any depth.
       paths: { relative: false },
       // Hashes for SvelteKit's inline bootstrap script go into a meta CSP, so

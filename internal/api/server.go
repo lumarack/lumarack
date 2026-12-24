@@ -123,11 +123,16 @@ type Config struct {
 	// HighlightRules keeps each user's keyword highlighting rules (T9.6);
 	// nil answers 500 on its routes (tests).
 	HighlightRules HighlightRules
+	// Version is this build's version, shown to signed-in users (T183).
+	Version string
 	// UserPrefs keeps each user's settings and last session (R0.10).
 	UserPrefs UserPrefs
 	// DesktopOpenLink opens an http or https link from a terminal in the
 	// default browser, after the user confirmed it; nil on the server.
 	DesktopOpenLink func(url string) error
+	// DesktopClipboard reads the clipboard's text for a paste with the right
+	// mouse button, or answers ErrClipboardNotAsked; nil on the server.
+	DesktopClipboard func(ctx context.Context) (string, error)
 	// BMC is the BMC proxy, which serves its own hosts; nil means it is
 	// off and the ticket route answers 503.
 	BMC BMCProxy
@@ -476,6 +481,9 @@ func (s *Server) routes() http.Handler {
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
+	auditH := newAuditHandlers(s.cfg.Audit, s.cfg.RBAC, s.cfg.Now, s.logger)
+	auditH.register(rt)
+	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials}).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.icons = s.cfg.Inventory
 	th.rec = s.cfg.Recordings
@@ -491,8 +499,12 @@ func (s *Server) routes() http.Handler {
 	(&runbookRunHandlers{runs: s.cfg.RunbookRuns, logger: s.logger}).register(rt)
 	(&highlightHandlers{rules: s.cfg.HighlightRules, logger: s.logger}).register(rt)
 	(&userPrefHandlers{prefs: s.cfg.UserPrefs, hosts: s.cfg.Inventory, logger: s.logger}).register(rt)
+	rt.handle("GET /api/about", authenticated(), s.about)
 	if s.cfg.Desktop != nil && s.cfg.DesktopOpenLink != nil {
 		(&linkHandlers{open: s.cfg.DesktopOpenLink, logger: s.logger}).register(rt)
+	}
+	if s.cfg.Desktop != nil && s.cfg.DesktopClipboard != nil {
+		newClipboardHandlers(s.cfg.DesktopClipboard, s.logger, s.cfg.Now).register(rt)
 	}
 	if s.cfg.terminalCheckInterval > 0 {
 		th.checkIn = s.cfg.terminalCheckInterval

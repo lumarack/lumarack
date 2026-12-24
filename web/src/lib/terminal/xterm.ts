@@ -47,6 +47,8 @@ export interface Xterm extends RecordSource {
   paste(text: string): void;
   /** The remote turned bracketed paste on (ESC[?2004h), so a paste waits for Enter (T9.5). */
   readonly bracketedPaste: boolean;
+  /** The remote program takes mouse clicks itself (vim, tmux, htop). */
+  readonly mouseReporting: boolean;
   fit(): void;
   readonly cols: number;
   readonly rows: number;
@@ -215,6 +217,9 @@ export async function createXterm(el: HTMLElement, fontSize = 14): Promise<Xterm
     paste: (text) => term.paste(text),
     get bracketedPaste() {
       return term.modes.bracketedPasteMode;
+    },
+    get mouseReporting() {
+      return term.modes.mouseTrackingMode !== 'none';
     },
     fit: () => {
       if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit();

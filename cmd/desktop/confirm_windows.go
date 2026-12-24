@@ -108,11 +108,8 @@ func withCommonControls6(f func() error) error {
 func confirmLocalTerminal(context.Context) (bool, error) {
 	// The dialog belongs to the app's window when that is in front.
 	owner := syswin.GetForegroundWindow()
-	var pid uint32
-	if owner != 0 {
-		if _, err := syswin.GetWindowThreadProcessId(owner, &pid); err != nil || pid != syswin.GetCurrentProcessId() {
-			owner = 0
-		}
+	if !inFront(owner) {
+		owner = 0
 	}
 	return confirmDialog(owner, nil)
 }

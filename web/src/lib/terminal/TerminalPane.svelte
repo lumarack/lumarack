@@ -28,6 +28,7 @@
   import X from '@lucide/svelte/icons/x';
   import { onMount, tick, untrack } from 'svelte';
   import { getApi, type SocketTicket } from '../api';
+  import { readClipboard, terminalPasteKeys } from '../clipboard';
   import { getShell } from '../shell';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
@@ -63,6 +64,7 @@
   import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
+  import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
   import type { Xterm } from './xterm';
 
   interface Props {
@@ -76,6 +78,8 @@
     onSplit?: (edge: Edge) => void;
     /** Closes this pane; absent when it is the tab's only pane. */
     onClose?: () => void;
+    /** Move to own tab and Unsplit all; absent where they do not apply. */
+    ownTab?: OwnTab;
     /** Told whether the server records this pane's terminal (T8.D3). */
     onRecording?: (recording: boolean) => void;
     /** Keys the workspace handles (tab shortcuts); xterm leaves them alone. */
@@ -117,6 +121,7 @@
     isShortcut,
     onSplit,
     onClose,
+    ownTab,
     onRecording,
     onReconnect,
     onShowHostKey,
@@ -300,7 +305,41 @@
     reconnector.used();
   }
 
-  const onPointer = () => used();
+  const onPointer = (e: Event) => {
+    used();
+  };
+
+  /** The mouse asked for the next context menu, not the keyboard's Menu key. */
+  let rightPressed = false;
+
+  /**
+   * On mousedown, which the scrollbar suppresses together with its mouseup:
+   * a press there must not wait for some later one and copy then.
+   */
+  const onPress = (e: MouseEvent) => {
+    rightPressed = e.button === 2 || (e.button === 0 && e.ctrlKey);
+    if (e.button === 0) pressed(e.shiftKey);
+  };
+
+  /**
+   * Whether the left button's press selects here. While a program takes the
+   * mouse, only Shift does: any other click leaves an older selection, whose
+   * text the host can rewrite, and must not copy it (T100).
+   */
+  let selecting = false;
+
+  /** The button may come up outside the pane, so the window is asked. */
+  function pressed(shift: boolean) {
+    selecting = !term?.mouseReporting || shift;
+    window.addEventListener('mouseup', released);
+  }
+
+  function released(e: MouseEvent) {
+    if (e.button !== 0) return;
+    window.removeEventListener('mouseup', released);
+    if (notice === noSelection) notice = '';
+    if (settings.copyOnSelect && selecting) queueMicrotask(() => void copy(term?.selection() ?? ''));
+  }
 
   // Terminal comforts (R0.10). Each needs the user's own key or mouse:
   // nothing the host prints can copy, paste or open anything (T100, T101).
@@ -341,22 +380,28 @@
     onExplain?.(text);
   }
 
-  const onMouseup = () => {
-    if (notice === noSelection) notice = '';
-    if (settings.copyOnSelect) queueMicrotask(() => void copy(term?.selection() ?? ''));
-  };
-
+  /**
+   * The right mouse button pastes. A program that takes mouse clicks itself
+   * (vim, tmux) gets this one too, as in other terminals; with Shift the
+   * click is the terminal's again and pastes.
+   */
   async function onContextmenu(e: MouseEvent) {
-    if (!settings.rightClickPaste) return;
+    const mouse = rightPressed;
+    rightPressed = false;
+    if (!settings.rightClickPaste || !mouse) return;
     e.preventDefault();
-    let text: string;
-    try {
-      text = await navigator.clipboard.readText();
-    } catch {
-      notice = 'The browser did not allow reading the clipboard. Paste with the keyboard.';
+    if (term?.mouseReporting && !e.shiftKey) return;
+    const asked = session;
+    if (asked?.phase !== 'connected') return;
+    const clip = await readClipboard(api, webview, `Press ${terminalPasteKeys()} to paste.`);
+    // Only into the session it was asked for: a reconnect is another shell.
+    if (session !== asked) return;
+    if ('problem' in clip) {
+      notice = clip.problem;
       return;
     }
-    pasteFrom(text);
+    pasteFrom(clip.text);
+    if (pasteText === null) term?.focus();
   }
 
   /** Text dropped on the terminal is a paste; the app's own drags are not text. */
@@ -452,7 +497,7 @@
     el.addEventListener('focusout', onFocusout);
     el.addEventListener('paste', onPaste, true);
     el.addEventListener('pointerdown', onPointer, true);
-    el.addEventListener('mouseup', onMouseup);
+    el.addEventListener('mousedown', onPress, true);
     el.addEventListener('contextmenu', onContextmenu);
     el.addEventListener('dragover', onDrop);
     el.addEventListener('drop', onDrop);
@@ -592,7 +637,8 @@
       el.removeEventListener('focusout', onFocusout);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('pointerdown', onPointer, true);
-      el.removeEventListener('mouseup', onMouseup);
+      el.removeEventListener('mousedown', onPress, true);
+      window.removeEventListener('mouseup', released);
       el.removeEventListener('contextmenu', onContextmenu);
       el.removeEventListener('dragover', onDrop);
       el.removeEventListener('drop', onDrop);
@@ -765,6 +811,7 @@
         <Rows2 size={16} aria-hidden="true" />
       </button>
     {/if}
+    {#if ownTab}<OwnTabButtons {ownTab} name={tab.hostName} />{/if}
     {#if onClose}
       <button type="button" class="act" aria-label="Close pane on {tab.hostName}" title="Close pane (Alt+Shift+W)" onclick={onClose}>
         <X size={16} aria-hidden="true" />

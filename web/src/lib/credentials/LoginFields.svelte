@@ -20,10 +20,12 @@
     /** The workspace's stored logins, to offer one with the same user name. */
     profiles?: Profile[] | null;
     onUse?: (id: string) => void;
+    /** Only the choice of the key the server makes: the type of login is fixed by the caller. */
+    keyOnly?: boolean;
     error?: string;
   }
 
-  let { kind, draft = $bindable(), fixedType, fixedUser, profiles = null, onUse, error = '' }: Props = $props();
+  let { kind, draft = $bindable(), fixedType, fixedUser, profiles = null, onUse, keyOnly = false, error = '' }: Props = $props();
 
   const uid = $props.id();
   const type = $derived<SecretType>(fixedType ?? (kind === 'ssh' ? draft.secretType : 'password'));
@@ -64,7 +66,7 @@
     </div>
   {/if}
 {/if}
-{#if kind === 'ssh' && !fixedType}
+{#if kind === 'ssh' && !fixedType && !keyOnly}
   <div class="lr-field">
     <label class="lr-field__label" for="{uid}-type">Log in with</label>
     <select
@@ -93,7 +95,8 @@
       <option value="rsa4096">RSA 4096</option>
     </select>
     <p id="{uid}-generate-help" class="lr-field__help">
-      After saving you get the public half to add on the server. Choose RSA only for devices that do not accept Ed25519.
+      {keyOnly ? 'The server makes the key and stores it encrypted.' : 'After saving you get the public half to add on the server.'}
+      Choose RSA only for devices that do not accept Ed25519.
     </p>
   </div>
 {:else}

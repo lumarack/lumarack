@@ -2,7 +2,9 @@
   One side of the file view: whose files and their environment, the path, the
   actions, and the listing. The listing is a grid that works by keyboard:
   arrows move, Space selects, Enter opens, Backspace goes up, F2 renames,
-  Delete deletes, F5 copies to the other side, F7 makes a folder. Every name,
+  Delete deletes, F5 copies to the other side, F7 makes a folder, Shift+F10 or
+  the Menu key (or a right click) opens the actions. The rows the actions apply
+  to are one list (side.targets): highlighted, aria-selected and named. Every name,
   link target and path is Svelte text (T21); an entry with an unsafe name has
   no actions.
 -->
@@ -10,6 +12,7 @@
   import { apiHref } from '../team/team';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import DownloadIcon from '@lucide/svelte/icons/download';
   import FileIcon from '@lucide/svelte/icons/file';
   import FilePen from '@lucide/svelte/icons/file-pen';
   import Folder from '@lucide/svelte/icons/folder';
@@ -26,6 +29,7 @@
   import { errorText, getApi } from '../api';
   import { getShell } from '../shell';
   import { saveText, savesInGo } from '../save/save';
+  import Menu, { type MenuItem } from '../components/Menu.svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -78,13 +82,36 @@
   /** What became of a download that Go saves. */
   let saving = $state('');
 
-  async function save(r: Row) {
+  /** Downloads files one after another; a failure or a closed Save panel ends the row. */
+  async function download(rows: Row[]) {
     if (!host || saving === 'Saving…') return;
+    // Taken now: the side may show another folder before the last one starts.
+    const files = rows.map((r) => ({ name: r.name, from: downloadHref(host, side.join(r.name)) }));
     side.notice = '';
+    if (!native) {
+      for (const [i, f] of files.entries()) {
+        // A browser drops downloads started in the same instant.
+        if (i > 0) await new Promise((done) => setTimeout(done, 300));
+        const a = document.createElement('a');
+        a.href = apiHref(f.from);
+        a.download = '';
+        document.body.append(a);
+        a.click();
+        a.remove();
+      }
+      return;
+    }
     saving = 'Saving…';
-    const out = await saveText(api, downloadHref(host, side.join(r.name)), r.name);
-    saving = out.failed ? '' : out.text;
-    if (out.failed) side.notice = out.text;
+    let saved = 0;
+    let last = '';
+    for (const f of files) {
+      const out = await saveText(api, f.from, f.name);
+      if (out.failed) side.notice = files.length === 1 ? out.text : `${f.name}: ${out.text}`;
+      if (out.failed || !out.text) break;
+      last = out.text;
+      saved++;
+    }
+    saving = saved > 1 ? `Saved ${saved} files.` : last;
   }
 
   const uid = $props.id();
@@ -93,6 +120,16 @@
   const targets = $derived(side.targets);
   const one = $derived(targets.length === 1 ? targets[0] : null);
   const chmodable = $derived(targets.filter((r) => r.kind === 'file' || r.kind === 'dir'));
+  /** The same rows by name: what is highlighted and said to be selected. */
+  const picked = $derived(new Set(targets.map((r) => r.name)));
+  const chosenText = $derived(
+    targets.length === 0 ? 'Nothing selected' : one ? `"${one.name}" selected` : `${targets.length} items selected`,
+  );
+  const downloadBlocked = $derived.by(() => {
+    if (targets.length === 0) return 'Select a file first.';
+    if (targets.some(opens)) return 'Folders cannot be downloaded. Select files only.';
+    return targets.every(isFile) ? '' : 'Only files can be downloaded.';
+  });
   /** The row that holds the tab stop. */
   const stop = $derived(shown.some((r) => r.name === side.cursor) ? side.cursor : (shown[0]?.name ?? ''));
   const env = $derived(host?.environment ?? null);
@@ -165,10 +202,45 @@
     (e.currentTarget as HTMLElement).focus();
   }
 
+  let menu = $state<{ label: string; items: MenuItem[]; at: { x: number; y: number } } | null>(null);
+
+  function menuItems(): MenuItem[] {
+    const out: MenuItem[] = [];
+    const rows = targets;
+    const r = one;
+    if (r && opens(r)) out.push({ id: 'open', label: 'Open', icon: Folder, run: () => go(side.join(r.name), true) });
+    if (!side.ready) return out;
+    if (r && host && isFile(r)) out.push({ id: 'edit', label: 'Edit', icon: FilePen, run: () => onEdit(r.name) });
+    if (host && !downloadBlocked) out.push({ id: 'download', label: 'Download', icon: DownloadIcon, run: () => void download(rows) });
+    if (onCopy) out.push({ id: 'copy', label: 'Copy to other side', icon: ArrowLeftRight, run: () => onCopy(rows) });
+    if (r) out.push({ id: 'rename', label: 'Rename', icon: Pencil, separator: out.length > 0, run: () => startName(r) });
+    if (host && chmodable.length > 0) out.push({ id: 'modes', label: 'Permissions', icon: KeyRound, run: startModes });
+    out.push({ id: 'delete', label: 'Delete', icon: Trash, danger: true, separator: true, run: () => (deleting = rows) });
+    return out;
+  }
+
+  /** The menu for a row: one outside the selection is selected first. */
+  function openMenu(r: Row, el: HTMLElement, at?: { x: number; y: number }) {
+    if (r.unsafe) return;
+    if (!picked.has(r.name)) side.marked.clear();
+    side.cursor = r.name;
+    el.focus();
+    const items = menuItems();
+    if (items.length === 0) return;
+    const box = el.getBoundingClientRect();
+    const label = one ? `Actions on ${one.name}` : `Actions on ${targets.length} items`;
+    menu = { label, items, at: at ?? { x: box.left, y: box.bottom } };
+  }
+
+  function contextMenu(e: MouseEvent, r: Row) {
+    e.preventDefault();
+    openMenu(r, e.currentTarget as HTMLElement, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : undefined);
+  }
+
   function activate(r: Row, keys: boolean) {
     if (opens(r)) go(side.join(r.name), keys);
     else if (isFile(r) && host) {
-      if (native) void save(r);
+      if (native) void download([r]);
       else grid?.querySelector<HTMLAnchorElement>('tbody tr[tabindex="0"] a')?.click();
     }
   }
@@ -178,6 +250,13 @@
     const at = shown.findIndex((r) => r.name === stop);
     const row = shown[at];
     const onControl = e.target instanceof Element && !!e.target.closest('a, button');
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const tr = (e.target as Element).closest<HTMLElement>('tbody tr');
+      if (!tr) return;
+      e.preventDefault();
+      if (row) openMenu(row, tr);
+      return;
+    }
     const actions: Record<string, (() => void) | undefined> = {
       ArrowDown: () => void move(at + 1, e.shiftKey),
       ArrowUp: () => void move(at - 1, e.shiftKey),
@@ -369,6 +448,11 @@
         {/if}
       {/each}
     {/if}
+    {#if host}
+      <Button disabled={!side.ready || !!downloadBlocked} disabledReason={side.ready ? downloadBlocked : undefined} onclick={() => void download(targets)}>
+        {#snippet icon()}<DownloadIcon />{/snippet}Download
+      </Button>
+    {/if}
     {#if onCopy}
       <Button title="Copy to the other side (F5)" disabled={!side.ready || targets.length === 0} onclick={() => onCopy(targets)}>
         {#snippet icon()}<ArrowLeftRight />{/snippet}Copy to other side
@@ -382,6 +466,7 @@
     {/if}
     <Button title="Delete (Delete)" disabled={!side.ready || targets.length === 0} onclick={() => (deleting = targets)}>{#snippet icon()}<Trash />{/snippet}Delete</Button>
     <label class="check small"><input type="checkbox" bind:checked={side.showHidden} /> Show hidden files</label>
+    <span class="chosen small" aria-live="polite">{chosenText}</span>
   </div>
 
   {#if side.notice}<p class="notice small" role="alert">{side.notice}</p>{/if}
@@ -432,11 +517,12 @@
               class="lr-hostrow"
               class:unsafe={r.unsafe}
               tabindex={r.name === stop ? 0 : -1}
-              aria-selected={side.marked.has(r.name)}
+              aria-selected={picked.has(r.name)}
               draggable={!r.unsafe && !!onCopy}
               onclick={(e) => click(e, r)}
               ondblclick={(e) => !(e.target as Element).closest('a, button') && activate(r, false)}
               onfocus={() => (side.cursor = r.name)}
+              oncontextmenu={(e) => contextMenu(e, r)}
               ondragstart={(e) => dragStart(e, r)}
               ondragend={() => onDragRows(null)}
             >
@@ -445,7 +531,7 @@
                 {#if opens(r)}
                   <button type="button" class="entry mono-small" tabindex="-1" onclick={() => go(full)}>{r.name}{link}</button>
                 {:else if isFile(r) && host && native}
-                  <button type="button" class="entry mono-small" tabindex="-1" aria-label="Download {r.name}" onclick={() => save(r)}>{r.name}{link}</button>
+                  <button type="button" class="entry mono-small" tabindex="-1" aria-label="Download {r.name}" onclick={() => download([r])}>{r.name}{link}</button>
                 {:else if isFile(r) && host}
                   <a class="entry mono-small" tabindex="-1" draggable="false" href={apiHref(downloadHref(host, full))} download="" aria-label="Download {r.name}">{r.name}{link}</a>
                 {:else}
@@ -467,6 +553,12 @@
     {/if}
   </div>
 </div>
+
+{#if menu}
+  {#key menu}
+    <Menu label={menu.label} items={menu.items} at={menu.at} onClose={() => (menu = null)} />
+  {/key}
+{/if}
 
 {#if naming}
   <Dialog title={naming.row ? `Rename ${naming.row.name}` : `New folder on ${side.label}`} onClose={() => (naming = null)}>
@@ -646,5 +738,25 @@
 
   .unsafe td {
     color: var(--ink-200);
+  }
+
+  /* A selected row (the tint of the design system) also has a bar and bold
+     text, so it is told apart by more than colour. */
+  tbody tr[aria-selected='true'] td:first-child {
+    box-shadow: inset 4px 0 0 var(--accent-text);
+  }
+
+  tbody tr[aria-selected='true'] .name-cell {
+    font-weight: 600;
+  }
+
+  tbody tr[aria-selected='true'] .entry {
+    font-weight: 600;
+  }
+
+  .chosen {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink-100);
   }
 </style>

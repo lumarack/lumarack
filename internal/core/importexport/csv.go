@@ -6,12 +6,12 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/csvsafe"
 )
 
 // csvHeader is the fixed first row of a CSV file. One row is one endpoint;
@@ -36,28 +36,12 @@ const (
 	csvColumns
 )
 
-// injectionLeads are the first characters a spreadsheet may read as a
-// formula (T35), with line breaks and the full-width forms of = + - @
-// (U+FF1D, U+FF0B, U+FF0D, U+FF20), plus the quote that neutralising adds,
-// so that a genuine leading quote survives a round trip.
-var injectionLeads = []rune{'=', '+', '-', '@', '\t', '\r', '\n', '\'', 0xff1d, 0xff0b, 0xff0d, 0xff20}
-
-func leadsInjection(s string) bool {
-	r, _ := utf8.DecodeRuneInString(s)
-	return s != "" && slices.Contains(injectionLeads, r)
-}
-
-// neutralise prefixes a cell that starts with an injection lead with "'".
-func neutralise(s string) string {
-	if leadsInjection(s) {
-		return "'" + s
-	}
-	return s
-}
+// neutralise prefixes a cell that starts like a formula with "'" (T35).
+func neutralise(s string) string { return csvsafe.Cell(s) }
 
 // unneutralise removes exactly one "'" that neutralise added.
 func unneutralise(s string) string {
-	if len(s) >= 2 && s[0] == '\'' && leadsInjection(s[1:]) {
+	if len(s) >= 2 && s[0] == '\'' && csvsafe.Leads(s[1:]) {
 		return s[1:]
 	}
 	return s
@@ -99,22 +83,8 @@ func splitPath(s string) ([]string, bool) {
 	return append(path, cur.String()), true
 }
 
-// writeRow writes one record with every field quoted. encoding/csv quotes
-// only fields holding a comma, quote or line break, but spreadsheets in
-// locales whose list separator is ";" split unquoted fields on ";", and the
-// cell after it could start a formula (T35). A quoted field stays one cell
-// whatever the separator.
-func writeRow(w *bufio.Writer, row []string) {
-	for i, c := range row {
-		if i > 0 {
-			_ = w.WriteByte(',')
-		}
-		_ = w.WriteByte('"')
-		_, _ = w.WriteString(strings.ReplaceAll(c, `"`, `""`))
-		_ = w.WriteByte('"')
-	}
-	_ = w.WriteByte('\n')
-}
+// writeRow writes one record with every field quoted (T35).
+func writeRow(w *bufio.Writer, row []string) { csvsafe.WriteRow(w, row) }
 
 // WriteCSV writes d's hosts as CSV with every cell neutralised and quoted
 // (T35). Write errors are reported by the final flush.

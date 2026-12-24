@@ -26,16 +26,19 @@ import (
 // TestScopedMemberRoutes's not-found answer for folder B's IDs.
 var scopedRoutes = map[string]string{
 	// T10.1b1a: the inventory and organization reads.
-	"GET /api/workspaces/{workspace}/folders":                     "workspace(view).scoped(list)",
-	"GET /api/workspaces/{workspace}/folders/{folder}/settings":   "workspace(view).scoped(folder {folder})",
-	"GET /api/workspaces/{workspace}/hosts":                       "workspace(view).scoped(list)",
-	"POST /api/workspaces/{workspace}/hosts/filter":               "workspace(view).scoped(query)",
-	"GET /api/workspaces/{workspace}/hosts/{host}":                "workspace(view).scoped(host {host})",
-	"GET /api/workspaces/{workspace}/hosts/{host}/settings":       "workspace(view).scoped(host {host})",
-	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints":      "workspace(view).scoped(host {host})",
-	"GET /api/workspaces/{workspace}/tags":                        "workspace(view).scoped(list)",
-	"GET /api/workspaces/{workspace}/smart-folders":               "workspace(view).scoped(list)",
-	"GET /api/workspaces/{workspace}/smart-folders/{smart}/hosts": "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/folders":                   "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/folders/{folder}/settings": "workspace(view).scoped(folder {folder})",
+	"GET /api/workspaces/{workspace}/hosts":                     "workspace(view).scoped(list)",
+	"POST /api/workspaces/{workspace}/hosts/filter":             "workspace(view).scoped(query)",
+	"GET /api/workspaces/{workspace}/hosts/{host}":              "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/settings":     "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints":    "workspace(view).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/tags":                      "workspace(view).scoped(list)",
+	// R0.14: the report names only hosts the visible set shows, and no profile.
+	"GET /api/workspaces/{workspace}/reports/hosts-without-login":     "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/reports/hosts-without-login/csv": "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/smart-folders":                   "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/smart-folders/{smart}/hosts":     "workspace(view).scoped(list)",
 	// T10.1b1b: the inventory and organization writes. Creates check the
 	// folder their body names in the core service; moves and folder
 	// deletes also check the parent and the destination there, and every

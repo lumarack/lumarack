@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/lumarack/lumarack/internal/api"
 	"github.com/lumarack/lumarack/internal/desktop"
 )
 
@@ -43,6 +46,31 @@ func TestWindowOptions(t *testing.T) {
 	checkPlatformOptions(t, main)
 	if main.HTML != "" || main.JS != "" || main.CSS != "" {
 		t.Fatal("a window injects content")
+	}
+}
+
+// The WebView never gets the clipboard (TestWindowOptions): only a paste the
+// user can have asked for just now reads it, in Go (T176).
+func TestClipboardText(t *testing.T) {
+	t.Parallel()
+	reads := 0
+	asked, ok := false, true
+	f := clipboardText(func() bool { return asked }, func() (string, bool) { reads++; return "text", ok })
+	if s, err := f(t.Context()); !errors.Is(err, api.ErrClipboardNotAsked) || s != "" || reads != 0 {
+		t.Fatalf("unasked: %q %v, %d reads", s, err, reads)
+	}
+	asked = true
+	if s, err := f(t.Context()); err != nil || s != "text" || reads != 1 {
+		t.Fatalf("asked: %q %v", s, err)
+	}
+	ok = false
+	if s, err := f(t.Context()); err == nil || s != "" {
+		t.Fatalf("no text: %q %v", s, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f(ctx); !errors.Is(err, context.Canceled) || reads != 2 {
+		t.Fatalf("cancelled: %v, %d reads", err, reads)
 	}
 }
 

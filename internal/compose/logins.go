@@ -14,5 +14,5 @@ import (
 // (R0.13).
 func Logins(creds *credential.Service, inv *inventory.Service, authz *rbac.Service, ssh *sshx.Service, bmc *redfish.Service,
 	vnc *remotex.Service) *login.Service {
-	return &login.Service{Creds: creds, Inv: inv, Authz: authz, SSH: ssh, BMC: bmc, VNC: vnc}
+	return &login.Service{Creds: creds, Inv: inv, Authz: authz, SSH: ssh, BMC: bmc, VNC: vnc, Keys: ssh}
 }

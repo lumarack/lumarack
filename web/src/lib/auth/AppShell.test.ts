@@ -851,7 +851,7 @@ describe('user menu', () => {
     fakeServer(signedIn(operator, 'operator'));
     start();
     const menu = await menuOf('oper');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Reports', 'About']);
     expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
     expect(sections()).toEqual(links);
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
@@ -862,7 +862,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Members', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Members', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
     expect(sections()).toEqual(links);
@@ -876,8 +876,25 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Administration']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
+  });
+
+  it('offers the reports to every member, and the audit log to workspace admins', async () => {
+    history.replaceState(null, '', '/?w=w1');
+    fakeServer(signedIn(operator, 'admin'));
+    start();
+    const menu = await menuOf('oper');
+    expect(within(menu).getByRole('menuitem', { name: 'Reports' })).toHaveAttribute('href', '/reports?w=w1');
+    expect(within(menu).getByRole('menuitem', { name: 'Audit log' })).toHaveAttribute('href', '/audit?w=w1');
+    history.replaceState(null, '', '/');
+  });
+
+  it('offers neither without a workspace, but About is always last', async () => {
+    fakeServer({ ...signedIn(operator, 'viewer'), 'GET /api/workspaces': { status: 200, body: { workspaces: [] } } });
+    start();
+    await screen.findByText('Workspace content');
+    expect(itemNames(await openMenu('oper'))).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'About']);
   });
 
   it('toggles the theme', async () => {

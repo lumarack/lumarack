@@ -56,13 +56,50 @@ describe('the Settings page', () => {
   it('puts everything back after a confirmation', async () => {
     document.documentElement.dataset.theme = 'paper';
     const server = start();
-    const copy = screen.getByLabelText<HTMLInputElement>('Copy what you select');
-    await waitFor(() => expect(copy.checked).toBe(true));
+    const lines = screen.getByLabelText<HTMLInputElement>('Scrollback lines');
+    await waitFor(() => expect(lines.value).toBe('2000'));
     await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
     const dialog = await screen.findByRole('dialog', { name: 'Reset every setting?' });
+    expect(within(dialog).getByRole('button', { name: 'Reset' })).toHaveClass('lr-btn--danger');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset' }));
-    await waitFor(() => expect(copy.checked).toBe(false));
+    await waitFor(() => expect(server.bodyOf('DELETE', path)).toBeDefined());
+    expect(lines.value).toBe('5000');
+    expect(await screen.findByText('Every setting is back to its default.')).toBeInTheDocument();
     expect(document.documentElement.dataset.theme).toBeUndefined();
     await waitFor(() => expect(server.bodyOf('DELETE', path)).toBeDefined());
+  });
+
+  it('has Reset to defaults below the settings, as a secondary button', async () => {
+    const server = start();
+    const reset = screen.getByRole('button', { name: 'Reset to defaults' });
+    expect(reset).toHaveClass('lr-btn--secondary');
+    expect(reset.closest('header')).toBeNull();
+    const about = screen.getByRole('region', { name: 'About' });
+    expect(about.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(reset).toBeEnabled());
+    await fireEvent.click(reset);
+    const dialog = await screen.findByRole('dialog', { name: 'Reset every setting?' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('shows the defaults, and stores an explicit false when one is turned off', async () => {
+    const server = fakeServer({
+      [`GET ${path}`]: { status: 200, body: { settings: {} } },
+      [`PUT ${path}`]: { status: 204 },
+      'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
+    });
+    render(SettingsScreen, { context: apiContext(new Api(() => {})) });
+    const copy = screen.getByLabelText<HTMLInputElement>('Copy what you select');
+    const paste = screen.getByLabelText<HTMLInputElement>('Paste with the right mouse button');
+    await waitFor(() => expect(copy).toBeEnabled());
+    expect([copy.checked, paste.checked]).toEqual([true, true]);
+    const click = screen.getByLabelText<HTMLSelectElement>('A click on a host');
+    expect(click.value).toBe('details');
+    expect(click.selectedOptions[0]).toHaveTextContent('(default)');
+    await fireEvent.click(copy);
+    await fireEvent.click(paste);
+    await waitFor(() => expect(server.bodyOf('PUT', path)).toEqual({ copyOnSelect: false, rightClickPaste: false }));
+    expect([copy.checked, paste.checked]).toEqual([false, false]);
   });
 });

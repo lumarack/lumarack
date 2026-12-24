@@ -126,6 +126,7 @@ func run() error {
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
 		OpenRelease: desktop.OpenReleasePage, Windows: windows, LaunchEnv: launchEnv}
 	opts.ChooseFolder = chooseFolder(app)
+	opts.Clipboard = clipboardText(pasteAsked(app), app.Clipboard.Text)
 	platformCore(app, &opts)
 	// The WebView's isolation beyond the window options (T59, T91); the app
 	// does not run without it.
@@ -274,8 +275,9 @@ func newWindow(app *application.App, o application.WebviewWindowOptions) *applic
 // differs from the main one only in its name, its URL (built by
 // desktop.WindowURL) and the screen it opens on (TestWindowOptions).
 // Devtools, the context menu, file drop, swipe navigation and autofill
-// are off, and every permission is denied (T59); the per-platform fields
-// are set by platformWindowOptions.
+// are off, and every permission is denied (T59), reading the clipboard
+// included: a paste with the right mouse button goes through clipboardText
+// (T176). The per-platform fields are set by platformWindowOptions.
 func windowOptions(name, url string, screen *application.Screen) application.WebviewWindowOptions {
 	o := application.WebviewWindowOptions{
 		Name:                       name,

@@ -18,6 +18,7 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import ThirdPartyNotices from '../auth/ThirdPartyNotices.svelte';
   import { applyTerminalTheme, chooseTheme, type ThemeChoice } from '../shell';
   import { listFolders, listWorkspaces, type Folder, type Workspace } from '../workspace/api';
   import {
@@ -78,33 +79,15 @@
   let error = $state('');
   let saved = $state('');
   let confirmReset = $state(false);
-  /** The third-party notices, while their dialog is open. */
-  let notices = $state<string | null>(null);
-
-  /**
-   * Shown in a dialog: following the link would leave the page and end the
-   * open terminals, and the desktop window opens no new tabs. A modified
-   * click still follows it.
-   */
-  async function showNotices(e: MouseEvent) {
-    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-    e.preventDefault();
-    notices = 'Loading…';
-    let text = 'The notices could not be read.';
-    try {
-      const res = await fetch('/third-party-notices.txt', { credentials: 'same-origin', redirect: 'error' });
-      if (res.ok) text = await res.text();
-    } catch {
-      // The message above says so.
-    }
-    if (notices !== null) notices = text;
-  }
+  /** The last message is a reset's: it shows beside its button, at the bottom. */
+  let atReset = $state(false);
   let workspaces = $state<Workspace[]>([]);
   let workspace = $state('');
   let folders = $state<Folder[]>([]);
   let gen = 0;
 
   async function save(patch: Settings) {
+    atReset = false;
     saved = '';
     error = await settings.update(patch);
     if (!error) saved = 'Saved.';
@@ -124,6 +107,7 @@
   async function number(input: HTMLInputElement, key: 'fontSize' | 'scrollback', lo: number, hi: number) {
     const n = Number(input.value);
     if (input.value.trim() === '' || !Number.isInteger(n) || n < lo || n > hi) {
+      atReset = false;
       saved = '';
       error = `Give a whole number from ${lo} to ${hi}.`;
       return;
@@ -133,6 +117,7 @@
 
   async function reset() {
     confirmReset = false;
+    atReset = true;
     saved = '';
     chooseTheme('system');
     applyTerminalTheme('app');
@@ -221,13 +206,9 @@
     title={pages.settings.label}
     icon={pages.settings.icon}
     description="These settings are yours. A workspace or instance rule always wins over them."
-  >
-    {#snippet action()}
-      <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
-    {/snippet}
-  </PageHeader>
-  <p class="small muted" role="status">{saved}</p>
-  {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  />
+  <p class="small muted" role="status">{atReset ? '' : saved}</p>
+  {#if error && !atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
 
   <section aria-labelledby="{uid}-look">
     <h2 id="{uid}-look" class="heading-2">Appearance</h2>
@@ -282,6 +263,9 @@
     {@render check('blink', 'Blink the cursor', settings.cursorBlink, (x) => save({ cursorBlink: x }))}
     {@render check('copy', 'Copy what you select', settings.copyOnSelect, (x) => save({ copyOnSelect: x }))}
     {@render check('paste', 'Paste with the right mouse button', settings.rightClickPaste, (x) => save({ rightClickPaste: x }))}
+    <p class="lr-field__help">
+      In a program that uses the mouse itself, such as vim or tmux, hold Shift to select and to paste. A paste with line breaks always asks first.
+    </p>
     {@render select(
       'bell',
       'Bell',
@@ -314,10 +298,10 @@
     {@render select(
       'click',
       'A click on a host',
-      v.hostClick ?? 'terminal',
+      settings.hostClick,
       [
+        ['details', 'Shows its details; a double click opens it (default)'],
         ['terminal', 'Opens its terminal or BMC panel'],
-        ['details', 'Shows its details'],
       ],
       (x) => save({ hostClick: x as Settings['hostClick'] }),
     )}
@@ -393,6 +377,7 @@
       ],
       (x) => {
         statsSize.set(x as StatsSize);
+        atReset = false;
         error = '';
         saved = 'Saved on this device.';
       },
@@ -424,24 +409,23 @@
   <section aria-labelledby="{uid}-about">
     <h2 id="{uid}-about" class="heading-2">About</h2>
     <p class="body">
-      <a href="/third-party-notices.txt" target="_blank" rel="noopener" onclick={showNotices}>Third-party notices</a>: the licences of the
-      software Lumarack includes.
+      <ThirdPartyNotices />: the licences of the software Lumarack includes.
     </p>
   </section>
-</main>
 
-{#if notices !== null}
-  <Dialog title="Third-party notices" wide onClose={() => (notices = null)}>
-    <pre class="notices mono-small">{notices}</pre>
-  </Dialog>
-{/if}
+  <div class="reset">
+    <Button disabled={!settings.loaded} onclick={() => (confirmReset = true)}>{#snippet icon()}<RotateCcw />{/snippet}Reset to defaults</Button>
+    <p class="small muted" role="status">{atReset ? saved : ''}</p>
+    {#if error && atReset}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  </div>
+</main>
 
 {#if confirmReset}
   <Dialog title="Reset every setting?" onClose={() => (confirmReset = false)}>
     <p class="lr-dialog__body">Your settings go back to their defaults. Hosts, profiles and macros are not touched.</p>
     <div class="lr-dialog__actions">
       <Button onclick={() => (confirmReset = false)}>Cancel</Button>
-      <Button variant="primary" onclick={reset}>Reset</Button>
+      <Button variant="danger" onclick={reset}>Reset</Button>
     </div>
   </Dialog>
 {/if}
@@ -464,12 +448,6 @@
     margin: 0;
   }
 
-  .notices {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
   .muted {
     color: var(--ink-200);
   }
@@ -484,6 +462,14 @@
     border: 1px solid var(--border-100);
     border-radius: var(--radius-lg);
     /* Sections keep their height; the page scrolls. */
+    flex: none;
+  }
+
+  .reset {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
     flex: none;
   }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // ActionHostLogin is the audit action of assigning a login to a host, or
@@ -214,17 +215,24 @@ type LoginHost struct {
 // MaxLoginHosts bounds the hosts LoginHosts lists; the total counts all.
 const MaxLoginHosts = 1000
 
-// LoginHosts lists the hosts of the workspace that resolve profileID, by
-// name: those that name it and those that inherit it. It reads the whole
-// workspace, so the caller needs view on all of it.
-func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string) (hosts []LoginHost, total int, err error) {
+// hostLogins is a host with the profiles it logs in with. An inherited one
+// is named by a folder.
+type hostLogins struct {
+	LoginHost
+	ssh, bmc                   string
+	sshInherited, bmcInherited bool
+	vnc                        []string
+}
+
+// loginsOf calls fn for every host of the workspace, in no order.
+func (s *Service) loginsOf(ctx context.Context, workspaceID string, fn func(hostLogins)) error {
 	type folder struct {
 		parent   string
 		ssh, bmc string
 		env      string
 	}
 	folders := map[string]folder{}
-	err = s.each(ctx, `SELECT id, coalesce(parent_id, ''), coalesce(json_extract(settings, '$.ssh_credential_profile'), ''),
+	err := s.each(ctx, `SELECT id, coalesce(parent_id, ''), coalesce(json_extract(settings, '$.ssh_credential_profile'), ''),
 		coalesce(json_extract(settings, '$.bmc_credential_profile'), ''), coalesce(json_extract(settings, '$.environment'), '') FROM folders WHERE workspace_id = ?`,
 		func(rows *sql.Rows) error {
 			var id string
@@ -236,7 +244,20 @@ func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string)
 			return nil
 		}, workspaceID)
 	if err != nil {
-		return nil, 0, err
+		return err
+	}
+	vnc := map[string][]string{}
+	err = s.each(ctx, `SELECT host_id, credential_profile FROM remote_endpoints WHERE workspace_id = ? AND coalesce(credential_profile, '') <> ''`,
+		func(rows *sql.Rows) error {
+			var host, profile string
+			if err := rows.Scan(&host, &profile); err != nil {
+				return err
+			}
+			vnc[host] = append(vnc[host], profile)
+			return nil
+		}, workspaceID)
+	if err != nil {
+		return err
 	}
 	// The nearest folder that sets one wins; the walk is bounded by the
 	// number of folders, so a loop in the data ends it.
@@ -253,42 +274,152 @@ func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string)
 		}
 		return ""
 	}
-	hosts = []LoginHost{}
-	err = s.each(ctx, `SELECT h.id, h.name, coalesce(h.folder_id, ''),
+	return s.each(ctx, `SELECT h.id, h.name, coalesce(h.folder_id, ''),
 		coalesce(json_extract(h.setting_overrides, '$.ssh_credential_profile'), ''),
 		coalesce(json_extract(h.setting_overrides, '$.bmc_credential_profile'), ''),
-		coalesce(json_extract(h.setting_overrides, '$.environment'), ''),
-		EXISTS (SELECT 1 FROM remote_endpoints r WHERE r.workspace_id = ?1 AND r.host_id = h.id AND r.credential_profile = ?2)
-		FROM hosts h WHERE h.workspace_id = ?1`,
+		coalesce(json_extract(h.setting_overrides, '$.environment'), '')
+		FROM hosts h WHERE h.workspace_id = ?`,
 		func(rows *sql.Rows) error {
-			var h LoginHost
-			var folderID, ssh, bmc string
-			var vnc bool
-			if err := rows.Scan(&h.ID, &h.Name, &folderID, &ssh, &bmc, &h.Environment, &vnc); err != nil {
+			var h hostLogins
+			var folderID string
+			if err := rows.Scan(&h.ID, &h.Name, &folderID, &h.ssh, &h.bmc, &h.Environment); err != nil {
 				return err
 			}
 			if h.Environment == "" {
 				h.Environment = nearest(folderID, func(f folder) string { return f.env })
 			}
-			if ssh == profileID || bmc == profileID || vnc {
-				hosts = append(hosts, h)
-				return nil
+			if h.ssh == "" {
+				h.ssh, h.sshInherited = nearest(folderID, func(f folder) string { return f.ssh }), true
 			}
-			if ssh == "" && nearest(folderID, func(f folder) string { return f.ssh }) == profileID ||
-				bmc == "" && nearest(folderID, func(f folder) string { return f.bmc }) == profileID {
-				h.Inherited = true
-				hosts = append(hosts, h)
+			if h.bmc == "" {
+				h.bmc, h.bmcInherited = nearest(folderID, func(f folder) string { return f.bmc }), true
 			}
+			h.vnc = vnc[h.ID]
+			fn(h)
 			return nil
-		}, workspaceID, profileID)
-	if err != nil {
-		return nil, 0, err
+		}, workspaceID)
+}
+
+// uses calls fn once for every profile h logs in with; own says that the
+// host itself names it.
+func (h hostLogins) uses(fn func(profileID string, own bool)) {
+	own := map[string]bool{}
+	add := func(p string, o bool) {
+		if p != "" {
+			own[p] = own[p] || o
+		}
 	}
+	add(h.ssh, !h.sshInherited)
+	add(h.bmc, !h.bmcInherited)
+	for _, p := range h.vnc {
+		add(p, true)
+	}
+	for p, o := range own {
+		fn(p, o)
+	}
+}
+
+func sortLoginHosts(hosts []LoginHost) {
 	slices.SortFunc(hosts, func(a, b LoginHost) int {
 		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
 	})
+}
+
+// LoginHosts lists the hosts of the workspace that resolve profileID, by
+// name: those that name it and those that inherit it. It reads the whole
+// workspace, so the caller needs view on all of it.
+func (s *Service) LoginHosts(ctx context.Context, workspaceID, profileID string) (hosts []LoginHost, total int, err error) {
+	use, err := s.LoginUse(ctx, workspaceID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if hosts = use[profileID]; hosts == nil {
+		hosts = []LoginHost{}
+	}
 	total = len(hosts)
 	return hosts[:min(total, MaxLoginHosts)], total, nil
+}
+
+// LoginUse is LoginHosts for every profile that is used, by profile ID.
+func (s *Service) LoginUse(ctx context.Context, workspaceID string) (map[string][]LoginHost, error) {
+	use := map[string][]LoginHost{}
+	err := s.loginsOf(ctx, workspaceID, func(h hostLogins) {
+		h.uses(func(p string, own bool) {
+			x := h.LoginHost
+			x.Inherited = !own
+			use[p] = append(use[p], x)
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, hosts := range use {
+		sortLoginHosts(hosts)
+	}
+	return use, nil
+}
+
+// LoginGap is a host with endpoints that nothing is saved for.
+type LoginGap struct {
+	ID, Name, Environment string
+	// Kinds are the kinds of login that are missing: "ssh", "bmc", "vnc".
+	Kinds []string
+}
+
+// HostsWithoutLogin lists the hosts vis shows whose SSH, BMC or VNC
+// endpoints have no saved login, their own or inherited, by name. It names
+// no profile: a folder-scoped member may not see what their folders inherit.
+func (s *Service) HostsWithoutLogin(ctx context.Context, vis rbac.VisibleSet) ([]LoginGap, error) {
+	logins := map[string]hostLogins{}
+	if err := s.loginsOf(ctx, vis.WorkspaceID(), func(h hostLogins) { logins[h.ID] = h }); err != nil {
+		return nil, err
+	}
+	remote := map[string]bool{}
+	err := s.each(ctx, `SELECT DISTINCT host_id FROM remote_endpoints WHERE workspace_id = ? AND kind = 'vnc' AND coalesce(credential_profile, '') = ''`,
+		func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			remote[id] = true
+			return nil
+		}, vis.WorkspaceID())
+	if err != nil {
+		return nil, err
+	}
+	out := []LoginGap{}
+	for q := (HostQuery{Limit: MaxPage}); ; {
+		page, err := s.Hosts(ctx, vis, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range page.Hosts {
+			l, ok := logins[h.ID]
+			if !ok {
+				continue // created since
+			}
+			var kinds []string
+			has := func(kind string) bool {
+				return slices.ContainsFunc(h.Endpoints, func(e EndpointRef) bool { return e.Kind == kind })
+			}
+			if has("ssh") && l.ssh == "" {
+				kinds = append(kinds, "ssh")
+			}
+			if has("bmc") && l.bmc == "" {
+				kinds = append(kinds, "bmc")
+			}
+			if remote[h.ID] {
+				kinds = append(kinds, "vnc")
+			}
+			if len(kinds) > 0 {
+				out = append(out, LoginGap{ID: h.ID, Name: h.Name, Environment: l.Environment, Kinds: kinds})
+			}
+		}
+		if page.Next == "" {
+			return out, nil
+		}
+		q.Cursor = page.Next
+	}
 }
 
 func (s *Service) each(ctx context.Context, query string, fn func(*sql.Rows) error, args ...any) error {

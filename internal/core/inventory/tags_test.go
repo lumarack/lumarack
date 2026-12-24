@@ -74,7 +74,7 @@ func TestHostTags(t *testing.T) {
 	if err := e.s.DeleteHost(t.Context(), "u", ws, h2.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.org.DeleteWorkspace(t.Context(), "actor", ws); err != nil {
+	if err := e.org.DeleteWorkspace(t.Context(), "actor", ws, nil); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 }

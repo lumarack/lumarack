@@ -752,7 +752,11 @@ func (rt *router) authorize(w http.ResponseWriter, r *http.Request, sess auth.Se
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
 	case errors.Is(err, rbac.ErrTOTPRequired):
 		rt.deny(r, sess, a, ws, "totp_required")
-		writeErrorCode(w, http.StatusForbidden, codeTOTPRequired, "This workspace requires two-factor login. Set it up to continue.")
+		msg := "This workspace requires two-factor login. Set it up to continue."
+		if ws == "" {
+			msg = "The log holds a workspace that requires two-factor login. Set it up to continue."
+		}
+		writeErrorCode(w, http.StatusForbidden, codeTOTPRequired, msg)
 	case errors.Is(err, rbac.ErrForbidden):
 		rt.deny(r, sess, a, ws, "forbidden")
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")

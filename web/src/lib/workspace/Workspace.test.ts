@@ -102,6 +102,18 @@ describe('workspace', () => {
     expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
   });
 
+  it('has no picker with only one workspace, and keeps its name as a title', async () => {
+    fakeServer({
+      'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w2', name: 'Lab', color: '', role: 'viewer' }] } },
+      'GET /api/workspaces/w2/folders': { status: 200, body: { folders: [] } },
+      'GET /api/workspaces/w2/smart-folders': noSmart,
+    });
+    start();
+    await tree();
+    expect(screen.queryByLabelText('Workspace')).not.toBeInTheDocument();
+    expect(screen.getByTitle('Workspace: Lab')).toBeInTheDocument();
+  });
+
   it('says so when the user has no workspace', async () => {
     fakeServer({ 'GET /api/workspaces': { status: 200, body: { workspaces: [] } } });
     start();

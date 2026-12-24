@@ -10,7 +10,7 @@ import (
 
 // allPermissions are the ten workspace permissions.
 var allPermissions = []Permission{PermView, PermConnect, PermPower, PermEdit, PermViewCredentials,
-	PermManageWorkspace, PermManageCredentials, PermTrustHostKeys, PermViewRecordings, PermRunFleet}
+	PermManageWorkspace, PermManageCredentials, PermTrustHostKeys, PermViewRecordings, PermRunFleet, PermViewAudit}
 
 // tree builds, in workspace ws, the folders R > A > A1 > A1x and R > B,
 // with host h-<folder> in each and h-root in no folder.

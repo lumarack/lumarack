@@ -40,6 +40,7 @@ type Inventory interface {
 	UpdateEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string, u inventory.EndpointUpdate) (inventory.Endpoint, error)
 	DeleteEndpoint(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 	LoginHosts(ctx context.Context, workspaceID, profileID string) ([]inventory.LoginHost, int, error)
+	reportHosts
 	Endpoints(ctx context.Context, workspaceID, hostID string) ([]inventory.Endpoint, error)
 	CreateSmartFolder(ctx context.Context, actorID, workspaceID, name string, f inventory.Filter) (inventory.SmartFolder, error)
 	UpdateSmartFolder(ctx context.Context, actorID, workspaceID, smartID string, u inventory.SmartFolderUpdate) (inventory.SmartFolder, error)

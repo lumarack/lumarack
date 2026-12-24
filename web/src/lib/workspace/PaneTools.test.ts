@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inlineStyles, itemNames, openMenu } from '../menu.test-util';
 import { defaultPaneWidth, maxPaneWidth, minPaneWidth } from '../shell';
 import { FakeSocket, stubSockets } from '../terminal/fake-socket.test-util';
-import { hostRow, item, listed, menu, openUnfiled, press, settle, specs, start, stubOpen, ws, type Options } from './connect.test-util';
+import { detailPane, hostRow, item, listed, menu, openUnfiled, press, settle, specs, start, stubOpen, ws, type Options } from './connect.test-util';
 
 vi.mock('$app/navigation', () => ({ replaceState: vi.fn(), pushState: vi.fn(), goto: vi.fn() }));
 vi.mock('../terminal/xterm', () => ({
@@ -85,8 +85,8 @@ describe('Add and Tools', () => {
 describe('row menu', () => {
   it('lists a host’s connections and changes to an operator', async () => {
     await ready({ runFleet: true });
-    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Add to favourites', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Select for editing', 'Delete…']);
-    expect(await names('Actions for none-01')).toEqual(['Add to favourites', 'Run command…', 'Rename…', 'Duplicate', 'Move to…', 'Select for editing', 'Delete…']);
+    expect(await names('Actions for both-01')).toEqual(['Open terminal', 'Open files', 'Open BMC panel', 'Add to favourites', 'Run command…', 'Rename…', 'Edit endpoints…', 'SSH settings…', 'Duplicate', 'Move to…', 'Select for editing', 'Delete…']);
+    expect(await names('Actions for none-01')).toEqual(['Add to favourites', 'Run command…', 'Rename…', 'Edit endpoints…', 'SSH settings…', 'Duplicate', 'Move to…', 'Select for editing', 'Delete…']);
   });
 
   it('offers the open terminal first once there is one', async () => {
@@ -218,6 +218,19 @@ describe('find a host', () => {
     await fireEvent.click(button, { detail: 1 });
     await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
     expect(FakeSocket.all[0].url).toContain('/hosts/h1/endpoints/e1/terminal');
+  });
+
+  it('selects a match on Space without opening it', async () => {
+    await ready({ more: { [search]: found } });
+    await type('db');
+    const button = await match();
+    button.focus();
+    // Not allowed to reach the button, which would click itself.
+    expect(await fireEvent.keyDown(button, { key: ' ' })).toBe(false);
+    expect(await fireEvent.keyUp(button, { key: ' ' })).toBe(false);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(within(detailPane()).getByRole('heading', { name: 'db-01' })).toBeInTheDocument();
   });
 
   it('only selects a match for a viewer, and says when nothing matches', async () => {

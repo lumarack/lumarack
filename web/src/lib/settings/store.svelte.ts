@@ -95,10 +95,13 @@ export class UserSettings {
   #saving: Promise<unknown> = Promise.resolve();
   /** Fields changed here since the load started: the server's copy does not undo them. */
   #changed: Settings = {};
+  /** Whether what the user saved was read. */
+  #known = $state(false);
 
   /** api is null outside the app shell: settings then last for the page only. */
   constructor(api: Api | null) {
     this.#api = api;
+    this.#known = !api;
   }
 
   load(): Promise<void> {
@@ -110,7 +113,10 @@ export class UserSettings {
       }
       const res = await this.#api.send<unknown>('GET', path);
       if (gen !== this.#generation) return;
-      if (res.ok && isObj(res.data)) this.values = { ...settingsOf(res.data.settings), ...this.#changed };
+      if (res.ok && isObj(res.data)) {
+        this.values = { ...settingsOf(res.data.settings), ...this.#changed };
+        this.#known = true;
+      }
       this.loaded = true;
     })();
     return this.#loading;
@@ -167,6 +173,7 @@ export class UserSettings {
     this.#loading = null;
     this.#changed = {};
     this.values = {};
+    this.#known = false;
     this.loaded = false;
   }
 
@@ -185,11 +192,16 @@ export class UserSettings {
   get bell(): Bell {
     return this.values.bell ?? 'off';
   }
+  /** This and the next stay off until a saved "off" could have been read. */
   get copyOnSelect() {
-    return this.values.copyOnSelect ?? false;
+    return this.values.copyOnSelect ?? this.#known;
   }
   get rightClickPaste() {
-    return this.values.rightClickPaste ?? false;
+    return this.values.rightClickPaste ?? this.#known;
+  }
+  /** What one click on a host does; a saved choice wins over the default. */
+  get hostClick(): NonNullable<Settings['hostClick']> {
+    return this.values.hostClick ?? 'details';
   }
   get recover() {
     return this.values.recover ?? true;

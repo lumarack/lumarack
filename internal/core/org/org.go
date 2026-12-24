@@ -37,6 +37,7 @@ var (
 	ErrTooDeep          = errors.New("folders nest at most 32 levels deep")
 	ErrTooMany          = errors.New("the workspace already holds the maximum number of folders")
 	ErrNotEmpty         = errors.New("only empty folders and workspaces can be deleted")
+	ErrWorkspaceChanged = errors.New("the workspace is not what the admin confirmed")
 )
 
 // ErrCorrupt means the stored folder tree has a cycle or is deeper than
@@ -45,7 +46,7 @@ var (
 var ErrCorrupt = errors.New("folder tree is corrupt")
 
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrInvalidColor, ErrInvalidSortOrder,
-	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrInvalidSettings, ErrUnknownRef, ErrProfileAssignment,
+	ErrNameTaken, ErrCycle, ErrTooDeep, ErrTooMany, ErrNotEmpty, ErrWorkspaceChanged, ErrInvalidSettings, ErrUnknownRef, ErrProfileAssignment,
 	ErrFolderPermission, ErrJumpHostPermission}
 
 func refused(err error) bool {

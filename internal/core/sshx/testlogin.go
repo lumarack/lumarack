@@ -43,7 +43,7 @@ func (s *Service) TestLogin(ctx context.Context, actorID, workspaceID, hostID, e
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
 	defer cancel()
 	if err := s.audit.Append(wctx, ev); err != nil {
-		return fmt.Errorf("writing audit event: %w", err)
+		return fmt.Errorf("%w: writing audit event: %w", ErrNotAudited, err)
 	}
 	return nil
 }
