@@ -52,12 +52,17 @@ const (
 type probe struct {
 	linux                             bool
 	user, dockerVersion, systemdLabel string
-	root                              Root
-	docker                            Docker
-	journal                           Journal
-	podman, rootless, systemd         bool
-	crontab, cron, cronTZ             bool
-	loc                               *time.Location
+	osName, kernel                    string
+	// packages is the package manager's command, or "none".
+	packages string
+	// sudo: the host has it, whether or not the login may use it.
+	sudo                      bool
+	root                      Root
+	docker                    Docker
+	journal                   Journal
+	podman, rootless, systemd bool
+	crontab, cron, cronTZ     bool
+	loc                       *time.Location
 	// zone names loc; fixed: only today's offset is known.
 	zone  string
 	fixed bool
@@ -68,7 +73,7 @@ type probe struct {
 // runProbe asks the host once. Its answers decide what is offered; the
 // scripts themselves find out again.
 func (s *Service) runProbe(ctx context.Context, c *conn) error {
-	res, err := s.run(ctx, c, sshx.ToolProbe, false, nil, nil)
+	res, err := s.run(ctx, c, sshx.ToolProbe, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -107,10 +112,12 @@ func parseProbe(out string, now time.Time) (probe, bool) {
 	yes := func(k string) bool { return kv[k] == "yes" }
 	p := probe{linux: kv["os"] == "Linux", user: short(kv["user"]), dockerVersion: short(kv["dockerversion"]),
 		systemdLabel: short(kv["systemdversion"]),
-		root:         one(kv["root"], RootNone, RootLogin, RootSudo),
-		docker:       one(kv["docker"], DockerAbsent, DockerDirect, DockerSudo, DockerDenied, DockerDown),
-		journal:      one(kv["journal"], JournalNone, JournalOwn, JournalGroup, JournalAll),
-		podman:       yes("podman"), rootless: yes("rootless"), systemd: yes("systemd"), crontab: yes("crontab"),
+		osName:       short(kv["osname"]), kernel: short(kv["kernel"]), sudo: yes("sudo"),
+		packages: one(kv["packages"], "none", "apt-get", "dnf", "yum", "zypper", "pacman", "apk"),
+		root:     one(kv["root"], RootNone, RootLogin, RootSudo),
+		docker:   one(kv["docker"], DockerAbsent, DockerDirect, DockerSudo, DockerDenied, DockerDown),
+		journal:  one(kv["journal"], JournalNone, JournalOwn, JournalGroup, JournalAll),
+		podman:   yes("podman"), rootless: yes("rootless"), systemd: yes("systemd"), crontab: yes("crontab"),
 		cron: path.IsAbs(kv["cron"]), cronTZ: yes("crontz")}
 	if strings.Contains(strings.ToLower(p.dockerVersion), "podman") {
 		// Podman under Docker's name.
@@ -183,6 +190,9 @@ type Overview struct {
 	Root Root
 	// MayChange: the policy and the caller's rights allow changes.
 	MayChange bool
+	Sudo      SudoState
+	// System and Kernel name the host's system; Packages its package manager.
+	System, Kernel, Packages string
 
 	Docker                    Docker
 	DockerVersion             string
@@ -208,9 +218,18 @@ func (s *Service) Overview(ctx context.Context, who Caller) (Overview, error) {
 		}
 		p := c.probe
 		may := m == ModeChange && rbac.CheckHost(ctx, s.cfg.Authz, who.UserID, rbac.PermChangeServerTools, who.WorkspaceID, who.HostID) == nil
-		o = Overview{Policy: m, Linux: p.linux, User: p.user, Root: p.root, MayChange: may, Docker: p.docker,
+		sudo, err := s.sudoState(ctx, who, c)
+		if err != nil {
+			return err
+		}
+		journal := p.journal
+		if journal != JournalNone && s.canRoot(c) {
+			journal = JournalAll
+		}
+		o = Overview{Policy: m, Linux: p.linux, User: p.user, Root: p.root, MayChange: may, Docker: s.docker(c), Sudo: sudo,
+			System: p.osName, Kernel: p.kernel, Packages: p.packages,
 			DockerVersion: p.dockerVersion, Podman: p.podman, Rootless: p.rootless, Systemd: p.systemd,
-			SystemdVersion: p.systemdLabel, Journal: p.journal, Crontab: p.crontab, CronRuns: p.cron, CronTZ: p.cronTZ,
+			SystemdVersion: p.systemdLabel, Journal: journal, Crontab: p.crontab, CronRuns: p.cron, CronTZ: p.cronTZ,
 			Zone: p.zone, ZoneFixed: p.fixed, Now: s.hostNow(c).In(p.loc), ClockSkew: p.skew}
 		return nil
 	})
@@ -218,3 +237,45 @@ func (s *Service) Overview(ctx context.Context, who Caller) (Overview, error) {
 }
 
 func (s *Service) hostNow(c *conn) time.Time { return s.cfg.Now().Add(c.probe.skew) }
+
+// SudoState is what the page says about sudo on the host.
+type SudoState struct {
+	// Until is when the kept password is forgotten; zero while sudo is off.
+	Until time.Time
+	// Left is the time until then by this server's clock.
+	Left time.Duration
+	// Blocked says why it cannot be turned on: "" when it can, else
+	// "not_needed", "not_installed", "not_allowed" (the host's rule),
+	// "forbidden" (the caller's right) or "wait" (too many wrong passwords).
+	Blocked string
+	Wait    time.Duration
+	// MayAllow: the caller may change the host's rule.
+	MayAllow bool
+}
+
+func (s *Service) sudoState(ctx context.Context, who Caller, c *conn) (SudoState, error) {
+	var o SudoState
+	o.MayAllow = s.cfg.Authz.Authorize(ctx, who.UserID, rbac.PermManageWorkspace, who.WorkspaceID) == nil
+	if g := s.grantOf(c.key); g != nil {
+		o.Until, o.Left = g.until, g.until.Sub(s.cfg.Now())
+		return o, nil
+	}
+	allowed, err := s.sudoAllowed(ctx, who.WorkspaceID, who.HostID)
+	if err != nil {
+		return o, err
+	}
+	o.Wait = s.SudoWait(who)
+	switch {
+	case c.probe.root != RootNone:
+		o.Blocked = "not_needed"
+	case !c.probe.sudo:
+		o.Blocked = "not_installed"
+	case rbac.CheckHost(ctx, s.cfg.Authz, who.UserID, rbac.PermUseSudo, who.WorkspaceID, who.HostID) != nil:
+		o.Blocked = "forbidden"
+	case !allowed:
+		o.Blocked = "not_allowed"
+	case o.Wait > 0:
+		o.Blocked = "wait"
+	}
+	return o, nil
+}

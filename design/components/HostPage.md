@@ -1,0 +1,11 @@
+# Host page
+
+Everything about one host in the full window (R0.16, `web/src/lib/hostpage/`).
+
+- **Head:** the open hosts as tabs (`lr-tab` with the environment's top edge), then the host's name, its `EnvironmentTag`, login and address in `mono-small`, the system, the sudo state and the connection. The environment stays on screen in every section and at every width.
+- **Sections:** a list of buttons with a 20px Lucide icon, the name, and a short note in `ink-200` ("1 failed", "12"). The current one has `accent-subtle` behind it and its icon in `accent-text`. Below 56rem the list becomes a row that scrolls.
+- **Sudo:** a closed lock and "Sudo off", or an open lock, "Sudo on" and the time that is left. The open lock also marks the host's tab. A lock on a button means that the action needs root and asks for the password.
+- **What cannot be done stays visible,** switched off, with the reason in words on the button and once below the list: "Needs root. A workspace admin has not allowed sudo on this host."
+- **Confirming:** one dialog names host, object and command, and holds everything the change needs: the host's name on prod, a tick for a risk, the sudo password. The password field is empty again as soon as it is sent.
+- **Figures:** a panel each, with the number in `heading-1` and a meter. The meter turns to `status-warn` when it needs attention; the words below say the same.
+- **Unknown is a state of its own.** What was not read is listed under "Not checked", never left out.

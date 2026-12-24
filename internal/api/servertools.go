@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -31,6 +33,19 @@ type ServerTools interface {
 	EditCrontab(ctx context.Context, who servertools.Caller, hash string, e cron.Edit, c servertools.Confirm) (servertools.Crontab, error)
 	UndoCrontab(ctx context.Context, who servertools.Caller, hash, previousHash string, c servertools.Confirm) (servertools.Crontab, error)
 	SystemCron(ctx context.Context, who servertools.Caller) (servertools.SystemCron, error)
+	Vitals(ctx context.Context, who servertools.Caller) (servertools.Vitals, error)
+	LogFiles(ctx context.Context, who servertools.Caller) (servertools.LogFiles, error)
+	LogFile(ctx context.Context, who servertools.Caller, q servertools.LogFileQuery) (servertools.Log, error)
+	Updates(ctx context.Context, who servertools.Caller) (servertools.Updates, error)
+	PlanUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice) (servertools.Plan, error)
+	RefreshUpdates(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
+	InstallUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice, hash string, removals bool, c servertools.Confirm) error
+	RestartHost(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
+	TurnOnSudo(ctx context.Context, who servertools.Caller, password []byte, valid func(context.Context) bool) (time.Time, error)
+	TurnOffSudo(who servertools.Caller, left bool)
+	SudoWait(who servertools.Caller) time.Duration
+	SudoHosts(ctx context.Context, actorID, workspaceID string) ([]servertools.SudoHost, error)
+	AllowSudo(ctx context.Context, actorID, workspaceID, hostID string, allow bool) error
 	CloseSession(session string)
 	EndSession(session string)
 }
@@ -74,6 +89,21 @@ func (h *serverToolHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/cron/edit", change, h.on(h.editCrontab))
 	rt.handle("POST "+base+"/cron/undo", change, h.on(h.undoCrontab))
 	rt.handle("POST "+base+"/cron/system", view, h.on(h.systemCron))
+	rt.handle("POST "+base+"/vitals", view, h.on(h.vitals))
+	rt.handle("POST "+base+"/files", view, h.on(h.logFiles))
+	rt.handle("POST "+base+"/files/read", view, h.on(h.logFile))
+	rt.handle("POST "+base+"/updates", view, h.on(h.updates))
+	rt.handle("POST "+base+"/updates/plan", view, h.on(h.planUpdates))
+	rt.handle("POST "+base+"/updates/refresh", change, h.on(h.refreshUpdates))
+	rt.handle("POST "+base+"/updates/install", change, h.on(h.installUpdates))
+	rt.handle("POST "+base+"/restart", change, h.on(h.restart))
+	sudo := workspace(rbac.PermUseSudo).scopedHost("host")
+	rt.handle("POST "+base+"/sudo", sudo, h.on(h.turnOnSudo))
+	// Forgetting a password needs no more than the right to see the tools.
+	rt.handle("POST "+base+"/sudo/off", view, h.on(h.turnOffSudo))
+	rt.handle("GET /api/workspaces/{workspace}/sudo-hosts", workspace(rbac.PermManageWorkspace), h.sudoHosts)
+	rt.handle("PUT /api/workspaces/{workspace}/sudo-hosts/{host}", workspace(rbac.PermManageWorkspace), h.allowSudo(true))
+	rt.handle("DELETE /api/workspaces/{workspace}/sudo-hosts/{host}", workspace(rbac.PermManageWorkspace), h.allowSudo(false))
 }
 
 // on names the caller and host for fn, under the user's request limit. No
@@ -92,7 +122,8 @@ func (h *serverToolHandlers) on(fn func(http.ResponseWriter, *http.Request, serv
 			h.fail(w, sshx.ErrNotFound)
 			return
 		}
-		if ok, wait := h.rate.take(who.UserID); !ok {
+		// Forgetting a password is never refused.
+		if ok, wait := h.rate.take(who.UserID); !ok && !strings.HasSuffix(r.URL.Path, "/tools/sudo/off") {
 			tooMany(w, wait)
 			return
 		}
@@ -161,6 +192,16 @@ type toolOverviewJSON struct {
 	ZoneFixed   bool   `json:"zoneFixed"`
 	Now         string `json:"now"`
 	SkewSeconds int64  `json:"skewSeconds"`
+	System      string `json:"system"`
+	Kernel      string `json:"kernel"`
+	Packages    string `json:"packages"`
+	Sudo        struct {
+		// Seconds until the password is forgotten; 0 while sudo is off.
+		Seconds     int64  `json:"seconds"`
+		Blocked     string `json:"blocked"`
+		WaitSeconds int64  `json:"waitSeconds"`
+		MayAllow    bool   `json:"mayAllow"`
+	} `json:"sudo"`
 }
 
 func (h *serverToolHandlers) overview(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
@@ -174,6 +215,9 @@ func (h *serverToolHandlers) overview(w http.ResponseWriter, r *http.Request, wh
 	out.Docker.State, out.Docker.Version, out.Docker.Podman, out.Docker.Rootless = string(o.Docker), o.DockerVersion, o.Podman, o.Rootless
 	out.Systemd.Available, out.Systemd.Version, out.Systemd.Journal = o.Systemd, o.SystemdVersion, string(o.Journal)
 	out.Cron.Available, out.Cron.Installed = o.Crontab, o.CronRuns
+	out.System, out.Kernel, out.Packages = o.System, o.Kernel, o.Packages
+	out.Sudo.Seconds, out.Sudo.Blocked, out.Sudo.WaitSeconds, out.Sudo.MayAllow = seconds(o.Sudo.Left), o.Sudo.Blocked,
+		seconds(o.Sudo.Wait), o.Sudo.MayAllow
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -238,11 +282,11 @@ func (h *serverToolHandlers) containerLogs(w http.ResponseWriter, r *http.Reques
 	writeLog(w, l)
 }
 
-// toolConfirmJSON is what the user confirmed: "prod" typed on a prod host,
-// and that the change can cut the connection.
+// toolConfirmJSON is what the user confirmed: the host's name typed on a prod
+// host, and that the change can cut the connection.
 type toolConfirmJSON struct {
-	Environment string `json:"environment"`
-	Critical    bool   `json:"critical"`
+	Host     string `json:"host"`
+	Critical bool   `json:"critical"`
 }
 
 func (c toolConfirmJSON) confirm() servertools.Confirm { return servertools.Confirm(c) }
@@ -339,6 +383,7 @@ func (h *serverToolHandlers) changeUnit(w http.ResponseWriter, r *http.Request, 
 
 func (h *serverToolHandlers) journal(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
 	var in struct {
+		Source   string     `json:"source"`
 		Unit     string     `json:"unit"`
 		Since    *time.Time `json:"since"`
 		Until    *time.Time `json:"until"`
@@ -350,7 +395,7 @@ func (h *serverToolHandlers) journal(w http.ResponseWriter, r *http.Request, who
 	if !decodeJSONMax(w, r, &in, maxToolBody) {
 		return
 	}
-	q := servertools.JournalQuery{Unit: in.Unit, Priority: in.Priority, Lines: in.Lines, After: in.After, Search: in.Search}
+	q := servertools.JournalQuery{Source: in.Source, Unit: in.Unit, Priority: in.Priority, Lines: in.Lines, After: in.After, Search: in.Search}
 	if in.Since != nil {
 		q.Since = *in.Since
 	}
@@ -390,16 +435,28 @@ type jobLineJSON struct {
 	Runs     []jobRunJSON  `json:"runs"`
 	Warnings []warningJSON `json:"warnings"`
 	Problem  string        `json:"problem,omitempty"`
+	Name     string        `json:"name,omitempty"`
+	Last     *lastRunJSON  `json:"last,omitempty"`
+}
+
+type lastRunJSON struct {
+	State string `json:"state"`
+	At    string `json:"at"`
+	Exit  int64  `json:"exit"`
+	Since string `json:"since"`
 }
 
 func toJobLine(l servertools.JobLine) jobLineJSON {
 	out := jobLineJSON{Index: l.Index, Kind: string(l.Kind), Raw: l.Raw, Text: l.Text, Spec: l.Spec, User: l.User,
-		Command: l.Command, Input: l.Input, Words: l.Words, Problem: l.Problem, Runs: []jobRunJSON{}, Warnings: []warningJSON{}}
+		Command: l.Command, Input: l.Input, Words: l.Words, Problem: l.Problem, Name: l.Name, Runs: []jobRunJSON{}, Warnings: []warningJSON{}}
 	for _, r := range l.Runs {
 		out.Runs = append(out.Runs, jobRunJSON{r.At.Format(time.RFC3339), r.Zone, r.Note})
 	}
 	for _, w := range l.Warnings {
 		out.Warnings = append(out.Warnings, warningJSON(w))
+	}
+	if l.Last != nil {
+		out.Last = &lastRunJSON{string(l.Last.State), stamp(l.Last.At), l.Last.Exit, stamp(l.Last.Since)}
 	}
 	return out
 }
@@ -460,13 +517,14 @@ func (h *serverToolHandlers) editCrontab(w http.ResponseWriter, r *http.Request,
 		Index   int             `json:"index"`
 		Old     string          `json:"old"`
 		New     string          `json:"new"`
+		Name    *string         `json:"name"`
 		Confirm toolConfirmJSON `json:"confirm"`
 	}
 	// A line that is there may be long.
 	if !decodeJSONMax(w, r, &in, 1<<20) {
 		return
 	}
-	c, err := h.s.EditCrontab(r.Context(), who, in.Hash, cron.Edit{Op: cron.Op(in.Op), Index: in.Index, Old: in.Old, New: in.New},
+	c, err := h.s.EditCrontab(r.Context(), who, in.Hash, cron.Edit{Op: cron.Op(in.Op), Index: in.Index, Old: in.Old, New: in.New, Name: in.Name},
 		in.Confirm.confirm())
 	h.writeCrontab(w, c, err)
 }
@@ -522,13 +580,29 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 		{servertools.ErrClosing, http.StatusServiceUnavailable, "closing", "Lumarack is shutting down."},
 		{servertools.ErrLimit, http.StatusTooManyRequests, "limit", "You have server tools open for several hosts already. Close some, or wait two minutes."},
 		{servertools.ErrInput, http.StatusBadRequest, "invalid", "The request is not valid."},
-		{servertools.ErrNeedsRoot, http.StatusForbidden, "needs_root", "This needs root, or sudo without a password, for the host's login."},
+		{servertools.ErrNeedsRoot, http.StatusForbidden, "needs_root", "This needs root. Turn on sudo on the host's page, if a workspace admin allows it for this host."},
+		{servertools.ErrSudoOff, http.StatusForbidden, "sudo_off", "Sudo is off, or its time is over. Type the password again."},
+		{servertools.ErrSudoNotAllowed, http.StatusForbidden, "sudo_not_allowed", "A workspace admin has not allowed sudo for this host."},
+		{servertools.ErrSudoWait, http.StatusTooManyRequests, "sudo_wait", "Too many wrong sudo passwords for this host. Lumarack waits so that the host does not lock the account."},
+		{servertools.ErrSudoTrying, http.StatusConflict, "sudo_trying", "Somebody is typing a sudo password for this host right now. Try again in a moment."},
+		{servertools.ErrSudoBroke, http.StatusBadGateway, "sudo_broke", "The connection broke while sudo was asked. It may count as a wrong password. Try again."},
+		{servertools.ErrSudoNeedless, http.StatusConflict, "sudo_not_needed", "This login has root without a password."},
+		{sshx.ErrSudoCounts, http.StatusForbidden, "sudo_wrong_last", "sudo did not accept the password. This host counts wrong passwords and may lock the account, so Lumarack tries again only after 15 minutes. sudo in a terminal still works."},
+		{sshx.ErrSudoPassword, http.StatusForbidden, "sudo_wrong", "sudo did not accept the password."},
+		{sshx.ErrSudoDenied, http.StatusForbidden, "sudo_denied", "This login may not use sudo for everything on the host."},
+		{sshx.ErrSudoTerminal, http.StatusConflict, "sudo_terminal", "sudo on this host asks for a terminal, so it works only there."},
+		{sshx.ErrLoginChanged, http.StatusConflict, "login_changed", "The host's address or login changed. The sudo password was forgotten; open the host again."},
+		{servertools.ErrBusy, http.StatusConflict, "busy", "The host's package manager is at work. Wait until it is done."},
+		{servertools.ErrPlanChanged, http.StatusConflict, "plan_changed", "The host would now install something else than was shown. Nothing was started. Look at the list again."},
+		{servertools.ErrRemovals, http.StatusConflict, "removals", "This would remove packages. Confirm that first."},
+		{servertools.ErrBinary, http.StatusConflict, "binary", "This file is not plain text, so it is not shown."},
+		{servertools.ErrUnreadable, http.StatusForbidden, "unreadable", "This login may not read the file."},
 		{servertools.ErrUnavailable, http.StatusConflict, "unavailable", "This tool cannot be used on the host."},
-		{servertools.ErrGone, http.StatusConflict, "gone", "It does not exist on the host any more. Refresh the list."},
+		{servertools.ErrGone, http.StatusConflict, "gone", "It is not there on the host any more. Refresh the list."},
 		{servertools.ErrChanged, http.StatusConflict, "changed", "The crontab changed on the host meanwhile. Nothing was changed. Refresh and try again."},
 		{servertools.ErrFailed, http.StatusBadGateway, "failed", "The host refused or could not do it. Look at the status and the logs."},
-		{servertools.ErrProdUnconfirmed, http.StatusConflict, "prod_unconfirmed", "This is a prod host. Confirm it first."},
-		{servertools.ErrCritical, http.StatusConflict, "critical", "This service can carry your connection to the host. Confirm it first."},
+		{servertools.ErrProdUnconfirmed, http.StatusConflict, "prod_unconfirmed", "This is a prod host. Type its name to confirm."},
+		{servertools.ErrCritical, http.StatusConflict, "critical", "This can cut your connection to the host. Confirm it first."},
 		{servertools.ErrNoWayBack, http.StatusBadGateway, "no_way_back", "The previous crontab could not be kept in the login's home directory, so nothing was changed."},
 		{servertools.ErrNotEditable, http.StatusConflict, "not_editable", "This crontab holds something that cannot be edited here without loss. Edit it in a terminal."},
 		{sshx.ErrToolOutput, http.StatusBadGateway, "not_understood", "The host's answer is not understood. The login may have a restricted shell."},
@@ -547,4 +621,263 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 		h.logger.Error("serving server tools", "err", err)
 	}
 	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+// seconds rounds up, so that 0 means over.
+func seconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64((d + time.Second - 1) / time.Second)
+}
+
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
+}
+
+func (h *serverToolHandlers) turnOnSudo(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if !decodeJSONMax(w, r, &in, maxToolBody) {
+		return
+	}
+	password := []byte(in.Password)
+	defer clear(password)
+	live, _ := liveFrom(r.Context())
+	valid := func(ctx context.Context) bool {
+		if live.check == nil {
+			return false
+		}
+		s, err := live.check(ctx, false)
+		return err == nil && !s.User.PasswordChangeRequired
+	}
+	if _, err := h.s.TurnOnSudo(r.Context(), who, password, valid); err != nil {
+		if errors.Is(err, servertools.ErrSudoWait) {
+			w.Header().Set("Retry-After", strconv.FormatInt(max(seconds(h.s.SudoWait(who)), 1), 10))
+		}
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"seconds": seconds(servertools.SudoFor)})
+}
+
+func (h *serverToolHandlers) turnOffSudo(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Left bool `json:"left"`
+	}
+	if !decodeJSONMax(w, r, &in, 1<<10) {
+		return
+	}
+	h.s.TurnOffSudo(who, in.Left)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *serverToolHandlers) sudoHosts(w http.ResponseWriter, r *http.Request) {
+	if h.s == nil {
+		h.fail(w, errors.New("no server tools configured"))
+		return
+	}
+	ws, _ := workspaceFrom(r.Context())
+	list, err := h.s.SudoHosts(r.Context(), actor(r), ws)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	type host struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		AllowedAt string `json:"allowedAt"`
+	}
+	out := make([]host, 0, len(list))
+	for _, x := range list {
+		out = append(out, host{x.HostID, x.Name, stamp(x.AllowedAt)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hosts": out})
+}
+
+func (h *serverToolHandlers) allowSudo(allow bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.s == nil {
+			h.fail(w, errors.New("no server tools configured"))
+			return
+		}
+		ws, _ := workspaceFrom(r.Context())
+		id := r.PathValue("host")
+		if id == "" || len(id) > maxPathID {
+			h.fail(w, sshx.ErrNotFound)
+			return
+		}
+		h.done(w, h.s.AllowSudo(r.Context(), actor(r), ws, id, allow))
+	}
+}
+
+type diskJSON struct {
+	Mount   string `json:"mount"`
+	Total   int64  `json:"total"`
+	Used    int64  `json:"used"`
+	Percent int    `json:"percent"`
+}
+
+type processJSON struct {
+	PID    int64   `json:"pid"`
+	Name   string  `json:"name"`
+	User   string  `json:"user"`
+	CPU    float64 `json:"cpu"`
+	Memory float64 `json:"memory"`
+}
+
+func (h *serverToolHandlers) vitals(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	v, err := h.s.Vitals(r.Context(), who)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	disks, procs, failed := []diskJSON{}, []processJSON{}, []unitJSON{}
+	for _, d := range v.Disks {
+		disks = append(disks, diskJSON(d))
+	}
+	for _, p := range v.Processes {
+		procs = append(procs, processJSON(p))
+	}
+	for _, u := range v.Failed {
+		failed = append(failed, unitJSON(u))
+	}
+	up := int64(-1)
+	if v.Uptime >= 0 {
+		up = int64(v.Uptime / time.Second)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cpu": v.CPU, "cores": v.Cores, "load": v.Load, "memTotal": v.MemTotal, "memUsed": v.MemUsed,
+		"swapTotal": v.SwapTotal, "swapUsed": v.SwapUsed, "uptimeSeconds": up, "since": stamp(v.Since), "disks": disks, "processes": procs,
+		"failed": failed, "failedKnown": v.FailedKnown, "restart": string(v.Restart), "restartFor": v.RestartFor})
+}
+
+func (h *serverToolHandlers) logFiles(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	l, err := h.s.LogFiles(r.Context(), who)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	type file struct {
+		Path     string `json:"path"`
+		Size     int64  `json:"size"`
+		Changed  string `json:"changed"`
+		Readable bool   `json:"readable"`
+		Kind     string `json:"kind"`
+	}
+	out := make([]file, 0, len(l.Files))
+	for _, f := range l.Files {
+		out = append(out, file{f.Path, f.Size, stamp(f.Changed), f.Readable, f.Kind})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": out, "hidden": l.Hidden, "cut": l.Cut})
+}
+
+func (h *serverToolHandlers) logFile(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Path   string `json:"path"`
+		Lines  int    `json:"lines"`
+		After  string `json:"after"`
+		Search string `json:"search"`
+	}
+	if !decodeJSONMax(w, r, &in, maxToolBody) {
+		return
+	}
+	l, err := h.s.LogFile(r.Context(), who, servertools.LogFileQuery(in))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeLog(w, l)
+}
+
+type packageJSON struct {
+	Name     string `json:"name"`
+	Old      string `json:"old"`
+	New      string `json:"new"`
+	Security bool   `json:"security"`
+	Origin   string `json:"origin"`
+}
+
+func toPackages(list []servertools.Package) []packageJSON {
+	out := make([]packageJSON, 0, len(list))
+	for _, p := range list {
+		out = append(out, packageJSON(p))
+	}
+	return out
+}
+
+func (h *serverToolHandlers) updates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	u, err := h.s.Updates(r.Context(), who)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"supported": u.Supported, "manager": u.Manager, "packages": toPackages(u.Packages),
+		"new": u.New, "removed": u.Removed, "listed": stamp(u.Listed), "restart": string(u.Restart), "restartFor": u.RestartFor,
+		"canInstall": u.CanInstall, "broken": u.Broken, "run": map[string]any{"state": u.Run.State, "kind": u.Run.Kind, "exit": u.Run.Exit,
+			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages}})
+}
+
+type choiceJSON struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+func toChoices(list []choiceJSON) []servertools.Choice {
+	out := make([]servertools.Choice, 0, len(list))
+	for _, c := range list {
+		out = append(out, servertools.Choice(c))
+	}
+	return out
+}
+
+func (h *serverToolHandlers) planUpdates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Packages []choiceJSON `json:"packages"`
+	}
+	if !decodeJSONMax(w, r, &in, 1<<20) {
+		return
+	}
+	p, err := h.s.PlanUpdates(r.Context(), who, toChoices(in.Packages))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"packages": toPackages(p.Packages), "hash": p.Hash, "conflicts": append([]string{}, p.Conflicts...)})
+}
+
+func (h *serverToolHandlers) refreshUpdates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Confirm toolConfirmJSON `json:"confirm"`
+	}
+	if !decodeJSONMax(w, r, &in, maxToolBody) {
+		return
+	}
+	h.done(w, h.s.RefreshUpdates(r.Context(), who, in.Confirm.confirm()))
+}
+
+func (h *serverToolHandlers) installUpdates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Packages []choiceJSON    `json:"packages"`
+		Hash     string          `json:"hash"`
+		Removals bool            `json:"removals"`
+		Confirm  toolConfirmJSON `json:"confirm"`
+	}
+	if !decodeJSONMax(w, r, &in, 1<<20) {
+		return
+	}
+	h.done(w, h.s.InstallUpdates(r.Context(), who, toChoices(in.Packages), in.Hash, in.Removals, in.Confirm.confirm()))
+}
+
+func (h *serverToolHandlers) restart(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	var in struct {
+		Confirm toolConfirmJSON `json:"confirm"`
+	}
+	if !decodeJSONMax(w, r, &in, maxToolBody) {
+		return
+	}
+	h.done(w, h.s.RestartHost(r.Context(), who, in.Confirm.confirm()))
 }

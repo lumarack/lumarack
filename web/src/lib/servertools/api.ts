@@ -26,6 +26,22 @@ export interface Overview {
   zoneFixed: boolean;
   now: string;
   skewSeconds: number;
+  system: string;
+  kernel: string;
+  /** The package manager's command, or 'none'. */
+  packages: string;
+  sudo: SudoState;
+}
+
+/** Why sudo cannot be turned on; '' when it can (or is on). */
+export type SudoBlocked = '' | 'not_needed' | 'not_installed' | 'not_allowed' | 'forbidden' | 'wait';
+export interface SudoState {
+  /** Until the server forgets the password; 0 while sudo is off. */
+  seconds: number;
+  blocked: SudoBlocked;
+  waitSeconds: number;
+  /** The caller may allow sudo for the host. */
+  mayAllow: boolean;
 }
 
 export type ContainerState = 'running' | 'paused' | 'restarting' | 'exited' | 'created' | 'dead' | 'unknown';
@@ -84,7 +100,14 @@ export interface Warning {
   level: string;
   text: string;
 }
-export type LineKind = 'blank' | 'comment' | 'variable' | 'job' | 'off' | 'unknown';
+/** Cron says that it started a job, seldom how it ended: there is no 'ok'. */
+export interface LastRun {
+  state: 'started' | 'failed' | 'none' | 'unknown';
+  at: string;
+  exit: number;
+  since: string;
+}
+export type LineKind = 'blank' | 'comment' | 'name' | 'variable' | 'job' | 'off' | 'unknown';
 export interface JobLine {
   index: number;
   kind: LineKind;
@@ -99,6 +122,9 @@ export interface JobLine {
   runs: JobRun[];
   warnings: Warning[];
   problem?: string;
+  /** The job's name, from the comment above it. */
+  name?: string;
+  last?: LastRun;
 }
 export interface Crontab {
   user: string;
@@ -125,8 +151,99 @@ export interface SystemCron {
 }
 
 export interface Confirm {
-  environment: string;
+  /** The host's name, typed, on a prod host. */
+  host: string;
   critical: boolean;
+}
+
+export interface Disk {
+  mount: string;
+  total: number;
+  used: number;
+  percent: number;
+}
+export interface Process {
+  pid: number;
+  name: string;
+  user: string;
+  cpu: number;
+  memory: number;
+}
+export type Restart = 'yes' | 'no' | 'unknown';
+/** One reading of the host. What it did not say is -1 or ''. */
+export interface Vitals {
+  cpu: number;
+  cores: number;
+  load: string;
+  memTotal: number;
+  memUsed: number;
+  swapTotal: number;
+  swapUsed: number;
+  uptimeSeconds: number;
+  since: string;
+  disks: Disk[];
+  processes: Process[];
+  failed: Service[];
+  failedKnown: boolean;
+  restart: Restart;
+  restartFor: string[];
+}
+
+export interface LogFile {
+  path: string;
+  size: number;
+  changed: string;
+  readable: boolean;
+  kind: 'text' | 'compressed' | 'binary';
+}
+export interface LogFiles {
+  files: LogFile[];
+  /** Folders that could not be looked into. */
+  hidden: number;
+  cut: boolean;
+}
+
+export interface Package {
+  name: string;
+  /** The installed version; '' for a new package. */
+  old: string;
+  /** The version to come; '' for one that is removed. */
+  new: string;
+  security: boolean;
+  origin: string;
+}
+export interface UpdateRun {
+  state: '' | 'running' | 'done' | 'failed';
+  kind: string;
+  exit: number;
+  started: string;
+  ended: string;
+  error: string;
+  packages: number;
+}
+export interface Updates {
+  supported: boolean;
+  manager: string;
+  packages: Package[];
+  new: number;
+  removed: number;
+  listed: string;
+  restart: Restart;
+  restartFor: string[];
+  canInstall: boolean;
+  broken: boolean;
+  run: UpdateRun;
+}
+export interface Plan {
+  packages: Package[];
+  /** '' when apt cannot install the choice by itself; conflicts says why. */
+  hash: string;
+  conflicts: string[];
+}
+export interface SudoHost {
+  id: string;
+  name: string;
+  allowedAt: string;
 }
 
 type Obj = Record<string, unknown>;
@@ -162,7 +279,13 @@ const isOverview = (d: unknown): d is Overview =>
   bool(d.cron.installed) &&
   strs(d, 'zone', 'now') &&
   bool(d.zoneFixed) &&
-  int(d.skewSeconds);
+  int(d.skewSeconds) &&
+  strs(d, 'system', 'kernel', 'packages') &&
+  isObj(d.sudo) &&
+  int(d.sudo.seconds) &&
+  int(d.sudo.waitSeconds) &&
+  bool(d.sudo.mayAllow) &&
+  oneOf(d.sudo.blocked, '', 'not_needed', 'not_installed', 'not_allowed', 'forbidden', 'wait');
 
 const isContainer = (v: unknown): v is Container =>
   isObj(v) &&
@@ -186,12 +309,15 @@ const isStatus = (d: unknown): d is ServiceStatus =>
 
 const isRun = (v: unknown): v is JobRun => isObj(v) && strs(v, 'at', 'zone') && optional(v, 'note');
 const isWarning = (v: unknown): v is Warning => isObj(v) && strs(v, 'code', 'level', 'text');
+const isLast = (v: unknown): v is LastRun =>
+  isObj(v) && oneOf(v.state, 'started', 'failed', 'none', 'unknown') && strs(v, 'at', 'since') && int(v.exit);
 export const isJobLine = (v: unknown): v is JobLine =>
   isObj(v) &&
   int(v.index) &&
-  oneOf(v.kind, 'blank', 'comment', 'variable', 'job', 'off', 'unknown') &&
+  oneOf(v.kind, 'blank', 'comment', 'name', 'variable', 'job', 'off', 'unknown') &&
   strs(v, 'raw', 'text') &&
-  optional(v, 'spec', 'user', 'command', 'input', 'words', 'problem') &&
+  optional(v, 'spec', 'user', 'command', 'input', 'words', 'problem', 'name') &&
+  (v.last === undefined || isLast(v.last)) &&
   listOf(v.runs, 20, isRun) &&
   listOf(v.warnings, 20, isWarning);
 const jobLines = (v: unknown) => listOf(v, 2000, isJobLine);
@@ -206,6 +332,42 @@ const isCrontab = (d: unknown): d is Crontab =>
 const isFile = (v: unknown): v is SystemFile => isObj(v) && str(v.path) && bool(v.readable) && bool(v.cut) && jobLines(v.lines);
 const isSystemCron = (d: unknown): d is SystemCron =>
   isObj(d) && listOf(d.files, 200, isFile) && listOf(d.scripts, 500, str) && bool(d.cut) && str(d.zone);
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const nums = (o: Obj, ...keys: string[]) => keys.every((k) => num(o[k]));
+const isRestart = (v: unknown): v is Restart => oneOf(v, 'yes', 'no', 'unknown');
+const isDisk = (v: unknown): v is Disk => isObj(v) && str(v.mount) && nums(v, 'total', 'used', 'percent');
+const isProcess = (v: unknown): v is Process => isObj(v) && strs(v, 'name', 'user') && nums(v, 'pid', 'cpu', 'memory');
+const isVitals = (d: unknown): d is Vitals =>
+  isObj(d) &&
+  nums(d, 'cpu', 'cores', 'memTotal', 'memUsed', 'swapTotal', 'swapUsed', 'uptimeSeconds') &&
+  strs(d, 'load', 'since') &&
+  listOf(d.disks, 100, isDisk) &&
+  listOf(d.processes, 50, isProcess) &&
+  listOf(d.failed, 500, isService) &&
+  bool(d.failedKnown) &&
+  isRestart(d.restart) &&
+  listOf(d.restartFor, 100, str);
+const isLogFile = (v: unknown): v is LogFile =>
+  isObj(v) && strs(v, 'path', 'changed') && num(v.size) && bool(v.readable) && oneOf(v.kind, 'text', 'compressed', 'binary');
+const isLogFiles = (d: unknown): d is LogFiles => isObj(d) && listOf(d.files, 1000, isLogFile) && int(d.hidden) && bool(d.cut);
+const isPackage = (v: unknown): v is Package => isObj(v) && strs(v, 'name', 'old', 'new', 'origin') && bool(v.security);
+const isRunState = (v: unknown): v is UpdateRun =>
+  isObj(v) && oneOf(v.state, '', 'running', 'done', 'failed') && strs(v, 'kind', 'started', 'ended', 'error') && nums(v, 'exit', 'packages');
+const isUpdates = (d: unknown): d is Updates =>
+  isObj(d) &&
+  bool(d.supported) &&
+  strs(d, 'manager', 'listed') &&
+  listOf(d.packages, 2000, isPackage) &&
+  nums(d, 'new', 'removed') &&
+  isRestart(d.restart) &&
+  listOf(d.restartFor, 100, str) &&
+  bool(d.canInstall) &&
+  bool(d.broken) &&
+  isRunState(d.run);
+const isPlan = (d: unknown): d is Plan => isObj(d) && listOf(d.packages, 2000, isPackage) && str(d.hash) && listOf(d.conflicts, 50, str);
+const isSudoHosts = (d: unknown): d is { hosts: SudoHost[] } =>
+  isObj(d) && listOf(d.hosts, 10_000, (v): v is SudoHost => isObj(v) && strs(v, 'id', 'name', 'allowedAt'));
 
 const policyPath = (ws: string) => `/api/workspaces/${enc(ws)}/server-tools-policy`;
 export const getToolsPolicy = (api: Api, ws: string) => api.send('GET', policyPath(ws), undefined, isPolicy);
@@ -225,7 +387,9 @@ export const listServices = (api: Api, t: ToolsTarget) => post(api, t, '/service
 export const serviceStatus = (api: Api, t: ToolsTarget, name: string) => post(api, t, '/services/status', { name }, isStatus);
 export const changeService = (api: Api, t: ToolsTarget, name: string, action: string, confirm: Confirm) =>
   post<unknown>(api, t, '/services/change', { name, action, confirm });
+export type JournalSource = '' | 'kernel' | 'ssh' | 'cron';
 export interface JournalQuery {
+  source: JournalSource;
   unit: string;
   since?: string;
   until?: string;
@@ -243,12 +407,40 @@ export interface CronEdit {
   index: number;
   old: string;
   new: string;
+  /** The job's new name; '' takes it away, and without it the name stays. */
+  name?: string;
 }
 export const editCrontab = (api: Api, t: ToolsTarget, edit: CronEdit, confirm: Confirm) =>
   post(api, t, '/cron/edit', { ...edit, confirm }, isCrontab);
 export const undoCrontab = (api: Api, t: ToolsTarget, hash: string, previousHash: string, confirm: Confirm) =>
   post(api, t, '/cron/undo', { hash, previousHash, confirm }, isCrontab);
 export const systemCron = (api: Api, t: ToolsTarget) => post(api, t, '/cron/system', {}, isSystemCron);
+
+export const readVitals = (api: Api, t: ToolsTarget) => post(api, t, '/vitals', {}, isVitals);
+export const listLogFiles = (api: Api, t: ToolsTarget) => post(api, t, '/files', {}, isLogFiles);
+export const readLogFile = (api: Api, t: ToolsTarget, q: { path: string; lines: number; after: string; search: string }) =>
+  post(api, t, '/files/read', q, isLog);
+export const listUpdates = (api: Api, t: ToolsTarget) => post(api, t, '/updates', {}, isUpdates);
+export interface PackageChoice {
+  name: string;
+  version: string;
+}
+export const planUpdates = (api: Api, t: ToolsTarget, packages: PackageChoice[]) => post(api, t, '/updates/plan', { packages }, isPlan);
+export const refreshUpdates = (api: Api, t: ToolsTarget, confirm: Confirm) => post<unknown>(api, t, '/updates/refresh', { confirm });
+export const installUpdates = (api: Api, t: ToolsTarget, packages: PackageChoice[], hash: string, removals: boolean, confirm: Confirm) =>
+  post<unknown>(api, t, '/updates/install', { packages, hash, removals, confirm });
+export const restartHost = (api: Api, t: ToolsTarget, confirm: Confirm) => post<unknown>(api, t, '/restart', { confirm });
+
+/** Sends the password once. The caller drops it, whatever the answer. */
+export const turnOnSudo = (api: Api, t: ToolsTarget, password: string) =>
+  post(api, t, '/sudo', { password }, (d): d is { seconds: number } => isObj(d) && int(d.seconds));
+export const turnOffSudo = (api: Api, t: ToolsTarget) => post<unknown>(api, t, '/sudo/off', { left: false });
+/** The user left the host's page, perhaps by closing the window. */
+export const leaveSudo = (api: Api, t: ToolsTarget) => api.last(`${base(t)}/sudo/off`, { left: true });
+const sudoHostsPath = (ws: string) => `/api/workspaces/${enc(ws)}/sudo-hosts`;
+export const listSudoHosts = (api: Api, ws: string) => api.send('GET', sudoHostsPath(ws), undefined, isSudoHosts);
+export const allowSudo = (api: Api, ws: string, hostId: string, allow: boolean) =>
+  api.send<unknown>(allow ? 'PUT' : 'DELETE', `${sudoHostsPath(ws)}/${enc(hostId)}`);
 
 export const failureText = <T>(res: ApiResult<T>) => (res.ok ? '' : errorText(res));
 

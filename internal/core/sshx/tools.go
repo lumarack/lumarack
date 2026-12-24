@@ -3,30 +3,59 @@ package sshx
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
-// The server tools (R0.15, G11, T184): Docker, cron, services and logs. Each
-// script below is a constant. What varies, such as a container's ID, a search
-// text or a crontab, is never part of a script: RunTool sends it on the
-// script's standard input, where "read -r" puts it into a variable that is
-// only ever used in double quotes. So no value can become a command, whatever
-// it holds. The scripts hold no single quote, since each is one single-quoted
-// word for the login's shell (POSIX shells, csh and fish read it the same).
+// The server tools (R0.15, G11, T184): Docker, cron, services and logs, and
+// since R0.16 the overview, updates and log files. Each script below is a
+// constant. What varies, such as a container's ID, a search text or a crontab,
+// is never part of a script: RunTool sends it on the script's standard input,
+// where "read -r" puts it into a variable that is only ever used in double
+// quotes. So no value can become a command, whatever it holds. The scripts hold
+// no single quote, since each is one single-quoted word for the login's shell
+// (POSIX shells, csh and fish read it the same).
 //
-// A script prints toolBegin, its answer, and toolEnd with a status. Its
-// first input line is "sudo" to run what needs root through "sudo -n", which
-// never asks for a password.
+// A script prints toolBegin, its answer, and toolEnd with a status. Its first
+// input line says how R runs what needs root: not at all as root, "sudo" for
+// "sudo -n", which never asks, or "ask", which takes the sudo password from the
+// second line (R0.16, T195):
+//
+//   - The shell's own printf hands it to "sudo -S", so it is on no command
+//     line; without a built-in printf the script stops. It is in no
+//     environment and no file.
+//   - Its prompt goes to the standard error, which nobody sees. "-p" would hide
+//     it, but not every sudo-rs knows that option.
+//   - "-k" with a command makes sudo ask every time and leave no ticket on
+//     the host that another program of the login could use.
+//   - The command gets an empty input of its own: where sudo does not ask, the
+//     password would be left for it to read.
+//   - One harmless command goes first. If sudo refuses it, the script ends:
+//     one wrong password is one try, however often the script needs root. Where
+//     the host counts failures, that one try counts twice (sudo asks again and
+//     meets the end of the input), so it is told apart.
 const (
 	toolOpen = `env -i LRH="$HOME" LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/snap/bin sh -c '` +
 		`end() { printf "\n@@LRT:end:%s@@\n" "$1"; exit 0; }; ` +
 		`part() { printf "%s\n%s\n" "${#1}" "$1"; }; ` +
-		`IFS= read -r m; if [ "$m" = sudo ]; then S="sudo -n"; else S=; fi; ` +
-		`echo; echo "@@LRT:begin@@"; `
+		`k() { printf "%s=%s\n" "$1" "$(printf "%s" "$2" | head -n 1 | head -c 200)"; }; ` +
+		`R() { case "$m" in sudo) sudo -n -- "$@" </dev/null;; ` +
+		`ask) printf "%s\n" "$pw" | sudo -S -k -- /bin/sh -c "exec \"\$@\" </dev/null" sh "$@" 2>/dev/null;; ` +
+		`*) "$@" </dev/null;; esac; }; ` +
+		`echo; echo "@@LRT:begin@@"; IFS= read -r m; ` +
+		`if [ "$m" = ask ]; then IFS= read -r pw; [ "$(command -v printf)" = printf ] || end 52; ` +
+		`e=$(printf "%s\n" "$pw" | sudo -S -k -- /bin/sh -c "echo @@LRT:root@@" 2>&1 | tail -c 4000); ` +
+		`case "$e" in *@@LRT:root@@*) ;; *"have a tty"*|*"usage: sudo"*) end 53;; *"not in the sudoers"*|*"not allowed"*|*"may not run"*|*"not found"*|*"afraid I can"*) end 54;; ` +
+		`*) if cat /etc/pam.d/sudo /etc/pam.d/common-auth /etc/pam.d/system-auth /etc/pam.d/password-auth 2>/dev/null | ` +
+		`grep -q -E "^[^#]*pam_(faillock|tally)"; then end 55; fi; end 51;; esac; e=; fi; `
 	toolClose = `'`
 
 	// toolDocker is the Docker of the host itself: its own socket, and none
@@ -34,16 +63,18 @@ const (
 	toolDocker = `D="docker -H unix:///var/run/docker.sock --config /nonexistent"; `
 
 	toolProbe = toolOpen +
-		`k() { printf "%s=%s\n" "$1" "$(printf "%s" "$2" | head -n 1 | head -c 200)"; }; ` +
 		`k os "$(uname -s)"; k uid "$(id -u)"; k user "$(id -un)"; ` +
 		`if [ "$(id -u)" = 0 ]; then r=root; ` +
-		`elif command -v sudo >/dev/null && sudo -n true </dev/null >/dev/null 2>&1; then r=sudo; S="sudo -n"; else r=none; fi; k root "$r"; ` +
+		`elif command -v sudo >/dev/null && sudo -n true </dev/null >/dev/null 2>&1; then r=sudo; m=sudo; else r=none; fi; k root "$r"; ` +
+		`p=no; command -v sudo >/dev/null && p=yes; k sudo "$p"; ` +
+		`k osname "$(sed -n "s/^PRETTY_NAME=//p" /etc/os-release 2>/dev/null | tr -d "\"")"; k kernel "$(uname -r)"; ` +
+		`p=none; for x in apt-get dnf yum zypper pacman apk; do if command -v "$x" >/dev/null; then p=$x; break; fi; done; k packages "$p"; ` +
 		`k now "$(date "+%s %z %Z")"; ` +
 		`k zone "$(readlink -f /etc/localtime)"; k zonefile "$(cat /etc/timezone 2>/dev/null)"; ` +
 		toolDocker +
 		`d=absent; v=; if command -v docker >/dev/null; then v=$(docker --version 2>/dev/null </dev/null); ` +
 		`if $D version </dev/null >/dev/null 2>&1; then d=direct; ` +
-		`elif [ -n "$S" ] && $S $D version </dev/null >/dev/null 2>&1; then d=sudo; ` +
+		`elif [ "$m" = sudo ] && R $D version </dev/null >/dev/null 2>&1; then d=sudo; ` +
 		`elif [ -S /var/run/docker.sock ]; then d=denied; else d=down; fi; fi; ` +
 		`k docker "$d"; k dockerversion "$v"; ` +
 		`p=no; command -v podman >/dev/null && p=yes; k podman "$p"; ` +
@@ -61,23 +92,23 @@ const (
 	// Names, images, state, ports and the Compose project; never the command,
 	// environment, mounts or other labels, which can hold secrets.
 	toolContainers = toolOpen + toolDocker +
-		`o=$($S $D ps -a --no-trunc --format "[{{json .ID}},{{json .Names}},{{json .Image}},{{json .Status}},{{json .Ports}},` +
+		`o=$(R $D ps -a --no-trunc --format "[{{json .ID}},{{json .Names}},{{json .Image}},{{json .Status}},{{json .Ports}},` +
 		`{{json .CreatedAt}},{{json (.Label \"com.docker.compose.project\")}}]" </dev/null 2>/dev/null); r=$?; ` +
 		`printf "%s\n" "$o" | head -n 501; end "$r"` + toolClose
 
 	toolContainerCheck = `IFS= read -r i; ` + toolDocker +
-		`h=$($S $D inspect --type container --format "{{.Id}}" "$i" </dev/null 2>/dev/null); [ -n "$i" ] && [ "$h" = "$i" ] || end 44; `
+		`h=$(R $D inspect --type container --format "{{.Id}}" "$i" </dev/null 2>/dev/null); [ -n "$i" ] && [ "$h" = "$i" ] || end 44; `
 
 	toolContainerLogs = toolOpen + toolContainerCheck +
 		`IFS= read -r n; IFS= read -r s; IFS= read -r q; ` +
 		`set -- --timestamps; if [ -n "$s" ]; then set -- "$@" --since "$s"; fi; ` +
-		`if [ -n "$q" ]; then $S $D logs "$@" --tail 20000 "$i" </dev/null 2>&1 | tr -d "\000" | grep -iF -e "$q" | tail -n "$n" | tail -c 1000000; ` +
-		`else $S $D logs "$@" --tail "$n" "$i" </dev/null 2>&1 | tail -c 1000000; fi; end 0` + toolClose
+		`if [ -n "$q" ]; then R /bin/sh -c "exec \"\$@\" 2>&1" sh $D logs "$@" --tail 20000 "$i" | tr -d "\000" | grep -iF -e "$q" | tail -n "$n" | tail -c 1000000; ` +
+		`else R /bin/sh -c "exec \"\$@\" 2>&1" sh $D logs "$@" --tail "$n" "$i" | tail -c 1000000; fi; end 0` + toolClose
 
 	toolContainerChange = toolOpen + toolContainerCheck +
-		`IFS= read -r a; case "$a" in start) $S $D start "$i" </dev/null >/dev/null 2>&1;; ` +
-		`stop) $S $D stop -t 10 "$i" </dev/null >/dev/null 2>&1;; ` +
-		`restart) $S $D restart -t 10 "$i" </dev/null >/dev/null 2>&1;; *) end 43;; esac; end "$?"` + toolClose
+		`IFS= read -r a; case "$a" in start) R $D start "$i" </dev/null >/dev/null 2>&1;; ` +
+		`stop) R $D stop -t 10 "$i" </dev/null >/dev/null 2>&1;; ` +
+		`restart) R $D restart -t 10 "$i" </dev/null >/dev/null 2>&1;; *) end 43;; esac; end "$?"` + toolClose
 
 	toolUnits = toolOpen +
 		`systemctl list-units --type=service --all --no-legend --no-pager --plain --full </dev/null 2>/dev/null | head -n 2000; ` +
@@ -93,7 +124,7 @@ const (
 	toolUnitChange = toolOpen + `IFS= read -r u; IFS= read -r a; ` +
 		`case "$(systemctl show --no-pager -p LoadState -- "$u" </dev/null 2>/dev/null)" in LoadState=loaded) ;; *) end 44;; esac; ` +
 		`case "$a" in start|stop|restart|enable|disable) ;; *) end 43;; esac; ` +
-		`$S systemctl --no-ask-password --no-pager "$a" -- "$u" </dev/null >/dev/null 2>&1; end "$?"` + toolClose
+		`R systemctl --no-ask-password --no-pager "$a" -- "$u" </dev/null >/dev/null 2>&1; end "$?"` + toolClose
 
 	// The newest entries first; those after a cursor come oldest first, since
 	// "-r" would turn "after" round. With a search text the last 50,000
@@ -101,17 +132,20 @@ const (
 	// characters, colours for example, as a list of bytes, which a search
 	// cannot match: those come along, and the caller looks into them.
 	toolJournal = toolOpen +
-		`IFS= read -r u; IFS= read -r a; IFS= read -r b; IFS= read -r p; IFS= read -r n; IFS= read -r c; IFS= read -r q; ` +
+		`IFS= read -r o; IFS= read -r u; IFS= read -r a; IFS= read -r b; IFS= read -r p; IFS= read -r n; IFS= read -r c; IFS= read -r q; ` +
 		`set -- --no-pager -q -o json -p "$p"; ` +
 		`if journalctl --help 2>/dev/null </dev/null | grep -q -e --output-fields; then ` +
 		`set -- "$@" --output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM,_SYSTEMD_UNIT; fi; ` +
 		`if [ -n "$u" ]; then set -- "$@" -u "$u"; fi; ` +
+		`case "$o" in "") ;; kernel) set -- "$@" _TRANSPORT=kernel;; ` +
+		`ssh) set -- "$@" _COMM=sshd _COMM=sshd-session _COMM=sshd-auth;; ` +
+		`cron) set -- "$@" _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service;; *) end 43;; esac; ` +
 		`if [ -n "$a" ]; then set -- "$@" --since "@$a"; fi; ` +
 		`if [ -n "$b" ]; then set -- "$@" --until "@$b"; fi; ` +
 		`find() { if [ -n "$q" ]; then grep -iF -e "$q" -e "\"MESSAGE\":[" -e "\"MESSAGE\" : ["; else cat; fi; }; ` +
 		`if [ -n "$q" ]; then n=50000; fi; ` +
-		`if [ -n "$c" ]; then $S journalctl "$@" --after-cursor "$c" -n "$n" </dev/null 2>/dev/null | find | tail -c 3000000; ` +
-		`else $S journalctl "$@" -r -n "$n" </dev/null 2>/dev/null | find | head -c 3000000; fi; end 0` + toolClose
+		`if [ -n "$c" ]; then R journalctl "$@" --after-cursor "$c" -n "$n" </dev/null 2>/dev/null | find | tail -c 3000000; ` +
+		`else R journalctl "$@" -r -n "$n" </dev/null 2>/dev/null | find | head -c 3000000; fi; end 0` + toolClose
 
 	// c holds the crontab byte for byte: the "x" keeps the line feeds at its
 	// end. A crontab with a NUL, which a variable cannot hold, is reported
@@ -137,11 +171,130 @@ const (
 		`printf "%s" "$n" | crontab - >/dev/null 2>&1 || { rm -f "$t"; end 49; }; x=50; mv -f "$t" "$f" || end 50; ` +
 		`now; [ "$(sum "$c")" = "$h" ] || end 50; end 0` + toolClose
 
+	// The files are read in one shell, so that sudo is asked once for all.
 	toolSystemCron = toolOpen +
-		`for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] || continue; part "$f"; ` +
-		`if $S test -r "$f" </dev/null; then echo yes; c=$($S head -c 65537 "$f" </dev/null; echo x); part "${c%x}"; else echo no; part ""; fi; done | head -c 1000000; ` +
+		`R /bin/sh -c "for f in /etc/crontab /etc/cron.d/*; do [ -f \"\$f\" ] || continue; printf \"%s\\n%s\\n\" \"\${#f}\" \"\$f\"; ` +
+		`c=x; if [ -r \"\$f\" ]; then echo yes; c=\$(head -c 65537 \"\$f\"; echo x); else echo no; fi; ` +
+		`c=\${c%x}; printf \"%s\\n%s\\n\" \"\${#c}\" \"\$c\"; done" 2>/dev/null | head -c 1000000; ` +
 		`echo "@@LRT:dirs@@"; for d in hourly daily weekly monthly; do ` +
 		`for f in "/etc/cron.$d"/*; do [ -f "$f" ] && part "$f"; done; done | head -c 200000; end 0` + toolClose
+
+	// Whether sudo takes the password: toolOpen has asked it by then.
+	toolSudoCheck = toolOpen + `end 0` + toolClose
+
+	// toolRestart says whether the system asks for a restart. Without the
+	// file, "no" is an answer only where something would have made it.
+	toolRestart = `r=unknown; if [ -f /run/reboot-required ] || [ -f /var/run/reboot-required ]; then r=yes; ` +
+		`elif [ -x /usr/share/update-notifier/notify-reboot-required ] || [ -f /etc/kernel/postinst.d/unattended-upgrades ]; then r=no; fi; ` +
+		`k restart "$r"; k restartfor "$(sort -u /run/reboot-required.pkgs 2>/dev/null | head -n 30 | tr "\n" " ")"; `
+
+	// The figures of the host page, taken twice, a second apart. Processes by
+	// name and owner only: a command line can hold secrets.
+	toolOverview = toolOpen +
+		`k cpus "$(grep -c "^processor" /proc/cpuinfo)"; k uptime "$(cat /proc/uptime)"; k load "$(cat /proc/loadavg)"; ` +
+		`k page "$(getconf PAGESIZE 2>/dev/null)"; ` + toolRestart +
+		`echo "@@LRT:mem@@"; head -n 60 /proc/meminfo; ` +
+		`echo "@@LRT:disks@@"; { df -kPl -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null </dev/null || df -kP / 2>/dev/null; } | head -n 60; ` +
+		`echo "@@LRT:cpu1@@"; head -n 1 /proc/stat; cat /proc/[0-9]*/stat 2>/dev/null | head -c 1200000; ` +
+		`echo; echo "@@LRT:owners@@"; stat -c "%n %U" /proc/[0-9]* 2>/dev/null | head -c 600000; ` +
+		`sleep 1; echo; echo "@@LRT:cpu2@@"; head -n 1 /proc/stat; cat /proc/[0-9]*/stat 2>/dev/null | head -c 1200000; ` +
+		`echo; echo "@@LRT:failed@@"; if [ -d /run/systemd/system ]; then systemctl list-units --type=service --state=failed --all ` +
+		`--no-legend --no-pager --plain --full </dev/null 2>/dev/null | head -n 200; echo "@@LRT:known@@"; fi; end 0` + toolClose
+
+	// What cron says it did in the last week, newest first, after the oldest
+	// entry there is. By its unit, which the journal knows itself: the name of
+	// the process may be the job's already when the journal looks.
+	toolCronRuns = toolOpen +
+		`set -- --no-pager -q -o json; if journalctl --help 2>/dev/null </dev/null | grep -q -e --output-fields; then ` +
+		`set -- "$@" --output-fields=MESSAGE,_PID; fi; ` +
+		`R journalctl "$@" 2>/dev/null | head -n 1; echo "@@LRT:runs@@"; ` +
+		`R journalctl "$@" --since -7d -r -n 20000 _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service ` +
+		`SYSLOG_IDENTIFIER=CRON SYSLOG_IDENTIFIER=cron SYSLOG_IDENTIFIER=CROND SYSLOG_IDENTIFIER=crond 2>/dev/null | ` +
+		`grep -F -e " CMD (" -e "failed with exit status" | head -n 5000 | head -c 2000000; end 0` + toolClose
+
+	// toolUpdateUnit is the unit an update runs in: it goes on without the
+	// connection, systemd refuses a second one of its name, and a transient
+	// unit leaves no file.
+	toolUpdateUnit = `U=lumarack-update.service; ` +
+		`busy() { case "$(systemctl show -p ActiveState -- "$U" </dev/null 2>/dev/null)" in *=active|*=activating|*=deactivating|*=reloading) return 0;; esac; return 1; }; ` +
+		`command -v apt-get >/dev/null && command -v dpkg >/dev/null || end 44; `
+
+	// toolAtWork finds a package manager that is running, by the processes'
+	// names, which every login may read. Ubuntu's service that only waits for a
+	// shutdown has the name of the unattended update, cut at 15 characters.
+	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman" && return 0; ` +
+		`for x in $(grep -l -x unattended-upgr /proc/[0-9]*/comm 2>/dev/null </dev/null); do ` +
+		`grep -q -a -F unattended-upgrade-shutdown "${x%comm}cmdline" 2>/dev/null </dev/null || return 0; done; return 1; }; `
+
+	toolUpdates = toolOpen + toolUpdateUnit +
+		`o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | head -c 1500000); part "$o"; ` + toolRestart +
+		`t=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists; do x=$(stat -c %Y "$f" 2>/dev/null || echo 0); ` +
+		`if [ "$x" -gt "$t" ]; then t=$x; fi; done; k listed "$t"; k broken "$(ls /var/lib/dpkg/updates 2>/dev/null | head -n 1)"; ` +
+		`p=no; [ -d /run/systemd/system ] && command -v systemd-run >/dev/null && p=yes; k units "$p"; ` +
+		`echo "@@LRT:unit@@"; systemctl show --no-pager -p LoadState -p ActiveState -p Result -p ExecMainStatus -p Description ` +
+		`-p ExecMainStartTimestamp -- "$U" </dev/null 2>/dev/null | head -c 4000; ` +
+		`echo "@@LRT:history@@"; tail -c 200000 /var/log/apt/history.log 2>/dev/null; end 0` + toolClose
+
+	// toolPackages reads "name=version" lines up to an empty one, and P plans
+	// their installation: every package it would install, upgrade or remove. Q
+	// says as whom: the installation plans as root, who may read more of apt's
+	// configuration.
+	toolPackages = `set --; while IFS= read -r x && [ -n "$x" ]; do set -- "$@" "$x"; done; [ "$#" -gt 0 ] || end 43; ` +
+		`P() { Q /usr/bin/env LC_ALL=C apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>/dev/null | grep -E "^(Inst|Remv|Purg) " | head -c 1000000; }; `
+
+	toolUpdatePlan = toolOpen + toolUpdateUnit + toolPackages +
+		`Q() { "$@" </dev/null; }; o=$(P "$@"); if [ -z "$o" ]; then ` +
+		`part "$(apt-get -s -o Debug::NoLocking=1 install --only-upgrade -- "$@" 2>&1 </dev/null | grep -E "^ [a-z0-9][^ ]* : " | head -n 20)"; end 49; fi; ` +
+		`part "$o"; end 0` + toolClose
+
+	toolUpdateStart = `R systemctl --no-ask-password reset-failed "$U" >/dev/null 2>&1; ` +
+		`go() { d="$1"; shift; R systemd-run --quiet --no-ask-password --unit="$U" --description="$d" -p KillMode=process -p TimeoutStopSec=900 ` +
+		`--setenv=DEBIAN_FRONTEND=noninteractive --setenv=DEBIAN_PRIORITY=critical --setenv=APT_LISTCHANGES_FRONTEND=none ` +
+		`--setenv=UCF_FORCE_CONFFOLD=1 --setenv=NEEDRESTART_MODE=l --setenv=LC_ALL=C -- /usr/bin/apt-get -q -y -o Lumarack::Update=1 ` +
+		`-o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=10 "$@" >/dev/null 2>&1 && end 0; busy && end 45; end 49; }; `
+
+	toolUpdateRefresh = toolOpen + toolUpdateUnit +
+		`[ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; ` + toolUpdateStart +
+		`go "Lumarack: refresh the package list" -o APT::Update::Error-Mode=any update` + toolClose
+
+	// The plan is made again and must be the one that was shown. While another
+	// package manager works nothing starts, since the plan would be old when it
+	// is done. A removal needs its own word; without it apt refuses one by
+	// itself, too.
+	toolUpdateInstall = toolOpen + toolUpdateUnit + toolAtWork +
+		`IFS= read -r h; IFS= read -r a; ` + toolPackages +
+		`[ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; atwork && end 45; ` +
+		`Q() { R "$@"; }; o=$(P "$@"); [ "$(printf "%s" "$o" | sha256sum | head -c 64)" = "$h" ] || end 46; ` + toolUpdateStart +
+		`case "$a" in remove) ;; "") set -- --no-remove "$@";; *) end 43;; esac; ` +
+		`go "Lumarack: install updates" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "$@"` + toolClose
+
+	toolReboot = toolOpen + toolAtWork +
+		`atwork && end 45; ` +
+		`[ -d /run/systemd/system ] || end 42; R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
+
+	// Regular files below /var/log, each ended by a NUL, and how many folders
+	// could not be looked into.
+	toolLogFiles = toolOpen + `find --version 2>/dev/null </dev/null | grep -q GNU || end 42; ` +
+		`R find /var/log/ -xdev -path /var/log/journal -prune -o -type d -not -readable -printf "x" 2>/dev/null | wc -c; ` +
+		`R find /var/log/ -xdev -path /var/log/journal -prune -o -type f "(" -readable -printf "r" -o -printf "-" ")" -printf "%s %T@ %p\0" 2>/dev/null | head -c 1500000; end 0` + toolClose
+
+	// The file is opened first and judged after: what the open file really is
+	// must be the path that was asked for, so that neither a symbolic link in
+	// it nor a swap between a check and the opening reads anything else. A file
+	// with a second name is refused, too, and the time limit is for a pipe put
+	// in its place. What is read ends at the size the answer names. In: path, lines, inode and
+	// offset to go on from, search.
+	toolLogFile = toolOpen +
+		`IFS= read -r f; IFS= read -r n; IFS= read -r a; IFS= read -r b; IFS= read -r q; ` +
+		`R timeout 20 /bin/sh -c "p=/proc/self/fd/3; [ -f \"\$1\" ] || exit 44; [ -r \"\$1\" ] || exit 42; exec 3<\"\$1\"; ` +
+		`[ -f \$p ] && [ \"\$(readlink \$p)\" = \"\$(readlink -f /var/log)/\${1#/var/log/}\" ] && [ \"\$(stat -L -c %h \$p)\" = 1 ] || exit 43; ` +
+		`[ \"\$(head -c 8192 \$p | wc -c)\" -eq \"\$(head -c 8192 \$p | tr -d \"\\000\" | wc -c)\" ] || exit 47; ` +
+		`i=\$(stat -L -c %i \$p); s=\$(stat -L -c %s \$p); g=; ` +
+		`o=0; [ \"\$s\" -le 1000000 ] || o=\$((s - 1000000)); ` +
+		`if [ \"\$i\" = \"\$3\" ] && [ \"\$4\" -ge \"\$o\" ] && [ \"\$4\" -le \"\$s\" ]; then o=\$4; ` +
+		`elif [ -n \"\$5\" ]; then g=1; o=0; [ \"\$s\" -le 20000000 ] || o=\$((s - 20000000)); fi; echo \"\$i \$s \$o\"; ` +
+		`tail -c +\$((o + 1)) \$p | head -c \$((s - o)) | if [ -n \"\$g\" ]; then grep -iaF -e \"\$5\" | tail -n \"\$2\" | tail -c 1000000; else cat; fi" ` +
+		`sh "$f" "$n" "$a" "${b:-0}" "$q" 2>/dev/null; r=$?; [ "$r" -eq 0 ] || end "$r"; end 0` + toolClose
 )
 
 // ToolOp is one of the scripts.
@@ -157,10 +310,20 @@ const (
 	ToolUnits           ToolOp = "units"
 	ToolUnit            ToolOp = "unit"          // name
 	ToolUnitChange      ToolOp = "unit_change"   // name, action
-	ToolJournal         ToolOp = "journal"       // unit, since, until, priority, lines, cursor, search
+	ToolJournal         ToolOp = "journal"       // source, unit, since, until, priority, lines, cursor, search
 	ToolCrontabRead     ToolOp = "crontab_read"  //
 	ToolCrontabWrite    ToolOp = "crontab_write" // SHA-256 of old and new, then the new crontab
 	ToolSystemCron      ToolOp = "system_cron"
+	ToolSudoCheck       ToolOp = "sudo_check"
+	ToolOverview        ToolOp = "overview"
+	ToolCronRuns        ToolOp = "cron_runs"
+	ToolUpdates         ToolOp = "updates"
+	ToolUpdatePlan      ToolOp = "update_plan"    // name=version lines, an empty line
+	ToolUpdateRefresh   ToolOp = "update_refresh" //
+	ToolUpdateInstall   ToolOp = "update_install" // SHA-256 of the plan, "remove" or "", then as the plan
+	ToolReboot          ToolOp = "reboot"
+	ToolLogFiles        ToolOp = "log_files"
+	ToolLogFile         ToolOp = "log_file" // path, lines, inode, offset, search
 )
 
 // toolScripts are the only commands RunTool runs. TestToolScripts checks that
@@ -177,12 +340,37 @@ var toolScripts = map[ToolOp]string{
 	ToolCrontabRead:     toolCrontabRead,
 	ToolCrontabWrite:    toolCrontabWrite,
 	ToolSystemCron:      toolSystemCron,
+	ToolSudoCheck:       toolSudoCheck,
+	ToolOverview:        toolOverview,
+	ToolCronRuns:        toolCronRuns,
+	ToolUpdates:         toolUpdates,
+	ToolUpdatePlan:      toolUpdatePlan,
+	ToolUpdateRefresh:   toolUpdateRefresh,
+	ToolUpdateInstall:   toolUpdateInstall,
+	ToolReboot:          toolReboot,
+	ToolLogFiles:        toolLogFiles,
+	ToolLogFile:         toolLogFile,
 }
 
 // Changes reports whether op changes the host, which needs
 // change_server_tools.
 func (op ToolOp) Changes() bool {
-	return op == ToolContainerChange || op == ToolUnitChange || op == ToolCrontabWrite
+	switch op {
+	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot:
+		return true
+	}
+	return false
+}
+
+// AsRoot reports whether op's script runs something through R, and so may be
+// given a way to root. The others never get a password.
+func (op ToolOp) AsRoot() bool {
+	switch op {
+	case ToolContainers, ToolContainerLogs, ToolContainerChange, ToolUnitChange, ToolJournal, ToolSystemCron, ToolSudoCheck,
+		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolLogFiles, ToolLogFile:
+		return true
+	}
+	return false
 }
 
 // Bounds of one tool.
@@ -191,6 +379,11 @@ const (
 	MaxToolInput    = 256<<10 + 1024
 	toolOutputLimit = 4 << 20
 	toolJunkLimit   = 4 << 10
+	// MaxSudoPassword is what sudo itself reads of a password.
+	MaxSudoPassword = 255
+	// minMasked: a shorter password is not looked for in an answer, since it
+	// would match ordinary words.
+	minMasked = 8
 	// ToolTimeout is below the API's limit for one request, so that the
 	// answer still says what happened.
 	ToolTimeout = 25 * time.Second
@@ -202,7 +395,54 @@ var (
 	// ErrToolOutput: the answer has no begin or end mark: no POSIX shell, a
 	// forced command, or an answer cut off.
 	ErrToolOutput = errors.New("the tool's answer is not understood")
+	// ErrSudoPassword: sudo refused the password. ErrSudoCounts is the same on
+	// a host that counts failures to lock the account.
+	ErrSudoPassword = errors.New("sudo did not accept the password")
+	ErrSudoCounts   = fmt.Errorf("%w, and the host counts failures", ErrSudoPassword)
+	// ErrSudoDenied: the login may not use sudo for everything.
+	ErrSudoDenied = errors.New("the login may not use sudo")
+	// ErrSudoTerminal: sudo or the shell of the host cannot take the password
+	// this way.
+	ErrSudoTerminal = errors.New("sudo cannot be used without a terminal")
+	// ErrToolNotSent marks an error of RunTool from before anything, such as a
+	// sudo password, went to the host.
+	ErrToolNotSent = errors.New("nothing was sent to the host")
+	// ErrLoginChanged: the host's address, jump hosts or login are not those
+	// the connection was made with.
+	ErrLoginChanged = errors.New("the host's address or login changed")
 )
+
+// Root is a tool's way to what needs root. The zero value has none: the script
+// runs as the login. It never shows its password.
+type Root struct {
+	// Sudo: through "sudo -n", which works without a password.
+	Sudo bool
+	// Password is the sudo password the user typed, for "sudo -S". It stays
+	// the caller's, who wipes it.
+	Password []byte
+}
+
+// String and the rest keep the password out of logs and errors (T195).
+func (r Root) String() string {
+	return fmt.Sprintf("sshx.Root{Sudo:%t Password:%t}", r.Sudo, len(r.Password) > 0)
+}
+
+// GoString implements fmt.GoStringer for %#v.
+func (r Root) GoString() string { return r.String() }
+
+// Format writes the String form for every verb.
+func (r Root) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, r.String()) }
+
+// LogValue implements slog.LogValuer.
+func (r Root) LogValue() slog.Value { return slog.StringValue(r.String()) }
+
+// MarshalJSON writes the String form.
+func (r Root) MarshalJSON() ([]byte, error) { return json.Marshal(r.String()) }
+
+// ValidSudoPassword reports whether p can be sent as one line.
+func ValidSudoPassword(p []byte) bool {
+	return len(p) > 0 && len(p) <= MaxSudoPassword && !bytes.ContainsAny(p, "\n\r\x00")
+}
 
 // ToolResult is what a script printed between its marks, and its status.
 type ToolResult struct {
@@ -211,60 +451,140 @@ type ToolResult struct {
 }
 
 // RunTool runs one of the fixed scripts on c, a connection that Connect opened
-// for actorID in workspaceID. sudo runs what needs root through "sudo -n". It
-// checks the server tools' permission for op itself, then connect, the seal
-// and every hop's pin again. args are the script's input lines; a line feed or
-// NUL in one is refused, so that no value can pass for the next. body follows
-// them as it is. The device's text is only ever in the result. Only
-// internal/core/servertools may call it, and it audits (TestSessionCallers).
+// for actorID in workspaceID. root is how it does what needs root. It checks
+// the server tools' permission for op itself, then connect, the seal and every
+// hop's pin again; with a sudo password also use_sudo, and that the host's
+// address, jump hosts and login are still those of c (T196). args are the
+// script's input lines; a line feed or NUL in one is refused, so that no value
+// can pass for the next. body follows them as it is. The device's text is only
+// ever in the result. Only internal/core/servertools may call it, and it audits
+// (TestSessionCallers).
 //
 // done is closed once nothing of the script is left on the connection, which
 // may be long after RunTool returned: a host that never closes the channel
-// keeps its buffers, so the caller counts the script until then.
-func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *Client, op ToolOp, sudo bool, args []string,
-	body []byte, done chan<- struct{}) (ToolResult, error) {
+// keeps its buffers, so the caller counts the script until then. The password
+// is wiped from the script's input at that moment.
+func (s *Service) RunTool(ctx context.Context, actorID, workspaceID string, c *Client, op ToolOp, root Root, args []string,
+	body []byte, done chan<- struct{}) (_ ToolResult, failed error) {
 	started := false
 	defer func() {
+		if !started && failed != nil {
+			failed = notSent{failed}
+		}
 		if !started && done != nil {
 			close(done)
 		}
 	}()
 	toolCommand, ok := toolScripts[op]
-	if !ok || c == nil || c.client == nil || c.actorID != actorID || c.workspaceID != workspaceID {
+	ask := len(root.Password) > 0
+	if !ok || c == nil || c.client == nil || c.actorID != actorID || c.workspaceID != workspaceID ||
+		(ask || root.Sudo) && !op.AsRoot() || ask && !ValidSudoPassword(root.Password) {
 		return ToolResult{}, ErrToolInput
 	}
-	var in bytes.Buffer
-	if sudo {
-		in.WriteString("sudo")
-	}
-	in.WriteByte('\n')
+	size := len("sudo\n") + len(root.Password) + 1 + len(body)
 	for _, a := range args {
-		if bytes.ContainsAny([]byte(a), "\n\r\x00") {
+		if strings.ContainsAny(a, "\n\r\x00") {
 			return ToolResult{}, ErrToolInput
 		}
-		in.WriteString(a)
-		in.WriteByte('\n')
+		size += len(a) + 1
 	}
-	in.Write(body)
-	if in.Len() > MaxToolInput {
+	if size > MaxToolInput {
 		return ToolResult{}, ErrToolInput
 	}
-	perm := rbac.PermViewServerTools
+	perms := []rbac.Permission{rbac.PermViewServerTools}
 	if op.Changes() {
-		perm = rbac.PermChangeServerTools
+		perms[0] = rbac.PermChangeServerTools
 	}
-	if err := s.authorizeHost(ctx, actorID, perm, workspaceID, c.forHostID); err != nil {
-		return ToolResult{}, err
+	if ask {
+		perms = append(perms, rbac.PermUseSudo)
+	}
+	for _, p := range perms {
+		if err := s.authorizeHost(ctx, actorID, p, workspaceID, c.forHostID); err != nil {
+			return ToolResult{}, err
+		}
 	}
 	if err := s.recheck(ctx, actorID, workspaceID, c); err != nil {
 		return ToolResult{}, err
 	}
+	if ask {
+		if err := s.sameLogin(ctx, workspaceID, c); err != nil {
+			return ToolResult{}, err
+		}
+	}
+	// Of its full size at once, so that no smaller copy of the password stays
+	// behind in memory.
+	in := make([]byte, 0, size)
+	switch {
+	case ask:
+		in = append(in, "ask\n"...)
+		in = append(in, root.Password...)
+	case root.Sudo:
+		in = append(in, "sudo"...)
+	}
+	in = append(in, '\n')
+	for _, a := range args {
+		in = append(in, a...)
+		in = append(in, '\n')
+	}
+	in = append(in, body...)
+	var masked []byte
+	if len(root.Password) >= minMasked {
+		masked = bytes.Clone(root.Password)
+		defer clear(masked)
+	}
 	started = true
-	res, err := exec(ctx, c, toolCommand, execLimits{Output: toolOutputLimit, Timeout: ToolTimeout, Input: in.Bytes()}, done)
+	over := make(chan struct{})
+	go func() {
+		<-over
+		clear(in)
+		if done != nil {
+			close(done)
+		}
+	}()
+	res, err := exec(ctx, c, toolCommand, execLimits{Output: toolOutputLimit, Timeout: ToolTimeout, Input: in}, over)
 	if err != nil {
 		return ToolResult{}, err
 	}
-	return parseTool(res.Stdout)
+	// Nothing should echo the password. If something does, it goes no further;
+	// the length stays, since answers count their parts.
+	if masked != nil {
+		res.Stdout = bytes.ReplaceAll(res.Stdout, masked, bytes.Repeat([]byte{'*'}, len(masked)))
+	}
+	out, err := parseTool(res.Stdout)
+	if err != nil || !ask {
+		return out, err
+	}
+	switch out.Status {
+	case 51:
+		return ToolResult{}, ErrSudoPassword
+	case 52, 53:
+		return ToolResult{}, ErrSudoTerminal
+	case 54:
+		return ToolResult{}, ErrSudoDenied
+	case 55:
+		return ToolResult{}, ErrSudoCounts
+	}
+	return out, nil
+}
+
+// notSent is an error that is ErrToolNotSent as well; its text stays.
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error        { return e.error }
+func (e notSent) Is(target error) bool { return target == ErrToolNotSent }
+
+// CheckTools asks again for everything that lets actorID use a sudo password on
+// c, without running anything (T195).
+func (s *Service) CheckTools(ctx context.Context, actorID, workspaceID string, c *Client) error {
+	for _, p := range []rbac.Permission{rbac.PermViewServerTools, rbac.PermUseSudo} {
+		if err := s.authorizeHost(ctx, actorID, p, workspaceID, c.forHostID); err != nil {
+			return err
+		}
+	}
+	if err := s.recheck(ctx, actorID, workspaceID, c); err != nil {
+		return err
+	}
+	return s.sameLogin(ctx, workspaceID, c)
 }
 
 var toolBegin, toolEnd = []byte("\n@@LRT:begin@@\n"), []byte("\n@@LRT:end:")

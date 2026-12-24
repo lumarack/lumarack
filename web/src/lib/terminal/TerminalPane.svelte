@@ -14,6 +14,7 @@
   it never reconnects by itself, and it is never moved.
 -->
 <script lang="ts">
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import AArrowDown from '@lucide/svelte/icons/a-arrow-down';
   import AArrowUp from '@lucide/svelte/icons/a-arrow-up';
   import Columns2 from '@lucide/svelte/icons/columns-2';
@@ -73,6 +74,8 @@
     pane: Pane;
     /** Opens the host's server tools (R0.15): SSH terminals only. */
     onTools?: () => void;
+    /** Opens the host's page (R0.16): SSH terminals only. */
+    onHostPage?: () => void;
     visible: boolean;
     /** The focused pane of a split tab: marked, and it takes the keyboard. */
     focused?: boolean;
@@ -125,6 +128,7 @@
     isShortcut,
     onSplit,
     onTools,
+    onHostPage,
     onClose,
     ownTab,
     onRecording,
@@ -801,6 +805,11 @@
         onclick={pickBroadcast}
       >
         <Radio size={16} aria-hidden="true" />
+      </button>
+    {/if}
+    {#if onHostPage && session?.phase === 'connected'}
+      <button type="button" class="act extra" aria-label="Open the host page of {tab.hostName}" title="Host page: everything about this host" onclick={onHostPage}>
+        <LayoutDashboard size={16} aria-hidden="true" />
       </button>
     {/if}
     {#if onTools && session?.phase === 'connected'}

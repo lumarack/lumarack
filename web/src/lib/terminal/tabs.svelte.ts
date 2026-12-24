@@ -271,9 +271,9 @@ export class TerminalTabs {
     if (tab) tab.label = label.trim().slice(0, maxTabLabel) || undefined;
   }
 
-  /** Closes every tab but this one. */
-  closeOthers(id: number) {
-    for (const other of this.tabs.map((t) => t.id)) if (other !== id) this.close(other);
+  /** Closes every tab but this one, among those on show. */
+  closeOthers(id: number, among: TerminalTab[] = this.tabs) {
+    for (const other of among.map((t) => t.id)) if (other !== id) this.close(other);
     if (this.tab(id)) this.active = id;
   }
 
@@ -519,12 +519,12 @@ export class TerminalTabs {
     if (this.active === id) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.id ?? null;
   }
 
-  /** The tab after (step 1) or before (step -1) the active one, wrapping. */
-  move(step: 1 | -1) {
-    const n = this.tabs.length;
+  /** The tab after (step 1) or before (step -1) the active one, wrapping, among those on show. */
+  move(step: 1 | -1, among: TerminalTab[] = this.tabs) {
+    const n = among.length;
     if (n === 0) return;
-    const i = this.tabs.findIndex((t) => t.id === this.active);
-    this.active = this.tabs[(i + step + n) % n].id;
+    const i = among.findIndex((t) => t.id === this.active);
+    this.active = among[(i + step + n) % n].id;
   }
 
   /** Moves the active tab's focus to the next (1) or previous (-1) pane, wrapping. */

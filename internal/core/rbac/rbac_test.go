@@ -70,7 +70,8 @@ var planRows = map[string][]Permission{
 	"View or export credential contents":    {PermViewCredentials},
 	"Server tools: see and change containers, services, cron jobs and logs (when the workspace's policy allows it)": {PermViewServerTools,
 		PermChangeServerTools},
-	"View every terminal recording (members see their own)": {PermViewRecordings},
+	"Use a sudo password for the server tools (on hosts where a workspace admin allows it)": {PermUseSudo},
+	"View every terminal recording (members see their own)":                                 {PermViewRecordings},
 	// Operators hold it only by grant (TestRunFleetGrant), not by role.
 	"Run one command on many hosts (Run Command, MultiExec)":           {PermRunFleet},
 	"Read and export the workspace's audit log and connection reports": {PermViewAudit},

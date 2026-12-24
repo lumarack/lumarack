@@ -39,10 +39,14 @@ type Input struct {
 	Question string   `json:"question"`
 	HostIDs  []string `json:"hostIds"`
 	Text     string   `json:"text"`
+	// ProviderID is the provider the user chose to ask.
+	ProviderID string `json:"providerId"`
 }
 
 // Preview is exactly what a request would send, and where.
 type Preview struct {
+	// Name is the instance's own name for the provider.
+	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	Address  string `json:"address"`
 	Model    string `json:"model"`
@@ -148,12 +152,9 @@ func redact(s string) (string, int) {
 // Preview builds what a request for in would send. It needs the right to
 // connect to every chosen host (T147).
 func (s *Service) Preview(ctx context.Context, userID, workspaceID string, in Input) (Preview, error) {
-	cfg, err := s.Config(ctx)
+	cfg, err := s.chosen(ctx, in.ProviderID)
 	if err != nil {
 		return Preview{}, err
-	}
-	if !cfg.Enabled {
-		return Preview{}, ErrOff
 	}
 	return s.build(ctx, cfg, userID, workspaceID, in)
 }
@@ -229,13 +230,13 @@ func (s *Service) build(ctx context.Context, cfg Config, userID, workspaceID str
 	section("Task", question)
 	section("Hosts", strings.TrimRight(hosts.String(), "\n"))
 	section("Selected text", text)
-	p := Preview{Provider: cfg.Provider, Address: cfg.BaseURL, Model: cfg.Model,
+	p := Preview{Name: cfg.Name, Provider: cfg.Provider, Address: cfg.BaseURL, Model: cfg.Model,
 		System: systemCommon + "\n\n" + task, Message: msg.String(), Redacted: n, hosts: ids}
 	p.Fallback = takesFallback(cfg)
 	if ep, err := parseEndpoint(cfg.Provider, cfg.BaseURL); err == nil {
 		p.Unencrypted = ep.url.Scheme == "http" && !loopbackHost(ep.url.Hostname())
 	}
-	b, err := json.Marshal([]string{workspaceID, p.Provider, p.Address, p.Model, p.System, p.Message,
+	b, err := json.Marshal([]string{workspaceID, cfg.ID, p.Name, p.Provider, p.Address, p.Model, p.System, p.Message,
 		strconv.FormatBool(p.Fallback)})
 	if err != nil {
 		return Preview{}, fmt.Errorf("hashing the message: %w", err)

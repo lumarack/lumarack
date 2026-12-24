@@ -27,10 +27,17 @@ export const maxQuestionBytes = 4000;
 export const maxTextBytes = 32 * 1024;
 export const maxHosts = 50;
 
-export interface Config {
+/** How many providers can be set up, and how long a name may be (characters). */
+export const maxProviders = 20;
+export const maxNameLength = 60;
+
+/** One provider of the instance. It never carries the key. */
+export interface ProviderConfig {
+  id: string;
+  name: string;
   enabled: boolean;
-  /** '' while nothing is set up. */
-  provider: Provider | '';
+  default: boolean;
+  provider: Provider;
   baseUrl: string;
   model: string;
   hasKey: boolean;
@@ -38,13 +45,25 @@ export interface Config {
 }
 
 export interface Change {
+  name: string;
   enabled: boolean;
+  default: boolean;
   provider: Provider;
   baseUrl: string;
   model: string;
   dailyLimit: number;
   apiKey: string;
   removeKey: boolean;
+}
+
+/** A provider a user may ask: those that are turned on. */
+export interface Offer {
+  id: string;
+  name: string;
+  provider: Provider;
+  address: string;
+  model: string;
+  default: boolean;
 }
 
 export type Kind = 'command' | 'macro' | 'runbook' | 'explain';
@@ -61,9 +80,13 @@ export interface Input {
   question: string;
   hostIds: string[];
   text: string;
+  /** The provider the user chose; a request goes to it or fails. */
+  providerId: string;
 }
 
 export interface Preview {
+  /** The instance's own name for the provider. */
+  name: string;
   provider: string;
   address: string;
   model: string;
@@ -85,17 +108,26 @@ export interface Job {
   truncated?: boolean;
 }
 
-const isConfig = (v: unknown): v is Config =>
+const isKind = (v: unknown) => isStr(v) && Object.hasOwn(providerNames, v as string);
+
+const isProvider = (v: unknown): v is ProviderConfig =>
   isObj(v) &&
-  typeof v.enabled === 'boolean' &&
-  (v.provider === '' || Object.hasOwn(providerNames, String(v.provider))) &&
-  isStr(v.baseUrl) &&
-  isStr(v.model) &&
-  typeof v.hasKey === 'boolean' &&
+  [v.id, v.name, v.baseUrl, v.model].every(isStr) &&
+  v.id !== '' &&
+  isKind(v.provider) &&
+  [v.enabled, v.default, v.hasKey].every((b) => typeof b === 'boolean') &&
   Number.isInteger(v.dailyLimit);
 
+const isOffer = (v: unknown): v is Offer =>
+  isObj(v) && [v.id, v.name, v.address, v.model].every(isStr) && v.id !== '' && isKind(v.provider) && typeof v.default === 'boolean';
+
+const listOf =
+  <T>(one: (v: unknown) => v is T) =>
+  (v: unknown): v is { providers: T[] } =>
+    isObj(v) && Array.isArray(v.providers) && v.providers.every(one);
+
 const isPreview = (v: unknown): v is Preview =>
-  isObj(v) && [v.provider, v.address, v.model, v.system, v.message, v.hash].every(isStr) && Number.isInteger(v.redacted);
+  isObj(v) && [v.name, v.provider, v.address, v.model, v.system, v.message, v.hash].every(isStr) && Number.isInteger(v.redacted);
 
 const isJob = (v: unknown): v is Job =>
   isObj(v) &&
@@ -108,14 +140,22 @@ const isJob = (v: unknown): v is Job =>
 const admin = '/api/admin/assistant';
 const at = (ws: string) => `/api/workspaces/${enc(ws)}/assistant`;
 
-export const getConfig = (api: Api) => api.send('GET', admin, undefined, isConfig);
-export const saveConfig = (api: Api, change: Change) => api.send('PUT', admin, change, isConfig);
+/** The instance's providers, the default one first. */
+export const getProviders = (api: Api) => api.send('GET', admin, undefined, listOf(isProvider));
+export const createProvider = (api: Api, change: Change) => api.send('POST', admin, change, isProvider);
+/** Only the choice: nothing else of the provider is written. */
+export const setDefaultProvider = (api: Api, id: string) => api.send<unknown>('PUT', `${admin}/${enc(id)}/default`);
+export const updateProvider = (api: Api, id: string, change: Change) => api.send('PUT', `${admin}/${enc(id)}`, change, isProvider);
+export const removeProvider = (api: Api, id: string) => api.send<undefined>('DELETE', `${admin}/${enc(id)}`);
 
 /** Whether the workspace's users may ask; null when the server did not say. */
 export async function assistantEnabled(api: Api, ws: string): Promise<boolean | null> {
   const res = await api.send<unknown>('GET', at(ws));
   return res.ok && isObj(res.data) && typeof res.data.enabled === 'boolean' ? res.data.enabled : null;
 }
+
+/** The providers the workspace's user may ask. */
+export const offeredProviders = (api: Api, ws: string) => api.send('GET', at(ws), undefined, listOf(isOffer));
 
 export const previewRequest = (api: Api, ws: string, input: Input): Promise<ApiResult<Preview>> =>
   api.send('POST', `${at(ws)}/preview`, input, isPreview);

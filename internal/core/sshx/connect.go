@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,9 @@ type Client struct {
 	actorID, workspaceID string
 	// user is the login user on the target.
 	user string
+	// logins names each hop's address, profile, its revision and the user, for
+	// sameLogin.
+	logins []string
 	// forHostID is the host the user was authorized to connect to, which
 	// every recheck asks about (T10.1b2): HostID for Connect, the Telnet
 	// target's host for DialThrough, whose chain ends at a jump host the
@@ -173,6 +177,50 @@ type hop struct {
 	// addrs are the checked addresses of the first hop; later hops are
 	// dialed by the hop before them.
 	addrs []netip.Addr
+}
+
+// login names where and as whom h connects. It holds no secret.
+func (h *hop) login() string {
+	return strings.Join([]string{h.host.ID, h.ep.ID, dest(h.ep), h.profile.ID, strconv.Itoa(h.profile.Revision), h.user}, "\x00")
+}
+
+// sameLogin checks that a connection opened now would go to the same
+// addresses, through the same jump hosts and with the same logins as c did
+// (R0.16, T196). It dials nothing.
+func (s *Service) sameLogin(ctx context.Context, workspaceID string, c *Client) error {
+	t, err := s.target(ctx, workspaceID, c.HostID, c.EndpointID)
+	if err != nil {
+		return err
+	}
+	_, r, err := s.inv.HostSettings(ctx, workspaceID, c.HostID)
+	if err != nil {
+		return fmt.Errorf("resolving settings: %w", err)
+	}
+	jumps, err := s.jumpChain(ctx, workspaceID, t, r.JumpHost.Value)
+	if err != nil {
+		if errors.Is(err, ErrJumpChain) {
+			return ErrLoginChanged
+		}
+		return err
+	}
+	slices.Reverse(jumps)
+	chain := append(jumps, chainHost{target: t, settings: r})
+	if len(chain) != len(c.logins) {
+		return ErrLoginChanged
+	}
+	for i, ch := range chain {
+		h, err := s.hop(ctx, workspaceID, ch)
+		if errors.Is(err, ErrNoCredential) {
+			return ErrLoginChanged
+		}
+		if err != nil {
+			return err
+		}
+		if h.login() != c.logins[i] {
+			return ErrLoginChanged
+		}
+	}
+	return nil
 }
 
 // Connect opens an authenticated SSH connection to an endpoint (connect),
@@ -413,6 +461,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		clients = append(clients, c)
 		fp := ssh.FingerprintSHA256(kc.seen)
+		out.logins = append(out.logins, h.login())
 		out.Hops = append(out.Hops, Hop{HostID: h.host.ID, EndpointID: h.ep.ID, ProfileID: h.profile.ID, Fingerprint: fp})
 	}
 	out.client, out.jumps = clients[len(clients)-1], clients[:len(clients)-1]

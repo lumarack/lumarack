@@ -12,12 +12,14 @@
   They also see each System's virtual media (T9.9c).
 -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import { getEndpointStatus, power, type Condition, type EndpointStatus, type Reading, type ResetType, type System } from '../redfish/api';
   import { resetLabel, resetSent } from '../redfish/power';
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
+  import { attended } from '../servertools/attended';
   import { relativeTime } from '../time';
   import type { Environment, Health } from '../types';
   import { canPower, type Workspace } from './api';
@@ -36,9 +38,13 @@
     refreshList?: () => void;
     /** Opens the host's BMC login; only for those who may change it. */
     onChangeLogin?: (refused: boolean) => void;
+    /** Before an action asks: brings the host's environment up to date. */
+    beforeAsk?: () => Promise<void>;
+    /** On screen; off it nothing is read. */
+    visible?: boolean;
   }
 
-  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin }: Props = $props();
+  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin, beforeAsk, visible = true }: Props = $props();
 
   /** The cache changes in the background; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -71,6 +77,11 @@
   let timers: ReturnType<typeof setTimeout>[] = [];
   /** Set when the panel goes away; a late 202 then starts no follow-up. */
   let destroyed = false;
+
+  async function ask(system: System, type: ResetType) {
+    await beforeAsk?.();
+    if (!destroyed) asking = { system, type };
+  }
 
   function clearTimers() {
     for (const t of timers) clearTimeout(t);
@@ -151,9 +162,11 @@
 
   $effect(() => {
     const timer = setInterval(() => {
-      if (!document.hidden) void load();
+      if (visible && attended()) void load();
     }, REFRESH_MS);
-    const onFocus = () => void load();
+    const onFocus = () => {
+      if (visible) void load();
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
@@ -163,7 +176,10 @@
       clearTimers();
     };
   });
-  void load();
+  // The first read, and one whenever it is on screen again.
+  $effect(() => {
+    if (visible) untrack(() => void load());
+  });
 </script>
 
 {#snippet conditions(key: string, list: Condition[])}
@@ -234,7 +250,7 @@
           {#if s.allowedResetTypes && s.allowedResetTypes.length > 0}
             <div class="power" role="group" aria-label="Power actions for System {s.id}">
               {#each s.allowedResetTypes as t (t)}
-                <Button onclick={() => (asking = { system: s, type: t })}>{resetLabel[t]}</Button>
+                <Button onclick={() => void ask(s, t)}>{resetLabel[t]}</Button>
               {/each}
             </div>
           {/if}
@@ -246,7 +262,7 @@
           {/if}
           {#if canPower(workspace.role)}
             {#key s.id}
-              <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} />
+              <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} {beforeAsk} />
             {/key}
           {/if}
           {@render conditions(`s${i}`, s.conditions)}

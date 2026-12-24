@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -16,6 +17,9 @@ var (
 	// ErrExecRefused: the device refused the exec channel or the command
 	// (MaxSessions, a restricted shell, a closed connection).
 	ErrExecRefused = errors.New("the device refused to run the command")
+	// ErrExecNotStarted is an ErrExecRefused before the command began: none of
+	// its input was sent (R0.16, T197).
+	ErrExecNotStarted = fmt.Errorf("%w before it began", ErrExecRefused)
 	// ErrExecTimeout: the command did not finish within its time bound.
 	ErrExecTimeout = errors.New("the command did not finish in time")
 	// ErrExecTooLarge: the command wrote more than its output bound.
@@ -86,7 +90,7 @@ func exec(ctx context.Context, c *Client, cmd string, lim execLimits, done chan<
 func runSession(ctx context.Context, c *Client, cmd string, lim execLimits) (execResult, error) {
 	sess, err := c.newSession()
 	if err != nil {
-		return execResult{}, ErrExecRefused
+		return execResult{}, ErrExecNotStarted
 	}
 	var closeOnce sync.Once
 	closeSess := func() { closeOnce.Do(func() { _ = sess.Close() }) }
@@ -106,7 +110,7 @@ func runSession(ctx context.Context, c *Client, cmd string, lim execLimits) (exe
 		sess.Stdin = bytes.NewReader(lim.Input)
 	}
 	if err := sess.Start(cmd); err != nil {
-		return execResult{}, ErrExecRefused
+		return execResult{}, ErrExecNotStarted
 	}
 	werr := sess.Wait()
 	if stdout.overflowed() || stderr.overflowed() {

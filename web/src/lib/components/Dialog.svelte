@@ -12,7 +12,7 @@
   // The open dialogs, the topmost last.
   const stack: { panel: () => HTMLElement | undefined }[] = [];
   /** The topmost dialog that is on screen: one on a hidden page waits. */
-  const topmost = () => stack.findLast((d) => !d.panel()?.closest('[hidden]'));
+  const topmost = () => stack.findLast((d) => !d.panel()?.closest('[hidden]') && (d.panel()?.checkVisibility?.() ?? true));
 </script>
 
 <script lang="ts">

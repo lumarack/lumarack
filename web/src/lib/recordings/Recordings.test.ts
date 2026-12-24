@@ -60,7 +60,6 @@ function routes(role: 'admin' | 'operator', extra: Record<string, Reply | Reply[
     [`GET ${ws}/recording-policy`]: { status: 200, body: { mode: 'prod', retentionDays: 90 } },
     [`GET ${ws}/recordings`]: { status: 200, body: [rec, { id: 'bad id', status: 'complete' }] },
     [`GET ${ws}/recordings/${id}/cast`]: { status: 200, text: castText, headers: { 'Content-Type': 'application/x-asciicast' } },
-    [`GET ${ws}/server-tools-policy`]: { status: 200, body: { mode: 'off' } },
     ...extra,
   });
 }
@@ -128,59 +127,24 @@ describe('recordings', () => {
     expect(xt.written).toHaveLength(0);
   });
 
-  it('lets an admin change the policy and bounds the retention', async () => {
-    const srv = routes('admin', { [`PUT ${ws}/recording-policy`]: { status: 200, body: { mode: 'all', retentionDays: 30 } } });
+  it.each([
+    ['admin', 'Change what is recorded'],
+    ['operator', 'See the recording policy'],
+  ] as const)('tells an %s what is recorded and links to the workspace’s settings', async (role, name) => {
+    const srv = routes(role);
     await start();
-    expect(await screen.findByRole('heading', { name: 'All recordings' })).toBeInTheDocument();
-    await fireEvent.click(await screen.findByLabelText(/All hosts/));
-    const days = screen.getByLabelText('Keep recordings for (days)');
-    await fireEvent.input(days, { target: { value: '0' } });
-    expect(screen.getByRole('button', { name: 'Save policy' })).toBeDisabled();
-    await fireEvent.input(days, { target: { value: '30' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
-    expect(await screen.findByText(/applies to terminals opened from now on/)).toBeInTheDocument();
-    expect(srv.bodyOf('PUT', `${ws}/recording-policy`)).toEqual({ mode: 'all', retentionDays: 30 });
-    const put = srv.writes()[0];
-    expect((put.init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-admin');
-  });
-});
-
-describe('Telnet policy (T9.7)', () => {
-  it('lets a workspace admin turn Telnet on, and shows a refusal as text', async () => {
-    const server = routes('admin', {
-      [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'off' } },
-      [`PUT ${ws}/telnet-policy`]: [
-        { status: 403, body: { error: 'You do not have permission to do this.', code: 'forbidden' } },
-        { status: 200, body: { mode: 'on' } },
-      ],
-    });
-    await start();
-    const card = (await screen.findByRole('heading', { name: 'Telnet' })).closest('section')!;
-    expect(card).toHaveTextContent('Lumarack never sends a stored credential over Telnet.');
-    await fireEvent.click(await within(card).findByLabelText('On'));
-    await fireEvent.click(within(card).getByRole('button', { name: 'Save Telnet setting' }));
-    expect(await within(card).findByRole('alert')).toHaveTextContent('You do not have permission to do this.');
-    await fireEvent.click(within(card).getByRole('button', { name: 'Save Telnet setting' }));
-    expect(await within(card).findByRole('status')).toHaveTextContent('Telnet is on');
-    expect(server.bodyOf('PUT', `${ws}/telnet-policy`)).toEqual({ mode: 'on' });
+    expect(await screen.findByText(/Recordings are kept for 90 days/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/workspace-settings?w=w1#recording');
+    expect(screen.queryByRole('heading', { name: 'Telnet' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(srv.calls.some((c) => /telnet-policy|server-tools-policy|sudo/.test(c.path))).toBe(false);
   });
 
-  it('shows the policy read-only to members', async () => {
-    routes('operator', { [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'on' } } });
-    await start();
-    const card = (await screen.findByRole('heading', { name: 'Telnet' })).closest('section')!;
-    expect(await within(card).findByText(/Telnet is on in this workspace/)).toBeInTheDocument();
-    expect(within(card).queryByRole('button')).toBeNull();
-  });
-
-  it('degrades quietly when a scoped member is refused the workspace policies', async () => {
-    routes('operator', {
-      [`GET ${ws}/recording-policy`]: { status: 403, body: { error: 'You do not have permission to do that.' } },
-      [`GET ${ws}/telnet-policy`]: { status: 403, body: { error: 'You do not have permission to do that.' } },
-    });
+  it('degrades quietly when a scoped member is refused the recording policy', async () => {
+    routes('operator', { [`GET ${ws}/recording-policy`]: { status: 403, body: { error: 'You do not have permission to do that.' } } });
     await start();
     expect(await screen.findByText(/Recording policy applies to the whole workspace/)).toBeInTheDocument();
-    expect(screen.getByText(/Telnet setting applies to the whole workspace/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'See the recording policy' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

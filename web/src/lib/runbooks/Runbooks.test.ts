@@ -191,8 +191,8 @@ describe('a draft from the assistant', () => {
 
 describe('create with AI', () => {
   const assistant = '/api/workspaces/w1/assistant';
-  const on = { [`GET ${assistant}`]: { status: 200, body: { enabled: true, provider: 'local', address: 'a', model: 'm' } } };
-  const off = { [`GET ${assistant}`]: { status: 200, body: { enabled: false } } };
+  const on = { [`GET ${assistant}`]: { status: 200, body: { enabled: true, providers: [{ id: 'p1', name: 'Local', kind: 'local', address: 'a', model: 'm', default: true }] } } };
+  const off = { [`GET ${assistant}`]: { status: 200, body: { enabled: false, providers: [] } } };
   const button = () => screen.findByRole('button', { name: 'Create with AI' });
 
   it('opens the assistant set to a runbook and sends nothing by itself', async () => {

@@ -341,3 +341,39 @@ func FuzzCrontab(f *testing.F) {
 		}
 	})
 }
+
+func TestNames(t *testing.T) {
+	t.Parallel()
+	const text = "# Name: not a job's\n\n#comment\n# Name: Dump\n30 2 * * * /bin/dump\n# Name:  \n# 1 1 * * * /bin/off\n"
+	lines := Parse(text, false)
+	if lines[0].Kind != Comment || lines[3].Kind != NameLine || lines[4].Title != "Dump" || lines[5].Kind != Comment || lines[6].Title != "" {
+		t.Fatalf("%+v", lines)
+	}
+	name := func(s string) *string { return &s }
+	const job, off = "30 2 * * * /bin/dump", "# 1 1 * * * /bin/off"
+	for what, tc := range map[string]struct {
+		edit Edit
+		want string
+	}{
+		"add":          {Edit{Op: Add, New: "0 1 * * * x", Name: name("Größe")}, text + "# Name: Größe\n0 1 * * * x\n"},
+		"add unnamed":  {Edit{Op: Add, New: "0 1 * * * x", Name: name("")}, text + "0 1 * * * x\n"},
+		"rename":       {Edit{Op: Replace, Index: 4, Old: job, New: job, Name: name("B")}, strings.Replace(text, "Name: Dump", "Name: B", 1)},
+		"keep":         {Edit{Op: Replace, Index: 4, Old: job, New: "1 2 * * * y"}, strings.Replace(text, job, "1 2 * * * y", 1)},
+		"unname":       {Edit{Op: Replace, Index: 4, Old: job, New: job, Name: name("")}, strings.Replace(text, "# Name: Dump\n", "", 1)},
+		"remove":       {Edit{Op: Remove, Index: 4, Old: job}, strings.Replace(text, "# Name: Dump\n"+job+"\n", "", 1)},
+		"remove other": {Edit{Op: Remove, Index: 6, Old: off}, strings.Replace(text, off+"\n", "", 1)},
+		"turn off":     {Edit{Op: TurnOff, Index: 4, Old: job}, strings.Replace(text, job, "# "+job, 1)},
+	} {
+		if got, err := Apply(text, tc.edit); err != nil || got != tc.want {
+			t.Errorf("%s: %q, %v", what, got, err)
+		}
+	}
+	for _, bad := range []string{" x", "a\nb", "a\u202eb", strings.Repeat("x", MaxName+1), "a\x00", "\xff"} {
+		if _, err := Apply(text, Edit{Op: Add, New: "0 1 * * * x", Name: name(bad)}); err == nil {
+			t.Errorf("the name %q passed", bad)
+		}
+	}
+	if _, err := Apply(text, Edit{Op: TurnOff, Index: 4, Old: job, Name: name("x")}); err == nil {
+		t.Error("a name for turning off passed")
+	}
+}

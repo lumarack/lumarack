@@ -21,7 +21,7 @@ func TestAssistantSettings(t *testing.T) {
 		cfg.Assistant = assistant.New(assistant.Deps{DB: db.DB, Inv: inventory.New(db.DB, log, authz), Authz: authz,
 			Vault: openVault{}, Audit: log, Guard: netguard.Guard{}})
 	})
-	body := `{"enabled":true,"provider":"local","baseUrl":"http://127.0.0.1:11434/v1","model":"m","dailyLimit":5,` +
+	body := `{"name":"Local","enabled":true,"provider":"local","baseUrl":"http://127.0.0.1:11434/v1","model":"m","dailyLimit":5,` +
 		`"apiKey":"sk-very-secret"}`
 	send := func(token, method, path, ctype, body string) (int, string) {
 		rec := oh.do(t, req{method: method, path: path, cookie: token, origin: "http://" + testHost, ctype: ctype,
@@ -29,11 +29,11 @@ func TestAssistantSettings(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 	for _, token := range []string{oh.ops, oh.viewer} {
-		if code, _ := send(token, http.MethodPut, "/api/admin/assistant", "application/json", body); code != http.StatusForbidden {
+		if code, _ := send(token, http.MethodPost, "/api/admin/assistant", "application/json", body); code != http.StatusForbidden {
 			t.Errorf("not an admin: %d", code)
 		}
 	}
-	if code, got := send(oh.root, http.MethodPut, "/api/admin/assistant", "application/json", body); code != http.StatusOK ||
+	if code, got := send(oh.root, http.MethodPost, "/api/admin/assistant", "application/json", body); code != http.StatusOK ||
 		strings.Contains(got, "very-secret") || !strings.Contains(got, `"hasKey":true`) {
 		t.Errorf("saving: %d %s", code, got)
 	}

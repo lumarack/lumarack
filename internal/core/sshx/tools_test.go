@@ -4,15 +4,22 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
 // TestToolScripts: RunTool runs constants only. Every entry of toolScripts is
@@ -87,16 +94,28 @@ func TestToolScripts(t *testing.T) {
 				if at < 0 {
 					break
 				}
-				if at == 0 || !strings.ContainsRune(`"@/ `, rune(rest[at-1])) && rest[at-1] != '.' {
+				// A script inside a script writes its quotes as \" and its $ as \$.
+				before := strings.TrimSuffix(rest[:at], `\`)
+				if before == "" || !strings.ContainsRune(`"@/ `, rune(before[len(before)-1])) && !strings.HasSuffix(before, ".") {
 					t.Errorf("%s: %s is used outside double quotes", op, rest[max(at-20, 0):at+4])
 				}
-				if rest[at-1] == ' ' && !strings.HasSuffix(rest[:at], `printf "%s" `) {
+				if strings.HasSuffix(before, " ") && !strings.HasSuffix(before, `printf "%s" `) && !knownPlain(op, rest[at:]) {
 					t.Errorf("%s: %s follows a space", op, rest[max(at-20, 0):at+4])
 				}
 				rest = rest[at+len(v):]
 			}
 		}
 	}
+}
+
+// knownPlain lists what stands without quotes because the script itself made it:
+// $p is the word of a loop or a fixed path, and $o and $s are numbers.
+func knownPlain(op ToolOp, at string) bool {
+	switch op {
+	case ToolLogFile:
+		return strings.HasPrefix(at, "$p") || strings.HasPrefix(at, "$o") || strings.HasPrefix(at, "$s")
+	}
+	return false
 }
 
 func TestParseTool(t *testing.T) {
@@ -163,11 +182,20 @@ func (b toolBox) read(name string) string {
 
 func (b toolBox) run(op ToolOp, body string, args ...string) ToolResult {
 	b.t.Helper()
+	return b.runAs(op, "", body, args...)
+}
+
+// runAs is run with the script's first lines, which say how root is reached.
+// Folders of the system are ones of the test's.
+func (b toolBox) runAs(op ToolOp, root, body string, args ...string) ToolResult {
+	b.t.Helper()
 	script := strings.Replace(toolScripts[op], "PATH=", "PATH="+b.bin+":", 1)
+	script = strings.NewReplacer("/var/log", b.home+"/log", "/run/systemd/system", b.home, "/usr/bin/apt-get", "apt-get",
+		"/etc/pam.d", b.home+"/pam", "/proc/[0-9]*/comm", b.home+"/procs/*/comm").Replace(script)
 	cmd := osexec.CommandContext(b.t.Context(), "/bin/sh", "-c", script) // #nosec G204 -- the constant scripts
 	cmd.Dir = b.t.TempDir()                                              // a login whose start files change the directory
 	cmd.Env = []string{"HOME=" + b.home, "PATH=/usr/bin:/bin"}
-	cmd.Stdin = strings.NewReader("\n" + strings.Join(append(args, ""), "\n") + body)
+	cmd.Stdin = strings.NewReader(root + "\n" + strings.Join(append(args, ""), "\n") + body)
 	out, err := cmd.Output()
 	if err != nil {
 		b.t.Fatalf("%s: %v", op, err)
@@ -261,7 +289,7 @@ func TestToolValuesAreData(t *testing.T) {
 	b.run(ToolUnit, "", evil)
 	b.run(ToolUnitChange, "", evil, evil)
 	b.program("journalctl", `case "$1" in --help) echo --output-fields;; *) for a; do printf "[%s]" "$a" >>"`+b.home+`/args"; done;; esac`)
-	b.run(ToolJournal, "", evil, evil, evil, evil, evil, evil, evil)
+	b.run(ToolJournal, "", "", evil, evil, evil, evil, evil, evil, evil)
 	b.run(ToolCrontabWrite, evil, evil, evil)
 	if _, err := os.Stat(filepath.Join(b.home, "pwned")); err == nil {
 		t.Fatal("a value ran as a command")
@@ -310,4 +338,319 @@ func TestToolProbeRuns(t *testing.T) {
 	b.run(ToolSystemCron, "")
 	b.run(ToolUnits, "")
 	b.run(ToolContainers, "")
+}
+
+const boxPassword = `p w"$(touch pwned)'\\%s` // #nosec G101 -- a test value
+
+// sudo puts a sudo into the box that takes boxPassword, writes down how it was
+// called and asks a second time after a wrong one, as the real one does.
+func (b toolBox) sudo() {
+	b.program("sudo", `printf "%s\n" "$*" >>"`+b.home+`/sudo.log"; env >>"`+b.home+`/sudo.env"
+case "$1" in -n) shift 2; exec "$@";; esac
+[ "$*" != "${*#-S -k -- }" ] || { echo "called differently" >&2; exit 1; }
+shift 3; printf "[sudo] password: " >&2
+IFS= read -r a
+if [ "$a" != "$(cat "`+b.home+`/password")" ]; then echo wrong >>"`+b.home+`/failures"; echo "Sorry, try again." >&2
+  if IFS= read -r a; then echo again >>"`+b.home+`/failures"; fi; exit 1; fi
+exec "$@"`)
+	if err := os.WriteFile(filepath.Join(b.home, "password"), []byte(boxPassword), 0o600); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func TestSudoScript(t *testing.T) {
+	t.Parallel()
+	b := newToolBox(t)
+	b.sudo()
+	b.program("systemctl", `[ "$(cat | wc -c)" = 0 ] || echo leaked >>"`+b.home+`/leak"
+echo "$*" >>"`+b.home+`/systemctl.log"; case "$*" in *LoadState*) echo LoadState=loaded;; esac`)
+	if r := b.runAs(ToolSudoCheck, "ask\n"+boxPassword, ""); r.Status != 0 {
+		t.Fatalf("the right password: %d", r.Status)
+	}
+	if r := b.runAs(ToolUnitChange, "ask\n"+boxPassword, "", "web.service", "restart"); r.Status != 0 ||
+		!strings.Contains(b.read("systemctl.log"), "restart -- web.service") {
+		t.Errorf("restart: %d, %s", r.Status, b.read("systemctl.log"))
+	}
+	if b.read("leak") != "" {
+		t.Error("the command got an input")
+	}
+	for _, f := range []string{"sudo.log", "sudo.env", "systemctl.log"} {
+		if strings.Contains(b.read(f), "touch pwned") {
+			t.Errorf("the password is in %s", f)
+		}
+	}
+	// A wrong one is one try, and nothing else runs.
+	before := b.read("systemctl.log")
+	if r := b.runAs(ToolUnitChange, "ask\nwrong", "", "web.service", "stop"); r.Status != 51 || b.read("failures") != "wrong\n" {
+		t.Errorf("a wrong password: %d, %q", r.Status, b.read("failures"))
+	}
+	if b.read("systemctl.log") != before {
+		t.Error("something ran after a wrong password")
+	}
+	if err := os.MkdirAll(filepath.Join(b.home, "pam"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pam := func(text string) {
+		if err := os.WriteFile(filepath.Join(b.home, "pam", "common-auth"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pam("#auth required pam_faillock.so\n")
+	if r := b.runAs(ToolSudoCheck, "ask\nwrong", ""); r.Status != 51 {
+		t.Errorf("a comment counts: %d", r.Status)
+	}
+	pam("auth required pam_faillock.so preauth\n")
+	if r := b.runAs(ToolSudoCheck, "ask\nwrong", ""); r.Status != 55 {
+		t.Errorf("a host that counts failures: %d", r.Status)
+	}
+	for text, want := range map[string]int{"sudo: sorry, you must have a tty to run sudo": 53, "ops is not in the sudoers file.": 54,
+		"Sorry, user ops is not allowed to execute": 54, "Sorry, user ops may not run sudo on web.": 54, "something else": 55,
+		"usage: sudo -h | -K | -k": 53, "I'm sorry ops. I'm afraid I can't do that": 54} {
+		b.program("sudo", `echo "`+text+`" >&2; exit 1`)
+		if r := b.runAs(ToolSudoCheck, "ask\nx", ""); r.Status != want {
+			t.Errorf("%s: %d, want %d", text, r.Status, want)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(b.home, "pwned")); len(left) != 0 {
+		t.Error("the password ran as a command")
+	}
+}
+
+func TestLogFileScript(t *testing.T) {
+	t.Parallel()
+	b := newToolBox(t)
+	log := filepath.Join(b.home, "log")
+	put := func(name, text string) {
+		p := filepath.Join(log, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a/x.log", "one\ntwo $(id)\nTHREE\nfour")
+	put("bin", "a\x00b")
+	put("with space", "yes\n")
+	secret := filepath.Join(b.home, "secret")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(log, "with space"), filepath.Join(log, "second name")); err != nil {
+		t.Fatal(err)
+	}
+	put("alone", "yes\n")
+	for link, to := range map[string]string{"link": secret, "dir": b.home, "inside": filepath.Join(log, "a/x.log")} {
+		if err := os.Symlink(to, filepath.Join(log, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string, args ...string) ToolResult {
+		return b.run(ToolLogFile, "", append([]string{log + "/" + name, "10"}, args...)...)
+	}
+	if r := read("a/x.log", "", "", ""); r.Status != 0 || !strings.HasSuffix(string(r.Output), " 24 0\none\ntwo $(id)\nTHREE\nfour") {
+		t.Errorf("read: %d %q", r.Status, r.Output)
+	}
+	ino, _, _ := strings.Cut(string(read("a/x.log", "", "", "").Output), " ")
+	if r := read("a/x.log", ino, "14", "three"); !strings.HasSuffix(string(r.Output), " 24 14\nTHREE\nfour") {
+		t.Errorf("go on: %q", r.Output)
+	}
+	if r := read("a/x.log", ino, "99", ""); !strings.Contains(string(r.Output), " 24 0\none") {
+		t.Errorf("a file that became shorter: %q", r.Output)
+	}
+	if r := read("a/x.log", "", "", "three"); !strings.HasSuffix(string(r.Output), " 24 0\nTHREE\n") {
+		t.Errorf("search: %q", r.Output)
+	}
+	if r := read("alone", "", "", "$(touch pwned)`touch pwned`"); r.Status != 0 || strings.Contains(string(r.Output), "yes") {
+		t.Errorf("hostile search: %d %q", r.Status, r.Output)
+	}
+	for name, want := range map[string]int{"link": 43, "dir/secret": 43, "inside": 43, "../secret": 43, "bin": 47, "none": 44, "a": 44, "second name": 43} {
+		if r := read(name, "", "", ""); r.Status != want || strings.Contains(string(r.Output), "secret") {
+			t.Errorf("%s: %d %q, want %d", name, r.Status, r.Output, want)
+		}
+	}
+	if r := b.run(ToolLogFiles, ""); r.Status != 0 || strings.Count(string(r.Output), "\x00") != 5 || strings.Contains(string(r.Output), "link") {
+		t.Errorf("list: %d %q", r.Status, r.Output)
+	}
+}
+
+func TestUpdateScripts(t *testing.T) {
+	t.Parallel()
+	b := newToolBox(t)
+	b.program("apt-get", `echo "$*" >>"`+b.home+`/apt.log"; case "$*" in *" -s "*|"-s "*) cat "`+b.home+`/plan";; esac`)
+	b.program("dpkg", ":")
+	b.program("systemctl", `case "$*" in *ActiveState*) cat "`+b.home+`/state";; esac`)
+	b.program("systemd-run", `for a; do printf "[%s]" "$a" >>"`+b.home+`/unit.log"; done; exit "$(cat "`+b.home+`/result")"`)
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(b.home, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const plan = "Inst a [1] (2 x [all])\nRemv b [1]"
+	put("plan", "Reading\n"+plan+"\nConf a (2 x [all])\n")
+	put("state", "ActiveState=inactive\n")
+	put("result", "0")
+	if r := b.run(ToolUpdatePlan, "", "a=2", ""); r.Status != 0 || string(r.Output) != fmt.Sprintf("%d\n%s\n", len(plan), plan) {
+		t.Fatalf("plan: %d %q", r.Status, r.Output)
+	}
+	if !strings.Contains(b.read("apt.log"), "install --only-upgrade -- a=2") {
+		t.Errorf("apt was asked %s", b.read("apt.log"))
+	}
+	for name, tc := range map[string]struct {
+		args  []string
+		state string
+		want  int
+	}{
+		"another plan":  {[]string{hash("x"), "", "a=2", ""}, "inactive", 46},
+		"no package":    {[]string{hash(plan), "", ""}, "inactive", 43},
+		"already runs":  {[]string{hash(plan), "", "a=2", ""}, "active", 45},
+		"unknown word":  {[]string{hash(plan), "purge", "a=2", ""}, "inactive", 43},
+		"none answered": {[]string{"", "", "a=2", ""}, "inactive", 46},
+	} {
+		put("state", "ActiveState="+tc.state+"\n")
+		if r := b.run(ToolUpdateInstall, "", tc.args...); r.Status != tc.want {
+			t.Errorf("%s: %d, want %d", name, r.Status, tc.want)
+		}
+	}
+	if b.read("unit.log") != "" {
+		t.Fatalf("something was started: %s", b.read("unit.log"))
+	}
+	put("state", "ActiveState=failed\n")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", "c=$(touch pwned)", ""); r.Status != 0 {
+		t.Fatalf("install: %d", r.Status)
+	}
+	unit := b.read("unit.log")
+	for _, want := range []string{"[--unit=lumarack-update.service]", "[KillMode=process]", "[--setenv=DEBIAN_FRONTEND=noninteractive]",
+		"[Dpkg::Options::=--force-confold]", "[install][--only-upgrade][--no-remove][a=2][c=$(touch pwned)]"} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("no %s in %s", want, unit)
+		}
+	}
+	put("unit.log", "")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "remove", "a=2", ""); r.Status != 0 || strings.Contains(b.read("unit.log"), "--no-remove") {
+		t.Errorf("with removals: %d, %s", r.Status, b.read("unit.log"))
+	}
+	put("unit.log", "")
+	if r := b.run(ToolUpdateRefresh, ""); r.Status != 0 || !strings.HasSuffix(b.read("unit.log"), "[APT::Update::Error-Mode=any][update]") {
+		t.Errorf("refresh: %d, %s", r.Status, b.read("unit.log"))
+	}
+	put("result", "1")
+	if r := b.run(ToolUpdateRefresh, ""); r.Status != 49 {
+		t.Errorf("systemd refused: %d", r.Status)
+	}
+	// The package manager is at work: no restart.
+	for _, p := range []string{"1", "2"} {
+		if err := os.MkdirAll(filepath.Join(b.home, "procs", p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("procs/1/comm", "sh\n")
+	put("procs/2/comm", "dpkg\n")
+	put("result", "0")
+	put("unit.log", "")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", ""); r.Status != 45 || b.read("unit.log") != "" {
+		t.Errorf("an installation beside another: %d", r.Status)
+	}
+	b.program("systemctl", `echo "$*" >>"`+b.home+`/restarts"`)
+	if r := b.run(ToolReboot, ""); r.Status != 45 || b.read("restarts") != "" {
+		t.Errorf("restart during an update: %d", r.Status)
+	}
+	// The kernel cuts both names to the same 15 characters: the update itself
+	// is work, the service that waits for a shutdown is not.
+	put("procs/2/comm", "unattended-upgr\n")
+	put("procs/2/cmdline", "/usr/bin/python3\x00/usr/bin/unattended-upgrade\x00")
+	if r := b.run(ToolReboot, ""); r.Status != 45 || b.read("restarts") != "" {
+		t.Errorf("restart during an unattended update: %d", r.Status)
+	}
+	put("procs/2/cmdline", "/usr/bin/python3\x00/usr/share/unattended-upgrades/unattended-upgrade-shutdown\x00--wait-for-signal\x00")
+	if r := b.run(ToolUpdateInstall, "", hash(plan), "", "a=2", ""); r.Status == 45 {
+		t.Error("the waiting service of unattended-upgrades stops an installation")
+	}
+	put("procs/1/comm", "not-dpkg\n")
+	if r := b.run(ToolReboot, ""); r.Status != 0 || !strings.Contains(b.read("restarts"), "reboot") {
+		t.Errorf("restart: %d, %s", r.Status, b.read("restarts"))
+	}
+}
+
+// TestRunToolRoot: a sudo password reaches only a script that needs root, only
+// with use_sudo, only while the login is the one the connection was made with,
+// and leaves nothing behind.
+func TestRunToolRoot(t *testing.T) {
+	t.Parallel()
+	const pw = "a sudo password"
+	var got, answer string
+	var mu sync.Mutex
+	d := &device{run: func(_ string, ch ssh.Channel) (uint32, bool) {
+		in, _ := io.ReadAll(ch)
+		mu.Lock()
+		defer mu.Unlock()
+		got = string(in)
+		_, _ = io.WriteString(ch, "\n@@LRT:begin@@\n"+answer)
+		return 0, true
+	}}
+	e, c := execClient(t, d)
+	run := func(op ToolOp, root Root, args ...string) (ToolResult, error) {
+		mu.Lock()
+		got = ""
+		mu.Unlock()
+		return e.s.RunTool(t.Context(), e.oper, e.ws, c, op, root, args, nil, nil)
+	}
+	answer = "echo " + pw + "\n@@LRT:end:0@@\n"
+	res, err := run(ToolUnitChange, Root{Password: []byte(pw)}, "web.service", "stop")
+	if err != nil || got != "ask\n"+pw+"\nweb.service\nstop\n" {
+		t.Fatalf("sent %q, %v", got, err)
+	}
+	if want := "echo " + strings.Repeat("*", len(pw)); string(res.Output) != want {
+		t.Errorf("an echo went through: %q", res.Output)
+	}
+	if _, err := run(ToolUnitChange, Root{Sudo: true}, "web.service", "stop"); err != nil || got != "sudo\nweb.service\nstop\n" {
+		t.Errorf("without a password %q, %v", got, err)
+	}
+	for status, want := range map[int]error{51: ErrSudoPassword, 52: ErrSudoTerminal, 53: ErrSudoTerminal, 54: ErrSudoDenied, 55: ErrSudoCounts} {
+		mu.Lock()
+		answer = fmt.Sprintf("\n@@LRT:end:%d@@\n", status)
+		mu.Unlock()
+		if _, err := run(ToolSudoCheck, Root{Password: []byte(pw)}); !errors.Is(err, want) || strings.Contains(err.Error(), pw) {
+			t.Errorf("status %d: %v", status, err)
+		}
+	}
+	mu.Lock()
+	answer = "\n@@LRT:end:0@@\n"
+	mu.Unlock()
+	refused := func(what string, want error, op ToolOp, root Root) {
+		t.Helper()
+		if _, err := run(op, root); !errors.Is(err, want) || got != "" {
+			t.Errorf("%s: %v, sent %q", what, err, got)
+		}
+	}
+	refused("a script without root", ErrToolInput, ToolCrontabWrite, Root{Password: []byte(pw)})
+	refused("the probe", ErrToolInput, ToolProbe, Root{Sudo: true})
+	refused("two lines", ErrToolInput, ToolSudoCheck, Root{Password: []byte("a\nb")})
+	r := Root{Password: []byte(pw)}
+	for _, s := range []string{fmt.Sprint(r), fmt.Sprintf("%+v %#v %s %q %x", r, r, r, r, r), r.LogValue().String()} {
+		if strings.Contains(s, pw) || strings.Contains(s, hex.EncodeToString([]byte(pw))) {
+			t.Errorf("printed: %s", s)
+		}
+	}
+	if err := e.s.CheckTools(t.Context(), e.oper, e.ws, c); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	// The secret was replaced: the connection is another login's now.
+	if _, err := e.db.ExecContext(t.Context(), `UPDATE credential_profiles SET revision = revision + 1`); err != nil {
+		t.Fatal(err)
+	}
+	refused("a changed login", ErrLoginChanged, ToolSudoCheck, r)
+	if err := e.s.CheckTools(t.Context(), e.oper, e.ws, c); !errors.Is(err, ErrLoginChanged) {
+		t.Errorf("check after a change: %v", err)
+	}
+	if _, err := run(ToolUnits, Root{}); err != nil {
+		t.Errorf("without a password the connection goes on: %v", err)
+	}
+	if _, err := e.db.ExecContext(t.Context(), `UPDATE credential_profiles SET revision = revision - 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rbac.SetMembership(t.Context(), "actor", e.oper, e.ws, rbac.RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	refused("a viewer", rbac.ErrForbidden, ToolSudoCheck, r)
 }

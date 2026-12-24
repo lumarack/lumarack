@@ -43,9 +43,11 @@
     hostName: string;
     environment?: Environment | null;
     address?: string;
+    /** Before an action asks: brings the host's environment up to date. */
+    beforeAsk?: () => Promise<void>;
   }
 
-  let { workspace, hostId, endpointId, systemId, hostName, environment = null, address = '' }: Props = $props();
+  let { workspace, hostId, endpointId, systemId, hostName, environment = null, address = '', beforeAsk }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
@@ -106,7 +108,8 @@
     if (!library) void readLibrary();
   }
 
-  function insert(slot: MediaSlot) {
+  async function insert(slot: MediaSlot) {
+    await beforeAsk?.();
     // The image list may have changed since the section opened.
     void readLibrary();
     asking = { kind: 'insert', slot };
@@ -153,7 +156,7 @@
             <span class="small muted">{s.mediaTypes.join(', ')}</span>
             <span class="small value">{mountedText(s)}</span>
             {#if s.inserted}
-              <Button onclick={() => (asking = { kind: 'eject', slot: s })} aria-label="Eject {s.id}">Eject</Button>
+              <Button onclick={async () => (await beforeAsk?.(), (asking = { kind: 'eject', slot: s }))} aria-label="Eject {s.id}">Eject</Button>
             {:else}
               <Button onclick={() => insert(s)} aria-label="Insert into {s.id}">Insert…</Button>
             {/if}
@@ -161,7 +164,7 @@
         {/each}
       </ul>
       {#if bootable.length > 0}
-        <span><Button onclick={() => (asking = { kind: 'boot' })}>Boot from it once…</Button></span>
+        <span><Button onclick={async () => (await beforeAsk?.(), (asking = { kind: 'boot' }))}>Boot from it once…</Button></span>
       {/if}
     {/if}
   {/if}

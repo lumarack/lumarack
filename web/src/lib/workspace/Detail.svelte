@@ -11,6 +11,7 @@
 
 <script lang="ts">
   import Activity from '@lucide/svelte/icons/activity';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Wrench from '@lucide/svelte/icons/wrench';
   import Star from '@lucide/svelte/icons/star';
   import Copy from '@lucide/svelte/icons/copy';
@@ -91,6 +92,8 @@
     onOpenFiles?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens the host's server tools over an SSH endpoint (R0.15). */
     onOpenTools?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** Opens the host's own page (R0.16); only for roles with connect. */
+    onOpenPage?: () => void;
     /** Opens a BMC or HTTPS endpoint's panel; only for roles with connect. */
     onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens a VNC screen or Remote Desktop (R0.11); only for roles with connect. */
@@ -129,6 +132,7 @@
     onOpenTerminal,
     onOpenFiles,
     onOpenTools,
+    onOpenPage,
     onOpenPanel,
     onOpenRemote,
     onEndpoints,
@@ -429,9 +433,12 @@
     {#if editable}<Button variant="ghost" aria-label="Change icon" onclick={() => begin({ kind: 'icon' })}>Change</Button>{/if}
   </p>
 {/if}
-{#if onFavorite}
+{#if onFavorite || onOpenPage}
   <div class="actions">
-    <Button onclick={onFavorite}>{#snippet icon()}<Star />{/snippet}{favorite ? 'Remove from favourites' : 'Add to favourites'}</Button>
+    {#if onOpenPage}
+      <Button variant="primary" onclick={onOpenPage}>{#snippet icon()}<LayoutDashboard />{/snippet}Open host page</Button>
+    {/if}
+    {#if onFavorite}<Button onclick={onFavorite}>{#snippet icon()}<Star />{/snippet}{favorite ? 'Remove from favourites' : 'Add to favourites'}</Button>{/if}
   </div>
 {/if}
 {#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}

@@ -866,7 +866,8 @@ describe('user menu', () => {
     fakeServer(signedIn(operator, 'operator'));
     start();
     const menu = await menuOf('oper');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Reports', 'About']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Reports', 'About']);
+    expect(within(menu).getByRole('menuitem', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings');
     expect(within(menu).getByRole('menuitem', { name: 'Account' })).toHaveAttribute('href', '/account');
     expect(sections()).toEqual(links);
     expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
@@ -877,7 +878,8 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Members', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Members', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(within(menu).getByRole('menuitem', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
     expect(sections()).toEqual(links);
@@ -891,7 +893,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Workspace settings', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 
@@ -909,7 +911,7 @@ describe('user menu', () => {
     fakeServer({ ...signedIn(operator, 'viewer'), 'GET /api/workspaces': { status: 200, body: { workspaces: [] } } });
     start();
     await screen.findByText('Workspace content');
-    expect(itemNames(await openMenu('oper'))).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'About']);
+    expect(itemNames(await openMenu('oper'))).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'About']);
   });
 
   it('toggles the theme', async () => {

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -43,7 +44,7 @@ const (
 	auditTimeout = 5 * time.Second
 	// maxSeen bounds what a connection remembers to have recorded.
 	maxSeen = 256
-	// envProd is the environment whose changes need a typed confirmation.
+	// envProd is the environment whose changes need the host's name typed.
 	envProd = "prod"
 	// Ends of a connection that wait for a change under way on it.
 	endIdle  = "idle"
@@ -61,8 +62,9 @@ var (
 	ErrInvalidPolicy = errors.New("the policy must be off, view or change")
 	ErrLimit         = errors.New("too many open server tool connections")
 	ErrInput         = errors.New("the request is not valid")
-	// ErrNeedsRoot: the login is not root and "sudo -n" does not work.
-	ErrNeedsRoot = errors.New("this needs root or sudo without a password")
+	// ErrNeedsRoot: the login is not root, "sudo -n" does not work and no sudo
+	// password is kept.
+	ErrNeedsRoot = errors.New("this needs root")
 	// ErrUnavailable: the host has no such tool, or it cannot be used.
 	ErrUnavailable = errors.New("the tool is not available on the host")
 	ErrGone        = errors.New("it does not exist on the host any more")
@@ -79,6 +81,16 @@ var (
 	// ErrNoWayBack: the old crontab could not be kept, so nothing changed.
 	ErrNoWayBack   = errors.New("the previous crontab could not be kept")
 	ErrNotEditable = errors.New("the crontab cannot be edited here")
+	// ErrBusy: the host's package manager is at work.
+	ErrBusy = errors.New("the host's package manager is at work")
+	// ErrPlanChanged: the installation would not be what was shown.
+	ErrPlanChanged = errors.New("the update would change something else than shown")
+	// ErrRemovals: it would remove packages, which nobody confirmed.
+	ErrRemovals = errors.New("the update would remove packages")
+	// ErrBinary: the file is no text.
+	ErrBinary = errors.New("the file is not text")
+	// ErrUnreadable: the login may not read the file.
+	ErrUnreadable = errors.New("the login may not read the file")
 	// ErrClosing: Lumarack is shutting down.
 	ErrClosing = errors.New("the server tools are closing")
 	// errStuck: the host does not end the scripts it was sent.
@@ -106,12 +118,14 @@ type Authorizer interface {
 // SSH is what the tools need from sshx.
 type SSH interface {
 	Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*sshx.Client, error)
-	RunTool(ctx context.Context, actorID, workspaceID string, c *sshx.Client, op sshx.ToolOp, sudo bool, args []string,
+	RunTool(ctx context.Context, actorID, workspaceID string, c *sshx.Client, op sshx.ToolOp, root sshx.Root, args []string,
 		body []byte, done chan<- struct{}) (sshx.ToolResult, error)
+	CheckTools(ctx context.Context, actorID, workspaceID string, c *sshx.Client) error
 }
 
-// Inventory resolves a host's environment.
+// Inventory resolves a host's name and environment.
 type Inventory interface {
+	Host(ctx context.Context, workspaceID, hostID string) (inventory.HostView, []inventory.Endpoint, error)
 	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
 }
 
@@ -125,8 +139,9 @@ type Config struct {
 	// Logger gets what cannot be recorded; nil discards it.
 	Logger *slog.Logger
 	Now    func() time.Time
-	// Idle overrides idleTimeout (tests).
-	Idle time.Duration
+	// Idle, SudoWatch and SudoGrace override idleTimeout, sudoWatch and
+	// sudoGrace (tests).
+	Idle, SudoWatch, SudoGrace time.Duration
 }
 
 // Service holds the connections and runs the tools.
@@ -139,9 +154,14 @@ type Service struct {
 	closing bool
 	// ended are the login sessions that signed out a moment ago: a request of
 	// theirs that was under way opens nothing any more.
-	ended   map[string]time.Time
-	wg      sync.WaitGroup // connections being opened or ended
-	changes sync.WaitGroup
+	ended map[string]time.Time
+	// grants are the kept sudo passwords, tries the wrong ones by host.
+	// attempts are the passwords being tried now, by whom.
+	grants   map[key]*grant
+	tries    map[string]*tries
+	attempts map[*attempt]struct{}
+	wg       sync.WaitGroup // connections being opened or ended
+	changes  sync.WaitGroup
 }
 
 // New returns a service.
@@ -155,7 +175,14 @@ func New(cfg Config) *Service {
 	if cfg.Idle <= 0 {
 		cfg.Idle = idleTimeout
 	}
-	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}}
+	if cfg.SudoWatch <= 0 {
+		cfg.SudoWatch = sudoWatch
+	}
+	if cfg.SudoGrace <= 0 {
+		cfg.SudoGrace = sudoGrace
+	}
+	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}, grants: map[key]*grant{},
+		tries: map[string]*tries{}, attempts: map[*attempt]struct{}{}}
 }
 
 // Caller is who asks about which host: the user, in one login session.
@@ -182,8 +209,10 @@ type conn struct {
 	// changing counts the changes under way. Trouble with something else on
 	// the connection only retires it then: it ends with the last of them.
 	changing int
-	retired  string
-	seen     map[string]bool
+	// secrets counts the scripts that were given a password and are not over.
+	secrets int
+	retired string
+	seen    map[string]bool
 	// names are the containers' names by ID, as the host last gave them.
 	names map[string]string
 }
@@ -243,6 +272,9 @@ func (s *Service) SetPolicy(ctx context.Context, actorID, workspaceID string, m 
 	if err != nil {
 		_ = tx.Rollback()
 		return fail(fmt.Errorf("writing the server tools policy: %w", err))
+	}
+	if m != old {
+		s.endSudoWhere("policy", func(k key) bool { return k.ws == workspaceID })
 	}
 	return nil
 }
@@ -315,7 +347,7 @@ func (s *Service) with(ctx context.Context, who Caller, change bool, fn func(*co
 }
 
 func (s *Service) acquire(ctx context.Context, who Caller) (*conn, error) {
-	k := key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}
+	k := who.key()
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
@@ -459,11 +491,12 @@ func (s *Service) endEvent(c *conn, reason string) {
 // forget drops the caller's connection, once they may not use it any more.
 func (s *Service) forget(who Caller) {
 	s.mu.Lock()
-	c := s.conns[key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}]
+	c := s.conns[who.key()]
 	s.mu.Unlock()
 	if c != nil {
 		s.drop(c, "access_revoked")
 	}
+	s.endSudoWhere("access_revoked", func(k key) bool { return k == who.key() })
 }
 
 // EndSession is CloseSession for a session that is over: nothing opens for it
@@ -482,7 +515,9 @@ func (s *Service) EndSession(session string) {
 
 // CloseSession ends the connections of a login session that goes on (Lock).
 func (s *Service) CloseSession(session string) {
-	s.closeWhere("signed_out", func(k key) bool { return k.session == session })
+	match := func(k key) bool { return k.session == session }
+	s.closeWhere("signed_out", match)
+	s.endSudoWhere("signed_out", match)
 }
 
 // Close lets running changes end and record their result, for at most the
@@ -491,6 +526,7 @@ func (s *Service) Close() {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
+	s.endSudoWhere("shutdown", func(key) bool { return true })
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -523,25 +559,40 @@ func (s *Service) closeWhere(reason string, match func(key) bool) {
 	}
 }
 
-// run runs a script on c. Its place on the connection is free again only once
+// run runs a script that needs no root.
+func (s *Service) run(ctx context.Context, c *conn, op sshx.ToolOp, args []string, body []byte) (sshx.ToolResult, error) {
+	return s.runRoot(ctx, c, op, sshx.Root{}, args, body)
+}
+
+// runRoot runs a script on c. Its place on the connection is free again only once
 // the host ended the script, also when its time ran out before: so what an
 // unwilling host makes us keep stays bounded.
-func (s *Service) run(ctx context.Context, c *conn, op sshx.ToolOp, sudo bool, args []string, body []byte) (sshx.ToolResult, error) {
+func (s *Service) runRoot(ctx context.Context, c *conn, op sshx.ToolOp, root sshx.Root, args []string, body []byte) (sshx.ToolResult, error) {
 	wait := time.NewTimer(slotWait)
 	defer wait.Stop()
 	select {
 	case c.slots <- struct{}{}:
 	case <-ctx.Done():
-		return sshx.ToolResult{}, ctx.Err()
+		return sshx.ToolResult{}, fmt.Errorf("%w: %w", sshx.ErrToolNotSent, ctx.Err())
 	case <-wait.C:
 		return sshx.ToolResult{}, errStuck
 	}
+	secret := 0
+	if len(root.Password) > 0 {
+		secret = 1
+	}
+	s.mu.Lock()
+	c.secrets += secret
+	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		<-done
+		s.mu.Lock()
+		c.secrets -= secret
+		s.mu.Unlock()
 		<-c.slots
 	}()
-	return s.cfg.SSH.RunTool(ctx, c.key.user, c.key.ws, c.client, op, sudo, args, body, done)
+	return s.cfg.SSH.RunTool(ctx, c.key.user, c.key.ws, c.client, op, root, args, body, done)
 }
 
 // --- events ---
@@ -587,6 +638,10 @@ func (s *Service) once(ctx context.Context, c *conn, name string, ev audit.Event
 func (s *Service) viewed(ctx context.Context, c *conn, tool string) error {
 	ev := s.event(c, ActionView)
 	ev.Details["tool"] = tool
+	if c.probe.root == RootNone && s.grantOf(c.key) != nil {
+		ev.Details["root"] = s.how(c)
+		tool += " sudo"
+	}
 	return s.once(ctx, c, "view "+tool, ev)
 }
 
@@ -595,6 +650,10 @@ func (s *Service) readLog(ctx context.Context, c *conn, source, object string) e
 	ev.Details["source"] = source
 	if object != "" {
 		ev.Details["object"] = auditText(object)
+	}
+	if c.probe.root == RootNone && s.grantOf(c.key) != nil {
+		ev.Details["root"] = s.how(c)
+		source += " sudo"
 	}
 	return s.once(ctx, c, "logs "+source+" "+object, ev)
 }
@@ -617,7 +676,10 @@ func reason(err error) string {
 		{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "not_member"}, {sshx.ErrNotFound, "not_found"}, {ErrInvalidPolicy, "invalid_policy"},
 		{ErrViewOnly, "view_only"}, {ErrDisabled, "tools_off"}, {ErrNeedsRoot, "needs_root"}, {ErrGone, "gone"}, {ErrChanged, "changed"}, {ErrFailed, "failed"}, {ErrNoWayBack, "no_way_back"},
 		{ErrNotEditable, "not_editable"}, {ErrUnknownOutcome, "unknown"}, {sshx.ErrExecRefused, "refused"},
-		{sshx.ErrPinRevoked, "pin_revoked"}, {sshx.ErrSealed, "sealed"},
+		{sshx.ErrPinRevoked, "pin_revoked"}, {sshx.ErrSealed, "sealed"}, {ErrSudoOff, "sudo_off"},
+		{ErrSudoNotAllowed, "sudo_not_allowed"}, {ErrSudoWait, "too_many_tries"}, {ErrSudoNeedless, "not_needed"},
+		{sshx.ErrSudoPassword, "wrong_password"}, {sshx.ErrSudoDenied, "not_in_sudoers"}, {sshx.ErrSudoTerminal, "needs_terminal"},
+		{sshx.ErrLoginChanged, "login_changed"}, {ErrSudoBroke, "connection_lost"}, {ErrSudoTrying, "being_tried"}, {ErrBusy, "busy"}, {ErrPlanChanged, "plan_changed"}, {ErrRemovals, "removals"},
 	} {
 		if errors.Is(err, r.err) {
 			return r.word
@@ -628,8 +690,8 @@ func reason(err error) string {
 
 // Confirm is what the user confirmed before a change.
 type Confirm struct {
-	// Environment is "prod", typed, on a prod host.
-	Environment string
+	// Host is the host's name, typed, on a prod host.
+	Host string
 	// Critical: the user was told that the change can cut the connection.
 	Critical bool
 }
@@ -647,10 +709,10 @@ func (s *Service) changing(ctx context.Context, who Caller, details map[string]a
 	if errors.As(err, &done) {
 		return done.error
 	}
-	refused := []error{ErrViewOnly, ErrDisabled, ErrNeedsRoot, rbac.ErrForbidden, rbac.ErrNotMember, sshx.ErrNotFound, sshx.ErrPinRevoked,
+	refused := []error{ErrViewOnly, ErrDisabled, ErrNeedsRoot, ErrSudoOff, rbac.ErrForbidden, rbac.ErrNotMember, sshx.ErrNotFound, sshx.ErrPinRevoked,
 		sshx.ErrSealed}
 	if slices.ContainsFunc(refused, func(r error) bool { return errors.Is(err, r) }) {
-		ev := s.event(&conn{key: key{who.Session, who.UserID, who.WorkspaceID, who.HostID, who.EndpointID}}, ActionChange)
+		ev := s.event(&conn{key: who.key()}, ActionChange)
 		for k, v := range details {
 			ev.Details[k] = v
 		}
@@ -667,8 +729,14 @@ func (s *Service) change(ctx context.Context, c *conn, confirm Confirm, details 
 		return fmt.Errorf("reading the host's environment: %w", err)
 	}
 	prod := r.Environment.Value != nil && *r.Environment.Value == envProd
-	if prod && confirm.Environment != envProd {
-		return ErrProdUnconfirmed
+	if prod {
+		h, _, err := s.cfg.Inventory.Host(ctx, c.key.ws, c.key.host)
+		if err != nil {
+			return fmt.Errorf("reading the host's name: %w", err)
+		}
+		if !sameName(confirm.Host, h.Name) {
+			return ErrProdUnconfirmed
+		}
 	}
 	event := func(phase string) audit.Event {
 		ev := s.event(c, ActionChange)

@@ -24,6 +24,8 @@ const (
 	Variable Kind = "variable"
 	Job      Kind = "job"
 	Off      Kind = "off"
+	// NameLine is a comment that names the job right below it (R0.16).
+	NameLine Kind = "name"
 	Unknown  Kind = "unknown"
 )
 
@@ -225,6 +227,34 @@ type Line struct {
 	Name, Value string
 	// Problem says why a line is Unknown.
 	Problem string
+	// Title is a job's name, from the line above it, or a NameLine's.
+	Title string
+}
+
+// A job's name is kept as a comment right above it, which every cron ignores.
+const (
+	namePrefix = "# Name: "
+	// MaxName is the longest name, in characters.
+	MaxName = 80
+)
+
+func nameOf(raw string) string {
+	name, ok := strings.CutPrefix(raw, namePrefix)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
+// validName checks a name that is to be written.
+func validName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name) && utf8.ValidString(name) && utf8.RuneCountInString(name) <= MaxName &&
+		!strings.ContainsFunc(name, hidden)
+}
+
+// hidden reports whether r does not show, or breaks a line.
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 // Parse splits text into its lines. System crontabs (/etc/crontab and
@@ -237,6 +267,14 @@ func Parse(text string, system bool) []Line {
 	out := make([]Line, len(raw))
 	for i, l := range raw {
 		out[i] = ParseLine(l, system)
+	}
+	for i := 1; i < len(out); i++ {
+		if k := out[i].Kind; k != Job && k != Off || out[i-1].Kind != Comment {
+			continue
+		}
+		if name := nameOf(out[i-1].Raw); name != "" {
+			out[i-1].Kind, out[i-1].Title, out[i].Title = NameLine, name, name
+		}
 	}
 	return out
 }
@@ -381,7 +419,7 @@ func ValidJob(line string) (Line, error) {
 		return Line{}, fmt.Errorf("%w: not UTF-8", ErrInvalidLine)
 	}
 	for _, r := range line {
-		if unicode.IsControl(r) && r != '\t' || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+		if r != '\t' && hidden(r) {
 			return Line{}, fmt.Errorf("%w: a character that does not show", ErrInvalidLine)
 		}
 	}
@@ -405,12 +443,15 @@ const (
 )
 
 // Edit changes one line of a user's crontab. Index counts lines from 0 and
-// Old is the line as the user saw it; Add uses neither.
+// Old is the line as the user saw it; Add uses neither. Name is the job's name
+// for Add and Replace: nil keeps what is there, "" takes it away. Remove takes
+// the name along with its job.
 type Edit struct {
 	Op    Op
 	Index int
 	Old   string
 	New   string
+	Name  *string
 }
 
 // Apply returns text with e done and every other line byte for byte as it
@@ -422,11 +463,18 @@ func Apply(text string, e Edit) (string, error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	named := ""
+	if e.Name != nil && *e.Name != "" {
+		if e.Op != Add && e.Op != Replace || !validName(*e.Name) {
+			return "", ErrInvalidLine
+		}
+		named = namePrefix + *e.Name + "\n"
+	}
 	if e.Op == Add {
 		if _, err := ValidJob(e.New); err != nil {
 			return "", err
 		}
-		return text + e.New + "\n", nil
+		return text + named + e.New + "\n", nil
 	}
 	lines := strings.SplitAfter(text, "\n")
 	lines = lines[:len(lines)-1] // what follows the last line feed: nothing
@@ -462,6 +510,13 @@ func Apply(text string, e Edit) (string, error) {
 		return "", ErrInvalidLine
 	}
 	lines[e.Index] = line
+	if e.Op == Remove || e.Op == Replace && e.Name != nil {
+		if i := e.Index - 1; i >= 0 && kind != Unknown && nameOf(strings.TrimSuffix(lines[i], "\n")) != "" {
+			lines[i] = named
+		} else {
+			lines[e.Index] = named + line
+		}
+	}
 	return strings.Join(lines, ""), nil
 }
 

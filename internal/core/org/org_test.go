@@ -512,6 +512,7 @@ func TestWorkspaceContentsCoversSchema(t *testing.T) {
 		"fleet_policies":        "likewise",
 		"telnet_policies":       "likewise",
 		"server_tools_policies": "likewise",
+		"sudo_hosts":            "goes with its host",
 		"folder_grants":         "goes with its folder or member, which are counted",
 		"credential_previous":   "goes with its credential profile",
 		"host_tags":             "goes with its host",

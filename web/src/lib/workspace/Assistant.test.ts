@@ -47,11 +47,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const on = { [`GET ${ws}/assistant`]: { status: 200, body: { enabled: true, provider: 'local', address: 'a', model: 'm' } } };
+const on = { [`GET ${ws}/assistant`]: { status: 200, body: { enabled: true, providers: [{ id: 'p1', name: 'Local', kind: 'local', address: 'a', model: 'm', default: true }] } } };
 
 describe('the assistant in the workspace', () => {
   it('is not offered while it is off', async () => {
-    await start({ more: { [`GET ${ws}/assistant`]: { status: 200, body: { enabled: false } } } });
+    await start({ more: { [`GET ${ws}/assistant`]: { status: 200, body: { enabled: false, providers: [] } } } });
     await settle();
     expect(screen.queryByRole('button', { name: 'Assistant' })).toBeNull();
   });

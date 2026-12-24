@@ -197,7 +197,7 @@ Rules can then match on `action`, `result` and `user_id` (for example `auth.logi
 
 ## Terminal recordings
 
-Terminal session recording (T8.D3) is off in every workspace until a workspace admin turns it on in **Recordings**: for terminals on `prod` hosts, or for all terminals in the workspace. Recorded terminals show a **Recording** label. Only output and resizes are recorded, never input. The setting has no config key; it is part of each workspace, and every change is audited as `recording.policy`.
+Terminal session recording (T8.D3) is off in every workspace until a workspace admin turns it on in **Workspace settings**: for terminals on `prod` hosts, or for all terminals in the workspace. Recorded terminals show a **Recording** label. Only output and resizes are recorded, never input. The setting has no config key; it is part of each workspace, and every change is audited as `recording.policy`.
 
 - **Where:** `<data-dir>/recordings/<id>.lrrec`, created `0700`. Each file is encrypted under its own key, which the vault keeps; without the unseal secret, the files reveal nothing.
 - **Bounds (fixed):** 32 MiB of recording and 24 hours per terminal, 16 GiB for all recordings, and at least 1 GiB free on the disk. A terminal that must be recorded is refused when recording cannot start, and ends when its recording fails or reaches a limit. It never continues unrecorded.
@@ -209,19 +209,42 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 
 ## Server tools
 
-**Server tools** shows what runs on a Linux host, in a pane beside its terminals: Docker containers, systemd services, cron jobs and logs. Open it from the host's menu, its details or the toolbar of its terminal.
+A **host page** holds everything about one host in the full window: Overview, Terminal, Files, Docker, Services, Logs, Cron, Updates and BMC. Open it from the host's menu (**Open host page**), its details, the **Tools** menu, the toolbar of its terminal, or the command palette. Several can be open at once. Terminals and files opened there are ordinary tabs of the window: they stay connected when you change the section, the host or go back to **All hosts**. The smaller **Server tools** pane beside a terminal is still there. A double click on a host opens its terminal, as before.
 
-- **Off until a workspace admin turns it on**, for viewing only or also for changes. Admins and operators may use it, folder members on the hosts they may connect to; viewers may not, because logs and cron jobs can hold secrets.
-- **It uses the host's saved login** and never asks for a sudo password. If the login is root, or `sudo` works without a password for every command, services can be started and stopped and every log is shown. Otherwise those are read-only, with what the login itself may see. Lumarack finds out with `sudo -n true`; for a user without any sudo rights this leaves a line in the host's log.
-- **Docker:** containers with their state, image and ports, their logs, and start, stop and restart. The login needs to be in the `docker` group, root, or to have sudo as above. Nothing is deleted or created, and environment variables are not shown. Rootless Docker and Podman are not supported yet.
+- **Off until a workspace admin turns it on** in **Workspace settings**, for viewing only or also for changes. Admins and operators may use it, folder members on the hosts they may connect to; viewers may not, because logs and cron jobs can hold secrets. What you may not do is shown, switched off, with the reason.
+- **It uses the host's saved login.** If the login is root, or `sudo` works without a password for every command, everything works at once. Otherwise see [Sudo](#sudo). Lumarack finds out with `sudo -n true`; for a user without any sudo rights this leaves a line in the host's log.
+- **Overview:** processor, memory, disks, running time and the busiest processes, read once when the page opens and once for each **Refresh**. **Needs attention** lists failed services, failed cron jobs, disks from 85 % on, waiting security updates and a needed restart, and names what it could not check. Hardware comes from the last known Redfish state, with its age. This is separate from **host statistics**, the bar under a terminal that asks the host every 5 seconds: turning one on or off does not change the other.
+- **Docker:** containers with their state, image and ports, their logs, and start, stop and restart. The login needs to be in the `docker` group, root, or to have sudo. Nothing is deleted or created, and environment variables are not shown. Rootless Docker and Podman are not supported yet.
 - **Services:** state, search, failed ones, and start, stop, restart, enable and disable. Before you stop something your connection may depend on, such as SSH or the network, Lumarack warns you.
-- **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
-- **Logs:** the systemd journal by service, time, priority and text, and the logs of containers. **Follow** asks every 3 seconds, and stops after 30 minutes or when nobody used the page for 10; nothing stays running on the host.
-- **On prod hosts** every change asks you to type `prod`. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
+- **Logs:** the systemd journal (all of it, the kernel, SSH logins, cron, or one service) by level, time and text; plain text files below `/var/log`; and the logs of containers. Compressed and binary files are not shown; links, and files with a second name, are not followed. Of a file the last megabyte is read, and a search looks through the last 20. **Follow** asks every 3 seconds, and stops after 30 minutes or when nobody used the page for 10; nothing stays running on the host.
+- **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. A job can have a name, which is kept in the crontab as a line `# Name: …` above it. **Last run** comes from the journal. Cron records that a job started, but on most systems not how it ended; Lumarack then says so. (On Debian and Ubuntu, `EXTRA_OPTS="-L 5"` in `/etc/default/cron` makes cron record failures.) You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
+- **On prod hosts** every change asks you to type the host's name. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
+
+### Sudo
+
+Some things need root: changing services, installing updates, reading protected logs. For a login whose `sudo` wants a password, **Lumarack always asks you for it**. It never stores the password, neither in the vault nor on disk, and never tries the host's saved login instead.
+
+- **Off for every host** until a workspace admin allows it, on the host's page or under **Workspace settings**. Allow it only where everyone who may connect is meant to work as root.
+- **For five minutes:** the server keeps the password in memory for you, this sign-in and this host only. The page shows the time that is left. It is forgotten before that when you choose **Turn off**, close the host page or go to another view, sign out or lock, when the vault is sealed, and when the host's address, key or login, or your rights change. Moving between open host pages keeps it; an open lock marks the hosts where sudo is on.
+- **Only for the fixed actions of the host page.** Terminals, runbooks, Run command and schedules never get it.
+- **Wrong passwords:** after two for one host, Lumarack tries no other for 15 minutes, so that the host does not lock the account. Where the host counts failures itself (`pam_faillock`), it stops after the first, since sudo counts one wrong entry twice. `sudo` in a terminal still works.
+- **What it needs on the host:** `sudo` for all commands. A rule for single commands is not enough, and with `Defaults requiretty` it does not work. The host's own log shows each command that ran through sudo.
+- Turning it on and off, refused passwords and every change as root are in the audit log.
+
+### Updates
+
+For hosts with **apt** (Debian, Ubuntu). Other systems are named as not supported yet.
+
+- Looking needs no root. **Look for new updates**, installing and restarting do.
+- Before an installation you see every package it updates, adds or removes. Removing one needs a tick of its own. The host works the list out again and starts only if it is the same.
+- The installation runs on the host as the systemd unit `lumarack-update.service`, so it goes on when you close the page or Lumarack, or lose the connection. Open the page again to see how it ended. Afterwards nothing of Lumarack stays on the host; apt's own history is in `/var/log/apt/history.log`.
+- Configuration files you changed stay as they are (`--force-confold`). The new version, if there is one, lies beside the file as `.dpkg-dist`.
+- Services of updated packages may restart. Others go on with the old version until they restart: **needrestart** only lists them.
+- **Restart server** is a separate step and is refused while the package manager is at work.
 
 ## Telnet
 
-Telnet (T9.7) is off in every workspace until a workspace admin turns it on in **Recordings**; only workspace admins add Telnet targets. Telnet is unencrypted, and Lumarack never sends a stored credential over it. The setting has no config key; every change is audited as `telnet.policy`.
+Telnet (T9.7) is off in every workspace until a workspace admin turns it on in **Workspace settings**; only workspace admins add Telnet targets. Telnet is unencrypted, and Lumarack never sends a stored credential over it. The setting has no config key; every change is audited as `telnet.policy`.
 
 A Telnet target is refused when its address, or any address its name resolves to, belongs to Lumarack itself, so that a target cannot reach Lumarack's own listeners from the server's position:
 
@@ -338,7 +361,7 @@ Some features are off until someone turns them on, or are open only to some role
 - **Folder-scoped members**: under **Members**, set **Access scope** to **Folders only** (when adding a member, or with **Access of** the user), then add grants per folder as viewer or operator. A grant's **Run commands** box is the Run command permission for that folder.
 - **Scheduled scans** (**Discover devices**, **Scheduled scans**, **Schedule a scan**): only workspace admins create and change them; operators can see them. Add a scan range first. A schedule acts for the admin who last saved it and pauses when that person is no longer a workspace admin.
 - **Host statistics**: off unless set. Set **Host statistics** to **On** in a host's or folder's **Settings**. Terminals on those hosts then run a fixed, read-only command every 5 seconds.
-- **Server tools** (Docker, services, cron and logs of a Linux host): off until a workspace admin turns them on, for viewing or also for changes. Operators and admins use them. See [Server tools](#server-tools).
+- **Server tools** (Docker, services, cron and logs of a Linux host): off until a workspace admin turns them on, for viewing or also for changes. Operators and admins use them. A workspace admin also allows [sudo](#sudo) host by host. See [Server tools](#server-tools).
 - **Port forwards** (desktop app only): **Forward a port** under an SSH endpoint of a host. The forward listens on `127.0.0.1` on your computer.
 - **Serial console** (desktop app only): the **Serial console…** button above the host tree, for operators and admins. On Linux your user needs access to the device, usually through the `dialout` group (`uucp` on some distributions); sign in again after joining it.
 - **Local terminal** (desktop app only): shells of this computer (PowerShell, Command Prompt, WSL distributions, Git Bash; on Linux your login shell) in the same tabs and splits as hosts. Off until you turn it on under **Settings**; the operating system then asks in its own dialog. A shell has your rights on this computer.

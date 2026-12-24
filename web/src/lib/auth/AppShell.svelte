@@ -505,6 +505,9 @@
     out.push({ id: 'settings', label: pages.settings.label, icon: pages.settings.icon, href: link('/settings'), separator: out.length > 0 });
     out.push({ id: 'highlighting', label: 'Highlighting', icon: Highlighter, run: () => (highlightOpen = true) });
     const own = out.length;
+    // For everyone, like Recordings: the page shows each role what it may see.
+    const settingsPage = pages.workspaceSettings;
+    out.push({ id: 'workspace-settings', label: settingsPage.label, icon: settingsPage.icon, href: link(settingsPage.href) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members') });
     if (hasWorkspace) out.push({ id: 'reports', label: pages.reports.label, icon: pages.reports.icon, href: link('/reports') });
     // A team window reads the server's log one workspace at a time.

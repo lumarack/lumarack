@@ -21,10 +21,12 @@
     type SystemCron,
   } from './api';
   import ConfirmStep from './ConfirmStep.svelte';
-  import type { Outcome, ToolsContext } from './context';
+  import { whyNot, type Outcome, type ToolsContext } from './context';
   import { turnedOn } from './cron-form';
   import CronDialog from './CronDialog.svelte';
+  import { serverTime } from './format';
   import JobExplain from './JobExplain.svelte';
+  import LastRun from './LastRun.svelte';
 
   let { ctx }: { ctx: ToolsContext } = $props();
 
@@ -43,7 +45,8 @@
   let reading = 0;
 
   const available = $derived(ctx.overview.cron.available);
-  const editable = $derived(ctx.overview.mayChange && !!tab?.allowed && tab.editable);
+  /** A crontab is the login's own: it never needs root. */
+  const refused = $derived(whyNot(ctx, false) || (tab && !tab.editable ? 'This crontab can only be edited in a terminal.' : ''));
 
   async function refresh(): Promise<Crontab | null> {
     const mine = ++reading;
@@ -95,6 +98,8 @@
     return res;
   }
 
+  const atStart = (l: JobLine) => (l.spec ?? '').toLowerCase() === '@reboot';
+
   /** What a finished write leaves behind: the new crontab, or a fresh read. */
   function settle(next: Crontab | null, message: string) {
     notice = message;
@@ -144,8 +149,10 @@
     <p class="small">This host does not let <span class="mono-small">{tab.user}</span> have a crontab.</p>
   {:else}
     <div class="st-bar">
-      {#if editable}<Button variant="primary" onclick={() => void edit(null)}>Add job</Button>{/if}
-      {#if editable && tab.previous !== null}<Button onclick={() => void askUndo()}>Undo last change</Button>{/if}
+      <Button variant="primary" disabled={refused !== ''} disabledReason={refused} onclick={() => void edit(null)}>Add job</Button>
+      {#if tab.previous !== null}
+        <Button disabled={refused !== ''} disabledReason={refused} onclick={() => void askUndo()}>Undo last change</Button>
+      {/if}
       <Button onclick={() => void refresh()}>{#snippet icon()}<RefreshCw />{/snippet}Refresh</Button>
       <label class="small"><input type="checkbox" bind:checked={plain} /> Show the plain file</label>
     </div>
@@ -161,40 +168,73 @@
     {:else if tab.lines.length === 0}
       <p class="small st-muted">No jobs yet.</p>
     {:else}
-      <ul class="st-jobs">
-        {#each tab.lines as l (l.index)}
-          {#if l.kind === 'job' || l.kind === 'off'}
-            <li class="st-job" class:st-job--off={l.kind === 'off'}>
-              <p class="label">{l.kind === 'off' ? 'Turned off' : 'On'}</p>
-              <JobExplain job={l} />
-              {#if editable}
-                <div class="st-bar">
-                  <Button aria-label="Edit job: {l.command}" onclick={() => void edit(l)}>Edit</Button>
-                  {#if l.kind === 'job'}
-                    <Button aria-label="Turn off job: {l.command}" onclick={() => void ask('off', l)}>Turn off</Button>
-                  {:else}
-                    <Button aria-label="Turn on job: {l.command}" onclick={() => void ask('on', l)}>Turn on</Button>
-                  {/if}
-                  <Button aria-label="Delete job: {l.command}" onclick={() => void ask('remove', l)}>Delete</Button>
-                </div>
-              {/if}
-            </li>
-          {:else}
+      {@const jobs = tab.lines.filter((l) => l.kind === 'job' || l.kind === 'off')}
+      {@const strange = tab.lines.filter((l) => l.kind === 'unknown')}
+      {#if jobs.length}
+        <div class="st-cq">
+          <table class="lr-hosttable st-table">
+            <thead>
+              <tr><th scope="col">Job</th><th scope="col">When</th><th scope="col">Next run</th><th scope="col">Last run</th><th scope="col"><span class="lr-visually-hidden">Actions</span></th></tr>
+            </thead>
+            <tbody>
+              {#each jobs as l (l.index)}
+                <tr>
+                  <th scope="row">
+                    {#if l.name}<span class="st-name">{l.name}</span>{/if}
+                    <span class="mono-small st-command">{l.command}</span>
+                  </th>
+                  <td data-label="When">
+                    <span class="st-block">{l.words}</span>
+                    <span class="mono-small st-muted">{l.spec}</span>
+                    <JobExplain job={{ ...l, words: undefined, spec: undefined, command: undefined }} runs={false} />
+                  </td>
+                  <td data-label="Next run">
+                    {#if l.kind === 'off'}
+                      Turned off
+                    {:else if l.runs.length === 0}
+                      <span class="st-muted">{atStart(l) ? 'When the server starts' : 'None found'}</span>
+                    {:else}
+                      <details>
+                        <summary>{serverTime(l.runs[0].at)} <span class="st-muted">{l.runs[0].zone}</span></summary>
+                        <JobExplain job={{ ...l, words: undefined, spec: undefined, command: undefined, warnings: [] }} />
+                      </details>
+                    {/if}
+                  </td>
+                  <td data-label="Last run"><LastRun last={l.last} /></td>
+                  <td class="st-actions">
+                    <Button aria-label="Edit job: {l.name || l.command}" disabled={refused !== ''} disabledReason={refused} onclick={() => void edit(l)}>Edit</Button>
+                    <Button
+                      aria-label="{l.kind === 'job' ? 'Turn off' : 'Turn on'} job: {l.name || l.command}"
+                      disabled={refused !== ''}
+                      disabledReason={refused}
+                      onclick={() => void ask(l.kind === 'job' ? 'off' : 'on', l)}>{l.kind === 'job' ? 'Turn off' : 'Turn on'}</Button
+                    >
+                    <Button aria-label="Delete job: {l.name || l.command}" disabled={refused !== ''} disabledReason={refused} onclick={() => void ask('remove', l)}>Delete</Button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else}
+        <p class="small st-muted">No jobs yet.</p>
+      {/if}
+      {#if refused}<p class="small st-muted">Changes are off. {refused}</p>{/if}
+      {#if strange.length}
+        <h3 class="label">Lines that are not understood</h3>
+        <ul class="st-jobs">
+          {#each strange as l (l.index)}
             <li class="st-other st-muted">
-              <span class="mono-small st-command">{l.text || ' '}</span>
-              {#if l.kind === 'unknown'}
-                <p class="small">Not understood: {l.problem}</p>
-                {#if editable}
-                  <div class="st-bar">
-                    <Button aria-label="Edit line: {l.text}" onclick={() => void edit(l)}>Edit</Button>
-                    <Button aria-label="Delete line: {l.text}" onclick={() => void ask('remove', l)}>Delete</Button>
-                  </div>
-                {/if}
-              {/if}
+              <span class="mono-small st-command">{l.text}</span>
+              <p class="small">{l.problem}</p>
+              <div class="st-bar">
+                <Button aria-label="Edit line: {l.text}" disabled={refused !== ''} disabledReason={refused} onclick={() => void edit(l)}>Edit</Button>
+                <Button aria-label="Delete line: {l.text}" disabled={refused !== ''} disabledReason={refused} onclick={() => void ask('remove', l)}>Delete</Button>
+              </div>
             </li>
-          {/if}
-        {/each}
-      </ul>
+          {/each}
+        </ul>
+      {/if}
     {/if}
   {/if}
 {:else if !system}
@@ -256,7 +296,7 @@
   {@const c = change}
   <Dialog title={titles[c.kind]} onClose={() => (change = null)} dirty={false} locked={pending} wide>
     <ConfirmStep
-      hostName={ctx.hostName}
+      {ctx}
       object="crontab of {c.tab.user}"
       command="The crontab is written with the crontab command as {c.tab.user}, without sudo. The previous content is kept on the host as ~/.lumarack-crontab.previous."
       prod={c.prod}
@@ -275,7 +315,7 @@
         <div class="st-compare">
           <div>
             <h3 class="label">Old line</h3>
-            <p class="mono-small st-command">{escapeControls(c.line.raw)}</p>
+            <p class="mono-small st-command">{#if c.kind === 'remove' && c.line.name}{`# Name: ${escapeControls(c.line.name)}\n`}{/if}{escapeControls(c.line.raw)}</p>
           </div>
           <div>
             <h3 class="label">New line</h3>

@@ -15,9 +15,11 @@ import (
 // Assistant proposes commands and explains text (R0.12). It returns text and
 // has no way to reach a host (T147).
 type Assistant interface {
-	Config(ctx context.Context) (assistant.Config, error)
-	Configure(ctx context.Context, actorID string, ch assistant.Change) (assistant.Config, error)
-	Status(ctx context.Context, userID, workspaceID string) (assistant.Config, error)
+	Providers(ctx context.Context) ([]assistant.Config, error)
+	Configure(ctx context.Context, actorID, id string, ch assistant.Change) (assistant.Config, error)
+	Remove(ctx context.Context, actorID, id string) error
+	SetDefault(ctx context.Context, actorID, id string) error
+	Offered(ctx context.Context, userID, workspaceID string) ([]assistant.Config, error)
 	EndSession(ref string)
 	Preview(ctx context.Context, userID, workspaceID string, in assistant.Input) (assistant.Preview, error)
 	Start(ctx context.Context, userID, workspaceID string, session assistant.Session, in assistant.Input, hash string) (assistant.Job, error)
@@ -36,8 +38,11 @@ type assistantHandlers struct {
 
 func (h *assistantHandlers) register(rt *router) {
 	settings := instance(rbac.PermManageSettings)
-	rt.handle("GET /api/admin/assistant", settings, h.ready(h.config))
-	rt.handle("PUT /api/admin/assistant", settings, h.ready(h.configure))
+	rt.handle("GET /api/admin/assistant", settings, h.ready(h.providers))
+	rt.handle("POST /api/admin/assistant", settings, h.ready(h.configure))
+	rt.handle("PUT /api/admin/assistant/{provider}", settings, h.ready(h.configure))
+	rt.handle("PUT /api/admin/assistant/{provider}/default", settings, h.ready(h.setDefault))
+	rt.handle("DELETE /api/admin/assistant/{provider}", settings, h.ready(h.remove))
 	// A caller needs connect on each host named, or on some host when none
 	// is; a request is its owner's only.
 	own := workspace(rbac.PermConnect).scopedOwn()
@@ -62,7 +67,13 @@ func (h *assistantHandlers) ready(next http.HandlerFunc) http.HandlerFunc {
 func (h *assistantHandlers) fail(w http.ResponseWriter, doing string, err error) {
 	switch {
 	case errors.Is(err, assistant.ErrOff):
-		writeError(w, http.StatusConflict, "The assistant is not set up, or it is turned off.")
+		writeError(w, http.StatusConflict, "This AI provider is turned off or gone. Choose another one.")
+	case errors.Is(err, assistant.ErrNoProvider):
+		writeError(w, http.StatusNotFound, "This AI provider does not exist any more.")
+	case errors.Is(err, assistant.ErrNameTaken):
+		writeError(w, http.StatusConflict, "Another provider has this name.")
+	case errors.Is(err, assistant.ErrTooMany):
+		writeError(w, http.StatusConflict, "There are too many providers. Remove one first.")
 	case errors.Is(err, assistant.ErrChanged):
 		writeError(w, http.StatusConflict, "What would be sent has changed. Look at it again before you send it.")
 	case errors.Is(err, assistant.ErrInvalid):
@@ -87,16 +98,36 @@ func (h *assistantHandlers) fail(w http.ResponseWriter, doing string, err error)
 	}
 }
 
-func (h *assistantHandlers) config(w http.ResponseWriter, r *http.Request) {
-	cfg, err := h.s.Config(r.Context())
+func (h *assistantHandlers) providers(w http.ResponseWriter, r *http.Request) {
+	list, err := h.s.Providers(r.Context())
 	if err != nil {
 		h.fail(w, "reading the assistant's configuration", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+}
+
+func (h *assistantHandlers) setDefault(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if err := h.s.SetDefault(r.Context(), sess.User.ID, r.PathValue("provider")); err != nil {
+		h.fail(w, "choosing the default assistant provider", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *assistantHandlers) remove(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if err := h.s.Remove(r.Context(), sess.User.ID, r.PathValue("provider")); err != nil {
+		h.fail(w, "removing an assistant provider", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type assistantConfigBody struct {
+	Name       string `json:"name"`
+	Default    bool   `json:"default"`
 	Enabled    bool   `json:"enabled"`
 	Provider   string `json:"provider"`
 	BaseURL    string `json:"baseUrl"`
@@ -114,7 +145,8 @@ func (h *assistantHandlers) configure(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
 	key := []byte(body.APIKey)
 	defer clear(key)
-	cfg, err := h.s.Configure(r.Context(), sess.User.ID, assistant.Change{Enabled: body.Enabled,
+	cfg, err := h.s.Configure(r.Context(), sess.User.ID, r.PathValue("provider"), assistant.Change{Name: body.Name,
+		Default: body.Default, Enabled: body.Enabled,
 		Provider: body.Provider, BaseURL: body.BaseURL, Model: body.Model, DailyLimit: body.DailyLimit,
 		Key: key, RemoveKey: body.RemoveKey})
 	if err != nil {
@@ -124,19 +156,28 @@ func (h *assistantHandlers) configure(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cfg)
 }
 
-// status is what a user may know: whether it is on, and where text goes.
+// status is what a user may know: which providers they can ask, and where each
+// sends the text.
 func (h *assistantHandlers) status(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
-	cfg, err := h.s.Status(r.Context(), sess.User.ID, r.PathValue(workspacePathValue))
+	list, err := h.s.Offered(r.Context(), sess.User.ID, r.PathValue(workspacePathValue))
 	if err != nil {
 		h.fail(w, "reading the assistant's status", err)
 		return
 	}
-	out := map[string]any{"enabled": cfg.Enabled}
-	if cfg.Enabled {
-		out["provider"], out["address"], out["model"] = cfg.Provider, cfg.BaseURL, cfg.Model
+	type offer struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Provider string `json:"provider"`
+		Address  string `json:"address"`
+		Model    string `json:"model"`
+		Default  bool   `json:"default"`
 	}
-	writeJSON(w, http.StatusOK, out)
+	out := make([]offer, 0, len(list))
+	for _, c := range list {
+		out = append(out, offer{c.ID, c.Name, c.Provider, c.BaseURL, c.Model, c.Default})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": len(out) > 0, "providers": out})
 }
 
 func (h *assistantHandlers) preview(w http.ResponseWriter, r *http.Request) {

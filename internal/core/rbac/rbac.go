@@ -73,6 +73,9 @@ const (
 	// and change the login's own crontab. Both also need the workspace's
 	// server tools policy.
 	PermChangeServerTools Permission = "change_server_tools"
+	// PermUseSudo: type a sudo password for the server tools of a host where a
+	// workspace admin allows it (R0.16, T195).
+	PermUseSudo Permission = "use_sudo"
 )
 
 // Instance permissions, granted only to instance admins.
@@ -91,9 +94,9 @@ var rolePermissions = map[Role]map[Permission]bool{
 	RoleAdmin: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true,
 		PermViewCredentials: true, PermManageWorkspace: true, PermManageCredentials: true,
 		PermTrustHostKeys: true, PermViewRecordings: true, PermRunFleet: true, PermViewAudit: true,
-		PermViewServerTools: true, PermChangeServerTools: true},
+		PermViewServerTools: true, PermChangeServerTools: true, PermUseSudo: true},
 	RoleOperator: {PermView: true, PermConnect: true, PermPower: true, PermEdit: true, PermViewServerTools: true,
-		PermChangeServerTools: true},
+		PermChangeServerTools: true, PermUseSudo: true},
 	RoleViewer: {PermView: true},
 }
 

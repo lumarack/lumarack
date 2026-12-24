@@ -54,6 +54,8 @@ type Session struct {
 type job struct {
 	Job
 	userID, workspaceID string
+	// provider is the ID of the one that was asked.
+	provider string
 	// session is the session that asked; its end stops the request.
 	session  Session
 	text     strings.Builder
@@ -65,10 +67,10 @@ type job struct {
 type jobs struct {
 	mu   sync.Mutex
 	byID map[string]*job
-	// sent are the times of each user's requests in the last hour, and all
-	// those of the last day. A restart forgets them.
+	// sent are the times of each user's requests in the last hour, and day
+	// those of each provider in the last day. A restart forgets them.
 	sent map[string][]time.Time
-	day  []time.Time
+	day  map[string][]time.Time
 	// generation counts configuration changes.
 	generation int
 	// refused is when a user's refusal was last recorded.
@@ -98,7 +100,7 @@ func (js *jobs) admit(now time.Time, daily, generation int, j *job) error {
 		return ErrBusy
 	}
 	if js.sent == nil {
-		js.sent = map[string][]time.Time{}
+		js.sent, js.day = map[string][]time.Time{}, map[string][]time.Time{}
 	}
 	recent := func(ts []time.Time, within time.Duration) []time.Time {
 		i := 0
@@ -107,13 +109,13 @@ func (js *jobs) admit(now time.Time, daily, generation int, j *job) error {
 		}
 		return ts[i:]
 	}
-	js.day = recent(js.day, 24*time.Hour)
+	day := recent(js.day[j.provider], 24*time.Hour)
 	mine := recent(js.sent[j.userID], time.Hour)
-	if len(mine) >= maxPerHour || len(js.day) >= daily {
+	if len(mine) >= maxPerHour || len(day) >= daily {
 		return ErrLimit
 	}
 	js.sent[j.userID] = append(mine, now)
-	js.day = append(js.day, now)
+	js.day[j.provider] = append(day, now)
 	js.byID[j.ID] = j
 	return nil
 }
@@ -127,12 +129,16 @@ func (js *jobs) get(userID, workspaceID, id string) *job {
 	return j
 }
 
-func (js *jobs) cancelAll() {
+// changed stops the requests to a provider that was changed or removed, and
+// refuses those that were being started meanwhile.
+func (js *jobs) changed(provider string) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	js.generation++
 	for _, j := range js.byID {
-		js.stop(j)
+		if j.provider == provider {
+			js.stop(j)
+		}
 	}
 }
 
@@ -208,12 +214,9 @@ func (s *Service) Start(ctx context.Context, userID, workspaceID string, session
 	s.jobs.mu.Lock()
 	generation := s.jobs.generation
 	s.jobs.mu.Unlock()
-	cfg, err := s.Config(ctx)
+	cfg, err := s.chosen(ctx, in.ProviderID)
 	if err != nil {
 		return Job{}, err
-	}
-	if !cfg.Enabled {
-		return Job{}, ErrOff
 	}
 	if err := s.unsealed(ctx); err != nil {
 		return Job{}, err
@@ -238,7 +241,7 @@ func (s *Service) Start(ctx context.Context, userID, workspaceID string, session
 	// The request outlives the call that started it, within its own limit.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	j := &job{Job: Job{ID: hex.EncodeToString(id), State: StateRunning}, userID: userID, workspaceID: workspaceID,
-		session: session, cancel: cancel}
+		provider: cfg.ID, session: session, cancel: cancel}
 	fail := func(err error) (Job, error) {
 		cancel()
 		clear(key)
@@ -250,7 +253,7 @@ func (s *Service) Start(ctx context.Context, userID, workspaceID string, session
 	// Recorded before anything leaves: who, which provider and which hosts,
 	// never the text (T149).
 	if err := s.Audit.Append(ctx, audit.Event{UserID: userID, WorkspaceID: workspaceID, Target: "assistant:" + j.ID,
-		Action: ActionRequest, Result: "success", Details: map[string]any{"kind": in.Kind, "provider": cfg.Provider,
+		Action: ActionRequest, Result: "success", Details: map[string]any{"kind": in.Kind, "provider": cfg.Provider, "name": cfg.Name,
 			"address": cfg.BaseURL, "model": cfg.Model, "hosts": p.hosts, "bytes": len(p.Message),
 			"redacted": p.Redacted}}); err != nil {
 		s.jobs.mu.Lock()
