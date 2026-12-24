@@ -101,6 +101,14 @@
     step = 'key';
   }
 
+  /**
+   * Enter counts on a button only, and not while it is held: the one that
+   * opened this step must not install a key nobody has seen.
+   */
+  function keydown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && (event.repeat || !(event.target instanceof HTMLButtonElement))) event.preventDefault();
+  }
+
   function next(event: SubmitEvent) {
     event.preventDefault();
     problem = '';
@@ -257,7 +265,8 @@
       {/if}
     </form>
   {:else if step === 'key' && plan}
-    <form class="lr-dialog__form" onsubmit={next} novalidate>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form class="lr-dialog__form" onsubmit={next} onkeydown={keydown} novalidate>
       <fieldset class="modes">
         <legend class="lr-field__label">Which key for the user {plan.username}?</legend>
         {#if fitting.length}

@@ -181,7 +181,9 @@ export const actionWords = (action: string): string => (Object.hasOwn(actions, a
 
 /** Offered in the action field; a prefix finds every action that starts with it. */
 export const actionSuggestions: readonly (readonly [string, string])[] = [
-  ['auth.', 'Sign-in and sign-out'],
+  ['login', 'Password sign-ins'],
+  ['directory_login', 'Directory sign-ins'],
+  ['auth.', 'Sign-out, single sign-on, two-factor'],
   ['access.denied', 'Refused access'],
   ['ssh.', 'All SSH'],
   ['ssh.connect', 'SSH connections'],

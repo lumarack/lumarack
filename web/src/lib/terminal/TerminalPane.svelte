@@ -307,7 +307,18 @@
 
   const onPointer = (e: Event) => {
     used();
-    if (e instanceof MouseEvent && e.type === 'pointerdown' && e.button === 0) pressed(e.shiftKey);
+  };
+
+  /** The mouse asked for the next context menu, not the keyboard's Menu key. */
+  let rightPressed = false;
+
+  /**
+   * On mousedown, which the scrollbar suppresses together with its mouseup:
+   * a press there must not wait for some later one and copy then.
+   */
+  const onPress = (e: MouseEvent) => {
+    rightPressed = e.button === 2 || (e.button === 0 && e.ctrlKey);
+    if (e.button === 0) pressed(e.shiftKey);
   };
 
   /**
@@ -375,7 +386,9 @@
    * click is the terminal's again and pastes.
    */
   async function onContextmenu(e: MouseEvent) {
-    if (!settings.rightClickPaste) return;
+    const mouse = rightPressed;
+    rightPressed = false;
+    if (!settings.rightClickPaste || !mouse) return;
     e.preventDefault();
     if (term?.mouseReporting && !e.shiftKey) return;
     const asked = session;
@@ -484,6 +497,7 @@
     el.addEventListener('focusout', onFocusout);
     el.addEventListener('paste', onPaste, true);
     el.addEventListener('pointerdown', onPointer, true);
+    el.addEventListener('mousedown', onPress, true);
     el.addEventListener('contextmenu', onContextmenu);
     el.addEventListener('dragover', onDrop);
     el.addEventListener('drop', onDrop);
@@ -623,6 +637,7 @@
       el.removeEventListener('focusout', onFocusout);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('pointerdown', onPointer, true);
+      el.removeEventListener('mousedown', onPress, true);
       window.removeEventListener('mouseup', released);
       el.removeEventListener('contextmenu', onContextmenu);
       el.removeEventListener('dragover', onDrop);

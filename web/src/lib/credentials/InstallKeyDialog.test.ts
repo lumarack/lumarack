@@ -131,6 +131,16 @@ describe('install SSH key', () => {
     expect(options()).toEqual(['Choose a key', 'ops key (user root)', 'deploy key']);
   });
 
+  it('installs nothing for a held Enter, or one on a field', async () => {
+    await show();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Choose a key' }));
+    const button = await screen.findByRole('button', { name: 'Install key' });
+    // fireEvent answers false when the browser's own submit was prevented.
+    expect(await fireEvent.keyDown(screen.getAllByRole('radio')[0], { key: 'Enter' })).toBe(false);
+    expect(await fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+    expect(await fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+  });
+
   it('asks for a stored key to be chosen', async () => {
     const { server } = await show({ [`GET ${at('e1')}`]: plan({ anyUser: true }) });
     await installStored();

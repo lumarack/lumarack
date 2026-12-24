@@ -24,6 +24,17 @@ describe('user settings', () => {
     expect([s.copyOnSelect, s.rightClickPaste, s.hostClick]).toEqual([false, false, 'terminal']);
   });
 
+  it('keeps the mouse off the clipboard until the saved choice was read', async () => {
+    fakeServer({ 'GET /api/prefs/settings': [{ status: 500, body: { error: 'x' } }, { status: 200, body: { settings: {} } }] });
+    const s = new UserSettings(new Api(() => {}));
+    expect([s.copyOnSelect, s.rightClickPaste]).toEqual([false, false]);
+    await s.load();
+    expect([s.copyOnSelect, s.rightClickPaste]).toEqual([false, false]);
+    s.forget();
+    await s.load();
+    expect([s.copyOnSelect, s.rightClickPaste]).toEqual([true, true]);
+  });
+
   it('writes the whole merged object, and forgets it at sign-out', async () => {
     const server = fakeServer({
       'GET /api/session': { status: 200, body: operator },
