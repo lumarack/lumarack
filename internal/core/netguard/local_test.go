@@ -41,3 +41,25 @@ func TestDialLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestDialOutside(t *testing.T) {
+	t.Parallel()
+	for ip, want := range map[string][2]error{ // without and with the tick for internal ones
+		"203.0.113.7": {ErrUnreachable, ErrUnreachable}, "2001:db9::1": {ErrUnreachable, ErrUnreachable},
+		"10.1.2.3": {ErrPrivate, ErrUnreachable}, "192.168.1.9": {ErrPrivate, ErrUnreachable}, "fd12::1": {ErrPrivate, ErrUnreachable},
+		"100.64.0.9": {ErrPrivate, ErrUnreachable}, "::ffff:10.1.2.3": {ErrPrivate, ErrUnreachable},
+		"127.0.0.1": {ErrDenied, ErrDenied}, "::1": {ErrDenied, ErrDenied}, "169.254.169.254": {ErrDenied, ErrDenied},
+		"fe80::1": {ErrDenied, ErrDenied}, "0.0.0.0": {ErrDenied, ErrDenied}, "10.9.9.9": {ErrDenied, ErrDenied},
+	} {
+		g := Guard{Resolver: one(ip), Dialer: noDial{t}, Timeout: time.Second,
+			Own: func() ([]netip.Prefix, error) { return []netip.Prefix{netip.MustParsePrefix("10.9.9.9/24")}, nil }}
+		for i, internal := range []bool{false, true} {
+			if _, err := g.DialOutside(t.Context(), "name", 443, internal); !errors.Is(err, want[i]) {
+				t.Errorf("%s, internal %v: %v, want %v", ip, internal, err, want[i])
+			}
+			if err := g.CheckOutside(t.Context(), "name", internal); (err == nil) != (want[i] == ErrUnreachable) { //nolint:errorlint // the table's own values
+				t.Errorf("check %s, internal %v: %v", ip, internal, err)
+			}
+		}
+	}
+}
