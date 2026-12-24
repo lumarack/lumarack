@@ -112,17 +112,17 @@ func (p *parser) next(r rune) (plain bool, final rune) {
 
 // number is the first parameter of a CSI sequence, or def without one.
 func (p *parser) number(def int) int {
-	n, any := 0, false
+	n, found := 0, false
 	for _, c := range p.params {
 		if c < '0' || c > '9' {
 			break
 		}
-		any = true
+		found = true
 		if n = n*10 + int(c-'0'); n > maxLine {
 			return maxLine
 		}
 	}
-	if !any {
+	if !found {
 		return def
 	}
 	return n
