@@ -131,11 +131,12 @@ func TestRevealNeedsCode(t *testing.T) {
 	}
 	wantCode(t, "no code", try(totpPassword, ""), http.StatusForbidden, codeWrongCode)
 	wantCode(t, "wrong password", try("not the password", totpCode(t, secret, 1)), http.StatusForbidden, codeWrongPassword)
-	if rec := try(totpPassword, totpCode(t, secret, 1)); rec.Code != http.StatusOK {
+	code := totpCode(t, secret, 1) // kept: a slow run would compute the next step's
+	if rec := try(totpPassword, code); rec.Code != http.StatusOK {
 		t.Fatalf("password and code: %d %s", rec.Code, rec.Body)
 	}
 	h.srv.confirmed.drop(sessionRef(root))
-	wantCode(t, "the same code again", try(totpPassword, totpCode(t, secret, 1)), http.StatusForbidden, codeWrongCode)
+	wantCode(t, "the same code again", try(totpPassword, code), http.StatusForbidden, codeWrongCode)
 }
 
 func TestRevealAtProvider(t *testing.T) {
