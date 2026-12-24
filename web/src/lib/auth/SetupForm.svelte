@@ -94,7 +94,7 @@
     type="password"
     autocomplete="section-vault new-password"
     required
-    help="12 characters or more. It unseals the vault after every restart and cannot be recovered. Keep it apart from the admin password: offline or in a dedicated password vault, not in this browser."
+    help="12 characters or more. It unseals the vault after every restart. A recovery key can be made later under Administration; without it a lost passphrase cannot be recovered. Keep it apart from the admin password: offline or in a dedicated password vault, not in this browser."
     bind:value={passphrase}
   />
   <Input

@@ -120,6 +120,7 @@ describe('backups', () => {
       'GET /api/admin/directory': { status: 200, body: { enabled: false, name: '', kind: '', servers: null, tls: '', ca: '', bind: '', bindDn: '', upnSuffix: '', baseDn: '', userFilter: '', loginAttr: '', groupBase: '', provision: false, maxFailures: 0, configured: false, hasSecret: false, check: null } },
       'GET /api/admin/group-mappings': { status: 200, body: { mappings: [], providers: [] } },
       'GET /api/workspaces': { status: 200, body: { workspaces: [] } },
+      'GET /api/vault/recovery-key': { status: 200, body: { exists: false } },
       'POST /api/admin/backups': [
         { status: 423, body: { error: 'Unseal the vault before creating an encrypted backup.', code: 'sealed' } },
         { status: 201, body: entry(lrbk, 'encrypted') },

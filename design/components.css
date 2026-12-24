@@ -218,3 +218,18 @@
 .lr-formrow > label:not(.lr-field) { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; }
 .lr-formrow > p { flex-basis: 100%; margin: 0; }
 .lr-formrow .lr-field > p { width: 0; min-width: 100%; margin: 0; overflow-wrap: anywhere; }
+
+/* A recovery key (R0.15): large enough to read and copy by hand. */
+.lr-recoverykey { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--bg-200); border-radius: var(--radius-md); user-select: all; }
+.lr-recoverykey__row { font-family: var(--font-mono); font-size: 18px; line-height: 28px; white-space: nowrap; }
+
+/* A sheet appended to <body> only to be printed: nothing else is printed with it. */
+.lr-printsheet { display: none; }
+@media print {
+  body:has(> .lr-printsheet) { color-scheme: light; background: Canvas; }
+  body:has(> .lr-printsheet) > :not(.lr-printsheet) { display: none !important; }
+  .lr-printsheet { display: block; color: CanvasText; font-family: var(--font-sans); }
+}
+
+/* The text of a paste before it is sent (R0.15): bounded, scrolling. */
+.lr-pastebox { max-height: 40vh; resize: vertical; overflow: auto; white-space: pre; }

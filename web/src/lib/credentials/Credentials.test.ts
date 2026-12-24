@@ -383,3 +383,93 @@ describe('credential profiles', () => {
     expect(within(shown).getByLabelText<HTMLTextAreaElement>('Install command').value).toContain('authorized_keys');
   });
 });
+
+describe('confirming who the user is before a reveal (R0.15)', () => {
+  const need = (method: string, extra: Record<string, unknown> = {}): Reply => ({
+    status: 403,
+    body: { error: 'Confirm that it is you first.', code: 'confirm_required', method, ...extra },
+  });
+  const wrong = (code: string, error: string): Reply => ({ status: 403, body: { code, error } });
+  const granted: Reply = { status: 200, body: { secret } };
+
+  async function ask(replies: Reply[]) {
+    const server = routes('admin', { [`POST ${base}/p1/reveal`]: replies });
+    const view = start();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Reveal' }));
+    return { server, view, dialog: await screen.findByRole('dialog') };
+  }
+  const field = (label: string) => screen.findByLabelText<HTMLInputElement>(label);
+  const type = async (label: string, value: string) => fireEvent.input(await field(label), { target: { value } });
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Confirm and reveal' }));
+
+  it('asks for the passphrase, clears a wrong one and reveals with the right one', async () => {
+    const { server, dialog } = await ask([need('passphrase'), wrong('wrong_passphrase', 'The unseal passphrase is wrong.'), granted]);
+    expect(dialog).toHaveTextContent('holds for 5 minutes in this session');
+    expect(await field('Vault passphrase')).toHaveAttribute('autocomplete', 'section-vault current-password');
+    expect(server.bodyOf('POST', `${base}/p1/reveal`)).toEqual({});
+    await type('Vault passphrase', 'not-the-passphrase');
+    await submit();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The unseal passphrase is wrong.');
+    const box = await field('Vault passphrase');
+    expect(box.value).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await type('Vault passphrase', 'right-passphrase');
+    await submit();
+    await waitFor(async () => expect((await field('Password')).value).toBe(secret));
+    expect(server.bodyOf('POST', `${base}/p1/reveal`)).toEqual({ passphrase: 'right-passphrase' });
+    expect(document.body.innerHTML).not.toContain('right-passphrase');
+    expect(Object.keys(localStorage)).toEqual([]);
+    expect(Object.keys(sessionStorage)).toEqual([]);
+  });
+
+  it.each([
+    ['password', 'Your password', false],
+    ['password_code', 'Your password', true],
+    ['directory', 'Directory password', false],
+    ['directory_code', 'Directory password', true],
+  ])('asks for what %s needs', async (method, label, code) => {
+    const { server } = await ask([need(method), granted]);
+    await type(label, 'pw-123456');
+    if (code) await type('Code or recovery code', ' 123456 ');
+    else expect(screen.queryByLabelText('Code or recovery code')).toBeNull();
+    await submit();
+    await waitFor(() =>
+      expect(server.bodyOf('POST', `${base}/p1/reveal`)).toEqual({ password: 'pw-123456', ...(code ? { code: '123456' } : {}) }),
+    );
+  });
+
+  it('focuses the code after a wrong code, with both fields cleared, and keeps the dialog on throttling', async () => {
+    await ask([
+      need('password_code'),
+      wrong('wrong_code', 'The code is wrong.'),
+      { status: 429, body: { error: 'Too many attempts.' }, headers: { 'Retry-After': '30' } },
+    ]);
+    await type('Your password', 'pw-123456');
+    await type('Code or recovery code', '000000');
+    await submit();
+    expect(await screen.findByText('The code is wrong.')).toBeInTheDocument();
+    expect((await field('Your password')).value).toBe('');
+    expect((await field('Code or recovery code')).value).toBe('');
+    await waitFor(async () => expect(document.activeElement).toBe(await field('Code or recovery code')));
+    await type('Your password', 'pw-123456');
+    await type('Code or recovery code', '000001');
+    await submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. You can try again in');
+    expect(screen.getByRole('button', { name: 'Confirm and reveal' })).toBeInTheDocument();
+  });
+
+  it('closes without asking and keeps nothing typed', async () => {
+    const { view } = await ask([need('password')]);
+    await type('Your password', 'pw-typed-only');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.unmount();
+    expect(document.body.innerHTML).not.toContain('pw-typed-only');
+  });
+
+  it('shows the server message when there is no way to confirm', async () => {
+    await ask([need('none', { error: 'Ask an instance admin for one.' })]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ask an instance admin for one.');
+    expect(screen.queryByRole('button', { name: 'Reveal again' })).toBeNull();
+  });
+});

@@ -754,6 +754,10 @@ export class Api {
     return this.#request('POST', '/api/login/totp/unseal', { passphrase }, false);
   }
 
+  loginUnsealWithRecoveryKey(recoveryKey: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/login/totp/unseal', { recoveryKey }, false);
+  }
+
   /**
    * Confirms an enrolment. The server ends every session of the user and
    * starts a new one, whose CSRF token replaces this one. A new session that
@@ -817,6 +821,10 @@ export class Api {
   /** Unseals the vault with its passphrase; only instance admins may (T6). */
   unseal(passphrase: string): Promise<ApiResult<undefined>> {
     return this.#request('POST', '/api/vault/unseal', { passphrase }, true);
+  }
+
+  unsealWithRecoveryKey(recoveryKey: string): Promise<ApiResult<undefined>> {
+    return this.#request('POST', '/api/vault/unseal', { recoveryKey }, true);
   }
 
   /**

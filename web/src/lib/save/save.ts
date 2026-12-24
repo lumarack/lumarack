@@ -31,6 +31,35 @@ export async function saveText(api: Api, from: string, name: string): Promise<{ 
 }
 
 /**
+ * Saves text the page made itself (a recovery key, R0.15): into the file
+ * chosen with a picker, or else as a browser download. A window that saves
+ * through Go cannot do either; savesInGo says so. '' after a cancel.
+ */
+export async function saveContent(name: string, content: string, picker: SaveFilePicker | null): Promise<{ text: string; failed: boolean }> {
+  const blob = new Blob([content], { type: 'text/plain' });
+  if (!picker) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { text: 'The download has started.', failed: false };
+  }
+  try {
+    const handle = await picker({ suggestedName: name, types: [] });
+    const sink = await handle.createWritable();
+    const writer = sink.getWriter();
+    await writer.write(new TextEncoder().encode(content));
+    await writer.close();
+    return { text: `Saved as ${clean(handle.name, 128)}.`, failed: false };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return { text: '', failed: false };
+    return { text: 'The file could not be written. Choose another place.', failed: true };
+  }
+}
+
+/**
  * Saves a download the page reads itself, so that a refusal (too many events,
  * another export running) is a message and not a failed or wrong file. With a
  * picker the answer is streamed into the chosen file; without one it is
