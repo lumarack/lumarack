@@ -10,7 +10,8 @@ import (
 	syswin "golang.org/x/sys/windows"
 )
 
-// pasteInput is how long after a click or key a paste may still ask.
+// pasteInput is how long after the last input a paste may still ask. Windows
+// counts every input, moving the mouse included.
 const pasteInput = 3 * time.Second
 
 var (

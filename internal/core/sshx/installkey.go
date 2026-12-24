@@ -3,6 +3,7 @@ package sshx
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -33,20 +34,28 @@ const (
 	// keyWriteTimeout bounds the change itself, which a cancelled request
 	// no longer stops halfway.
 	keyWriteTimeout = 20 * time.Second
+	// The request's own deadline: its answer needs keyAnswerTime, and no
+	// change starts with less than keyWriteMinimum left before that, so that
+	// nobody is told of a timeout while the file still changes.
+	keyAnswerTime   = 2 * time.Second
+	keyWriteMinimum = 5 * time.Second
 	envProd         = "prod"
 )
 
-// Refusals of a key installation. None of them changed the host, except
-// ErrKeyUnverified, after which nobody knows.
+// Refusals of a key installation. After ErrKeyUnverified nobody knows
+// whether the key is there, and with ErrKeyUnrecorded it is. After the others
+// it is not, though an empty .ssh directory may have been made.
 var (
 	ErrKeyProd         = errors.New("a prod host needs the confirmation")
 	ErrKeyLoginChanged = errors.New("the host's login changed since the preview")
 	ErrKeyProfile      = errors.New("the profile is not an SSH private key for the host's login user")
 	ErrKeyHome         = errors.New("the login has no usable Unix home directory")
-	ErrKeyUnsafe       = errors.New("the .ssh directory or the authorized_keys file is a link, has another owner or can be written by others")
+	ErrKeyUnsafe       = errors.New("the home directory, .ssh or authorized_keys is a link, has another owner or can be written by others")
 	ErrKeyFileTooLarge = errors.New("the authorized_keys file is too large")
 	ErrKeyWrite        = errors.New("the host did not let the login change the authorized_keys file")
 	ErrKeyUnverified   = errors.New("the authorized_keys file could not be checked after the change")
+	ErrKeyTooSlow      = errors.New("the host answered too slowly to change its authorized_keys file")
+	ErrKeyUnrecorded   = errors.New("the key was installed, but not recorded")
 )
 
 // KeyPlan is what installing a key on an endpoint would do.
@@ -79,7 +88,8 @@ const (
 	// KeyPresent: the key was already there, so nothing was written.
 	KeyPresent = "present"
 	// KeyRestricted: the key is there with options such as from= or command=.
-	// OpenSSH uses the first entry of a key, so another one would not help.
+	// A plain entry beside it could lift what an admin of the host restricted,
+	// so none is added.
 	KeyRestricted = "restricted"
 )
 
@@ -136,6 +146,11 @@ func (s *Service) keySettings(ctx context.Context, workspaceID, hostID string) (
 // request named, which only a holder of manage_credentials could also assign
 // to the host.
 func (s *Service) InstallKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string, in KeyInstall) (KeyInstalled, error) {
+	if end, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-keyAnswerTime))
+		defer cancel()
+	}
 	ev := newEvent(ActionKeyInstall, actorID, workspaceID, endpointID)
 	ev.Details["host"], ev.Details["profile"] = auditID(hostID), auditID(in.ProfileID)
 	ev.Details["username"] = auditID(in.Username)
@@ -147,7 +162,7 @@ func (s *Service) InstallKey(ctx context.Context, actorID, workspaceID, hostID, 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
 	defer cancel()
 	if err := s.audit.Append(wctx, ev); err != nil {
-		return out, fmt.Errorf("%w: writing audit event: %w", ErrNotAudited, err)
+		return out, fmt.Errorf("%w: %w: writing audit event: %w", ErrKeyUnrecorded, ErrNotAudited, err)
 	}
 	// A new connection that offers only the key.
 	out.Test = s.TestLogin(ctx, actorID, workspaceID, hostID, endpointID, key)
@@ -217,7 +232,14 @@ func (s *Service) installKey(ctx context.Context, actorID, workspaceID, hostID, 
 		return fail(ErrKeyLoginChanged)
 	}
 	// From here on a page that was closed no longer stops the change halfway.
-	kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), keyWriteTimeout)
+	budget := keyWriteTimeout
+	if end, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(end))
+	}
+	if ctx.Err() != nil || budget < keyWriteMinimum {
+		return fail(ErrKeyTooSlow)
+	}
+	kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	defer kcancel()
 	f := &Files{client: c}
 	sc, release, err := f.open(kctx, keySFTPBytes)
@@ -234,13 +256,29 @@ func (s *Service) installKey(ctx context.Context, actorID, workspaceID, hostID, 
 }
 
 // publicKey is the public half of a stored private key. The parse error is
-// dropped: it may quote the key.
+// dropped: it may quote the key. A parsed Ed25519 key is cleared; an RSA key's
+// numbers cannot be, as in hopAuth.signers.
 func publicKey(pem []byte) (ssh.PublicKey, error) {
-	sg, err := ssh.ParsePrivateKey(pem)
+	key, err := ssh.ParseRawPrivateKey(pem)
 	if err != nil {
 		return nil, ErrKeyProfile
 	}
-	return sg.PublicKey(), nil
+	switch k := key.(type) {
+	case *ed25519.PrivateKey:
+		defer clear(*k)
+	case ed25519.PrivateKey:
+		defer clear(k)
+	}
+	sg, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		return nil, ErrKeyProfile
+	}
+	// A copy: an Ed25519 signer's public key may share the cleared bytes.
+	pub, err := ssh.ParsePublicKey(sg.PublicKey().Marshal())
+	if err != nil {
+		return nil, ErrKeyProfile
+	}
+	return pub, nil
 }
 
 // addKey adds pub to the authorized_keys file of the session's user.
@@ -261,6 +299,11 @@ func addKey(sc *sftp.Client, pub ssh.PublicKey) (string, error) {
 	uid, ok := ownerOf(hst)
 	if !ok {
 		return "", ErrKeyHome
+	}
+	// Whoever else can write the home could swap .ssh, and sshd would ignore
+	// the key there.
+	if !ownedOnly(hst, uid) {
+		return "", ErrKeyUnsafe
 	}
 	dir := path.Join(home, keyDir)
 	if err := ensureKeyDir(sc, dir, uid); err != nil {
@@ -308,10 +351,31 @@ func ensureKeyDir(sc *sftp.Client, dir string, uid uint32) error {
 func createKeyFile(sc *sftp.Client, name string, uid uint32, pub ssh.PublicKey) (string, error) {
 	line := keyLine(pub)
 	// O_EXCL: a file or link that appeared meanwhile is not followed.
-	if err := writeNew(sc, name, line); err != nil {
+	fh, err := sc.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		if !replied(err) {
+			return "", ErrKeyUnverified
+		}
 		return "", ErrKeyWrite
 	}
+	err = fh.Chmod(0o600)
+	if err == nil {
+		_, err = fh.Write(line)
+	}
+	if err = errors.Join(err, fh.Close()); err != nil {
+		return "", undoCreate(sc, name, line)
+	}
 	return checkKeyFile(sc, name, nil, uid, pub)
+}
+
+// undoCreate removes the file createKeyFile made and could not finish, when it
+// holds nothing but a part of line.
+func undoCreate(sc *sftp.Client, name string, line []byte) error {
+	now, err := readKeyFile(sc, name)
+	if err != nil || !bytes.HasPrefix(line, now) || sc.Remove(name) != nil {
+		return ErrKeyUnverified
+	}
+	return ErrKeyWrite
 }
 
 func appendKey(sc *sftp.Client, name string, old []byte, uid uint32, pub ssh.PublicKey) (string, error) {
@@ -421,6 +485,8 @@ func keyLine(pub ssh.PublicKey) []byte {
 	return append(b, " lumarack\n"...)
 }
 
+// ownerOf is the owner the server names. A server that sends no owners gives 0
+// for every file, so that all of them match; the permission checks remain.
 func ownerOf(st os.FileInfo) (uint32, bool) {
 	a, ok := st.Sys().(*sftp.FileStat)
 	if !ok {

@@ -89,10 +89,10 @@ func (h *loginHandlers) installKey(w http.ResponseWriter, r *http.Request) {
 		h.keyInstallError(w, "installing a key", err)
 		return
 	}
-	if errors.Is(out.Test, sshx.ErrNotAudited) {
-		h.logger.Error("writing audit event", "doing", "testing an installed key", "err", out.Test)
-	}
 	test, known := testResult(out.Test)
+	if !known || errors.Is(out.Test, sshx.ErrNotAudited) {
+		h.logger.Error("testing an installed key", "err", out.Test)
+	}
 	if !known {
 		test = loginTestJSON{loginUnclear, "The key could not be tried on a new connection. Test it before you use it for this host."}
 	}
@@ -100,8 +100,8 @@ func (h *loginHandlers) installKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, keyInstalledJSON{State: out.State, Fingerprint: out.Fingerprint, Test: test})
 }
 
-// keyInstallError answers a refusal. Every message says whether the host was
-// changed.
+// keyInstallError answers a refusal. A message says so when the key was, or
+// may have been, added.
 func (h *loginHandlers) keyInstallError(w http.ResponseWriter, doing string, err error) {
 	if errors.Is(err, sshx.ErrNotAudited) {
 		h.logger.Error("writing audit event", "doing", doing, "err", err)
@@ -111,15 +111,17 @@ func (h *loginHandlers) keyInstallError(w http.ResponseWriter, doing string, err
 		status    int
 		code, msg string
 	}{
+		{sshx.ErrKeyUnrecorded, http.StatusInternalServerError, "unrecorded", "The key was added to the host, but this could not be recorded in the audit log. Check the server log."},
+		{sshx.ErrKeyTooSlow, http.StatusGatewayTimeout, "timeout", "The host answered too slowly. The key was not added. Try again."},
 		{sshx.ErrKeyProd, http.StatusConflict, "prod_unconfirmed", "This is a prod host. Confirm it first."},
-		{sshx.ErrKeyLoginChanged, http.StatusConflict, "login_changed", "The host's login changed meanwhile, so nothing was written. Look at the preview again."},
+		{sshx.ErrKeyLoginChanged, http.StatusConflict, "login_changed", "The host's login changed meanwhile, so the key was not added. Look at the preview again."},
 		{sshx.ErrKeyProfile, http.StatusConflict, "key_profile", "This credential is not an SSH private key for the host's login user."},
-		{sshx.ErrKeyHome, http.StatusConflict, "home", "The login has no usable home directory on this host. Keys can be installed on Linux and Unix hosts only. Nothing was written."},
-		{sshx.ErrKeyUnsafe, http.StatusConflict, "unsafe", "The .ssh directory or the authorized_keys file is a link, belongs to another user, can be written by others or was just changed. Nothing was written. Check it on the host."},
-		{sshx.ErrKeyFileTooLarge, http.StatusConflict, "too_large", "The authorized_keys file is larger than 1 MiB. Nothing was written."},
-		{sshx.ErrKeyWrite, http.StatusBadGateway, "write", "The host did not let this login change its authorized_keys file."},
+		{sshx.ErrKeyHome, http.StatusConflict, "home", "The login has no usable home directory on this host. Keys can be installed on Linux and Unix hosts only. The key was not added."},
+		{sshx.ErrKeyUnsafe, http.StatusConflict, "unsafe", "The home directory, .ssh or authorized_keys is a link, belongs to another user, can be written by others or was just changed. The key was not added. Check it on the host."},
+		{sshx.ErrKeyFileTooLarge, http.StatusConflict, "too_large", "The authorized_keys file is larger than 1 MiB. The key was not added."},
+		{sshx.ErrKeyWrite, http.StatusBadGateway, "write", "The host did not let this login change its authorized_keys file. The key was not added."},
 		{sshx.ErrKeyUnverified, http.StatusBadGateway, "unverified", "The file could not be checked after the change. Look at ~/.ssh/authorized_keys on the host. The host's login in Lumarack did not change."},
-		{sshx.ErrSFTPRefused, http.StatusBadGateway, "sftp_refused", "The host does not offer SFTP, which is needed to install a key. Nothing was written."},
+		{sshx.ErrSFTPRefused, http.StatusBadGateway, "sftp_refused", "The host does not offer SFTP, which is needed to install a key. The key was not added."},
 		{login.ErrNoTester, http.StatusBadRequest, "unsupported", "Keys cannot be installed here."},
 	} {
 		if errors.Is(err, c.err) {

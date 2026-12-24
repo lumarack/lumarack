@@ -2,6 +2,7 @@ package sshx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -283,10 +285,11 @@ func TestInstallKeyRefusesFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, ErrKeyFileTooLarge},
-		"no home":      {func(_ *testing.T, k *keyEnv) { k.d.home = "/" }, ErrKeyHome},
-		"Windows home": {func(_ *testing.T, k *keyEnv) { k.d.home = "/C:/Users/root" }, ErrKeyHome},
-		"no SFTP":      {func(_ *testing.T, k *keyEnv) { k.d.files = nil }, ErrSFTPRefused},
-		"disk full":    {func(_ *testing.T, k *keyEnv) { k.full = true }, ErrKeyWrite},
+		"group can write the home": {func(_ *testing.T, k *keyEnv) { k.attrs.modes[filesHome] = 0o775 }, ErrKeyUnsafe},
+		"no home":                  {func(_ *testing.T, k *keyEnv) { k.d.home = "/" }, ErrKeyHome},
+		"Windows home":             {func(_ *testing.T, k *keyEnv) { k.d.home = "/C:/Users/root" }, ErrKeyHome},
+		"no SFTP":                  {func(_ *testing.T, k *keyEnv) { k.d.files = nil }, ErrSFTPRefused},
+		"disk full":                {func(_ *testing.T, k *keyEnv) { k.full = true }, ErrKeyWrite},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -331,8 +334,8 @@ func TestInstallKeyRefusals(t *testing.T) {
 	if _, err := k.s.PlanKeyInstall(t.Context(), k.oper, k.ws, k.host.ID, k.ep.ID); !errors.Is(err, rbac.ErrForbidden) {
 		t.Errorf("operator's preview: %v", err)
 	}
-	if err := call(k.admin, k.workspace(t, "other"), in); err == nil {
-		t.Error("the host was found in another workspace")
+	if err := call(k.admin, k.workspace(t, "other"), in); !errors.Is(err, rbac.ErrNotMember) && !errors.Is(err, ErrNotFound) {
+		t.Errorf("another workspace: %v", err)
 	}
 	pw := k.env.profile(t, "password", "root", credential.SecretPassword, []byte("right"))
 	other := k.env.profile(t, "deploy key", "deploy", credential.SecretPrivateKey, bytes.Clone(k.pem))
@@ -384,5 +387,50 @@ func TestInstallKeyHostKey(t *testing.T) {
 	_, err := k.install(t, KeyInstall{ProfileID: k.profile, Username: "root"})
 	if !errors.Is(err, ErrHostKeyChanged) || d2.authTries() != 0 {
 		t.Fatalf("%v, %d tries", err, d2.authTries())
+	}
+}
+
+// TestInstallKeyNewFileFails: a new file that could not be finished is taken
+// away again (T180).
+func TestInstallKeyNewFileFails(t *testing.T) {
+	t.Parallel()
+	k := newKeyEnv(t)
+	k.full = true
+	if _, err := k.install(t, KeyInstall{ProfileID: k.profile, Username: "root"}); !errors.Is(err, ErrKeyWrite) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := k.fs.Lstat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a part of the file is left: %v", err)
+	}
+	k.full = false
+	if got, err := k.install(t, KeyInstall{ProfileID: k.profile, Username: "root"}); err != nil || got.State != KeyAdded {
+		t.Fatalf("again: %+v %v", got, err)
+	}
+}
+
+// TestInstallKeyDeadline: no change starts when the request could not wait for
+// its end (T180).
+func TestInstallKeyDeadline(t *testing.T) {
+	t.Parallel()
+	k := newKeyEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), keyAnswerTime+keyWriteMinimum-time.Second)
+	defer cancel()
+	_, err := k.s.InstallKey(ctx, k.admin, k.ws, k.host.ID, k.ep.ID, KeyInstall{ProfileID: k.profile, Username: "root"})
+	if !errors.Is(err, ErrKeyTooSlow) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := k.fs.Lstat(filesHome + "/.ssh"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the host was changed: %v", err)
+	}
+}
+
+// TestPublicKeyOutlivesClear: the public key is right after the parsed private
+// key was cleared.
+func TestPublicKeyOutlivesClear(t *testing.T) {
+	t.Parallel()
+	want, pem := ed25519PEM(t)
+	got, err := publicKey(pem)
+	if err != nil || !bytes.Equal(got.Marshal(), want.Marshal()) {
+		t.Fatalf("%v", err)
 	}
 }

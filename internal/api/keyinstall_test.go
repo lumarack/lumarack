@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -74,7 +76,7 @@ func TestKeyInstallRoutes(t *testing.T) {
 	}{
 		{nil, nil, 200, `"accepted"`},
 		{sshx.ErrKeyProd, nil, 409, "prod_unconfirmed"},
-		{sshx.ErrKeyUnsafe, nil, 409, "Nothing was written"},
+		{sshx.ErrKeyUnsafe, nil, 409, "The key was not added"},
 		{sshx.ErrSFTPRefused, nil, 502, "SFTP"},
 		{sshx.ErrHostKeyChanged, nil, 502, "host key changed"},
 		{nil, sshx.ErrUnreachable, 200, `"unclear"`},
@@ -85,6 +87,14 @@ func TestKeyInstallRoutes(t *testing.T) {
 		code, got := post(body)
 		if code != tc.code || !strings.Contains(got, tc.want) || strings.Contains(got, "secret detail") {
 			t.Errorf("%v/%v: %d %s", tc.err, tc.test, code, got)
+		}
+	}
+	for err, want := range map[error]string{errors.Join(sshx.ErrKeyUnrecorded, sshx.ErrNotAudited): "The key was added to the host, but",
+		sshx.ErrKeyTooSlow: "The key was not added"} {
+		rec := httptest.NewRecorder()
+		(&loginHandlers{logger: slog.New(slog.DiscardHandler)}).keyInstallError(rec, "installing a key", err)
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%v: %s", err, rec.Body)
 		}
 	}
 	if in := keys.got[0]; in != (sshx.KeyInstall{ProfileID: "p", Username: "root", ProdConfirmed: true}) {
