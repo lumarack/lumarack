@@ -120,14 +120,14 @@ func TestSearch(t *testing.T) {
 	}
 }
 
-// Each reads across pages, and holds nothing newer than last.
+// Each reads across pages, oldest first, and holds nothing newer than last.
 func TestEach(t *testing.T) {
 	t.Parallel()
 	l, _ := newLog(t)
 	appendN(t, l, MaxRecords+5)
-	n, prev := 0, int64(MaxRecords+4)
+	n, prev := 0, int64(0)
 	err := l.Each(t.Context(), InstanceView(), Filter{}, int64(MaxRecords+3), func(e Found) error {
-		if n++; e.Seq != prev-1 {
+		if n++; e.Seq != prev+1 {
 			return fmt.Errorf("seq %d after %d", e.Seq, prev)
 		}
 		prev = e.Seq
@@ -168,5 +168,65 @@ func TestConnectionsAndQuietHosts(t *testing.T) {
 		if err != nil || strings.Join(names, " ") != tc.want {
 			t.Errorf("quiet since %s: %v, %v", tc.since, names, err)
 		}
+	}
+}
+
+// A partial export names what it leaves out, and still shows an edited, a
+// moved or a relinked event (T17).
+func TestVerifyPartialExport(t *testing.T) {
+	t.Parallel()
+	l, _ := newLog(t)
+	appendN(t, l, 6)
+	var lines []string
+	if err := l.Each(t.Context(), InstanceView(), Filter{}, 6, func(e Found) error {
+		b, err := e.JSONLine()
+		lines = append(lines, string(b))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(l ...string) Report {
+		t.Helper()
+		rep, err := VerifyPartialExport(strings.NewReader(strings.Join(l, "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := check(lines[1], lines[2], lines[5]); !rep.OK() || rep.Events != 3 || rep.Missing != 2 {
+		t.Errorf("filtered: %+v", rep)
+	}
+	if rep := check(lines[2], lines[1]); rep.OK() {
+		t.Error("reordered events pass")
+	}
+	if rep := check(lines[1], strings.Replace(lines[3], `"seq":4`, `"seq":5`, 1)); rep.OK() {
+		t.Error("an edited event passes")
+	}
+	if rep, err := VerifyExport(strings.NewReader(lines[0] + lines[2])); err != nil || rep.OK() {
+		t.Errorf("a gap passes the full check: %+v %v", rep, err)
+	}
+}
+
+// Quiet hosts are looked up by host, not by reading the workspace each time.
+func TestQuietHostsPlan(t *testing.T) {
+	t.Parallel()
+	_, db := newLog(t)
+	rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT ts FROM audit_events
+		WHERE json_extract(details, '$.host') = 'h' AND +workspace_id = 'w' AND `+connected+` ORDER BY seq DESC LIMIT 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan string
+	for rows.Next() {
+		var a, b, c int
+		var d string
+		if err := rows.Scan(&a, &b, &c, &d); err != nil {
+			t.Fatal(err)
+		}
+		plan += d + "\n"
+	}
+	if err := rows.Err(); err != nil || !strings.Contains(plan, "audit_events_host_seq") {
+		t.Fatalf("%v %s", err, plan)
 	}
 }

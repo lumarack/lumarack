@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -178,20 +179,22 @@ func (l *Log) Search(ctx context.Context, v View, f Filter, before int64, limit 
 	if limit <= 0 {
 		limit = DefaultPage
 	}
-	return l.search(ctx, v, f, before, min(limit, MaxPage))
+	if before <= 0 {
+		before = math.MaxInt64
+	}
+	return l.search(ctx, v, f, 0, before, "DESC", min(limit, MaxPage))
 }
 
-func (l *Log) search(ctx context.Context, v View, f Filter, before int64, limit int) ([]Found, error) {
+// search returns events with after < seq < before, in the given order.
+func (l *Log) search(ctx context.Context, v View, f Filter, after, before int64, order string, limit int) ([]Found, error) {
 	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
 	cond, args, err := l.where(ctx, v, f)
 	if err != nil {
 		return nil, err
 	}
-	if before > 0 {
-		cond += ` AND seq < ?`
-		args = append(args, before)
-	}
+	cond += ` AND seq > ? AND seq < ?`
+	args = append(args, after, before)
 	// The names are looked up for the rows of the page only. A host's name
 	// is given only when the host is in the event's own workspace.
 	rows, err := l.db.QueryContext(ctx, `
@@ -199,11 +202,11 @@ func (l *Log) search(ctx context.Context, v View, f Filter, before int64, limit 
 			e.details, e.prev_hash, e.hash, coalesce(u.username, ''), coalesce(w.name, ''), e.host, coalesce(h.name, '')
 		FROM (SELECT *, CASE WHEN target LIKE 'host:%' THEN substr(target, 6)
 				ELSE CAST(coalesce(json_extract(details, '$.host'), '') AS TEXT) END AS host
-			FROM audit_events WHERE `+cond+` ORDER BY seq DESC LIMIT ?) e
+			FROM audit_events WHERE `+cond+` ORDER BY seq `+order+` LIMIT ?) e
 		LEFT JOIN users u ON u.id = e.user_id
 		LEFT JOIN workspaces w ON w.id = e.workspace_id
 		LEFT JOIN hosts h ON h.id = e.host AND h.workspace_id = e.workspace_id
-		ORDER BY e.seq DESC`, append(args, limit)...) // #nosec G202 -- cond holds constants and placeholders only
+		ORDER BY e.seq `+order, append(args, limit)...) // #nosec G202 -- cond and order hold constants and placeholders only
 	if err != nil {
 		return nil, fmt.Errorf("searching audit events: %w", err)
 	}
@@ -241,12 +244,12 @@ func (l *Log) CountUpTo(ctx context.Context, v View, f Filter, limit int) (int, 
 }
 
 // Each calls fn for every event of v that matches f and has a seq up to
-// last, newest first, reading a page at a time so that no statement stays
+// last, oldest first as VerifyPartialExport wants them, reading a page at a time so that no statement stays
 // open while fn waits for a slow reader. It stops after MaxExport events.
 func (l *Log) Each(ctx context.Context, v View, f Filter, last int64, fn func(Found) error) error {
-	before := last + 1
-	for left := MaxExport; left > 0 && before > 1; {
-		page, err := l.search(ctx, v, f, before, min(left, MaxRecords))
+	after := int64(0)
+	for left := MaxExport; left > 0; {
+		page, err := l.search(ctx, v, f, after, last+1, "ASC", min(left, MaxRecords))
 		if err != nil {
 			return err
 		}
@@ -254,7 +257,7 @@ func (l *Log) Each(ctx context.Context, v View, f Filter, last int64, fn func(Fo
 			if err := fn(e); err != nil {
 				return err
 			}
-			before = e.Seq
+			after = e.Seq
 		}
 		if len(page) < min(left, MaxRecords) {
 			return nil
@@ -335,9 +338,11 @@ type QuietHost struct {
 func (l *Log) QuietHosts(ctx context.Context, workspaceID string, since time.Time, limit int) ([]QuietHost, error) {
 	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
+	// "+workspace_id" keeps SQLite on the host index: the workspace's would
+	// read the whole workspace once for each host.
 	rows, err := l.db.QueryContext(ctx, `
 		SELECT id, name, last FROM (SELECT h.id, h.name, (SELECT ts FROM audit_events
-				WHERE json_extract(details, '$.host') = h.id AND workspace_id = ?1 AND `+connected+`
+				WHERE json_extract(details, '$.host') = h.id AND +workspace_id = ?1 AND `+connected+`
 				ORDER BY seq DESC LIMIT 1) AS last
 			FROM hosts h WHERE h.workspace_id = ?1)
 		WHERE last IS NULL OR last < ?2 ORDER BY last IS NOT NULL, last, name COLLATE NOCASE, id LIMIT ?3`,

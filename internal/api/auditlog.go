@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
@@ -28,14 +31,22 @@ type AuditReader interface {
 	QuietHosts(ctx context.Context, workspaceID string, since time.Time, limit int) ([]audit.QuietHost, error)
 }
 
-// ActionAuditExport is the audit action of exporting the audit log.
-const ActionAuditExport = "audit.export"
+// Audit actions of the audit log itself. Reading the whole instance's log is
+// recorded once an hour for each user, an export every time.
+const (
+	ActionAuditExport = "audit.export"
+	ActionAuditView   = "audit.view"
+	auditViewEvery    = time.Hour
+)
 
 // Bounds on what the audit page and the reports ask of the database at once
-// (T178), for the whole server.
+// (T178), for the whole server and for one user, so that nobody alone keeps
+// the others out.
 const (
-	maxLogReads   = 4
-	maxLogExports = 2
+	maxLogReads       = 4
+	maxUserLogReads   = 2
+	maxLogExports     = 2
+	maxUserLogExports = 1
 	// maxLogExportTime bounds one export in all.
 	maxLogExportTime = 10 * time.Minute
 	// verifyTimeout ends a check of the whole chain before the API's own
@@ -47,28 +58,67 @@ const (
 type auditHandlers struct {
 	log    AuditReader
 	audit  AuditLog
+	authz  Authorizer
+	now    func() time.Time
 	logger *slog.Logger
-	// reads and exports are the bounds above, shared with the reports.
-	reads, exports chan struct{}
-	verifying      chan struct{}
+	// reads and exports are the bounds above, shared with the reports of an
+	// admin. Every member's report has its own.
+	reads, exports, memberReads, memberExports, verifying *logSlots
+
+	mu     sync.Mutex
+	viewed map[string]time.Time // by user: the last ActionAuditView
 }
 
-func newAuditHandlers(log AuditLog, logger *slog.Logger) *auditHandlers {
+func newAuditHandlers(log AuditLog, authz Authorizer, now func() time.Time, logger *slog.Logger) *auditHandlers {
 	reader, _ := log.(AuditReader)
-	return &auditHandlers{log: reader, audit: log, logger: logger, reads: make(chan struct{}, maxLogReads),
-		exports: make(chan struct{}, maxLogExports), verifying: make(chan struct{}, 1)}
+	return &auditHandlers{log: reader, audit: log, authz: authz, now: now, logger: logger,
+		reads: newLogSlots(maxLogReads, maxUserLogReads), exports: newLogSlots(maxLogExports, maxUserLogExports),
+		memberReads: newLogSlots(maxLogReads, maxUserLogReads), memberExports: newLogSlots(maxLogExports, maxUserLogExports),
+		verifying: newLogSlots(1, 1), viewed: map[string]time.Time{}}
+}
+
+// logSlots bounds what runs at once, in all and for one user.
+type logSlots struct {
+	mu           sync.Mutex
+	all, perUser int
+	total        int
+	held         map[string]int
+}
+
+func newLogSlots(all, perUser int) *logSlots {
+	return &logSlots{all: all, perUser: perUser, held: map[string]int{}}
+}
+
+func (s *logSlots) take(user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.total >= s.all || s.held[user] >= s.perUser {
+		return false
+	}
+	s.total++
+	s.held[user]++
+	return true
+}
+
+func (s *logSlots) release(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.total--
+	if s.held[user]--; s.held[user] == 0 {
+		delete(s.held, user)
+	}
 }
 
 func (h *auditHandlers) register(rt *router) {
 	// Every event, those without a workspace included (T177).
 	all := instance(rbac.PermViewInstanceAudit)
-	rt.handle("GET /api/admin/audit", all, h.with(h.reads, h.list(instanceAudit)))
-	rt.stream("GET /api/admin/audit/export", all, h.with(h.exports, h.export(instanceAudit)))
+	rt.handle("GET /api/admin/audit", all, h.with(h.reads, h.recorded(h.list(instanceAudit))))
+	rt.stream("GET /api/admin/audit/export", all, h.with(h.exports, h.export(all, instanceAudit)))
 	rt.handle("POST /api/admin/audit/verify", all, h.with(h.verifying, h.verify))
 	// The events of one workspace: its admins only.
 	ws := workspace(rbac.PermViewAudit)
 	rt.handle("GET /api/workspaces/{workspace}/audit", ws, h.with(h.reads, h.list(workspaceAudit)))
-	rt.stream("GET /api/workspaces/{workspace}/audit/export", ws, h.with(h.exports, h.export(workspaceAudit)))
+	rt.stream("GET /api/workspaces/{workspace}/audit/export", ws, h.with(h.exports, h.export(ws, workspaceAudit)))
 }
 
 // auditView builds the view a route's permission allows.
@@ -82,23 +132,96 @@ func workspaceAudit(r *http.Request) audit.View {
 }
 
 // with runs fn while it holds one of slots.
-func (h *auditHandlers) with(slots chan struct{}, fn http.HandlerFunc) http.HandlerFunc {
+func (h *auditHandlers) with(slots *logSlots, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if h.log == nil {
 			h.fail(w, "reading the audit log", errors.New("no audit log configured"))
 			return
 		}
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		default:
+		user := actor(r)
+		if !slots.take(user) {
 			w.Header().Set("Retry-After", "2")
-			writeErrorCode(w, http.StatusTooManyRequests, "busy", "The audit log is being read by others. Try again in a moment.")
+			writeErrorCode(w, http.StatusTooManyRequests, "busy", "Another search or export is still running. Try again in a moment.")
+			return
+		}
+		defer slots.release(user)
+		fn(w, r)
+	}
+}
+
+// recorded writes ActionAuditView before fn shows events of workspaces the
+// user may be no member of (T177).
+func (h *auditHandlers) recorded(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, now := actor(r), h.now()
+		h.mu.Lock()
+		due := now.Sub(h.viewed[user]) >= auditViewEvery
+		if due {
+			maps.DeleteFunc(h.viewed, func(_ string, at time.Time) bool { return now.Sub(at) >= auditViewEvery })
+			h.viewed[user] = now
+		}
+		h.mu.Unlock()
+		if due && !auditedExport(w, r, h.audit, h.logger, audit.Event{UserID: user, Target: "audit", Action: ActionAuditView, Result: "success"}) {
+			h.mu.Lock()
+			delete(h.viewed, user)
+			h.mu.Unlock()
 			return
 		}
 		fn(w, r)
 	}
+}
+
+const (
+	recheckRows = 1000
+	recheckTime = 5 * time.Second
+)
+
+// errExportRevoked ends a download whose user lost the session or the right.
+var errExportRevoked = errors.New("the session or the permission ended")
+
+// still returns a check to call for each row of a download: every
+// recheckRows rows or recheckTime it asks again whether the session is valid
+// and has the route's permission, as an SFTP transfer does (T4, T14).
+func (h *auditHandlers) still(r *http.Request, a access) func() error {
+	live, ok := liveFrom(r.Context())
+	ws, _ := workspaceFrom(r.Context())
+	rows, last := 0, time.Now()
+	return func() error {
+		if rows++; ok && rows%recheckRows != 0 && time.Since(last) < recheckTime {
+			return nil
+		}
+		last = time.Now()
+		if !ok {
+			return errExportRevoked
+		}
+		if _, err := live.check(r.Context(), false); err != nil {
+			return fmt.Errorf("%w: %w", errExportRevoked, err)
+		}
+		if err := h.authz.Authorize(r.Context(), actor(r), a.perm, ws); err != nil && (!a.scoped || !errors.Is(err, rbac.ErrScoped)) {
+			return fmt.Errorf("%w: %w", errExportRevoked, err)
+		}
+		return nil
+	}
+}
+
+// failedExport records that a download was refused or cut off.
+func (h *auditHandlers) failedExport(r *http.Request, ev audit.Event, reason string) {
+	ev.Result, ev.Details = "failure", maps.Clone(ev.Details)
+	ev.Details["error"] = reason
+	ctx, cancel := detach(r.Context())
+	defer cancel()
+	if err := h.audit.Append(ctx, ev); err != nil {
+		h.logger.Error("writing audit event", "action", ev.Action, "err", err)
+	}
+}
+
+// exportReason is the reason of a query that failed before a download.
+func exportReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "too_long"
+	}
+	return "internal"
 }
 
 const msgAuditFilter = "The filter is not valid."
@@ -208,13 +331,14 @@ func (h *auditHandlers) list(view auditView) http.HandlerFunc {
 }
 
 var auditCSVHeader = []string{"seq", "time", "user", "user_id", "workspace", "workspace_id", "host", "host_id",
-	"action", "result", "target", "details"}
+	"action", "result", "target", "details", "intact"}
 
 // export streams every event the filter matches, as CSV or as the JSON
-// lines `lumarack audit verify-export` reads. It is audited before the first
+// lines `lumarack audit verify-export --partial` reads, oldest first. It is
+// audited before the first
 // byte, with the filter and the number of events, and holds the events up
 // to that moment. More than audit.MaxExport are refused, never cut off.
-func (h *auditHandlers) export(view auditView) http.HandlerFunc {
+func (h *auditHandlers) export(a access, view auditView) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		f, ok := auditQuery(q, "format")
@@ -224,31 +348,30 @@ func (h *auditHandlers) export(view auditView) http.HandlerFunc {
 			return
 		}
 		v := view(r)
-		head, err := h.log.Head(r.Context())
-		if err != nil {
-			h.fail(w, "exporting the audit log", err)
-			return
+		ws, _ := workspaceFrom(r.Context())
+		ev := audit.Event{UserID: actor(r), WorkspaceID: ws, Target: "audit", Action: ActionAuditExport, Result: "success",
+			Details: map[string]any{"format": format}}
+		if fd := filterDetails(f); len(fd) > 0 {
+			ev.Details["filter"] = fd
 		}
-		n, err := h.log.CountUpTo(r.Context(), v, f, audit.MaxExport)
+		head, err := h.log.Head(r.Context())
+		n := 0
+		if err == nil {
+			n, err = h.log.CountUpTo(r.Context(), v, f, audit.MaxExport)
+		}
 		if err != nil {
+			h.failedExport(r, ev, exportReason(err))
 			h.fail(w, "exporting the audit log", err)
 			return
 		}
 		if n > audit.MaxExport {
+			h.failedExport(r, ev, "too_many")
 			writeErrorCode(w, http.StatusBadRequest, "too_many",
 				"The filter matches more than 100,000 events. Choose a shorter time range.")
 			return
 		}
-		ws, _ := workspaceFrom(r.Context())
-		details := map[string]any{"format": format, "events": n}
-		for k, s := range map[string]string{"user": f.User, "host": f.Host, "action": f.Action, "result": f.Result,
-			"workspace": f.Workspace, "from": q.Get("from"), "to": q.Get("to")} {
-			if s != "" {
-				details[k] = s
-			}
-		}
-		if !auditedExport(w, r, h.audit, h.logger, audit.Event{UserID: actor(r), WorkspaceID: ws, Target: "audit",
-			Action: ActionAuditExport, Result: "success", Details: details}) {
+		ev.Details["events"] = n
+		if !auditedExport(w, r, h.audit, h.logger, ev) {
 			return
 		}
 		name, ctype := "lumarack-audit-"+time.Now().UTC().Format("20060102-150405"), "text/csv; charset=utf-8"
@@ -257,11 +380,15 @@ func (h *auditHandlers) export(view auditView) http.HandlerFunc {
 		} else {
 			name += ".csv"
 		}
-		sendExport(w, r, h.logger, name, ctype, func(bw *bufio.Writer) error {
+		still := h.still(r, a)
+		h.sendExport(w, r, ev, name, ctype, func(bw *bufio.Writer) error {
 			if format == "csv" {
 				csvsafe.WriteRow(bw, auditCSVHeader)
 			}
 			return h.log.Each(r.Context(), v, f, head.Seq, func(e audit.Found) error {
+				if err := still(); err != nil {
+					return err
+				}
 				if format == "json" {
 					line, err := e.JSONLine()
 					if err != nil {
@@ -271,11 +398,28 @@ func (h *auditHandlers) export(view auditView) http.HandlerFunc {
 					return err
 				}
 				csvsafe.WriteValues(bw, strconv.FormatInt(e.Seq, 10), e.TS, e.Username, e.UserID, e.Workspace, e.WorkspaceID,
-					e.Host, e.HostID, e.Action, e.Result, e.Target, e.Details)
+					e.Host, e.HostID, e.Action, e.Result, e.Target, e.Details, strconv.FormatBool(e.Intact))
 				return nil
 			})
 		})
 	}
+}
+
+// filterDetails is f for an event, under a key of its own: "host" in the
+// details would make the export an event about that host.
+func filterDetails(f audit.Filter) map[string]string {
+	out := map[string]string{}
+	for k, s := range map[string]string{"user": f.User, "host": f.Host, "action": f.Action, "result": f.Result, "workspace": f.Workspace} {
+		if s != "" {
+			out[k] = s
+		}
+	}
+	for k, t := range map[string]time.Time{"from": f.From, "to": f.To} {
+		if !t.IsZero() {
+			out[k] = t.UTC().Format(time.RFC3339)
+		}
+	}
+	return out
 }
 
 // auditedExport writes ev, without which nothing is sent.
@@ -291,8 +435,9 @@ func auditedExport(w http.ResponseWriter, r *http.Request, log AuditLog, logger 
 }
 
 // sendExport sends what fn writes as a download. When fn fails, the
-// connection is cut off, so that a short file never looks complete.
-func sendExport(w http.ResponseWriter, _ *http.Request, logger *slog.Logger, name, ctype string, fn func(*bufio.Writer) error) {
+// connection is cut off, so that a short file never looks complete, and ev is
+// written again as a failure.
+func (h *auditHandlers) sendExport(w http.ResponseWriter, r *http.Request, ev audit.Event, name, ctype string, fn func(*bufio.Writer) error) {
 	hd := w.Header()
 	hd.Set("Cache-Control", "no-store")
 	hd.Set("Content-Type", ctype)
@@ -305,7 +450,12 @@ func sendExport(w http.ResponseWriter, _ *http.Request, logger *slog.Logger, nam
 		err = bw.Flush()
 	}
 	if err != nil {
-		logger.Warn("sending an export", "err", err)
+		h.logger.Warn("sending an export", "err", err)
+		reason := "interrupted"
+		if errors.Is(err, errExportRevoked) {
+			reason = "revoked"
+		}
+		h.failedExport(r, ev, reason)
 		panic(http.ErrAbortHandler)
 	}
 }

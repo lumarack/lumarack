@@ -481,9 +481,9 @@ func (s *Server) routes() http.Handler {
 	(&discoveryHandlers{d: s.cfg.Discovery, logger: s.logger}).register(rt)
 	(&importExportHandlers{s: s.cfg.ImportExport, logger: s.logger}).register(rt)
 	newBackupHandlers(s.cfg.Backups, s.logger).register(rt)
-	auditH := newAuditHandlers(s.cfg.Audit, s.logger)
+	auditH := newAuditHandlers(s.cfg.Audit, s.cfg.RBAC, s.cfg.Now, s.logger)
 	auditH.register(rt)
-	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials, now: s.cfg.Now}).register(rt)
+	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials}).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
 	th.icons = s.cfg.Inventory
 	th.rec = s.cfg.Recordings

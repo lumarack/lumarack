@@ -163,6 +163,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, perm Permission,
 		if admin != 1 {
 			return ErrForbidden
 		}
+		if perm == PermViewInstanceAudit {
+			return s.anySecondFactor(ctx, userID)
+		}
 		return nil
 	case perm.IsWorkspace():
 		if workspaceID == "" {

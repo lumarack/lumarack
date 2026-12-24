@@ -50,7 +50,6 @@ type reportHandlers struct {
 	*auditHandlers
 	hosts    reportHosts
 	profiles reportProfiles
-	now      func() time.Time
 }
 
 // report is one fixed report.
@@ -87,8 +86,12 @@ func reports() []report {
 func (h *reportHandlers) register(rt *router) {
 	const base = "/api/workspaces/{workspace}/reports/"
 	for _, rep := range reports() {
-		rt.handle("GET "+base+rep.name, rep.access, h.with(h.reads, h.show(rep)))
-		rt.stream("GET "+base+rep.name+"/csv", rep.access, h.with(h.exports, h.csv(rep)))
+		reads, exports := h.reads, h.exports
+		if rep.access.perm == rbac.PermView {
+			reads, exports = h.memberReads, h.memberExports
+		}
+		rt.handle("GET "+base+rep.name, rep.access, h.with(reads, h.show(rep)))
+		rt.stream("GET "+base+rep.name+"/csv", rep.access, h.with(exports, h.csv(rep)))
 	}
 }
 
@@ -119,24 +122,34 @@ func (h *reportHandlers) show(rep report) http.HandlerFunc {
 
 func (h *reportHandlers) csv(rep report) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ws, _ := workspaceFrom(r.Context())
+		ev := audit.Event{UserID: actor(r), WorkspaceID: ws, Target: "report:" + rep.name, Action: ActionReportExport,
+			Result: "success", Details: map[string]any{}}
 		rows, records, err := h.run(rep, r, audit.MaxExport)
 		if err != nil {
+			if !errors.Is(err, errReportParam) {
+				h.failedExport(r, ev, exportReason(err))
+			}
 			h.refuse(w, err)
 			return
 		}
 		if len(rows) > audit.MaxExport {
+			h.failedExport(r, ev, "too_many")
 			writeErrorCode(w, http.StatusBadRequest, "too_many", "The report has more than 100,000 rows. Choose a shorter time range.")
 			return
 		}
-		ws, _ := workspaceFrom(r.Context())
-		if !auditedExport(w, r, h.audit, h.logger, audit.Event{UserID: actor(r), WorkspaceID: ws, Target: "report:" + rep.name,
-			Action: ActionReportExport, Result: "success", Details: map[string]any{"rows": len(records)}}) {
+		ev.Details["rows"] = len(records)
+		if !auditedExport(w, r, h.audit, h.logger, ev) {
 			return
 		}
-		sendExport(w, r, h.logger, "lumarack-"+rep.name+"-"+h.now().UTC().Format("20060102")+".csv", "text/csv; charset=utf-8",
+		still := h.still(r, rep.access)
+		h.sendExport(w, r, ev, "lumarack-"+rep.name+"-"+h.now().UTC().Format("20060102")+".csv", "text/csv; charset=utf-8",
 			func(bw *bufio.Writer) error {
 				csvsafe.WriteRow(bw, rep.header)
 				for _, rec := range records {
+					if err := still(); err != nil {
+						return err
+					}
 					csvsafe.WriteValues(bw, rec...)
 				}
 				return nil

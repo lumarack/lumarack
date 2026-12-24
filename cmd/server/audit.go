@@ -63,13 +63,15 @@ func publishAuditHead(ctx context.Context, p *headPublisher, interval time.Durat
 }
 
 const auditUsage = `usage: lumarack audit verify [--data-dir DIR] [--anchor SEQ:HASH]...
-       lumarack audit verify-export [--anchor SEQ:HASH]... FILE
+       lumarack audit verify-export [--partial] [--anchor SEQ:HASH]... FILE
 
 Checks the audit log's hash chain. --anchor takes an "audit chain head"
 anchor from an earlier server log line and checks it is still in the chain,
 which detects truncation below it. verify-export checks a JSON-lines audit
 export (audit_export.file) the same way, from its first line on; repeated
-lines from at-least-once delivery must be identical.
+lines from at-least-once delivery must be identical. --partial is for a file
+downloaded from the audit page, which holds one workspace or a filter's
+events: it checks each event and counts the ones left out in between.
 
 Exit status: 0 intact, 1 broken, 2 usage error or the database or file
 could not be read.
@@ -169,6 +171,7 @@ func verifyExportCommand(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { _, _ = io.WriteString(stderr, auditUsage) }
 	var anchors anchorList
 	fs.Var(&anchors, "anchor", "SEQ:HASH from an earlier \"audit chain head\" log line (repeatable)")
+	partial := fs.Bool("partial", false, "the file leaves events out, as one from the audit page does")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
@@ -185,7 +188,11 @@ func verifyExportCommand(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	defer func() { _ = f.Close() }()
-	rep, err := audit.VerifyExport(f, anchors...)
+	verify := audit.VerifyExport
+	if *partial {
+		verify = audit.VerifyPartialExport
+	}
+	rep, err := verify(f, anchors...)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return exitUsage
@@ -196,5 +203,8 @@ func verifyExportCommand(args []string, stdout, stderr io.Writer) int {
 		return exitBroken
 	}
 	_, _ = fmt.Fprintf(stdout, "audit export ok: %d events, head %s\n", rep.Events, rep.Head)
+	if *partial {
+		_, _ = fmt.Fprintf(stdout, "events between them that are not in the file: %d\n", rep.Missing)
+	}
 	return exitOK
 }

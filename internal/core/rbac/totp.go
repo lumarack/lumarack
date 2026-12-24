@@ -45,6 +45,20 @@ func (s *Service) secondFactor(ctx context.Context, userID, workspaceID string) 
 	return nil
 }
 
+// anySecondFactor refuses the events of every workspace to an account that a
+// workspace's own requirement would keep out (T177).
+func (s *Service) anySecondFactor(ctx context.Context, userID string) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users u WHERE u.id = ? AND (`+lacksFactor+`)
+		AND EXISTS (SELECT 1 FROM workspaces WHERE require_totp = 1)`, userID).Scan(&n); err != nil {
+		return fmt.Errorf("reading two-factor requirement: %w", err)
+	}
+	if n != 0 {
+		return ErrTOTPRequired
+	}
+	return nil
+}
+
 // RequireTOTP reports whether the workspace requires two-factor login, or
 // ErrNotFound.
 func (s *Service) RequireTOTP(ctx context.Context, workspaceID string) (bool, error) {

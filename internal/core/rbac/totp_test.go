@@ -91,3 +91,27 @@ func TestRequireTOTP(t *testing.T) {
 		t.Errorf("events:\n%s", log)
 	}
 }
+
+// TestInstanceAuditTOTP: the log of every workspace needs what the strictest
+// of them needs; the other instance rights do not (T177).
+func TestInstanceAuditTOTP(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.workspace(t, "w")
+	e.user(t, "bare", true)
+	e.user(t, "sso", true)
+	e.exec(t, `UPDATE users SET password_hash = 'x' WHERE id = 'bare'`)
+	if err := e.s.Authorize(t.Context(), "bare", PermViewInstanceAudit, ""); err != nil {
+		t.Fatalf("no workspace requires it: %v", err)
+	}
+	e.exec(t, `UPDATE workspaces SET require_totp = 1 WHERE id = 'w'`)
+	if err := e.s.Authorize(t.Context(), "bare", PermViewInstanceAudit, ""); !errors.Is(err, ErrTOTPRequired) {
+		t.Errorf("without a second factor: %v", err)
+	}
+	if err := e.s.Authorize(t.Context(), "sso", PermViewInstanceAudit, ""); err != nil {
+		t.Errorf("single sign-on: %v", err)
+	}
+	if err := e.s.Authorize(t.Context(), "bare", PermManageWorkspaces, ""); err != nil {
+		t.Errorf("another instance right: %v", err)
+	}
+}

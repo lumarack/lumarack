@@ -18,6 +18,15 @@ func TestAbout(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "9.8.7") {
 		t.Fatalf("anonymous: %d %s", rec.Code, rec.Body)
 	}
+	// Nor does anything else a stranger may ask for.
+	for _, path := range []string{"/", "/healthz", "/readyz", "/api/session", "/api/setup", "/nothing"} {
+		rec := h.do(t, req{method: "GET", path: path})
+		var sent strings.Builder
+		_ = rec.Header().Write(&sent)
+		if strings.Contains(sent.String()+rec.Body.String(), "9.8.7") {
+			t.Errorf("%s names the version", path)
+		}
+	}
 	fa.mu.Lock()
 	token, _ := fa.newSession("viewer", false)
 	fa.mu.Unlock()
