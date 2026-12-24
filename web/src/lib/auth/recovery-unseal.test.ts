@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { admin, fakeServer, type Reply } from '../fake-server.test-util';
 import SecondStep from '../totp/SecondStep.svelte';
-import NewPassphraseOffer from './NewPassphraseOffer.svelte';
+import NewPassphraseOffer, { offerMs } from './NewPassphraseOffer.svelte';
 import VaultBanner from './VaultBanner.svelte';
 
 const typo: Reply = { status: 400, body: { code: 'invalid_recovery_key', error: 'This is not a recovery key.' } };
@@ -51,6 +51,23 @@ describe.each([
 });
 
 describe('the offer of a new passphrase', () => {
+  it('ends after five minutes', async () => {
+    fakeServer({ 'GET /api/session': session });
+    const context = apiContext(await api());
+    vi.useFakeTimers();
+    try {
+      const onExpired = vi.fn();
+      const view = render(NewPassphraseOffer, { props: { recoveryKey: 'the-key', onDone: () => {}, onExpired }, context });
+      vi.advanceTimersByTime(offerMs - 1);
+      expect(onExpired).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onExpired).toHaveBeenCalledOnce();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sets it with the recovery key and clears what was typed', async () => {
     const path = '/api/vault/passphrase';
     const server = fakeServer({
@@ -58,7 +75,7 @@ describe('the offer of a new passphrase', () => {
       [`POST ${path}`]: [{ status: 429, body: { error: 'Too many attempts.' } }, done],
     });
     const onDone = vi.fn();
-    render(NewPassphraseOffer, { props: { recoveryKey: 'the-key', onDone }, context: apiContext(await api()) });
+    render(NewPassphraseOffer, { props: { recoveryKey: 'the-key', onDone, onExpired: () => {} }, context: apiContext(await api()) });
     for (const attempt of [0, 1]) {
       await type('New passphrase', 'a-new-passphrase');
       await type('Repeat the new passphrase', 'a-new-passphrase');
@@ -73,7 +90,7 @@ describe('the offer of a new passphrase', () => {
 
   it('can be left for later', async () => {
     const onDone = vi.fn();
-    render(NewPassphraseOffer, { props: { recoveryKey: 'the-key', onDone }, context: apiContext(new Api(() => {})) });
+    render(NewPassphraseOffer, { props: { recoveryKey: 'the-key', onDone, onExpired: () => {} }, context: apiContext(new Api(() => {})) });
     await click('Later');
     expect(onDone).toHaveBeenCalledWith(false);
   });

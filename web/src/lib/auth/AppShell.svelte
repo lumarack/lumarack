@@ -630,6 +630,10 @@
               recoveryKey = '';
               if (changed) notice = 'The vault passphrase was changed.';
             }}
+            onExpired={() => {
+              recoveryKey = '';
+              notice = 'To set a new vault passphrase, open Administration, Vault, and choose "I lost the passphrase".';
+            }}
           />
         {/if}
         {#if desktop && session.user.instanceAdmin && view === 'workspace'}

@@ -29,17 +29,19 @@
   let text = $state.raw(untrack(() => given));
   const large = untrack(() => given.length > maxEdit);
 
-  // Tab and line breaks are ordinary text; everything else a box does not show.
-  const hidden = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+  // Tab and line breaks are ordinary text; everything else a box does not show,
+  // invisible and direction-changing characters included.
+  const hidden = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\p{Cf}|\p{Zl}|\p{Zp}/gu;
   const nameOf = (code: number) => {
     const hex = `0x${code.toString(16).padStart(2, '0')}`;
     if (code === 0x1b) return `Escape (${hex})`;
+    if (code > 0x9f) return `invisible character U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
     if (code >= 0x80) return `control code ${hex}`;
     return `^${code === 0x7f ? '?' : String.fromCharCode(code + 64)} (${hex})`;
   };
   const controls = $derived.by(() => {
     const counts = new Map<number, number>();
-    for (const [c] of text.matchAll(hidden)) counts.set(c.charCodeAt(0), (counts.get(c.charCodeAt(0)) ?? 0) + 1);
+    for (const [c] of text.matchAll(hidden)) counts.set(c.codePointAt(0)!, (counts.get(c.codePointAt(0)!) ?? 0) + 1);
     return [...counts].map(([code, n]) => `${n} × ${nameOf(code)}`);
   });
   const lines = $derived(text === '' ? 0 : text.replace(/(\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length);

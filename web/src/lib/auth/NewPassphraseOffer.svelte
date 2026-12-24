@@ -3,6 +3,11 @@
   passphrase with it, or later. The key is the caller's and is dropped on
   onDone; what is typed here is cleared after each submit.
 -->
+<script lang="ts" module>
+  /** How long the key may be used here without typing it again. */
+  export const offerMs = 5 * 60_000;
+</script>
+
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { errorText, getApi } from '../api';
@@ -11,7 +16,13 @@
   import Input from '../components/Input.svelte';
   import { newPassphraseError, passphraseHelp } from './passphrase';
 
-  let { recoveryKey, onDone }: { recoveryKey: string; onDone: (changed: boolean) => void } = $props();
+  interface Props {
+    recoveryKey: string;
+    onDone: (changed: boolean) => void;
+    /** The offer stood for offerMs: whoever sits here now may be someone else. */
+    onExpired: () => void;
+  }
+  let { recoveryKey, onDone, onExpired }: Props = $props();
 
   const api = getApi();
   let first = $state('');
@@ -33,7 +44,11 @@
     else error = errorText(res);
   }
 
-  onDestroy(() => (first = again = ''));
+  const timer = setTimeout(() => onExpired(), offerMs);
+  onDestroy(() => {
+    clearTimeout(timer);
+    first = again = '';
+  });
 </script>
 
 <section class="offer" aria-labelledby="offer-title">
