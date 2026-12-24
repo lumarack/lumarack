@@ -16,15 +16,17 @@
     place: ToolsPlace;
     /** Shows the host's key and settings. */
     onShowHost: () => void;
+    /** False while another page or view covers this one. */
+    onScreen?: boolean;
     askSudo?: () => void;
     openLog?: (pick: LogPick) => void;
     children: Snippet<[ToolsContext]>;
   }
 
-  let { tools, place, onShowHost, askSudo, openLog, children }: Props = $props();
+  let { tools, place, onShowHost, onScreen = true, askSudo, openLog, children }: Props = $props();
   const changeLogin = getChangeLogin();
   const failure = $derived(tools.failure);
-  const ctx = $derived(tools.context({ askSudo, openLog }));
+  const ctx = $derived(tools.context({ askSudo, openLog, onScreen }));
 </script>
 
 {#if failure?.code === 'tools_off'}

@@ -30,7 +30,6 @@
 
 <script lang="ts">
   import Button from '../components/Button.svelte';
-  import type { Environment } from '../types';
   import type { ToolsContext } from '../servertools/context';
   import Cron from '../servertools/Cron.svelte';
   import Docker from '../servertools/Docker.svelte';
@@ -53,7 +52,7 @@
     askSudo: () => void;
     onShowHost: () => void;
     onAddEndpoint: () => void;
-    onOpenPanel: (e: Endpoint, environment: Environment | null) => void;
+    onOpenPanel: (e: Endpoint) => void;
     onRedfishChanged?: () => void;
   }
 
@@ -73,7 +72,7 @@
 
 {#snippet content(ctx: ToolsContext)}
   {#if section === 'overview'}
-    <Overview {ctx} {page} />
+    <Overview {ctx} {page} {visible} />
   {:else if section === 'docker'}
     <h2 class="heading-2">Docker</h2>
     <Docker {ctx} {visible} />
@@ -100,7 +99,7 @@
         {@render noSsh()}
         {#if section === 'overview'}
           <h3 class="label">Hardware</h3>
-          <Hardware {page} />
+          <Hardware {page} {visible} />
         {/if}
       {:else}
         <!-- The overview shows the hardware also while the host itself cannot be reached. -->
@@ -109,10 +108,10 @@
         {:else if !page.tools.overview}
           <h2 class="heading-2">{label}</h2>
         {/if}
-        <ToolsGate tools={page.tools} place={page} {onShowHost} {askSudo} openLog={(pick) => page.openLog(pick)} children={content} />
+        <ToolsGate tools={page.tools} place={page} onScreen={visible} {onShowHost} {askSudo} openLog={(pick) => page.openLog(pick)} children={content} />
         {#if section === 'overview' && page.tools.failure}
           <h3 class="label">Hardware</h3>
-          <Hardware {page} />
+          <Hardware {page} {visible} />
         {/if}
       {/if}
     </ToolsBody>

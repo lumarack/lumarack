@@ -7,7 +7,8 @@ import { snapshot } from '../terminal/layouts';
 import { TerminalTabs, type Pane } from '../terminal/tabs.svelte';
 import ConfirmStep from './ConfirmStep.svelte';
 import type { ToolsContext } from './context';
-import LogView, { followEveryMs, unattendedMs } from './LogView.svelte';
+import { unattendedMs } from './attended';
+import LogView, { followEveryMs } from './LogView.svelte';
 import ServerToolsPane from './ServerToolsPane.svelte';
 
 const host = '/api/workspaces/w1/hosts/h1';
@@ -362,7 +363,7 @@ describe('the outcome of a change', () => {
   ] as const)('of %o is %s', async (res, want) => {
     const onDone = vi.fn();
     render(ConfirmStep, {
-      props: { ctx: { hostName: 'h', root: { state: 'ready', reason: '' }, overview: overview() } as unknown as ToolsContext, object: 'o', command: 'c', prod: false, submit: 'Go', run: async () => ({ ...res }), onDone, onCancel: () => {} },
+      props: { ctx: { hostName: 'h', root: { state: 'ready', reason: '' }, onScreen: true, overview: overview() } as unknown as ToolsContext, object: 'o', command: 'c', prod: false, submit: 'Go', run: async () => ({ ...res }), onDone, onCancel: () => {} },
     });
     await click('Go');
     if (want === 'unknown') await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unknown' })));

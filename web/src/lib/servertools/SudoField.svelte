@@ -12,7 +12,7 @@
   label="Sudo password of {user} on {hostName}"
   help="Never saved. Lumarack's server remembers it for 5 minutes, for this host and this sign-in only, then forgets it."
   type="password"
-  autocomplete="off"
+  autocomplete="new-password"
   autocapitalize="off"
   spellcheck={false}
   maxlength={255}

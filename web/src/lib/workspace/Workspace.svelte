@@ -283,6 +283,9 @@
     if (current) void goto(`/runbooks?${new URLSearchParams({ w: current.id })}`);
   }
 
+  /** Whether a dialog is on screen; one on a page behind this one does not count. */
+  const dialogOpen = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some((d) => d.checkVisibility?.() ?? true);
+
   /** Leaves the fleet view; focus goes to the active tab, if any. */
   async function backToTabs() {
     fleet = null;
@@ -380,11 +383,11 @@
    * Brings the tabs to the front for a pane of a host. A host page of that
    * host shows them in its own section; any other gives way.
    */
-  function showTabs(ws?: string, hostId?: string, kind: PaneKind = 'terminal') {
+  function showTabs(ws?: string, hostId?: string, kind: PaneKind = 'terminal', endpointId?: string) {
     fleet = null;
     const page = hostPages.page;
     if (!page) return;
-    if (page.workspace === ws && page.hostId === hostId && kind !== 'tools') page.section = kind === 'sftp' ? 'files' : 'terminal';
+    if (page.workspace === ws && page.hostId === hostId && kind !== 'tools' && page.reaches(kind, endpointId)) page.section = kind === 'sftp' ? 'files' : 'terminal';
     else hostPages.leave();
   }
 
@@ -406,6 +409,12 @@
     void connect(h, { kind, endpointId: page.endpointId });
   }
 
+  /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
+  async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
+    const prod = await page.tools.prod();
+    if (hostPages.page === page) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+  }
+
   function goSection(page: HostPage, section: Section) {
     page.section = section;
     askingSudo = false;
@@ -425,13 +434,16 @@
     }
     notice = null;
     tabs.notice = '';
+    const key = `${h.id}:page`;
+    wanted = key;
     let detail, settings;
     try {
       [detail, settings] = await Promise.all([getHost(api, ws.id, h.id), resolvedSettings(api, ws.id, { host: h.id })]);
     } catch {
       return; // Not a valid ID: no request is sent.
     }
-    if (destroyed || !active) return;
+    // The user has moved on, or a dialog is up: a late page must not take its place.
+    if (destroyed || !active || wanted !== key || dialogOpen()) return;
     if (!detail.ok || !settings.ok) {
       const failed = !detail.ok ? detail : !settings.ok ? settings : null;
       if (failed) notice = { text: errorText(failed) };
@@ -459,6 +471,8 @@
     untrack(() => {
       askingSudo = false;
       page.tools.back();
+      // The host may have become prod while its page was open.
+      void page.tools.prod();
       const ws = workspaces.find((w) => w.id === page.workspace);
       if (ws && current?.id !== ws.id) void open(ws);
       void tick().then(() => document.querySelector<HTMLElement>(`[data-host-page="${page.id}"]`)?.focus({ preventScroll: true }));
@@ -582,7 +596,7 @@
     const tools = kind === 'tools' ? paneOf(h.id, 'tools') : undefined;
     if (tools) return showPane(tools);
     // A new pane must show with its environment: the fleet view and another host's page give way.
-    showTabs(current.id, h.id, kind);
+    showTabs(current.id, h.id, kind, e.id);
     tabs.open({ workspace: current.id, hostId: h.id, hostName: h.name, environment, endpointId: e.id, endpoint: addr(e) }, kind);
     noteRecent(current.id, h.id);
   }
@@ -613,7 +627,7 @@
     if (!tab) return;
     // A tab with panes of other hosts is not on the host's page.
     if (hostPage && !hostPage.owns(tabs, tab)) showTabs();
-    else showTabs(p.workspace, p.hostId, p.kind);
+    else showTabs(p.workspace, p.hostId, p.kind, p.endpointId);
     tabs.active = tab.id;
     tab.focused = p.id;
     tabs.focusAsks++;
@@ -669,7 +683,7 @@
     if (destroyed || !active || current?.id !== ws.id) return drop();
     // The user has moved on: another host was opened, or a dialog is up.
     // Opening now would take the keyboard, or swap a confirmation.
-    if (wanted !== key || document.querySelector('[role="dialog"]')) return drop();
+    if (wanted !== key || dialogOpen()) return drop();
     if (!detail.ok || !settings.ok) {
       drop();
       const failed = !detail.ok ? detail : !settings.ok ? settings : null;
@@ -1236,7 +1250,7 @@
         // The next confirmation is a new dialog, with nothing typed.
         await tick();
       }
-      if (destroyed || !active || document.querySelector('[role="dialog"]')) return;
+      if (destroyed || !active || dialogOpen()) return;
       if (panes.every((p) => p.kind === 'serial' || p.kind === 'empty')) {
         tabs.notice = 'Serial ports can only be open once, so there is nothing to duplicate.';
         return;
@@ -1471,14 +1485,24 @@
   const isShortcut = (e: KeyboardEvent) => isTabShortcut(e) || !!macroOfKey(e);
   onDestroy(() => tabs.recorder.cancel());
 
-  const focusedPane = $derived(tabs.pane(tabs.tab(tabs.active)?.focused ?? -1));
+  /**
+   * The pane that keys, macros and splits act on. On a host page only one that
+   * the page shows: the last used terminal may be another host's, unseen.
+   */
+  const focusedPane = $derived(
+    hostPage && !sectionTabs.some((t) => t.id === tabs.active) ? undefined : tabs.pane(tabs.tab(tabs.active)?.focused ?? -1),
+  );
 
   function tabKey(event: KeyboardEvent) {
     event.preventDefault();
-    if (event.code === 'KeyT') terminalFromSelection();
+    if (event.code === 'KeyT') {
+      if (hostPage?.endpointId) openOnPage(hostPage, 'ssh');
+      else if (!hostPage) terminalFromSelection();
+    }
     // The panes are hidden under the fleet view and most of a host page: nothing acts on them unseen.
-    else if (fleet || (hostPage && !pageTabs)) return;
+    else if (fleet || (hostPage && !focusedPane)) return;
     else if (event.code === 'KeyD' && tabs.active !== null) void duplicateTab(tabs.active);
+    else if (event.code === 'KeyW' && event.repeat) return;
     else if (event.code === 'KeyW' && focusedPane) tabs.closePane(focusedPane.id);
     else if ((event.code === 'Equal' || event.code === 'Minus') && focusedPane)
       void splitPane(focusedPane, event.code === 'Equal' ? 'right' : 'bottom');
@@ -1687,6 +1711,10 @@
     const res = await listWorkspaces(api);
     if (destroyed || !active) return;
     if (res.ok) workspaces = res.data;
+    if (hostPages.page) {
+      hostPages.page.tools.back();
+      void hostPages.page.tools.prod();
+    }
     const q = new URL(location.href).searchParams;
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces.find((w) => w.id === current?.id) ?? workspaces[0];
     if (!ws) {
@@ -1705,7 +1733,6 @@
     redfish?.stop();
     redfish = new RedfishStatus(api, ws.id);
     redfish.start();
-    hostPages.page?.tools.back();
     void macros?.load();
     void readAssistant(ws.id);
     void loadShells(ws);
@@ -2132,7 +2159,7 @@
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   /** Whether something lies over the terminals: a dialog, or the password form. */
-  const covered = () => !!grid?.closest('[hidden]') || !!document.querySelector('[role="dialog"], [role="alertdialog"]');
+  const covered = () => !!grid?.closest('[hidden]') || dialogOpen();
   function globalKey(event: KeyboardEvent) {
     if (!active) return;
     const m = macroOfKey(event);
@@ -2197,7 +2224,7 @@
             icon: Columns2,
             label,
             run: () => {
-              fleet = null;
+              showTabs();
               if (tabs.split(at.id, 'right', target)) noteRecent(ws, h.id);
             },
           });
@@ -2355,7 +2382,7 @@
     <p class="small">{files ? 'Files stay open' : 'Terminals stay connected'} while you use the other sections.</p>
     {#each others as t (t.id)}
       <p class="small">
-        A tab with panes of other hosts holds this host, too.
+        Another tab holds this host, too, with panes of other hosts or over another address.
         <Button variant="ghost" onclick={() => (showTabs(), (tabs.active = t.id))}>Show it</Button>
       </p>
     {/each}
@@ -2408,7 +2435,7 @@
           askSudo={() => (askingSudo = true)}
           onShowHost={() => void showHostKey(p)}
           onAddEndpoint={() => void addEndpoint(h)}
-          onOpenPanel={(e, environment) => requestPanel(h, environment, e)}
+          onOpenPanel={(e) => void panelFromPage(p, h, e)}
           onRedfishChanged={() => void redfish?.refresh()}
         />
       </div>

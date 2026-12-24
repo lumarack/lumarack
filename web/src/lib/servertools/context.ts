@@ -32,6 +32,8 @@ export interface ToolsContext {
   turnOnSudo: (password: string) => Promise<ApiResult<{ seconds: number }>>;
   /** Asks again what the host has and what the user may do. */
   reload: () => Promise<void>;
+  /** False while another page or view covers this one: what was typed into a confirmation goes. */
+  onScreen: boolean;
   /** Opens the dialog that asks for the sudo password; absent where sudo is not offered. */
   askSudo?: () => void;
   /** Opens a log in the Logs section; without it a section shows its log itself. */

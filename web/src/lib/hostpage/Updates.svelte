@@ -29,6 +29,7 @@
     type Plan,
     type Updates,
   } from '../servertools/api';
+  import { attended } from '../servertools/attended';
   import ConfirmStep from '../servertools/ConfirmStep.svelte';
   import { whyNot, type Outcome, type ToolsContext } from '../servertools/context';
   import LogView from '../servertools/LogView.svelte';
@@ -83,7 +84,11 @@
       page.notes = { ...page.notes, updates: res.data.packages.length ? String(res.data.packages.length) : '' };
       if (was && res.data.run.state !== 'running') notice = res.data.run.state === 'failed' ? '' : 'The host is done.';
     } else error = failureText(res);
-    if (running) timer = setTimeout(() => void load(), pollMs);
+    if (running) poll();
+  }
+  /** Asks again while somebody looks; the host goes on without. */
+  function poll() {
+    timer = setTimeout(() => (visible && attended() ? void load() : poll()), pollMs);
   }
   onMount(() => void load());
   onDestroy(() => {

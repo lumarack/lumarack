@@ -271,9 +271,9 @@ export class TerminalTabs {
     if (tab) tab.label = label.trim().slice(0, maxTabLabel) || undefined;
   }
 
-  /** Closes every tab but this one. */
-  closeOthers(id: number) {
-    for (const other of this.tabs.map((t) => t.id)) if (other !== id) this.close(other);
+  /** Closes every tab but this one, among those on show. */
+  closeOthers(id: number, among: TerminalTab[] = this.tabs) {
+    for (const other of among.map((t) => t.id)) if (other !== id) this.close(other);
     if (this.tab(id)) this.active = id;
   }
 

@@ -18,6 +18,7 @@ type Assistant interface {
 	Providers(ctx context.Context) ([]assistant.Config, error)
 	Configure(ctx context.Context, actorID, id string, ch assistant.Change) (assistant.Config, error)
 	Remove(ctx context.Context, actorID, id string) error
+	SetDefault(ctx context.Context, actorID, id string) error
 	Offered(ctx context.Context, userID, workspaceID string) ([]assistant.Config, error)
 	EndSession(ref string)
 	Preview(ctx context.Context, userID, workspaceID string, in assistant.Input) (assistant.Preview, error)
@@ -40,6 +41,7 @@ func (h *assistantHandlers) register(rt *router) {
 	rt.handle("GET /api/admin/assistant", settings, h.ready(h.providers))
 	rt.handle("POST /api/admin/assistant", settings, h.ready(h.configure))
 	rt.handle("PUT /api/admin/assistant/{provider}", settings, h.ready(h.configure))
+	rt.handle("PUT /api/admin/assistant/{provider}/default", settings, h.ready(h.setDefault))
 	rt.handle("DELETE /api/admin/assistant/{provider}", settings, h.ready(h.remove))
 	// A caller needs connect on each host named, or on some host when none
 	// is; a request is its owner's only.
@@ -103,6 +105,15 @@ func (h *assistantHandlers) providers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+}
+
+func (h *assistantHandlers) setDefault(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if err := h.s.SetDefault(r.Context(), sess.User.ID, r.PathValue("provider")); err != nil {
+		h.fail(w, "choosing the default assistant provider", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *assistantHandlers) remove(w http.ResponseWriter, r *http.Request) {

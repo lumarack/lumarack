@@ -352,6 +352,40 @@ func (s *Service) refused(ctx context.Context, actorID string, details map[strin
 	return err
 }
 
+// SetDefault makes a provider the one that is chosen first, and changes nothing
+// else.
+func (s *Service) SetDefault(ctx context.Context, actorID, id string) error {
+	err := func() error {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("choosing the default provider: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		c, err := config(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		for _, q := range []string{`UPDATE assistant_providers SET is_default = 0 WHERE is_default = 1 AND id <> ?`,
+			`UPDATE assistant_providers SET is_default = 1 WHERE id = ?`} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return fmt.Errorf("choosing the default provider: %w", err)
+			}
+		}
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{UserID: actorID, Target: "assistant", Action: ActionConfigure, Result: "success",
+			Details: map[string]any{"id": c.ID, "name": c.Name, "default": true}}); err != nil {
+			return fmt.Errorf("recording the change: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("choosing the default provider: %w", err)
+		}
+		return nil
+	}()
+	if err != nil {
+		return s.refused(ctx, actorID, map[string]any{"default": true}, err)
+	}
+	return nil
+}
+
 // Remove deletes a provider and its key, and stops its requests. No other one
 // becomes the default by itself.
 func (s *Service) Remove(ctx context.Context, actorID, id string) error {

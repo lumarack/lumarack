@@ -8,8 +8,6 @@
   export const followEveryMs = 3000;
   export const followForMs = 30 * 60_000;
   export const maxLines = 5000;
-  /** Below the shortest idle limit of a session, which following must not outlast. */
-  export const unattendedMs = 10 * 60_000;
 </script>
 
 <script lang="ts">
@@ -17,6 +15,7 @@
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import { failureText, type JournalQuery, type Log, type LogLine } from './api';
+  import { unattendedMs } from './attended';
   import { localTime, localZone, priorityClass, priorityWord } from './format';
 
   interface Props {

@@ -19,6 +19,7 @@
     providerDefaults,
     providerNames,
     removeProvider,
+    setDefaultProvider,
     updateProvider,
     type Change,
     type Provider,
@@ -132,24 +133,20 @@
     said = `Saved ${res.data.name}.`;
   }
 
+  /** Nothing typed, a key least of all, stays behind a closed form. */
+  function close() {
+    editing = false;
+    key = '';
+  }
+
   async function makeDefault(p: ProviderConfig) {
     if (busy) return;
     busy = true;
     said = listError = '';
-    const res = await updateProvider(api, p.id, {
-      name: p.name,
-      enabled: p.enabled,
-      default: true,
-      provider: p.provider,
-      baseUrl: p.baseUrl,
-      model: p.model,
-      dailyLimit: p.dailyLimit,
-      apiKey: '',
-      removeKey: false,
-    });
+    const res = await setDefaultProvider(api, p.id);
     await load();
     busy = false;
-    if (res.ok) said = `${res.data.name} is the default now.`;
+    if (res.ok) said = `${p.name} is the default now.`;
     else listError = errorText(res);
   }
 
@@ -227,7 +224,7 @@
 </section>
 
 {#if editing}
-  <Dialog title={stored ? `Edit ${stored.name}` : 'Add provider'} locked={busy} onClose={() => (editing = false)}>
+  <Dialog title={stored ? `Edit ${stored.name}` : 'Add provider'} locked={busy} onClose={close}>
     <form class="lr-dialog__form" onsubmit={save}>
       <Input label="Name" bind:value={name} autocomplete="off" error={nameProblem} required />
       <label class="check body" for="{uid}-on">
@@ -277,7 +274,7 @@
       {/if}
       {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
       <div class="lr-dialog__actions">
-        <Button disabled={busy} onclick={() => (editing = false)}>Cancel</Button>
+        <Button disabled={busy} onclick={close}>Cancel</Button>
         <Button type="submit" variant="primary" disabled={busy || !!limitProblem || !!nameProblem || !name.trim()}>
           {busy ? 'Saving…' : 'Save provider'}
         </Button>

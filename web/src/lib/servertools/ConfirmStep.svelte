@@ -5,7 +5,7 @@
   same dialog, unless sudo is on (R0.16). The server asks for all of it again.
 -->
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -51,6 +51,16 @@
   const needsPassword = $derived(root && ctx.root.state === 'ask');
   const blocked = $derived(root && ctx.root.state === 'blocked' ? ctx.root.reason : '');
   const ready = $derived(complete && (!needsProd || typed.trim() === hostName) && (!why || understood) && (!needsPassword || password !== '') && !blocked);
+
+  // The page is left: nothing typed stays behind it, and the question goes.
+  $effect(() => {
+    if (ctx.onScreen) return;
+    untrack(() => {
+      password = typed = '';
+      understood = false;
+      if (!pending) onCancel();
+    });
+  });
 
   const reasons: Record<string, string> = {
     ssh: 'This service carries the SSH connection.',

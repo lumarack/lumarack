@@ -143,6 +143,8 @@ const at = (ws: string) => `/api/workspaces/${enc(ws)}/assistant`;
 /** The instance's providers, the default one first. */
 export const getProviders = (api: Api) => api.send('GET', admin, undefined, listOf(isProvider));
 export const createProvider = (api: Api, change: Change) => api.send('POST', admin, change, isProvider);
+/** Only the choice: nothing else of the provider is written. */
+export const setDefaultProvider = (api: Api, id: string) => api.send<unknown>('PUT', `${admin}/${enc(id)}/default`);
 export const updateProvider = (api: Api, id: string, change: Change) => api.send('PUT', `${admin}/${enc(id)}`, change, isProvider);
 export const removeProvider = (api: Api, id: string) => api.send<undefined>('DELETE', `${admin}/${enc(id)}`);
 

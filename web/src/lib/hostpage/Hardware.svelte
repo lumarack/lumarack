@@ -10,12 +10,13 @@
   import Button from '../components/Button.svelte';
   import type { Snapshot } from '../redfish/api';
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
+  import { attended } from '../servertools/attended';
   import { relativeTime } from '../time';
   import type { Health } from '../types';
   import { readBmcs, type Bmc } from './bmc-endpoints.svelte';
   import type { HostPage } from './host-pages.svelte';
 
-  let { page }: { page: HostPage } = $props();
+  let { page, visible }: { page: HostPage; visible: boolean } = $props();
   const api = getApi();
 
   let list = $state.raw<Bmc[] | null>(null);
@@ -32,7 +33,7 @@
   onMount(() => {
     void load();
     // As the detail panel does: the cache changes in the background.
-    const timer = setInterval(() => void load(), 60_000);
+    const timer = setInterval(() => visible && attended() && void load(), 60_000);
     return () => {
       gone = true;
       clearInterval(timer);

@@ -16,7 +16,7 @@
   import Hardware from './Hardware.svelte';
   import type { HostPage } from './host-pages.svelte';
 
-  let { ctx, page }: { ctx: ToolsContext; page: HostPage } = $props();
+  let { ctx, page, visible }: { ctx: ToolsContext; page: HostPage; visible: boolean } = $props();
 
   let vitals = $state.raw<Vitals | null>(null);
   let updates = $state.raw<Updates | null>(null);
@@ -151,7 +151,7 @@
   </section>
   <section class="panel" aria-labelledby="hardware-{page.id}">
     <h3 id="hardware-{page.id}" class="label">Hardware</h3>
-    <Hardware {page} />
+    <Hardware {page} {visible} />
   </section>
 </div>
 

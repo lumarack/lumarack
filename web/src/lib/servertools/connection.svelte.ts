@@ -1,7 +1,7 @@
 // One host's server tools as a screen sees them (R0.15, R0.16): what the host
 // has, what the user may do, and whether sudo is on. The password itself is
 // only ever in the field it is typed into and in one request.
-import type { Api } from '../api';
+import type { Api, ApiResult } from '../api';
 import type { Environment } from '../types';
 import { getHost, listWorkspaces, resolvedSettings } from '../workspace/api';
 import { failureText, getOverview, leaveSudo, setToolsPolicy, turnOffSudo, turnOnSudo, type Overview, type SudoBlocked, type ToolsMode, type ToolsTarget } from './api';
@@ -51,6 +51,9 @@ export class ToolsConnection {
   /** Raised by every answer that may have changed what root can reach. */
   rootChanges = $state(0);
 
+  /** Counts passwords that ended by their time. */
+  expired = $state(0);
+
   readonly #api: Api;
   readonly #place: ToolsPlace;
   readonly #sudo: boolean;
@@ -58,6 +61,9 @@ export class ToolsConnection {
   #asking = 0;
   #left = 0;
   #stale = false;
+  /** The server may hold a password: one was sent, or an answer said so. Only a clear answer takes it back. */
+  #mayBeOn = false;
+  #timer: ReturnType<typeof setTimeout> | undefined;
 
   /** sudo: this screen offers it, and forgets it when it goes away. */
   constructor(api: Api, place: ToolsPlace, sudo: boolean) {
@@ -77,12 +83,18 @@ export class ToolsConnection {
   /** Reads the overview again and leaves what is on screen until the answer is here. */
   async reload() {
     const mine = ++this.#asking;
+    const left = this.#left;
     const res = await getOverview(this.#api, this.target);
     if (mine !== this.#asking) return;
+    // An answer from before the page was left does not know that sudo is off.
+    if (left !== this.#left) {
+      this.#stale = true;
+      if (res.ok) res.data.sudo.seconds = 0;
+    }
     if (res.ok) {
       this.failure = null;
       this.overview = res.data;
-      this.sudoUntil = this.#sudo && res.data.sudo.seconds > 0 ? Date.now() + res.data.sudo.seconds * 1000 : 0;
+      this.#until(this.#sudo ? res.data.sudo.seconds : 0);
       this.rootChanges++;
       return;
     }
@@ -93,7 +105,8 @@ export class ToolsConnection {
       if (mine !== this.#asking) return;
     }
     this.overview = null;
-    this.sudoUntil = 0;
+    // Whether sudo is on is not known now, so #mayBeOn stays.
+    this.#show(0);
     this.failure = { message: failureText(res), code };
   }
 
@@ -118,16 +131,37 @@ export class ToolsConnection {
     }
   };
 
-  turnOnSudo = async (password: string) => {
+  #show(seconds: number) {
+    clearTimeout(this.#timer);
+    this.sudoUntil = seconds > 0 ? Date.now() + seconds * 1000 : 0;
+    // The server forgets it by itself then, on whatever page the user is.
+    if (seconds > 0)
+      this.#timer = setTimeout(() => {
+        this.#until(0);
+        this.expired++;
+        void this.reload();
+      }, seconds * 1000);
+  }
+
+  /** What a clear answer of the server says. */
+  #until(seconds: number) {
+    this.#mayBeOn = seconds > 0;
+    this.#show(seconds);
+  }
+
+  turnOnSudo = async (password: string): Promise<ApiResult<{ seconds: number }>> => {
     const left = this.#left;
+    this.#mayBeOn = this.#sudo;
     const res = await turnOnSudo(this.#api, this.target, password);
-    if (res.ok && left !== this.#left) {
-      // The page was left while the host was asked.
+    if (left !== this.#left) {
+      // The page was left while the host was asked: whatever came of it ends.
       leaveSudo(this.#api, this.target);
-      return res;
+      this.#until(0);
+      this.#stale = true;
+      return { ok: false, kind: 'error', status: 409, message: 'You left the page, so the sudo password was forgotten.' };
     }
     if (res.ok) {
-      this.sudoUntil = Date.now() + res.data.seconds * 1000;
+      this.#until(res.data.seconds);
       this.rootChanges++;
     }
     // Docker, the journal and the files a login may read change with it.
@@ -135,12 +169,12 @@ export class ToolsConnection {
     return res;
   };
 
-  /** Forgets the password. */
-  async turnOffSudo() {
-    if (!this.sudoUntil) return;
-    this.sudoUntil = 0;
-    await turnOffSudo(this.#api, this.target);
+  /** Forgets the password; whether the server said so. */
+  async turnOffSudo(): Promise<boolean> {
+    const res = await turnOffSudo(this.#api, this.target);
+    if (res.ok) this.#until(0);
     await this.reload();
+    return res.ok;
   }
 
   /**
@@ -149,9 +183,9 @@ export class ToolsConnection {
    */
   leave() {
     this.#left++;
-    if (!this.sudoUntil) return;
+    if (!this.#mayBeOn) return;
     leaveSudo(this.#api, this.target);
-    this.sudoUntil = 0;
+    this.#until(0);
     this.#stale = true;
   }
 
@@ -159,12 +193,6 @@ export class ToolsConnection {
   back() {
     if (!this.#stale) return;
     this.#stale = false;
-    void this.reload();
-  }
-
-  /** The time is over: the server has forgotten the password by itself. */
-  sudoOver() {
-    this.sudoUntil = 0;
     void this.reload();
   }
 
@@ -181,7 +209,7 @@ export class ToolsConnection {
     return o.policy === 'view' ? 'Server tools only show in this workspace: set to view only by a workspace admin.' : 'You may look but not change things on this host.';
   });
 
-  context(more: { askSudo?: () => void; openLog?: (pick: LogPick) => void } = {}): ToolsContext | null {
+  context(more: { askSudo?: () => void; openLog?: (pick: LogPick) => void; onScreen?: boolean } = {}): ToolsContext | null {
     if (!this.overview) return null;
     return {
       api: this.#api,
@@ -193,6 +221,7 @@ export class ToolsConnection {
       viewOnly: this.viewOnly,
       turnOnSudo: this.turnOnSudo,
       reload: () => this.reload(),
+      onScreen: true,
       ...more,
     };
   }

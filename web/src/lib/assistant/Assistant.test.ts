@@ -241,10 +241,10 @@ describe('the assistant’s settings', () => {
   });
 
   it('makes a provider the default without sending a key', async () => {
-    const server = start({ [`GET ${path}`]: listed(claude, local), [`PUT ${path}/p2`]: { status: 200, body: { ...local, default: true } } });
+    const server = start({ [`GET ${path}`]: listed(claude, local), [`PUT ${path}/p2/default`]: { status: 204 } });
     await fireEvent.click(await screen.findByRole('button', { name: 'Make Ollama the default' }));
     expect(await screen.findByText('Ollama is the default now.')).toBeInTheDocument();
-    expect(server.bodyOf('PUT', `${path}/p2`)).toMatchObject({ name: 'Ollama', default: true, enabled: false, apiKey: '', removeKey: false });
+    expect(server.bodyOf('PUT', `${path}/p2/default`)).toEqual({});
   });
 
   it('removes after a confirmation that names it, and says there is no default now', async () => {

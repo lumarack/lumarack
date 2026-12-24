@@ -302,7 +302,7 @@
       });
     }
     out.push({ id: 'close', label: 'Close', icon: X, separator: true, run: () => tabs.close(t.id) });
-    if (tabs.tabs.length > 1) out.push({ id: 'others', label: 'Close other tabs', icon: ListX, run: () => tabs.closeOthers(t.id) });
+    if (listed.length > 1) out.push({ id: 'others', label: 'Close other tabs', icon: ListX, run: () => tabs.closeOthers(t.id, listed) });
     return out;
   }
 

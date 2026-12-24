@@ -162,7 +162,7 @@ describe('sudo', () => {
     await screen.findByRole('dialog');
     const submit = () => dialog().getByRole('button', { name: 'Restart service' });
     expect(sudoField().type).toBe('password');
-    expect(sudoField().autocomplete).toBe('off');
+    expect(sudoField().autocomplete).toBe('new-password');
     await type(sudoField(), 'wrong');
     expect(submit()).toHaveProperty('disabled', true);
     await type(dialog().getByLabelText('Type db-01 to confirm'), 'db-01');
@@ -268,5 +268,99 @@ describe('logs', () => {
     expect(server.calls.filter((c) => c.path === `${base}/files/read`)).toHaveLength(reads);
     await fireEvent.click(screen.getByRole('button', { name: 'Turn on sudo' }));
     expect(sudoField()).toBeTruthy();
+  });
+});
+
+describe('what is not on screen', () => {
+  const withMacro = {
+    [`GET ${ws}/macros`]: ok({ macros: [{ id: '00000000-0000-4000-8000-000000000001', scope: 'personal', name: 'Danger', body: 'reboot', params: [], shortcut: 'Ctrl+Alt+X', revision: 1, updatedByName: '', updatedAt: '' }] }),
+  };
+  const key = (code: string, more: object) => fireEvent.keyDown(window, { code, key: code.replace('Key', ''), bubbles: true, ...more });
+  const tabNames = () => within(screen.getByRole('list', { name: 'Terminals' })).queryAllByRole('button', { name: /^(db|both)-01/ }).length;
+
+  it('takes no key: neither a macro nor a tab shortcut reaches another host', async () => {
+    await start({ more: routes(withMacro) });
+    await openUnfiled();
+    // Another host's terminal is the last one used.
+    await fireEvent.click(hostRow('both-01'));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    await press(hostRow('db-01'), 'F10', { shiftKey: true });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Open host page' }));
+    await screen.findByText('Connected');
+    const sent = FakeSocket.all[0].sent.length;
+    await key('KeyX', { ctrlKey: true, altKey: true });
+    // Without a terminal on screen the macro asks where to go, and is not typed anywhere.
+    const asked = await screen.findByRole('dialog', { name: /Danger/ });
+    expect(asked.textContent).not.toContain('both-01');
+    await fireEvent.click(within(asked).getByRole('button', { name: /^Close/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    for (const code of ['KeyW', 'KeyD', 'Equal', 'KeyF']) await key(code, { altKey: true, shiftKey: true });
+    // The Terminal section without a tab of its own is no different.
+    await go('Terminal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await key('KeyW', { altKey: true, shiftKey: true });
+    await key('KeyW', { altKey: true, shiftKey: true });
+    await key('KeyD', { altKey: true, shiftKey: true });
+    await settle();
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all[0].closedWith).toBeUndefined();
+    expect(FakeSocket.all[0].sent).toHaveLength(sent);
+  });
+
+  it('is not closed by "Close other tabs" of the page', async () => {
+    await start({ more: routes() });
+    await openUnfiled();
+    await fireEvent.click(hostRow('both-01'));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    await press(hostRow('db-01'), 'F10', { shiftKey: true });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Open host page' }));
+    await screen.findByText('Connected');
+    await go('Terminal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'New terminal' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3));
+    expect(tabNames()).toBe(2);
+    await fireEvent.contextMenu(within(screen.getByRole('list', { name: 'Terminals' })).getAllByRole('button', { name: /^db-01/ })[0]);
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Close other tabs' }));
+    await settle();
+    expect(FakeSocket.all.map((s) => s.closedWith !== undefined)).toEqual([false, false, true]);
+  });
+
+  it('keeps no typed password, and no sudo that was being turned on', async () => {
+    const { server } = await openPage();
+    await go('Services');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    await type(sudoField(), password);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(screen.getByRole('main').classList.contains('hosting')).toBe(false);
+    // Again, and this time the page is left while the host is asked.
+    await fireEvent.click(within(screen.getByRole('navigation', { name: 'Open host pages' })).getByRole('button', { name: /^db-01/ }));
+    const real = globalThis.fetch;
+    let answer: () => void = () => {};
+    vi.stubGlobal('fetch', (path: string, init: RequestInit) => {
+      if (!path.endsWith('/tools/sudo')) return real(path, init);
+      return new Promise((done) => (answer = () => done(real(path, init))));
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    await type(sudoField(), password);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart service' }));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await settle();
+    answer();
+    await waitFor(() => expect(server.calls.filter((c) => c.path === `${base}/sudo/off`).length).toBeGreaterThanOrEqual(2));
+    await settle();
+    expect(server.calls.some((c) => c.path.endsWith('/services/change'))).toBe(false);
+  });
+
+  it('forgets sudo on the way out although the last answer failed', async () => {
+    const { server } = await openPage({ [`POST ${base}`]: [ok(overview({ seconds: 200 })), no(502, 'refused', 'The connection was lost.')] });
+    await screen.findByText('Sudo on');
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'All hosts' }));
+    expect(server.bodyOf('POST', `${base}/sudo/off`)).toBeTruthy();
   });
 });

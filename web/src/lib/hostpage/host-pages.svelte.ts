@@ -5,7 +5,7 @@ import type { Api } from '../api';
 import { ToolsConnection } from '../servertools/connection.svelte';
 import type { LogPick } from '../servertools/context';
 import type { Environment } from '../types';
-import type { TerminalTab, TerminalTabs } from '../terminal/tabs.svelte';
+import type { PaneKind, TerminalTab, TerminalTabs } from '../terminal/tabs.svelte';
 
 export type Section = 'overview' | 'terminal' | 'files' | 'docker' | 'services' | 'logs' | 'cron' | 'updates' | 'bmc';
 
@@ -55,10 +55,15 @@ export class HostPage implements HostTarget {
     this.section = 'logs';
   }
 
+  /** Whether a pane of this kind is this page's: SSH goes over the page's own endpoint, whose login it is. */
+  reaches(kind: PaneKind, endpointId?: string): boolean {
+    return !['terminal', 'sftp', 'tools'].includes(kind) || endpointId === this.endpointId;
+  }
+
   /** Whether a tab belongs to this page: every pane of it is on its host. */
   owns(tabs: TerminalTabs, tab: TerminalTab): boolean {
     const panes = tabs.panesOf(tab).filter((p) => p.kind !== 'empty');
-    return panes.length > 0 && panes.every((p) => p.workspace === this.workspace && p.hostId === this.hostId) && !panes.every((p) => p.kind === 'tools');
+    return panes.length > 0 && panes.every((p) => p.workspace === this.workspace && p.hostId === this.hostId && this.reaches(p.kind, p.endpointId)) && !panes.every((p) => p.kind === 'tools');
   }
 
   /** Whether a tab of this page shows in the section: files alone are Files, all else is Terminal. */

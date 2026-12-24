@@ -823,6 +823,15 @@ func TestProviders(t *testing.T) {
 	if list, err := s.Providers(ctx); err != nil || len(list) != 2 || list[0].ID != b.ID || !list[0].Default || list[1].Default {
 		t.Errorf("list %+v, %v", list, err)
 	}
+	if err := errors.Join(s.SetDefault(ctx, "admin", a.ID), s.SetDefault(ctx, "admin", b.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.Providers(ctx); err != nil || !list[0].Default || list[0].ID != b.ID || !list[0].HasKey || list[1].Default || list[1].Enabled {
+		t.Errorf("after choosing the default: %+v, %v", list, err)
+	}
+	if err := s.SetDefault(ctx, "admin", "nope"); !errors.Is(err, ErrNoProvider) {
+		t.Errorf("a default that does not exist: %v", err)
+	}
 	if err := s.Remove(ctx, "admin", b.ID); err != nil {
 		t.Fatal(err)
 	}

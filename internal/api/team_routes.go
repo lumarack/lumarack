@@ -237,6 +237,7 @@ var teamWithheld = []string{
 	"GET /api/admin/assistant",
 	"POST /api/admin/assistant",
 	"PUT /api/admin/assistant/{provider}",
+	"PUT /api/admin/assistant/{provider}/default",
 	"DELETE /api/admin/assistant/{provider}",
 	"GET /api/admin/audit",
 	"GET /api/admin/audit/export",

@@ -26,21 +26,20 @@
   let said = $state('');
   let busy = $state(false);
 
+  $effect(() => {
+    if (tools.expired > 0) said = 'The 5 minutes are over. The sudo password was forgotten.';
+  });
+
   const left = $derived(Math.max(0, Math.ceil((tools.sudoUntil - now) / 1000)));
   const clock = $derived(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
 
-  const timer = setInterval(() => {
-    now = Date.now();
-    if (tools.sudoUntil > 0 && now >= tools.sudoUntil) {
-      tools.sudoOver();
-      said = 'The 5 minutes are over. The sudo password was forgotten.';
-    }
-  }, 1000);
+  const timer = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => clearInterval(timer));
 
   async function off() {
-    await tools.turnOffSudo();
-    said = 'The sudo password was forgotten.';
+    error = '';
+    if (await tools.turnOffSudo()) said = 'The sudo password was forgotten.';
+    else error = 'The server did not answer, so sudo may still be on. It ends by itself after 5 minutes.';
   }
 
   async function allow() {

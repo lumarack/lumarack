@@ -11,7 +11,6 @@
   import { getApi } from '../api';
   import Button from '../components/Button.svelte';
   import { getChangeLogin } from '../credentials/change-login';
-  import type { Environment } from '../types';
   import { canEdit, type Endpoint, type Workspace } from '../workspace/api';
   import ConsoleLock from '../workspace/ConsoleLock.svelte';
   import RedfishStatus from '../workspace/RedfishStatus.svelte';
@@ -21,7 +20,7 @@
   interface Props {
     page: HostPage;
     workspace: Workspace;
-    onOpenPanel: (e: Endpoint, environment: Environment | null) => void;
+    onOpenPanel: (e: Endpoint) => void;
     /** Opens the detail panel's form for a new endpoint. */
     onAddBmc: () => void;
     onShowHost: () => void;
@@ -41,6 +40,11 @@
     if (!res.error) list = res.list;
   }
   onMount(() => void load());
+
+  /** The page may be open for hours: whether the host is prod is read again before a power action asks. */
+  async function fresh() {
+    if (await page.tools.prod()) page.environment = 'prod';
+  }
 
   const connect = $derived(canEdit(workspace.role));
   const addr = (e: Endpoint) => (e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`);
@@ -68,7 +72,7 @@
       <div class="head">
         <h3 class="label">{e.kind === 'bmc' ? 'BMC' : 'Web panel'}{e.driver ? ` · ${e.driver}` : ''}</h3>
         <span class="mono-small muted">{addr(e)}</span>
-        <Button disabled={!connect} disabledReason="You may not connect to this host." onclick={() => onOpenPanel(e, page.environment)}>
+        <Button disabled={!connect} disabledReason="You may not connect to this host." onclick={() => onOpenPanel(e)}>
           {#snippet icon()}<Monitor />{/snippet}{e.kind === 'bmc' ? 'Open BMC panel' : 'Open panel'}
         </Button>
         <Button variant="ghost" onclick={onShowHost}>Certificate and login</Button>
@@ -85,6 +89,7 @@
           environment={page.environment}
           address={addr(e)}
           refreshList={onRedfishChanged}
+          beforeAsk={fresh}
           onChangeLogin={changeLogin?.can(page.workspace)
             ? (refused) => changeLogin.open({ workspace: page.workspace, hostId: page.hostId, hostName: page.hostName, endpointId: e.id, kind: 'bmc', refused })
             : undefined}
