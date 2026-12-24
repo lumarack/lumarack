@@ -78,6 +78,7 @@ type Grant struct {
 // admins.
 var scopedPermissions = map[Permission]bool{
 	PermView: true, PermConnect: true, PermPower: true, PermEdit: true, PermRunFleet: true,
+	PermViewServerTools: true, PermChangeServerTools: true,
 }
 
 // scopedAllows reports whether a folder-scoped member with base role base

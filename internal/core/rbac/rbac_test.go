@@ -63,11 +63,13 @@ func (e env) member(t *testing.T, userID, workspaceID string, role Role) {
 // planRows maps each row of the roles table in docs/PLAN.md to the
 // permissions it grants.
 var planRows = map[string][]Permission{
-	"View inventory, Redfish status":                        {PermView},
-	"Connect via SSH, SFTP, BMC panel, KVM":                 {PermConnect},
-	"Power actions, virtual media":                          {PermPower},
-	"Edit hosts and folders, run discovery":                 {PermEdit},
-	"View or export credential contents":                    {PermViewCredentials},
+	"View inventory, Redfish status":        {PermView},
+	"Connect via SSH, SFTP, BMC panel, KVM": {PermConnect},
+	"Power actions, virtual media":          {PermPower},
+	"Edit hosts and folders, run discovery": {PermEdit},
+	"View or export credential contents":    {PermViewCredentials},
+	"Server tools: see and change containers, services, cron jobs and logs (when the workspace's policy allows it)": {PermViewServerTools,
+		PermChangeServerTools},
 	"View every terminal recording (members see their own)": {PermViewRecordings},
 	// Operators hold it only by grant (TestRunFleetGrant), not by role.
 	"Run one command on many hosts (Run Command, MultiExec)":           {PermRunFleet},

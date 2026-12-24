@@ -38,6 +38,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/runbook"
+	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/core/vaultkeys"
@@ -297,6 +298,10 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 			logger.Error("stopping Redfish virtual media actions", "err", err)
 		}
 	}()
+	// Deferred after the audit head, so it runs first: the connections of the
+	// server tools end with their events before the database closes.
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv})
+	defer tools.Close()
 	requests := &api.RequestCounts{}
 	stopMetrics, err := startMetrics(ctx, cfg, opsMetrics{vault: api.VaultService(vlt), log: auditLog, export: exporter,
 		requests: requests, started: time.Now(), vmedia: vm}, logger)
@@ -403,6 +408,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		HighlightRules: userPrefs,
 		UserPrefs:      userPrefs,
 		Files:          ssh,
+		ServerTools:    tools,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,
 		Users:          users,

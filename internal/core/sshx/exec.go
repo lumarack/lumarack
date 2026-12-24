@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -36,6 +37,9 @@ type execLimits struct {
 	// arrive, one write at a time, instead of the capped buffers; Output
 	// is then unused and the sink bounds what it keeps (RunCommand).
 	Sink io.Writer
+	// Input, when set, is the command's standard input (RunTool); without
+	// it, stdin is closed at once.
+	Input []byte
 }
 
 // execResult is what one command returned. Stdout is at most the output
@@ -46,7 +50,7 @@ type execResult struct {
 }
 
 // exec runs cmd on its own new session of c: no PTY, no environment, no
-// agent or X11 forwarding, and stdin closed at once. Only sshx calls it,
+// agent or X11 forwarding, and stdin closed at once or after the input. Only sshx calls it,
 // with a constant (T9.1 Decision 5, G11); T9.3 adds an exported, audited
 // wrapper. Over its output bound the channel is closed and the command
 // fails; after its time bound exec returns ErrExecTimeout and closes the
@@ -97,7 +101,10 @@ func runSession(ctx context.Context, c *Client, cmd string, lim execLimits) (exe
 	} else {
 		sess.Stdout, sess.Stderr = stdout, stderr
 	}
-	// Stdin stays nil: x/crypto/ssh then sends EOF at once.
+	// Without input Stdin stays nil: x/crypto/ssh then sends EOF at once.
+	if lim.Input != nil {
+		sess.Stdin = bytes.NewReader(lim.Input)
+	}
 	if err := sess.Start(cmd); err != nil {
 		return execResult{}, ErrExecRefused
 	}

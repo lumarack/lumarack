@@ -507,19 +507,20 @@ func TestWorkspaceContents(t *testing.T) {
 func TestWorkspaceContentsCoversSchema(t *testing.T) {
 	t.Parallel()
 	skipped := map[string]string{ // #nosec G101 -- table names
-		"audit_events":        "the log keeps its rows",
-		"recording_policies":  "a policy, not something a user made",
-		"fleet_policies":      "likewise",
-		"telnet_policies":     "likewise",
-		"folder_grants":       "goes with its folder or member, which are counted",
-		"credential_previous": "goes with its credential profile",
-		"host_tags":           "goes with its host",
-		"remote_endpoints":    "likewise",
-		"telnet_endpoints":    "likewise",
-		"macro_revisions":     "goes with its macro",
-		"runbook_files":       "goes with its runbook",
-		"runbook_revisions":   "likewise",
-		"fleet_runbook_runs":  "goes with its run",
+		"audit_events":          "the log keeps its rows",
+		"recording_policies":    "a policy, not something a user made",
+		"fleet_policies":        "likewise",
+		"telnet_policies":       "likewise",
+		"server_tools_policies": "likewise",
+		"folder_grants":         "goes with its folder or member, which are counted",
+		"credential_previous":   "goes with its credential profile",
+		"host_tags":             "goes with its host",
+		"remote_endpoints":      "likewise",
+		"telnet_endpoints":      "likewise",
+		"macro_revisions":       "goes with its macro",
+		"runbook_files":         "goes with its runbook",
+		"runbook_revisions":     "likewise",
+		"fleet_runbook_runs":    "goes with its run",
 	}
 	e := newEnv(t)
 	rows, err := e.db.QueryContext(t.Context(), `SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c

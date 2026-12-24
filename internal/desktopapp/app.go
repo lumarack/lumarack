@@ -38,6 +38,7 @@ import (
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
 	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/serialx"
+	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/core/vaultkeys"
@@ -280,6 +281,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	}
 	a.closers = append(a.closers, stopRuns)
 
+	tools := servertools.New(servertools.Config{DB: db.DB, Audit: auditLog, Authz: authz, SSH: ssh, Inventory: inv})
+	a.closers = append(a.closers, tools.Close)
+
 	// The update notice (T8.D6): nothing is checked until the user said
 	// yes, and never in a build without a release version. It stops
 	// before the database closes.
@@ -357,6 +361,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		HighlightRules:  userPrefs,
 		UserPrefs:       userPrefs,
 		Files:           ssh,
+		ServerTools:     tools,
 		Users:           users,
 		Members:         authz,
 		Audit:           auditLog,

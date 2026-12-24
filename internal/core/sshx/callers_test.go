@@ -15,6 +15,7 @@ import (
 const (
 	sshxDir    = "internal/core/sshx"
 	fleetDir   = "internal/core/fleet"
+	toolsDir   = "internal/core/servertools"
 	sshPackage = "golang.org/x/crypto/ssh"
 )
 
@@ -43,6 +44,8 @@ var sshTypes = map[string]bool{"Client": true, "Session": true, "Conn": true, "C
 //   - Outside sshx, only internal/core/fleet names RunCommand, which runs a
 //     user's command (T9.3 Decision 4, T73), and CopyFile, which writes a
 //     runbook's file (T10.2 Decision 7, T75); and fleet itself calls them.
+//   - Outside sshx, only internal/core/servertools names RunTool, which runs
+//     one of the fixed scripts of the server tools (R0.15, T184).
 func TestSessionCallers(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../..")
@@ -52,7 +55,7 @@ func TestSessionCallers(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root: %v", err)
 	}
-	files, fleetCalls, fleetCopyCalls := 0, 0, 0
+	files, fleetCalls, fleetCopyCalls, toolCalls := 0, 0, 0, 0
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -106,6 +109,12 @@ func TestSessionCallers(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.Ident:
+				if n.Name == "RunTool" {
+					toolCalls++
+					if dir != toolsDir {
+						t.Errorf("%s: %s names RunTool; only %s may run the server tools", fset.Position(n.Pos()), rel, toolsDir)
+					}
+				}
 				if (n.Name == "RunCommand" || n.Name == "CopyFile") && dir != fleetDir {
 					t.Errorf("%s: %s names %s; only %s may run a user's command or write a file", fset.Position(n.Pos()),
 						rel, n.Name, fleetDir)
@@ -137,7 +146,7 @@ func TestSessionCallers(t *testing.T) {
 				}
 			case *ast.BasicLit:
 				if v, err := strconv.Unquote(n.Value); n.Kind == token.STRING && err == nil &&
-					(v == "NewSession" || v == "RunCommand" || v == "CopyFile") {
+					(v == "NewSession" || v == "RunCommand" || v == "CopyFile" || v == "RunTool") {
 					t.Errorf("%s: %s names %s in a string (reflect)", fset.Position(n.Pos()), rel, v)
 				}
 			}
@@ -154,6 +163,9 @@ func TestSessionCallers(t *testing.T) {
 	if fleetCopyCalls == 0 {
 		t.Fatalf("%s no longer calls CopyFile; the allowlist test is checking nothing", fleetDir)
 	}
+	if toolCalls == 0 {
+		t.Fatalf("%s no longer calls RunTool; the allowlist test is checking nothing", toolsDir)
+	}
 	if fleetCalls == 0 {
 		t.Fatalf("%s no longer calls RunCommand; the allowlist test is checking nothing", fleetDir)
 	}
@@ -162,11 +174,12 @@ func TestSessionCallers(t *testing.T) {
 // execCommands are the only arguments sshx's own code may pass to exec as
 // the command, each in one function of one file only: the statistics
 // constant (G11), the shell probe before the Lumarack prompt (R0.12), the
-// user's command in RunCommand, which checks
-// run_fleet and only fleet may call (T9.3), and CopyFile's fixed install
-// command (T10.2).
+// user's command in RunCommand, which checks run_fleet and only fleet may
+// call (T9.3), CopyFile's fixed install command (T10.2), and in RunTool one
+// of the server tools' scripts, which TestToolScripts checks (R0.15).
 var execCommands = map[string]string{"statsCommand": "statsrun.go:sample", "command": "runcommand.go:RunCommand",
-	"installCommand": "copyfile.go:CopyFile", "probeCommand": "terminal.go:promptCommand"}
+	"installCommand": "copyfile.go:CopyFile", "probeCommand": "terminal.go:promptCommand",
+	"toolCommand": "tools.go:RunTool"}
 
 // checkExecCalls fails for a call of exec in sshx whose command is not one
 // of execCommands in its function, or that is outside any function.

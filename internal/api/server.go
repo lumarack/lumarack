@@ -109,6 +109,9 @@ type Config struct {
 	// DesktopOpenFolder opens a folder of this computer in the file manager
 	// (desktop mode only).
 	DesktopOpenFolder func(dir string) error
+	// ServerTools shows and changes a host's containers, services and cron
+	// jobs (R0.15); nil answers 500 on its routes (tests).
+	ServerTools ServerTools
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// Runs previews and runs commands on many hosts (T9.3b); nil answers
@@ -439,6 +442,7 @@ func (s *Server) routes() http.Handler {
 	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onLogout = func(ref string) {
+		s.closeTools(ref)
 		s.confirmed.drop(ref)
 		s.terminals.closeSession(ref)
 		s.endAssistant(ref)
@@ -562,6 +566,7 @@ func (s *Server) routes() http.Handler {
 		fh.stall = s.cfg.transferStall
 	}
 	fh.register(rt)
+	newServerToolHandlers(s.cfg.ServerTools, s.logger, s.cfg.Now).register(rt)
 	files := &fileHandlers{sftp: fh, jobs: s.jobs, authz: s.cfg.RBAC}
 	s.registerLocalFiles(rt, files)
 	files.register(rt)
@@ -670,6 +675,7 @@ func (s *Server) routes() http.Handler {
 // dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
 	s.confirmed.drop(ref)
+	s.closeTools(ref)
 	if s.tickets != nil {
 		s.tickets.clear()
 	}
@@ -709,6 +715,13 @@ func (s *Server) endLocal(ref string) {
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()
+	}
+}
+
+// closeTools ends the server tools' connections of a session that ended.
+func (s *Server) closeTools(ref string) {
+	if s.cfg.ServerTools != nil {
+		go s.cfg.ServerTools.CloseSession(ref)
 	}
 }
 
