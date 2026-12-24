@@ -35,14 +35,24 @@ type UpdateRun struct {
 	// Error is apt's own line, Packages what a finished one changed.
 	Error    string
 	Packages int
+	// Again: the package manager updated itself first; more is waiting.
+	Again bool
 }
 
 // Updates are the host's waiting updates.
 type Updates struct {
-	// Supported: the host uses apt. Manager names what it uses instead.
+	// Supported: Lumarack can install updates with the host's Manager.
 	Supported bool
 	Manager   string
-	Packages  []Package
+	Mode      UpdateMode
+	// RootPlan: the manager works out a plan only as root.
+	RootPlan bool
+	// Known: the list could be read. HasSecurity: it tells security updates.
+	Known, HasSecurity bool
+	// ConfigFiles are new versions of configuration files that the package
+	// manager put beside the admin's, or the admin's put aside.
+	ConfigFiles []string
+	Packages    []Package
 	// New and Removed count what installing everything would add and remove.
 	New, Removed int
 	// Listed is when the package list was last refreshed; zero when unknown.
@@ -117,26 +127,48 @@ func isSecurity(origins string) bool {
 	return false
 }
 
-// Updates lists what waits. It needs no root.
-func (s *Service) Updates(ctx context.Context, who Caller) (Updates, error) {
+// Updates lists what waits. It needs no root, except for fresh, which asks the
+// servers of pacman without touching the system's own list.
+func (s *Service) Updates(ctx context.Context, who Caller, fresh bool) (Updates, error) {
 	var out Updates
 	err := s.with(ctx, who, false, func(c *conn) error {
 		if err := s.viewed(ctx, c, "updates"); err != nil {
 			return err
 		}
-		if c.probe.packages != "apt-get" {
-			out = Updates{Manager: c.probe.packages, Packages: []Package{}, Restart: RestartUnknown, RestartFor: []string{}}
+		other, isOther := managers[c.probe.packages]
+		if c.probe.packages != "apt-get" && !isOther {
+			out = Updates{Manager: c.probe.packages, Packages: []Package{}, Restart: RestartUnknown, RestartFor: []string{}, ConfigFiles: []string{}}
 			return nil
 		}
-		res, err := s.run(ctx, c, sshx.ToolUpdates, nil, nil)
+		var res sshx.ToolResult
+		var err error
+		switch {
+		case !isOther:
+			res, err = s.run(ctx, c, sshx.ToolUpdates, nil, nil)
+		case fresh && c.probe.packages == "pacman":
+			if !s.canRoot(c) {
+				return ErrNeedsRoot
+			}
+			res, err = s.root(ctx, c, other.updates, true, []string{"fresh"}, nil)
+		default:
+			res, err = s.run(ctx, c, other.updates, []string{""}, nil)
+		}
 		if err != nil {
 			return err
+		}
+		if res.Status == 49 {
+			return ErrFailed
 		}
 		if res.Status != 0 {
 			return ErrUnavailable
 		}
 		var ok bool
-		if out, ok = parseUpdates(string(res.Output), s.hostNow(c)); !ok {
+		if isOther {
+			out, ok = parseOther(c.probe.packages, string(res.Output), s.hostNow(c))
+		} else {
+			out, ok = parseUpdates(string(res.Output), s.hostNow(c))
+		}
+		if !ok {
 			return sshx.ErrToolOutput
 		}
 		return nil
@@ -152,7 +184,7 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 		return Updates{}, false
 	}
 	all, _ := parsePlan(plan)
-	out := Updates{Supported: true, Manager: "apt-get", Packages: []Package{}}
+	out := Updates{Supported: true, Manager: "apt-get", Mode: ModePackages, Known: true, HasSecurity: true, Packages: []Package{}, ConfigFiles: []string{}}
 	for _, x := range all {
 		switch {
 		case x.New == "":
@@ -163,7 +195,18 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 			out.Packages = append(out.Packages, x)
 		}
 	}
-	slices.SortStableFunc(out.Packages, func(a, b Package) int {
+	sortPackages(out.Packages)
+	kv := values(sec[0])
+	out.Restart, out.RestartFor = parseRestart(kv)
+	out.Listed = listed(kv["listed"], now)
+	out.CanInstall, out.Broken = kv["units"] == "yes", kv["broken"] != ""
+	out.Run = parseRun(values(sec[1]), sec[2])
+	return out, true
+}
+
+// sortPackages puts security updates first.
+func sortPackages(list []Package) {
+	slices.SortStableFunc(list, func(a, b Package) int {
 		if a.Security != b.Security {
 			if a.Security {
 				return -1
@@ -172,14 +215,14 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	kv := values(sec[0])
-	out.Restart, out.RestartFor = parseRestart(kv)
-	if at := number(kv["listed"]); at > 0 && at < 1<<40 && !time.Unix(at, 0).After(now.Add(time.Minute)) {
-		out.Listed = time.Unix(at, 0).UTC()
+}
+
+// listed is when the package list was refreshed, or zero.
+func listed(v string, now time.Time) time.Time {
+	if at := number(v); at > 0 && at < 1<<40 && !time.Unix(at, 0).After(now.Add(time.Minute)) {
+		return time.Unix(at, 0).UTC()
 	}
-	out.CanInstall, out.Broken = kv["units"] == "yes", kv["broken"] != ""
-	out.Run = parseRun(values(sec[1]), sec[2])
-	return out, true
+	return time.Time{}
 }
 
 // parseRun reads the unit, or once it is gone apt's own history, which knows
@@ -229,19 +272,33 @@ func parseRun(unit map[string]string, history string) UpdateRun {
 // Choice is a package and the version the user was shown.
 type Choice struct{ Name, Version string }
 
-// chosen turns the choices into the script's lines, ended by an empty one.
-func chosen(list []Choice) ([]string, error) {
+// chosen turns the choices into the script's lines, ended by an empty one. A
+// manager that only updates everything takes none.
+func chosen(manager string, list []Choice) ([]string, error) {
+	arg := func(c Choice) string {
+		if !packageName.MatchString(c.Name) || !version.MatchString(c.Version) {
+			return ""
+		}
+		return c.Name + "=" + c.Version
+	}
+	if m, ok := managers[manager]; ok {
+		arg = m.arg
+		if len(list) == 0 { // the script refuses it where single ones are chosen
+			return []string{""}, nil
+		}
+	}
 	if len(list) == 0 || len(list) > maxPackages {
 		return nil, ErrInput
 	}
 	args := make([]string, 0, len(list)+1)
 	seen := map[string]bool{}
 	for _, c := range list {
-		if !packageName.MatchString(c.Name) || !version.MatchString(c.Version) || seen[c.Name] {
+		a := arg(c)
+		if a == "" || seen[c.Name] {
 			return nil, ErrInput
 		}
 		seen[c.Name] = true
-		args = append(args, c.Name+"="+c.Version)
+		args = append(args, a)
 	}
 	return append(args, ""), nil
 }
@@ -249,17 +306,30 @@ func chosen(list []Choice) ([]string, error) {
 // plan asks the host what installing list would change. Every choice must be in
 // it as it was shown.
 func (s *Service) plan(ctx context.Context, c *conn, list []Choice) (Plan, error) {
-	args, err := chosen(list)
+	args, err := chosen(c.probe.packages, list)
 	if err != nil {
 		return Plan{}, err
 	}
-	res, err := s.run(ctx, c, sshx.ToolUpdatePlan, args, nil)
+	other, isOther := managers[c.probe.packages]
+	var res sshx.ToolResult
+	if isOther {
+		if !s.canRoot(c) {
+			return Plan{}, ErrNeedsRoot
+		}
+		res, err = s.root(ctx, c, other.plan, true, args, nil)
+	} else {
+		res, err = s.run(ctx, c, sshx.ToolUpdatePlan, args, nil)
+	}
 	if err != nil {
 		return Plan{}, err
 	}
 	switch res.Status {
 	case 0:
 	case 49:
+	case 43:
+		return Plan{}, ErrInput
+	case 47: // the lists could not be fetched
+		return Plan{}, ErrFailed
 	default:
 		return Plan{}, ErrUnavailable
 	}
@@ -278,13 +348,28 @@ func (s *Service) plan(ctx context.Context, c *conn, list []Choice) (Plan, error
 		}
 		return out, nil
 	}
-	pkgs, ok := parsePlan(text)
-	if !ok {
-		return Plan{}, sshx.ErrToolOutput
-	}
 	planned := map[Choice]bool{}
-	for _, x := range pkgs {
-		planned[Choice{x.Name, x.New}] = true
+	var pkgs []Package
+	var ok bool
+	if isOther {
+		var picked []Choice
+		_, installed, _ := strings.Cut(p.s, "@@LRT:installed@@\n")
+		if pkgs, picked, ok = other.parse(text, installed); !ok {
+			if c.probe.packages == "pacman" { // it asks something, or refuses
+				return Plan{Packages: []Package{}, Conflicts: pacmanSays(text)}, nil
+			}
+			return Plan{}, sshx.ErrToolOutput
+		}
+		for _, x := range picked {
+			planned[x] = true
+		}
+	} else {
+		if pkgs, ok = parsePlan(text); !ok {
+			return Plan{}, sshx.ErrToolOutput
+		}
+		for _, x := range pkgs {
+			planned[Choice{x.Name, x.New}] = true
+		}
 	}
 	for _, x := range list {
 		if !planned[x] {
@@ -294,14 +379,23 @@ func (s *Service) plan(ctx context.Context, c *conn, list []Choice) (Plan, error
 	return Plan{Packages: pkgs, Hash: sum(text)}, nil
 }
 
-// PlanUpdates says what installing list would change. It needs no root.
-func (s *Service) PlanUpdates(ctx context.Context, who Caller, list []Choice) (Plan, error) {
-	if _, err := chosen(list); err != nil {
-		return Plan{}, err
+// pacmanSays are the lines of a plan that are no packages.
+func pacmanSays(text string) []string {
+	out := []string{}
+	for line := range strings.Lines(text) {
+		if !strings.HasPrefix(line, "@") && strings.TrimSpace(line) != "" && len(out) < 20 {
+			out = append(out, short(strings.TrimSpace(line)))
+		}
 	}
+	return out
+}
+
+// PlanUpdates says what installing list would change. With apt it needs no
+// root.
+func (s *Service) PlanUpdates(ctx context.Context, who Caller, list []Choice) (Plan, error) {
 	var out Plan
 	err := s.with(ctx, who, false, func(c *conn) error {
-		if c.probe.packages != "apt-get" {
+		if !updatable(c) {
 			return ErrUnavailable
 		}
 		if err := s.viewed(ctx, c, "updates"); err != nil {
@@ -324,6 +418,8 @@ func updateStatus(status int) error {
 		return ErrUnavailable
 	case 43:
 		return ErrInput
+	case 47:
+		return ErrFailed
 	case 45:
 		return ErrBusy
 	case 46:
@@ -335,19 +431,27 @@ func updateStatus(status int) error {
 // RefreshUpdates starts reading the package lists again on the host.
 func (s *Service) RefreshUpdates(ctx context.Context, who Caller, confirm Confirm) error {
 	return s.asRoot(ctx, who, confirm, map[string]any{"tool": "updates", "action": "refresh", "object": "package lists"},
-		true, func(*conn, map[string]any) (sshx.ToolOp, []string, error) { return sshx.ToolUpdateRefresh, nil, nil })
+		true, func(c *conn, _ map[string]any) (sshx.ToolOp, []string, error) {
+			if m, ok := managers[c.probe.packages]; ok {
+				if m.refresh == "" { // pacman: a list without the upgrade breaks the next package
+					return "", nil, ErrUnavailable
+				}
+				return m.refresh, nil, nil
+			}
+			return sshx.ToolUpdateRefresh, nil, nil
+		})
 }
 
 // InstallUpdates starts the installation of list, which must still be the plan
 // hash names. removals: the user confirmed that packages go away. It returns
 // once the host has started it; Updates tells how it goes on.
 func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice, hash string, removals bool, confirm Confirm) error {
-	args, err := chosen(list)
-	if err != nil {
-		return err
-	}
 	details := map[string]any{"tool": "updates", "action": "install", "object": "packages"}
 	return s.asRoot(ctx, who, confirm, details, true, func(c *conn, details map[string]any) (sshx.ToolOp, []string, error) {
+		args, err := chosen(c.probe.packages, list)
+		if err != nil {
+			return "", nil, err
+		}
 		p, err := s.plan(ctx, c, list)
 		if err != nil {
 			return "", nil, err
@@ -381,6 +485,10 @@ func (s *Service) InstallUpdates(ctx context.Context, who Caller, list []Choice,
 		if more := len(p.Packages) - len(names); more > 0 {
 			details["packages_more"] = more
 		}
+		details["manager"] = c.probe.packages
+		if m, ok := managers[c.probe.packages]; ok {
+			return m.install, append([]string{hash}, args...), nil
+		}
 		return sshx.ToolUpdateInstall, append([]string{hash, word}, args...), nil
 	})
 }
@@ -400,12 +508,18 @@ func (s *Service) PowerHost(ctx context.Context, who Caller, off bool, confirm C
 		})
 }
 
+// updatable reports whether Lumarack knows the host's package manager.
+func updatable(c *conn) bool {
+	_, ok := managers[c.probe.packages]
+	return ok || c.probe.packages == "apt-get"
+}
+
 // asRoot runs a change of the whole system: prepare names the script and its
 // input, or refuses.
-func (s *Service) asRoot(ctx context.Context, who Caller, confirm Confirm, details map[string]any, apt bool,
+func (s *Service) asRoot(ctx context.Context, who Caller, confirm Confirm, details map[string]any, packages bool,
 	prepare func(*conn, map[string]any) (sshx.ToolOp, []string, error)) error {
 	return s.changing(ctx, who, details, func(c *conn) error {
-		if !c.probe.linux || apt && c.probe.packages != "apt-get" {
+		if !c.probe.linux || packages && !updatable(c) {
 			return ErrUnavailable
 		}
 		if !s.canRoot(c) {

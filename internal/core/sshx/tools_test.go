@@ -12,6 +12,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"runtime"
 	"strings"
 	"sync"
@@ -33,7 +34,11 @@ func TestToolScripts(t *testing.T) {
 	}
 	consts := map[string]bool{}
 	entries, assigned := 0, 0
-	for _, d := range f.Decls {
+	more, err := parser.ParseFile(token.NewFileSet(), "tools_updates.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range slices.Concat(f.Decls, more.Decls) {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
 			for _, s := range g.Specs {
 				for _, n := range s.(*ast.ValueSpec).Names {
@@ -653,4 +658,43 @@ func TestRunToolRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a viewer", rbac.ErrForbidden, ToolSudoCheck, r)
+}
+
+// TestOtherUpdateScripts: dnf and zypper start only the plan that was shown,
+// and what was chosen stays an argument.
+func TestOtherUpdateScripts(t *testing.T) {
+	t.Parallel()
+	b := newToolBox(t)
+	table := "Package Arch Version Repository Size\\nUpgrading:\\n a  x86_64 2-1 updates 1 k\\n\\nTransaction Summary:\\n"
+	b.program("dnf", `echo "$*" >>"`+b.home+`/dnf.log"; printf "`+table+`"`)
+	b.program("zypper", `echo "$*" >>"`+b.home+`/zypper.log"; printf "<install-summary x>\n<to-upgrade>\n<solvable name=x>\n<description>\n</to-upgrade>\n</install-summary>\n"`)
+	b.program("systemctl", `:`)
+	b.program("systemd-run", `for a; do printf "[%s]" "$a" >>"`+b.home+`/unit.log"; done`)
+	for _, tc := range []struct {
+		plan, install ToolOp
+		log, arg      string
+		text, want    string
+	}{
+		{ToolDnfPlan, ToolDnfInstall, "dnf.log", "a-2-1.x86_64", "Upgrading:\n a x86_64 2-1 updates 1 k", "[dnf][-y][--setopt=metadata_expire=never][upgrade][$(touch pwned)][a-2-1.x86_64]"},
+		{ToolZypperPlan, ToolZypperInstall, "zypper.log", "a=1", "<to-upgrade>\n<solvable name=x>\n</to-upgrade>", "[zypper][-n][--no-refresh][install][-t][patch][$(touch pwned)][a=1]"},
+	} {
+		if r := b.run(tc.plan, "", tc.arg, ""); r.Status != 0 || strings.TrimSpace(string(r.Output)) != fmt.Sprintf("%d\n%s", len(tc.text), tc.text) {
+			t.Fatalf("%s: %d %q", tc.plan, r.Status, r.Output)
+		}
+		if r := b.run(tc.install, "", hash("x"), tc.arg, ""); r.Status != 46 || b.read("unit.log") != "" {
+			t.Errorf("%s with another plan: %d", tc.install, r.Status)
+		}
+		if r := b.run(tc.install, "", hash(tc.text), ""); r.Status != 43 {
+			t.Errorf("%s without a choice: %d", tc.install, r.Status)
+		}
+		if r := b.run(tc.install, "", hash(tc.text), "$(touch pwned)", tc.arg, ""); r.Status != 0 || !strings.HasSuffix(b.read("unit.log"), tc.want) {
+			t.Errorf("%s: %d %s", tc.install, r.Status, b.read("unit.log"))
+		}
+		if err := os.WriteFile(filepath.Join(b.home, "unit.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.read("pwned") != "" {
+		t.Error("a value ran")
+	}
 }

@@ -249,6 +249,60 @@ describe('updates', () => {
   });
 });
 
+describe('a rolling release', () => {
+  const rolling = { ...updates(), manager: 'pacman', mode: 'full', rootPlan: true, known: true, hasSecurity: false, configFiles: ['/etc/pam.d/other.pacnew'], packages: [pkg('base', false)] };
+
+  it('offers everything or nothing, and asks for sudo before the plan', async () => {
+    const { server } = await openPage({ [`POST ${base}/updates`]: ok(rolling) });
+    await go('Updates');
+    await screen.findByText('/etc/pam.d/other.pacnew');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Security/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Update everything' }));
+    expect(sudoField()).toBeTruthy();
+    expect(server.calls.some((c) => c.path.endsWith('/updates/plan'))).toBe(false);
+  });
+
+  it('plans and installs without a choice of packages', async () => {
+    const { server } = await openPage({
+      [`POST ${base}`]: ok(overview({ seconds: 300 })),
+      [`POST ${base}/updates`]: ok(rolling),
+      [`POST ${base}/updates/plan`]: ok({ packages: [pkg('base', false)], hash: 'p1', conflicts: [] }),
+      [`POST ${base}/updates/install`]: { status: 204 },
+    });
+    await go('Updates');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Update everything' }));
+    await screen.findByRole('dialog');
+    expect(server.bodyOf('POST', `${base}/updates/plan`)).toEqual({ packages: [] });
+    await fireEvent.click(dialog().getByRole('button', { name: 'Install' }));
+    await settle();
+    expect(server.bodyOf('POST', `${base}/updates/install`)).toEqual({ packages: [], hash: 'p1', removals: false, confirm: { host: '', critical: false } });
+  });
+});
+
+describe('power', () => {
+  it('is on every host page and warns before a shutdown that Lumarack cannot undo', async () => {
+    const { server } = await openPage({ [`POST ${base}`]: ok(overview({ seconds: 300 }, { packages: 'none' })), [`POST ${base}/shut-down`]: { status: 204 } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Shut down…' }));
+    await screen.findByRole('dialog');
+    const text = document.querySelector('[role="dialog"]')!.textContent;
+    expect(text).toMatch(/Lumarack cannot turn it on again|This host has a BMC/);
+    const submit = dialog().getByRole('button', { name: 'Shut down server' });
+    expect(submit).toHaveProperty('disabled', true);
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fireEvent.click(submit);
+    await screen.findByText('The server is shutting down.');
+    expect(server.bodyOf('POST', `${base}/shut-down`)).toEqual({ confirm: { host: '', critical: true } });
+  });
+
+  it('says why it cannot be used', async () => {
+    await openPage({ [`POST ${base}`]: ok(overview({}, { mayChange: false, policy: 'view' })) });
+    const button = await screen.findByRole('button', { name: 'Power' });
+    await waitFor(() => expect(button.getAttribute('aria-disabled') ?? String((button as HTMLButtonElement).disabled)).toBe('true'));
+  });
+});
+
 describe('logs', () => {
   it('lists files, refuses what is no text, and asks for sudo where root is needed', async () => {
     const file = (path: string, more: object = {}) => ({ path: `/var/log/${path}`, size: 10, changed: '2026-12-24T09:00:00Z', readable: true, kind: 'text', ...more });

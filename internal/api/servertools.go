@@ -36,7 +36,7 @@ type ServerTools interface {
 	Vitals(ctx context.Context, who servertools.Caller) (servertools.Vitals, error)
 	LogFiles(ctx context.Context, who servertools.Caller) (servertools.LogFiles, error)
 	LogFile(ctx context.Context, who servertools.Caller, q servertools.LogFileQuery) (servertools.Log, error)
-	Updates(ctx context.Context, who servertools.Caller) (servertools.Updates, error)
+	Updates(ctx context.Context, who servertools.Caller, fresh bool) (servertools.Updates, error)
 	PlanUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice) (servertools.Plan, error)
 	RefreshUpdates(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
 	InstallUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice, hash string, removals bool, c servertools.Confirm) error
@@ -811,15 +811,23 @@ func toPackages(list []servertools.Package) []packageJSON {
 }
 
 func (h *serverToolHandlers) updates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
-	u, err := h.s.Updates(r.Context(), who)
+	var in struct {
+		// Fresh asks the servers of pacman, as root, beside the system's list.
+		Fresh bool `json:"fresh"`
+	}
+	if r.ContentLength != 0 && !decodeJSONMax(w, r, &in, 1<<10) {
+		return
+	}
+	u, err := h.s.Updates(r.Context(), who, in.Fresh)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"supported": u.Supported, "manager": u.Manager, "packages": toPackages(u.Packages),
+	writeJSON(w, http.StatusOK, map[string]any{"supported": u.Supported, "manager": u.Manager, "mode": string(u.Mode),
+		"rootPlan": u.RootPlan, "known": u.Known, "hasSecurity": u.HasSecurity, "configFiles": append([]string{}, u.ConfigFiles...), "packages": toPackages(u.Packages),
 		"new": u.New, "removed": u.Removed, "listed": stamp(u.Listed), "restart": string(u.Restart), "restartFor": u.RestartFor,
 		"canInstall": u.CanInstall, "broken": u.Broken, "run": map[string]any{"state": u.Run.State, "kind": u.Run.Kind, "exit": u.Run.Exit,
-			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages}})
+			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages, "again": u.Run.Again}})
 }
 
 type choiceJSON struct {

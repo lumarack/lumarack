@@ -185,7 +185,11 @@ const (
 	// toolRestart says whether the system asks for a restart. Without the
 	// file, "no" is an answer only where something would have made it.
 	toolRestart = `r=unknown; if [ -f /run/reboot-required ] || [ -f /var/run/reboot-required ]; then r=yes; ` +
-		`elif [ -x /usr/share/update-notifier/notify-reboot-required ] || [ -f /etc/kernel/postinst.d/unattended-upgrades ]; then r=no; fi; ` +
+		`elif [ -x /usr/share/update-notifier/notify-reboot-required ] || [ -f /etc/kernel/postinst.d/unattended-upgrades ]; then r=no; ` +
+		`elif [ -f /run/reboot-needed ] || [ -f /var/run/reboot-needed ]; then r=yes; elif command -v zypper >/dev/null; then r=no; ` +
+		`elif command -v pacman >/dev/null && [ -d /usr/lib/modules ]; then if [ -d "/usr/lib/modules/$(uname -r)" ]; then r=no; else r=yes; fi; ` +
+		`elif command -v dnf >/dev/null; then x=$(rpm -q kernel-core --qf "%{INSTALLTIME} %{VERSION}-%{RELEASE}.%{ARCH}\n" 2>/dev/null </dev/null | sort -n | tail -n 1); ` +
+		`case "$x" in [0-9]*" $(uname -r)") ;; [0-9]*) r=yes;; esac; fi; ` +
 		`k restart "$r"; k restartfor "$(sort -u /run/reboot-required.pkgs 2>/dev/null | head -n 30 | tr "\n" " ")"; `
 
 	// The figures of the host page, taken twice, a second apart. Processes by
@@ -324,8 +328,20 @@ const (
 	ToolUpdateInstall   ToolOp = "update_install" // SHA-256 of the plan, "remove" or "", then as the plan
 	ToolReboot          ToolOp = "reboot"
 	ToolPoweroff        ToolOp = "poweroff"
-	ToolLogFiles        ToolOp = "log_files"
-	ToolLogFile         ToolOp = "log_file" // path, lines, inode, offset, search
+	// The same for the other package managers (tools_updates.go).
+	ToolDnfUpdates    ToolOp = "dnf_updates"
+	ToolDnfPlan       ToolOp = "dnf_plan"
+	ToolDnfRefresh    ToolOp = "dnf_refresh"
+	ToolDnfInstall    ToolOp = "dnf_install"
+	ToolZypperUpdates ToolOp = "zypper_updates"
+	ToolZypperPlan    ToolOp = "zypper_plan"
+	ToolZypperRefresh ToolOp = "zypper_refresh"
+	ToolZypperInstall ToolOp = "zypper_install"
+	ToolPacmanUpdates ToolOp = "pacman_updates"
+	ToolPacmanPlan    ToolOp = "pacman_plan"
+	ToolPacmanInstall ToolOp = "pacman_install"
+	ToolLogFiles      ToolOp = "log_files"
+	ToolLogFile       ToolOp = "log_file" // path, lines, inode, offset, search
 )
 
 // toolScripts are the only commands RunTool runs. TestToolScripts checks that
@@ -351,6 +367,17 @@ var toolScripts = map[ToolOp]string{
 	ToolUpdateInstall:   toolUpdateInstall,
 	ToolReboot:          toolReboot,
 	ToolPoweroff:        toolPoweroff,
+	ToolDnfUpdates:      toolDnfUpdates,
+	ToolDnfPlan:         toolDnfPlan,
+	ToolDnfRefresh:      toolDnfRefresh,
+	ToolDnfInstall:      toolDnfInstall,
+	ToolZypperUpdates:   toolZypperUpdates,
+	ToolZypperPlan:      toolZypperPlan,
+	ToolZypperRefresh:   toolZypperRefresh,
+	ToolZypperInstall:   toolZypperInstall,
+	ToolPacmanUpdates:   toolPacmanUpdates,
+	ToolPacmanPlan:      toolPacmanPlan,
+	ToolPacmanInstall:   toolPacmanInstall,
 	ToolLogFiles:        toolLogFiles,
 	ToolLogFile:         toolLogFile,
 }
@@ -359,7 +386,8 @@ var toolScripts = map[ToolOp]string{
 // change_server_tools.
 func (op ToolOp) Changes() bool {
 	switch op {
-	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff:
+	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff,
+		ToolDnfRefresh, ToolDnfInstall, ToolZypperRefresh, ToolZypperInstall, ToolPacmanInstall:
 		return true
 	}
 	return false
@@ -370,7 +398,8 @@ func (op ToolOp) Changes() bool {
 func (op ToolOp) AsRoot() bool {
 	switch op {
 	case ToolContainers, ToolContainerLogs, ToolContainerChange, ToolUnitChange, ToolJournal, ToolSystemCron, ToolSudoCheck,
-		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff, ToolLogFiles, ToolLogFile:
+		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff, ToolLogFiles, ToolLogFile,
+		ToolDnfPlan, ToolDnfRefresh, ToolDnfInstall, ToolZypperPlan, ToolZypperRefresh, ToolZypperInstall, ToolPacmanUpdates, ToolPacmanPlan, ToolPacmanInstall:
 		return true
 	}
 	return false
