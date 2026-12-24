@@ -103,6 +103,12 @@ type Config struct {
 	// Recordings records terminals and plays recordings back (T8.D3);
 	// nil records no terminal and answers 500 on its routes (tests).
 	Recordings Recordings
+	// RecordingsDir is where the recordings are stored, shown to instance
+	// admins.
+	RecordingsDir string
+	// DesktopOpenFolder opens a folder of this computer in the file manager
+	// (desktop mode only).
+	DesktopOpenFolder func(dir string) error
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// Runs previews and runs commands on many hosts (T9.3b); nil answers
@@ -512,7 +518,11 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Inventory != nil {
 		th.mx.hosts = s.cfg.Inventory
 	}
-	(&recordingHandlers{rec: s.cfg.Recordings, logger: s.logger}).register(rt)
+	recH := &recordingHandlers{rec: s.cfg.Recordings, logger: s.logger, dir: s.cfg.RecordingsDir}
+	if s.cfg.Desktop != nil {
+		recH.open = s.cfg.DesktopOpenFolder
+	}
+	recH.register(rt)
 	(&layoutHandlers{layouts: s.cfg.Layouts, logger: s.logger}).register(rt)
 	(&runHandlers{runs: s.cfg.Runs, macros: s.cfg.Macros, logger: s.logger}).register(rt)
 	(&macroHandlers{macros: s.cfg.Macros, prefs: s.cfg.MacroPrefs, logger: s.logger}).register(rt)

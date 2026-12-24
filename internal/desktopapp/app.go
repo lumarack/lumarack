@@ -87,6 +87,9 @@ type Options struct {
 	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
 	// the route out.
 	OpenLink func(string) error
+	// OpenFolder shows a folder in the file manager (desktop.OpenFolder);
+	// nil leaves the button out.
+	OpenFolder func(string) error
 	// Clipboard reads the clipboard's text for a paste with the right mouse
 	// button (api.Config DesktopClipboard); nil leaves the route out.
 	Clipboard func(ctx context.Context) (string, error)
@@ -338,12 +341,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
 		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:       ssh,
-		Telnet:          telnet,
-		Remote:          remote,
-		Assistant:       compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
-		RDPClient:       rdp,
-		Recordings:      recordings,
+		Terminals:     ssh,
+		Telnet:        telnet,
+		Remote:        remote,
+		Assistant:     compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
+		RDPClient:     rdp,
+		Recordings:    recordings,
+		RecordingsDir: compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
 		Runs:            runs,
 		Runbooks:        runbooks,
 		RunbookRuns:     runs,

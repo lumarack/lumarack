@@ -393,6 +393,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Remote:         remote,
 		Assistant:      compose.Assistant(telnetCfg),
 		Recordings:     recordings,
+		RecordingsDir:  compose.RecordingsDir(cfg.dataDir),
 		Runs:           runs,
 		Layouts:        userPrefs,
 		Macros:         macro.New(db.DB, auditLog),

@@ -268,6 +268,7 @@ var teamWithheld = []string{
 	"POST /api/vault/recovery-key",
 	"POST /api/vault/recovery-key/revoke",
 	"POST /api/confirm/provider",
+	"GET /api/recordings/folder",
 	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/reveal",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",

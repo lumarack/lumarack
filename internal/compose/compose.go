@@ -234,6 +234,15 @@ func (s Snapshots) OpenBackupFile(name string) (io.ReadCloser, ie.BackupFile, er
 // (T8.D3).
 const RecordingsDirName = "recordings"
 
+// RecordingsDir is the absolute path of the recordings in dataDir.
+func RecordingsDir(dataDir string) string {
+	dir := filepath.Join(dataDir, RecordingsDirName)
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
+}
+
 // StartRecordings builds the terminal recording service (T8.D3) on
 // <dataDir>/recordings, closes the recordings a previous process left
 // running, and purges expired recordings every recording.PurgeInterval

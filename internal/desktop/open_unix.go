@@ -65,6 +65,15 @@ func OpenLink(u string) error {
 	return openURL(u)
 }
 
+// OpenFolder shows dir, a folder of this app, in the file manager. The path is
+// absolute, so it cannot be read as an option.
+func OpenFolder(dir string) error {
+	if err := checkFolder(dir); err != nil {
+		return err
+	}
+	return openDir(dir)
+}
+
 // OpenReleasePage opens a Lumarack release page in the default browser.
 func OpenReleasePage(u string) error {
 	if err := checkReleaseURL(u); err != nil {

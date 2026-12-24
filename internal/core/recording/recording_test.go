@@ -318,7 +318,7 @@ func TestRecordRoundTrip(t *testing.T) {
 	if bytes.Contains(raw, []byte("MARKER")) || bytes.Contains(raw, []byte("version")) {
 		t.Error("the recording is readable on disk")
 	}
-	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), false)
+	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), UsePlay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestReadAccess(t *testing.T) {
 	ctx := t.Context()
 	mine := e.record(t, e.oper, e.lab, "hello")
 	e.record(t, e.oth, e.lab, "other")
-	if _, _, err := e.s.Read(ctx, e.admin, e.ws, mine, true); err != nil {
+	if _, _, err := e.s.Read(ctx, e.admin, e.ws, mine, UseDownload); err != nil {
 		t.Errorf("admin = %v", err)
 	}
 	if read := e.last(t, ActionRead); read.details["mode"] != "download" {
@@ -387,14 +387,14 @@ func TestReadAccess(t *testing.T) {
 		"unknown":        {e.oper, id.New()},
 		"bad id":         {e.oper, "../x"},
 	} {
-		if _, data, err := e.s.Read(ctx, c.actor, e.ws, c.id, false); !errors.Is(err, ErrNotFound) || data != nil {
+		if _, data, err := e.s.Read(ctx, c.actor, e.ws, c.id, UsePlay); !errors.Is(err, ErrNotFound) || data != nil {
 			t.Errorf("%s = %v, want ErrNotFound", name, err)
 		}
 		if read := e.last(t, ActionRead); read.result != "failure" {
 			t.Errorf("%s not audited: %+v", name, read)
 		}
 	}
-	if _, _, err := e.s.Read(ctx, "stranger", e.ws, mine, false); !errors.Is(err, rbac.ErrNotMember) {
+	if _, _, err := e.s.Read(ctx, "stranger", e.ws, mine, UsePlay); !errors.Is(err, rbac.ErrNotMember) {
 		t.Errorf("non-member = %v", err)
 	}
 	if l, err := e.s.List(ctx, e.oper, e.ws); err != nil || len(l) != 1 || l[0].ID != mine {
@@ -407,7 +407,7 @@ func TestReadAccess(t *testing.T) {
 		t.Errorf("viewer list = %d, %v", len(l), err)
 	}
 	e.vault.Seal()
-	if _, _, err := e.s.Read(ctx, e.oper, e.ws, mine, false); !errors.Is(err, vault.ErrSealed) {
+	if _, _, err := e.s.Read(ctx, e.oper, e.ws, mine, UsePlay); !errors.Is(err, vault.ErrSealed) {
 		t.Errorf("sealed = %v", err)
 	}
 }
@@ -420,7 +420,7 @@ func TestTampering(t *testing.T) {
 	e.setMode(t, ModeAll)
 	ctx := t.Context()
 	read := func(recID string) error {
-		_, _, err := e.s.Read(ctx, e.admin, e.ws, recID, false)
+		_, _, err := e.s.Read(ctx, e.admin, e.ws, recID, UsePlay)
 		return err
 	}
 	a := e.record(t, e.oper, e.lab, "aaaa")
@@ -500,7 +500,7 @@ func TestFailClosed(t *testing.T) {
 	if err := r.Close("recording_failed"); err != nil {
 		t.Fatal(err)
 	}
-	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), false)
+	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), UsePlay)
 	if err != nil || info.Status != "failed" || int64(len(data)) > 4<<10 {
 		t.Fatalf("limited recording = %+v, %d bytes, %v", info, len(data), err)
 	}
@@ -585,13 +585,13 @@ func TestRecover(t *testing.T) {
 	r.mu.Unlock()
 	<-r.flushed
 
-	if _, _, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), false); !errors.Is(err, ErrInProgress) {
+	if _, _, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), UsePlay); !errors.Is(err, ErrInProgress) {
 		t.Errorf("running = %v, want ErrInProgress", err)
 	}
 	if n, err := e.s.Recover(ctx); err != nil || n != 1 {
 		t.Fatalf("Recover = %d, %v", n, err)
 	}
-	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), false)
+	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), UsePlay)
 	if err != nil || info.Status != "incomplete" || !bytes.Contains(data, []byte("before the crash")) {
 		t.Fatalf("recovered = %+v, %q, %v", info, data, err)
 	}
@@ -679,7 +679,7 @@ func TestLargeRecording(t *testing.T) {
 		want.WriteString(o)
 	}
 	recID := e.record(t, e.oper, e.lab, outs...)
-	_, data, err := e.s.Read(t.Context(), e.oper, e.ws, recID, false)
+	_, data, err := e.s.Read(t.Context(), e.oper, e.ws, recID, UsePlay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +720,7 @@ func TestRecoverRefusesResetRow(t *testing.T) {
 		cut, ActionRecording, recID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.s.Read(ctx, e.admin, e.ws, recID, false); !errors.Is(err, ErrTampered) {
+	if _, _, err := e.s.Read(ctx, e.admin, e.ws, recID, UsePlay); !errors.Is(err, ErrTampered) {
 		t.Errorf("read = %v, want ErrTampered", err)
 	}
 }
@@ -747,7 +747,7 @@ func TestFailedWriteReadable(t *testing.T) {
 	if err := r.Close("recording_failed"); err != nil {
 		t.Fatal(err)
 	}
-	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), false)
+	info, data, err := e.s.Read(ctx, e.oper, e.ws, r.ID(), UsePlay)
 	if err != nil || info.Status != "failed" || !bytes.Contains(data, []byte("before the error")) {
 		t.Fatalf("read = %+v, %q, %v", info, data, err)
 	}
@@ -767,13 +767,13 @@ func TestReadSlots(t *testing.T) {
 			t.Fatalf("read %d refused", i+1)
 		}
 	}
-	if _, _, err := e.s.Read(t.Context(), e.oper, e.ws, recID, false); !errors.Is(err, ErrBusy) {
+	if _, _, err := e.s.Read(t.Context(), e.oper, e.ws, recID, UsePlay); !errors.Is(err, ErrBusy) {
 		t.Errorf("third read = %v, want ErrBusy", err)
 	}
 	if ev := e.last(t, ActionRead); ev.result != "failure" || ev.details["reason"] != "busy" {
 		t.Errorf("event = %+v", ev)
 	}
-	if _, _, err := e.s.Read(t.Context(), e.admin, e.ws, recID, false); err != nil {
+	if _, _, err := e.s.Read(t.Context(), e.admin, e.ws, recID, UsePlay); err != nil {
 		t.Errorf("another user = %v", err)
 	}
 	e.s.releaseRead(e.oper)

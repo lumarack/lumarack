@@ -44,7 +44,8 @@ var serverOnly = map[string]string{
 // desktopOnly are the fields only the desktop sets.
 var desktopOnly = map[string]string{
 	"Desktop": "desktop mode", "DesktopOpen": "the default browser", "DesktopOpenLink": "the default browser",
-	"DesktopClipboard": "this computer's clipboard", "DesktopWindows": "secondary windows",
+	"DesktopOpenFolder": "this computer's file manager",
+	"DesktopClipboard":  "this computer's clipboard", "DesktopWindows": "secondary windows",
 	"DesktopOrigin": "the WebView's origin", "DesktopDirectSockets": "macOS and Linux",
 	"DesktopSaveDialog": "the system's Save panel", "DesktopListen": "port forwards on loopback",
 	"Team": "team servers", "Forwards": "port forwards on loopback", "Serial": "this computer's ports",
@@ -79,7 +80,7 @@ func TestDesktopOffersWhatTheServerDoes(t *testing.T) {
 	app, err := Open(t.Context(), Options{DataDir: dir, Keychain: &memKeychain{items: map[string][]byte{}},
 		RedfishInterval: -1, UI: fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Version: "0.0.1", Listener: ln, OpenURL: open,
-		OpenLink: open, OpenRelease: open, Clipboard: text, ChooseFolder: text, Windows: stubWindows{},
+		OpenLink: open, OpenFolder: open, OpenRelease: open, Clipboard: text, ChooseFolder: text, Windows: stubWindows{},
 		SaveDialog:           func(context.Context, string) (string, error) { return "", nil },
 		ConfirmLocalTerminal: func(context.Context) (bool, error) { return false, nil }})
 	if err != nil {

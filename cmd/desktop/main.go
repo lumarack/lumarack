@@ -124,7 +124,7 @@ func run() error {
 
 	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
 		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
-		OpenRelease: desktop.OpenReleasePage, Windows: windows, LaunchEnv: launchEnv}
+		OpenRelease: desktop.OpenReleasePage, OpenFolder: desktop.OpenFolder, Windows: windows, LaunchEnv: launchEnv}
 	opts.ChooseFolder = chooseFolder(app)
 	opts.Clipboard = clipboardText(pasteAsked(app), app.Clipboard.Text)
 	platformCore(app, &opts)

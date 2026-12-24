@@ -40,6 +40,14 @@ func OpenLink(u string) error {
 	return shellOpen(u)
 }
 
+// OpenFolder shows dir, a folder of this app, in Explorer.
+func OpenFolder(dir string) error {
+	if err := checkFolder(dir); err != nil {
+		return err
+	}
+	return shellOpen(dir)
+}
+
 // shellOpen hands u to ShellExecuteW's "open" verb.
 func shellOpen(u string) error {
 	verb, err := windows.UTF16PtrFromString("open")
