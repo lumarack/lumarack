@@ -202,8 +202,22 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 - **Where:** `<data-dir>/recordings/<id>.lrrec`, created `0700`. Each file is encrypted under its own key, which the vault keeps; without the unseal secret, the files reveal nothing.
 - **Bounds (fixed):** 32 MiB of recording and 24 hours per terminal, 16 GiB for all recordings, and at least 1 GiB free on the disk. A terminal that must be recorded is refused when recording cannot start, and ends when its recording fails or reaches a limit. It never continues unrecorded.
 - **Retention:** per workspace, 1 to 3650 days (default 90). Expired recordings are deleted hourly while the vault is unsealed, audited as `recording.purge`. Recordings are never deleted for space: when the 16 GiB is reached, lower the retention.
+- **What is in them:** what appeared on the screen, which includes commands as you typed them, but not a password typed at a hidden prompt.
+- **As text:** **Download as text** gives the output without colours and control sequences; **Download** gives the original for a player. Instance admins see the folder on the page, and the desktop app can open it.
 - **Who reads them:** workspace admins can read every recording in the workspace, and every user can read their own. Each playback and download is audited as `ssh.recording.read`. The SHA-256 of each file is in its `ssh.recording` end event, and a file that no longer matches is refused as changed.
 - **Backups:** database backups hold the recordings' rows and keys but not the files. To keep recordings across a restore, copy `recordings/` along with the database.
+
+## Server tools
+
+**Server tools** shows what runs on a Linux host, in a pane beside its terminals: Docker containers, systemd services, cron jobs and logs. Open it from the host's menu, its details or the toolbar of its terminal.
+
+- **Off until a workspace admin turns it on**, for viewing only or also for changes. Admins and operators may use it, folder members on the hosts they may connect to; viewers may not, because logs and cron jobs can hold secrets.
+- **It uses the host's saved login** and never asks for a sudo password. If the login is root, or `sudo` works without a password for every command, services can be started and stopped and every log is shown. Otherwise those are read-only, with what the login itself may see. Lumarack finds out with `sudo -n true`; for a user without any sudo rights this leaves a line in the host's log.
+- **Docker:** containers with their state, image and ports, their logs, and start, stop and restart. The login needs to be in the `docker` group, root, or to have sudo as above. Nothing is deleted or created, and environment variables are not shown. Rootless Docker and Podman are not supported yet.
+- **Services:** state, search, failed ones, and start, stop, restart, enable and disable. Before you stop something your connection may depend on, such as SSH or the network, Lumarack warns you.
+- **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
+- **Logs:** the systemd journal by service, time, priority and text, and the logs of containers. **Follow** asks every 3 seconds; nothing stays running on the host.
+- **On prod hosts** every change asks you to type `prod`. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
 
 ## Telnet
 
@@ -301,6 +315,12 @@ An admin of the workspace can type a host's login where it is needed: in **New h
 
 Selecting text in a terminal copies it, and the right mouse button pastes; both can be turned off. A program that uses the mouse itself (vim, tmux) gets the clicks: hold Shift to select and to paste. If your browser does not let a page read the clipboard, paste with Ctrl+Shift+V (Cmd+V on a Mac). A paste with line breaks always asks first.
 
+The search box at the top finds a setting by its name, its explanation or its section. Under **Hosts** you can hide recent hosts and favourites in the host tree and clear the recent hosts. A paste with line breaks shows its text first, and you can change it there.
+
+## Showing a stored password
+
+Revealing a stored password or key asks who you are first: the vault passphrase in the desktop app; on a server your password, with a code if you use two-factor login, your directory password, or a new sign-in at your provider. This holds for 5 minutes in the same session. An account with none of these cannot reveal.
+
 ## Audit log and reports
 
 **Audit log**, in the menu under your user name, shows who did what and when, with filters for time, user, action, host and result. Workspace admins see their workspace; instance admins see every workspace and what belongs to none, such as sign-ins. **Export** saves what the filters show as CSV or JSON lines, up to 100,000 events, and is itself recorded. **Check the log** (instance admins) recomputes the hash chain; to notice a log that was replaced as a whole, compare the anchor outside the server ([Verifying an export](#verifying-an-export)).
@@ -318,6 +338,7 @@ Some features are off until someone turns them on, or are open only to some role
 - **Folder-scoped members**: under **Members**, set **Access scope** to **Folders only** (when adding a member, or with **Access of** the user), then add grants per folder as viewer or operator. A grant's **Run commands** box is the Run command permission for that folder.
 - **Scheduled scans** (**Discover devices**, **Scheduled scans**, **Schedule a scan**): only workspace admins create and change them; operators can see them. Add a scan range first. A schedule acts for the admin who last saved it and pauses when that person is no longer a workspace admin.
 - **Host statistics**: off unless set. Set **Host statistics** to **On** in a host's or folder's **Settings**. Terminals on those hosts then run a fixed, read-only command every 5 seconds.
+- **Server tools** (Docker, services, cron and logs of a Linux host): off until a workspace admin turns them on, for viewing or also for changes. Operators and admins use them. See [Server tools](#server-tools).
 - **Port forwards** (desktop app only): **Forward a port** under an SSH endpoint of a host. The forward listens on `127.0.0.1` on your computer.
 - **Serial console** (desktop app only): the **Serial console…** button above the host tree, for operators and admins. On Linux your user needs access to the device, usually through the `dialout` group (`uucp` on some distributions); sign in again after joining it.
 - **Local terminal** (desktop app only): shells of this computer (PowerShell, Command Prompt, WSL distributions, Git Bash; on Linux your login shell) in the same tabs and splits as hosts. Off until you turn it on under **Settings**; the operating system then asks in its own dialog. A shell has your rights on this computer.

@@ -39,12 +39,12 @@ The compose files, the reverse-proxy example and the ACME deploy hook come from 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
 cd /opt/lumarack
-sudo git checkout v0.14.0-rc.1   # the release you verify below
+sudo git checkout v0.15.0-rc.1   # the release you verify below
 sudo cp .env.example .env
 sudo nano .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN
 ```
 
-`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.14.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
+`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.15.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
 
 `.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
 
@@ -215,7 +215,7 @@ Alternatively, the log shows a **first-run setup** block with a one-time setup t
 
 Admin commands read `LUMARACK_DATA_DIR` (set to `/data` in the image) and `LUMARACK_CONFIG`, like the server; the examples still pass `--data-dir /data`. They need `-it` when they ask for a password or passphrase. See [RECOVERY.md](RECOVERY.md).
 
-**Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it, and without it every stored credential is lost.
+**Keep the unseal passphrase** in a password manager or a sealed offline record. Lumarack cannot recover it. Create a [recovery key](RECOVERY.md#the-vaults-recovery-key) after the first unseal: without the passphrase and without that key every stored credential is lost.
 
 ### Your first workspace
 
@@ -375,7 +375,7 @@ sudo docker run --rm -it --read-only --user 65532:65532 \
   --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v lumarack-restored:/data \
   -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
-  ghcr.io/lumarack/lumarack:0.14.0-rc.1@sha256:<verified digest> \
+  ghcr.io/lumarack/lumarack:0.15.0-rc.1@sha256:<verified digest> \
   admin restore --data-dir /data /restore/lumarack.lrbk
 ```
 
@@ -398,14 +398,14 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
 
-A pre-release such as `0.14.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.14` do not move to it.
+A pre-release such as `0.15.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.15` do not move to it.
 
 Install only versions listed as published releases on the [releases page](https://github.com/lumarack/lumarack/releases). The workflow pushes and signs the image before the maintainer reviews and publishes the draft release, so the image of an abandoned draft would still verify.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `jq`; the [GitHub CLI](https://cli.github.com/) is optional, for attestations. Set the version and the exact identity every signature must carry; a pattern could also accept a branch or another workflow.
 
 ```sh
-VERSION=0.14.0-rc.1
+VERSION=0.15.0-rc.1
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
 ```
@@ -475,7 +475,7 @@ The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 co
 In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`. `winget install sigstore.cosign` installs cosign under the name `cosign-windows-amd64`: open a new terminal and run `Set-Alias cosign cosign-windows-amd64` first.
 
 ```powershell
-$Version = '0.14.0-rc.1'
+$Version = '0.15.0-rc.1'
 $File = "lumarack-desktop_${Version}_windows_amd64_setup.exe"
 $Identity = "https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$Version"
 $Issuer = 'https://token.actions.githubusercontent.com'
@@ -510,7 +510,7 @@ Run the verified installer. It installs for your Windows account only, without a
 
 ### Using it
 
-- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If you tick **Unlock with the system keychain**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under **Administration**.
+- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered without a recovery key, which you can create later under **Administration**, **Vault**). If you tick **Unlock with the system keychain**, the Windows Credential Manager keeps an unseal key for your account, so the vault opens at start. Any program running as you can then open it too. Leave it off to type the passphrase at every start. You can change it later under **Administration**.
 - **Data:** everything is in `%LOCALAPPDATA%\Lumarack`, which only your account and SYSTEM can open: the database, `backups\`, `recordings\`, the WebView profile and `desktop.log`. Back it up like any folder, and use encrypted backups (**Administration**, **Backups**) for copies that leave the computer. The Credential Manager key is not in the folder, so a restored copy needs the passphrase.
 - **BMC panels** open in your default web browser, each on its own address `http://<endpoint-id>.lumarack.localhost:<port>`, through the same pinned proxy as the server. Use Edge, Chrome or Firefox: they resolve `*.localhost` to this computer. A panel stops working when you lock the app or close it.
 - **Serial console:** **Serial console…** (in the **Tools** menu above the host tree) opens a COM port of this computer, for switches, firewalls and server serial ports. Not yet tried with a real adapter.
@@ -543,7 +543,7 @@ Only x86-64 is built. There is no AppImage, Flatpak or Snap (they would bundle a
 **The packages are not GPG-signed.** `apt` and `dnf` will say the file is not from a repository, which is true. What ties the file to this project is the release's cosign signature over `checksums.txt`, checked below; do it before you install anything as root. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `sha256sum`:
 
 ```sh
-VERSION=0.14.0-rc.1
+VERSION=0.15.0-rc.1
 FILE="lumarack-desktop_${VERSION}_linux_amd64.deb"   # or .rpm, or .tar.gz
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
@@ -576,7 +576,7 @@ The packages install `/usr/bin/lumarack-desktop`, a menu entry and an icon, and 
 
 ### Using it (Linux)
 
-- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered). If your desktop has a Secret Service (GNOME Keyring, KWallet), the keychain unlock option keeps an unseal key there; without one only the passphrase is offered.
+- **First start:** choose the vault passphrase (12 characters or more; it cannot be recovered without a recovery key, which you can create later under **Administration**, **Vault**). If your desktop has a Secret Service (GNOME Keyring, KWallet), the keychain unlock option keeps an unseal key there; without one only the passphrase is offered.
 - **Data:** everything is in `$XDG_DATA_HOME/lumarack` (`~/.local/share/lumarack`), mode `0700`, checked at every start: the database, `backups/`, `recordings/`, the WebView's files in `webview/` and `desktop.log`. Back it up like any folder and use encrypted backups (**Administration**, **Backups**) for copies that leave the computer. The keychain item is not in the folder, so a restored copy needs the passphrase. Other users of the computer cannot open the folder or the app's port.
 - **Saving files:** every download (exports, files of a host, recordings, run output, encrypted backups) opens your desktop's file dialog. The file is written beside the one you pick under a hidden temporary name and renamed when complete, so a cancelled or failed download leaves your file alone. If the app is killed or the computer loses power in the middle, a hidden `.lumarack-save-*` file can stay in the folder you chose; it holds part of the download, so find it with `ls -a` and delete it.
 - **Browser panels and release notes** open in your default browser through `/usr/bin/xdg-open` (from `xdg-utils`); without it, Lumarack shows the address to copy.

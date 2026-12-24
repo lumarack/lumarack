@@ -70,7 +70,7 @@ Instance admins can also create a backup in the web UI (**Administration**, **Ba
 
 **Every upgrade backs up first.** When a new version has a database migration to run, the server (and `lumarack admin setup` or `reset-password`) first writes `DATA_DIR/backups/pre-migrate-v<from>-to-v<to>-<UTC time>.db`, and only then migrates. If that backup fails, for example because the disk is full, nothing is migrated: the server does not start and says why. Free space in `DATA_DIR/backups` or move old backups away, then start again. There is no option to skip it. The newest three pre-migration backups are kept; older ones are deleted after a successful migration. Manual backups are never deleted automatically.
 
-A plain backup holds what the database holds: the vault key only wrapped by the unseal passphrase or key file, password and session hashes, the inventory and the audit log. Without the passphrase or key file it reveals no stored credential, but keep it as private as the database itself.
+A plain backup holds what the database holds: the vault key only wrapped by the unseal passphrase, key file or recovery key, password and session hashes, the inventory and the audit log. Without the passphrase or key file it reveals no stored credential, but keep it as private as the database itself.
 
 **Restoring a plain backup:** stop the server, move `DATA_DIR/lumarack.db` away (and any `lumarack.db-wal` and `lumarack.db-shm` beside it), copy the backup to `DATA_DIR/lumarack.db` with mode `0600`, owned by the server's user, and start the server. Unseal with the passphrase or key file that was in use when the backup was taken. Sessions in the backup are still valid until they expire; to end them all, reset the affected passwords.
 
@@ -95,14 +95,32 @@ Restore works offline and never replaces a database. `--data-dir` is required an
 
 Then start the server with `--data-dir` set to the new directory (it migrates an older backup to the current schema, taking a pre-migration backup first) and unseal it. `lumarack audit verify` passes and shows `backup.restore`. An audit anchor published by the old server after the backup was taken reports truncation on the restored server. That is expected: the `backup.restore` event records the head the backup ended at. A backup whose own audit chain was already broken is restored as it is, with a warning, and the event records `backup_chain: broken`. Whoever knows an export passphrase can make a backup that restores, so restore only backups from a source you trust.
 
-## A lost unseal passphrase cannot be recovered
+## The vault's recovery key
 
-This is by design. The key that encrypts every stored credential (the DEK) is stored only wrapped with the unseal passphrase. Lumarack keeps no other copy, and nobody, including the Lumarack project, can unwrap it without the passphrase.
+The recovery key is optional. An instance admin creates it under **Administration**, **Vault**, with the vault unsealed and the current passphrase. It looks like `LRK1-7K2M-…`, 14 groups of four letters and digits, and is shown **once**: print it, or save it and move the file away from this computer.
 
-Without the passphrase every stored credential is lost. Resetting a password does not help: it gives access to Lumarack, not to the vault. The only way forward is a new installation, re-entering the credentials.
+- **What it does:** it unseals the vault instead of the passphrase, and lets you set a new passphrase. It works on this vault only, beside the passphrase, the system keychain and a key file.
+- **Who has it:** whoever holds the key **and** a copy of the database can read every stored credential. Keep it offline, apart from the server and its backups, for example in a safe.
+- **Typing it:** upper and lower case, spaces and dashes do not matter, and O and 0 or I, L and 1 count as the same. A typing error is noticed and does not count as a wrong attempt; a wrong key does, as a wrong passphrase would.
+- **Replacing or revoking** it needs the current passphrase. The old key stops working at once on this database, but still opens copies and plain backups made while it was valid.
+
+**If you lost the passphrase and have the key:** sign in, choose **Use the recovery key** where Lumarack asks for the passphrase, and set a new passphrase when it offers to. With two-factor login, the second step of the sign-in takes the key as well. If the vault is open, for example through the system keychain, use **Administration**, **Vault**, **I lost the passphrase**.
+
+An encrypted backup that is restored with a new passphrase has no recovery key: create one again. With `--keep-unseal` the old one stays valid.
+
+## Changing the unseal passphrase
+
+**Administration**, **Vault** changes it with the current one, or with the recovery key. Hosts, stored credentials and sessions stay as they are, and the system keychain, key files and the recovery key keep working. **Backups made before still need the old passphrase**, so keep it as long as you keep them. If the old passphrase became known to someone, a copy of the database they already have can still be opened with it: change the stored passwords on your devices, too.
+
+## A lost unseal passphrase without a recovery key cannot be recovered
+
+This is by design. The key that encrypts every stored credential (the DEK) is stored only wrapped, by the unseal passphrase and by the other ways to unseal that you set up. Lumarack keeps no other copy, and nobody, including the Lumarack project, can unwrap it without one of them.
+
+Without the passphrase, a recovery key, a key file or an unlocked system keychain, every stored credential is lost. Resetting a password does not help: it gives access to Lumarack, not to the vault. The only way forward is a new installation, re-entering the credentials.
 
 To avoid this:
 
+- Create a [recovery key](#the-vaults-recovery-key) and keep it offline.
 - Keep the unseal passphrase in a password manager or a sealed offline record, separate from the server and from database backups.
 - A backup of the database is only useful together with its passphrase. Test that you can unseal a restored copy.
 - Lumarack also supports unsealing with a key file. On the server, a key-file slot can today only be added with `lumarack admin restore --key-file` (see [Encrypted backup](#encrypted-backup)). If you add one, store the key file offline, separately from database backups.
