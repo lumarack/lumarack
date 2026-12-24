@@ -274,7 +274,7 @@ The listener and `public_host` are added to the addresses a Telnet target may no
 
 ## Opening hosts
 
-Add hosts, folders or an import with **Add** above the host tree. Click a host, or press Enter on it, to open it: a terminal if it has an SSH endpoint, else its BMC panel. A host with both has a button on its row for the panel. The row menu ("…", right-click or Shift+F10) has the other actions, among them **Duplicate** and the favourite star; Space selects a host without opening it. Under **Settings**, **Hosts**, a click can show the host's details instead. Viewers can only look.
+Add hosts, folders or an import with **Add** above the host tree. Click a host to select it and see its details; double-click it, or press Enter on it, to open it: a terminal if it has an SSH endpoint, else its BMC panel. A host with both has a button on its row for the panel. The row menu ("…", right-click or Shift+F10) has the other actions, among them **Duplicate** and the favourite star; Space selects a host without opening it. Under **Settings**, **Hosts**, one click can open the host instead, as it did up to 0.13. Viewers can only look.
 
 To change several hosts at once, choose them with Ctrl or Cmd click (Ctrl+Space by keyboard) and use **Edit**: move, tags, environment, credential profiles (admins) or delete. A preview shows what each host would meet; deleting prod hosts asks you to type `prod`.
 
@@ -287,6 +287,8 @@ An admin of the workspace can type a host's login where it is needed: in **New h
 - **Undo:** for 72 hours after a change, **Undo change** under **Credential profiles** puts the earlier user name and password or key back. It is stored encrypted, cannot be shown, and is deleted after that time, or at once with **Forget the old one now**. After several changes in a row, the last login known to work is the one kept, and its 72 hours are not extended.
 - **Same user name:** if a login with that user name is stored already, it is offered, so that a later change is made in one place. Lumarack compares names only and never says whether a password is the same.
 
+- **Install an SSH key:** **Install SSH key…**, in the host's details and its menu, adds the public half of a stored or new key to `~/.ssh/authorized_keys` of the user the host's login belongs to. It uses SFTP and the host's current login, only adds, and refuses links and files that others can write. Then it tries the key on a new connection. Only if the host accepts it can you switch the host to the key; the old login stays saved. For Linux and Unix hosts, one at a time.
+
 **A new address or port** may lead to another device. The confirmed host key or certificate is removed, open terminals and panels are closed, and the login, which stays assigned, is sent only after an admin confirms the identity at the new address. The host's details then say whether the device offers the same key as at the old address. A stored VNC password has to be chosen again. Recordings and the audit log keep the address that was used.
 
 **A changed host key or certificate** stops every connection until an admin decides. Compare the fingerprint with the one on the device itself before confirming.
@@ -294,6 +296,14 @@ An admin of the workspace can type a host's login where it is needed: in **New h
 ## Settings
 
 **Settings**, in the menu under your user name, holds what is yours alone: themes and terminal colours, font, cursor and scrollback, copy and paste, what a click on a host does, the folder and environment of a new host, session recovery, reconnect, the macro bar and statistics. A rule of a workspace or of the instance always wins.
+
+Selecting text in a terminal copies it, and the right mouse button pastes; both can be turned off. A program that uses the mouse itself (vim, tmux) gets the clicks: hold Shift to select and to paste. If your browser does not let a page read the clipboard, paste with Ctrl+Shift+V (Cmd+V on a Mac). A paste with line breaks always asks first.
+
+## Audit log and reports
+
+**Audit log**, in the menu under your user name, shows who did what and when, with filters for time, user, action, host and result. Workspace admins see their workspace; instance admins see every workspace and what belongs to none, such as sign-ins. **Export** saves what the filters show as CSV or JSON lines, up to 100,000 events, and is itself recorded. **Check the log** (instance admins) recomputes the hash chain; to notice a log that was replaced as a whole, compare the anchor outside the server ([Verifying an export](#verifying-an-export)).
+
+**Reports** answers four questions, on screen or as CSV: who connected to which host, which hosts have no saved login, which credentials were not changed for some time and where they are used, and which hosts nobody connected to. The first and the last are for workspace admins, old credentials for those who manage credentials. A connection made before the log began, or outside Lumarack, is not known to it.
 
 ## Features to switch on or grant
 

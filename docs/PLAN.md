@@ -456,10 +456,24 @@ The maintainer's feedback on `v0.12.0-rc.1`, logins that are easy to add and cha
 - [x] R0.13D Experimental BMC drivers where documentation supports them, and the capture kit
 - [x] R0.13E Keycloak checklist, Linux desktop checks, hardware checklists, open findings of 0.10 to 0.12
 
+## Release 0.14: daily use, audit page and key install
+
+The maintainer's feedback on `v0.13.0-rc.1`, a page for the audit log, a few fixed reports and the installation of an SSH key on a host, as one branch, one PR and one release (`docs/tasks/R0.14-daily-use-audit.md`, which holds the decisions and the progress table). Security threats T176–T183 (`docs/THREAT_MODEL.md` section 6.19).
+
+- [x] R0.14A Feedback on 0.13: copy and paste with the mouse, double click opens a host, files panel, own tab for a split pane, host menu, About, workspaces renamed and deleted
+- [x] R0.14B Audit page: filters, details, export, check of the chain
+- [x] R0.14C Reports: connections, hosts without a login, old credentials, hosts not used
+- [x] R0.14D Install an SSH key on a host
+
+## Release 0.15: server tools
+
+Planned together, not started: Docker containers, cron jobs, and systemd services and logs of a host.
+
 ## Decisions
 
 - Name: Lumarack.
-- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools.
+- 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: alerts by mail or webhook, scheduled commands, changing passwords on servers.
 - 0.13 decisions (maintainer, 2026-12-23): single sign-on accepted with Keycloak alone; LDAP and Active Directory sign-in with one LDAP library; no sign-in with Claude, Gemini or ChatGPT subscriptions; BMC drivers without a capture only as experimental, off by default. BMC hardware checks, the macOS app and serial hardware wait for devices, and 1.0 waits for them.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).
 - Frontend: SvelteKit, static build, embedded in the binary.
