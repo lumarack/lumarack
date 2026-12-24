@@ -1,9 +1,9 @@
 <!--
-  Terminal recordings of a workspace (T8.D3): the policy (set by admins,
-  shown to everyone), the recordings the caller may read (their own, or
-  all of them for admins), and a player with a download link. The server
-  decides every permission and audits every playback and download. The
-  workspace's Telnet policy (T9.7) is set here too, by workspace admins.
+  Terminal recordings of a workspace (T8.D3): the recordings the caller may
+  read (their own, or all of them for admins), and a player with a download
+  link. One line says what is recorded now; the policy itself is on the
+  Workspace settings page (R0.16). The server decides every permission and
+  audits every playback and download.
 -->
 <script lang="ts">
   import PageHeader from '../components/PageHeader.svelte';
@@ -16,20 +16,18 @@
   import Download from '../save/Download.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Environment } from '../types';
-  import PolicyChoice from '../servertools/PolicyChoice.svelte';
-  import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
+  import { listWorkspaces, type Workspace } from '../workspace/api';
   import { clockText, parseCast, type Cast } from './cast';
   import {
     downloadHref,
     fetchCast,
     getPolicy,
     listRecordings,
+    modeText,
     openRecordingFolder,
     recordingFolder,
-    setPolicy,
     textHref,
     type Folder,
-    type Mode,
     type Policy,
     type Recording,
   } from './api';
@@ -65,18 +63,6 @@
   let policyError = $state('');
   /** The server refused the policy reads: a folder-scoped member (T10.1) cannot see workspace-wide policy. */
   let policyHidden = $state(false);
-  let telnetHidden = $state(false);
-  let mode = $state<Mode>('off');
-  let retention = $state('90');
-  let saving = $state(false);
-  let saved = $state('');
-
-  /** The Telnet policy (T9.7): as the server last said, and the admin's choice. */
-  let telnet = $state<TelnetMode | null>(null);
-  let telnetMode = $state<TelnetMode>('off');
-  let telnetError = $state('');
-  let telnetSaving = $state(false);
-  let telnetSaved = $state('');
 
   let recordings = $state<Recording[] | null>(null);
   let listError = $state('');
@@ -91,11 +77,6 @@
   const environments: Environment[] = ['prod', 'staging', 'lab'];
   const envOf = (e: string): Environment | null => (environments.includes(e as Environment) ? (e as Environment) : null);
 
-  const modeText: Record<Mode, string> = {
-    off: 'Off: terminals are not recorded.',
-    prod: 'Prod hosts: terminals on hosts whose environment is prod are recorded.',
-    all: 'All hosts: every terminal in this workspace is recorded.',
-  };
   const statusText: Record<Recording['status'], string> = {
     recording: 'Recording now',
     complete: 'Complete',
@@ -124,9 +105,8 @@
     policy = null;
     recordings = null;
     playing = null;
-    telnet = null;
-    [policyError, listError, playError, saved, telnetError, telnetSaved] = ['', '', '', '', '', ''];
-    policyHidden = telnetHidden = false;
+    [policyError, listError, playError] = ['', '', ''];
+    policyHidden = false;
     const url = new URL(location.href);
     url.searchParams.set('w', ws.id);
     try {
@@ -134,17 +114,10 @@
     } catch {
       // Before the router starts.
     }
-    const [p, list, tp] = await Promise.all([getPolicy(api, ws.id), listRecordings(api, ws.id), getTelnetPolicy(api, ws.id)]);
+    const [p, list] = await Promise.all([getPolicy(api, ws.id), listRecordings(api, ws.id)]);
     if (at !== gen) return;
-    if (tp.ok) {
-      telnet = tp.data;
-      telnetMode = tp.data;
-    } else if (tp.status === 403) telnetHidden = true;
-    else telnetError = errorText(tp);
     if (p.ok) {
       policy = p.data;
-      mode = p.data.mode;
-      retention = String(p.data.retentionDays);
     } else if (p.status === 403) policyHidden = true;
     else policyError = errorText(p);
     if (list.ok) recordings = list.data;
@@ -154,40 +127,6 @@
   function pick(event: Event) {
     const ws = workspaces.find((w) => w.id === (event.currentTarget as HTMLSelectElement).value);
     if (ws) void open(ws);
-  }
-
-  const retentionOk = $derived(/^\d{1,4}$/.test(retention) && Number(retention) >= 1 && Number(retention) <= 3650);
-
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    if (!current || saving || !retentionOk) return;
-    const at = gen;
-    saving = true;
-    saved = '';
-    const res = await setPolicy(api, current.id, { mode, retentionDays: Number(retention) });
-    saving = false;
-    if (at !== gen) return;
-    if (res.ok) {
-      policy = res.data;
-      policyError = '';
-      saved = 'Saved. It applies to terminals opened from now on.';
-    } else policyError = errorText(res);
-  }
-
-  async function saveTelnet(event: SubmitEvent) {
-    event.preventDefault();
-    if (!current || telnetSaving) return;
-    const at = gen;
-    telnetSaving = true;
-    telnetSaved = '';
-    const res = await setTelnetPolicy(api, current.id, telnetMode);
-    telnetSaving = false;
-    if (at !== gen) return;
-    if (res.ok) {
-      telnet = res.data;
-      telnetError = '';
-      telnetSaved = res.data === 'on' ? 'Saved. Telnet is on in this workspace.' : 'Saved. Telnet is off: Telnet terminals are refused.';
-    } else telnetError = errorText(res);
   }
 
   async function play(r: Recording) {
@@ -235,7 +174,7 @@
   <PageHeader
     title={pages.recordings.label}
     icon={pages.recordings.icon}
-    description="Recorded terminal output, and what this workspace records."
+    description="Recorded terminal output of this workspace."
   >
     {#if workspaces.length > 0}
       <div class="lr-field">
@@ -259,77 +198,21 @@
   {:else if workspaces.length === 0}
     <EmptyState icon={pages.recordings.icon} text="No workspace yet"><NoWorkspace ask /></EmptyState>
   {:else}
-    <section class="card" aria-labelledby="policy-title">
-      <h2 class="heading-2" id="policy-title">Recording policy</h2>
-      {#if policyError}
-        <p class="lr-field__error" role="alert">{policyError}</p>
-      {/if}
+    {#if policyError}
+      <p class="lr-field__error" role="alert">{policyError}</p>
+    {/if}
+    <p class="small">
       {#if policyHidden}
-        <p class="small muted">Recording policy applies to the whole workspace and is shown to members with workspace-wide access.</p>
-      {/if}
-      {#if policy && admin}
-        <form class="policy" onsubmit={save}>
-          <fieldset>
-            <legend class="small">Record terminals</legend>
-            {#each ['off', 'prod', 'all'] as const as m (m)}
-              <label class="choice small"><input type="radio" name="mode" value={m} bind:group={mode} /> {modeText[m]}</label>
-            {/each}
-          </fieldset>
-          <div class="lr-field">
-            <label class="lr-field__label" for="rec-retention">Keep recordings for (days)</label>
-            <input id="rec-retention" class="lr-input" inputmode="numeric" bind:value={retention} aria-invalid={!retentionOk} />
-            {#if !retentionOk}<p class="lr-field__error">Enter 1 to 3650 days.</p>{/if}
-          </div>
-          <p class="small muted">
-            What appears on the screen is recorded, not the keys pressed. Recordings are encrypted with the vault, and
-            every playback and download is audited. Users see a Recording label on recorded terminals.
-          </p>
-          <div><Button type="submit" variant="primary" disabled={saving || !retentionOk}>Save policy</Button></div>
-          {#if saved}<p class="small" role="status">{saved}</p>{/if}
-        </form>
+        Recording policy applies to the whole workspace and is shown to members with workspace-wide access.
       {:else if policy}
-        <p class="small">{modeText[policy.mode]} Recordings are kept for {policy.retentionDays} days.</p>
-        <p class="small muted">Only workspace admins change this. You can play back your own recordings.</p>
+        {modeText[policy.mode]} Recordings are kept for {policy.retentionDays} days.
       {/if}
-    </section>
-
-    <section class="card" aria-labelledby="telnet-title">
-      <h2 class="heading-2" id="telnet-title">Telnet</h2>
-      <p class="small muted">
-        Telnet is unencrypted and has no device identity. When on, workspace admins can add Telnet targets and members
-        with connect can open them. Lumarack never sends a stored credential over Telnet.
-      </p>
-      {#if telnetError}
-        <p class="lr-field__error" role="alert">{telnetError}</p>
-      {/if}
-      {#if telnetHidden}
-        <p class="small muted">The Telnet setting applies to the whole workspace and is shown to members with workspace-wide access.</p>
-      {/if}
-      {#if telnet && admin}
-        <form class="policy" onsubmit={saveTelnet}>
-          <fieldset>
-            <legend class="small">Telnet in this workspace</legend>
-            <label class="choice small"><input type="radio" name="telnet" value="off" bind:group={telnetMode} /> Off</label>
-            <label class="choice small"><input type="radio" name="telnet" value="on" bind:group={telnetMode} /> On</label>
-          </fieldset>
-          <div><Button type="submit" variant="primary" disabled={telnetSaving}>Save Telnet setting</Button></div>
-          {#if telnetSaved}<p class="small" role="status">{telnetSaved}</p>{/if}
-        </form>
-      {:else if telnet}
-        <p class="small">Telnet is {telnet} in this workspace. Only workspace admins change this.</p>
-      {/if}
-    </section>
-
-    <section class="card" aria-labelledby="tools-title">
-      <h2 class="heading-2" id="tools-title">Server tools</h2>
-      <p class="small muted">
-        Docker, services, cron and logs of Linux hosts over SSH, for members with connect. View only shows them; view and change also lets
-        those members start, stop and edit.
-      </p>
       {#if current}
-        {#key current.id}<PolicyChoice workspace={current.id} {admin} />{/key}
+        <a href="{pages.workspaceSettings.href}?{new URLSearchParams({ w: current.id })}#recording"
+          >{admin ? 'Change what is recorded' : 'See the recording policy'}</a
+        >
       {/if}
-    </section>
+    </p>
 
     <section class="card" aria-labelledby="list-title">
       <h2 class="heading-2" id="list-title">{admin ? 'All recordings' : 'Your recordings'}</h2>
@@ -446,31 +329,8 @@
     gap: var(--space-2);
   }
 
-  .policy {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    max-width: 40rem;
-  }
-
-  fieldset {
-    margin: 0;
-    padding: 0;
-    border: none;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  legend {
-    color: var(--ink-200);
-    margin-bottom: var(--space-1);
-  }
-
-  .choice {
-    display: flex;
-    gap: var(--space-2);
-    align-items: baseline;
+  a {
+    color: var(--accent-text);
   }
 
   .muted {

@@ -43,6 +43,10 @@
   const desktop = getShell()?.desktop?.() ?? false;
   // The assistant's configuration is the instance's: not from a team window.
   const configures = !teamId && (desktop || (getShell()?.instanceAdmin() ?? false));
+  const openWorkspace = new URL(location.href).searchParams.get('w');
+  const workspaceSettingsHref = openWorkspace
+    ? `${pages.workspaceSettings.href}?${new URLSearchParams({ w: openWorkspace })}`
+    : pages.workspaceSettings.href;
   /** Raised by a reset, so the prompt's choices are read again. */
   let resets = $state(0);
 
@@ -493,6 +497,14 @@
         </div>
       {/each}
     </dl>
+  </section>
+
+  <section aria-labelledby="{uid}-workspace-settings">
+    <h2 id="{uid}-workspace-settings" class="heading-2">Workspace settings</h2>
+    <p class="body">
+      Recording, Telnet, server tools (Docker, services, cron and logs) and sudo are set for each workspace in
+      <a href={workspaceSettingsHref}>Workspace settings</a>.
+    </p>
   </section>
 
   <section aria-labelledby="{uid}-elsewhere">

@@ -102,6 +102,10 @@
     onVncWindow?: (pane: Pane) => void;
     /** Opens the server tools of a terminal pane's host (R0.15); absent in pop-out windows. */
     onTools?: (pane: Pane) => void;
+    /** Opens the host page of a pane's host (R0.16); absent in pop-out windows and on the page itself. */
+    onHostPage?: (pane: Pane) => void;
+    /** Only these tabs are on show (a host page); the others stay connected, unseen. */
+    only?: (tab: TerminalTab) => boolean;
     /** The hosts a new pane can open on; absent where none can be chosen. */
     hosts?: PaneHosts;
     /** More buttons for the terminal area's toolbar. */
@@ -112,7 +116,7 @@
     onExplain?: (pane: Pane, text: string) => void;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, onTools, hosts, tools, iconOf, onExplain }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, onTools, onHostPage, only, hosts, tools, iconOf, onExplain }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -340,7 +344,8 @@
   const namesOf = (t: TerminalTab) =>
     [...new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostName))].join(', ') || 'Empty pane';
 
-  const front = $derived(tabs.tab(tabs.active));
+  const listed = $derived(only ? tabs.tabs.filter(only) : tabs.tabs);
+  const front = $derived(listed.find((t) => t.id === tabs.active));
   const layouts = $derived(new Map(tabs.tabs.map((t) => [t.id, place(t.layout).panes])));
   const dividers = $derived(front ? place(front.layout).dividers : []);
 
@@ -479,7 +484,7 @@
   </div>
   <div class="strip">
   <ul class="bar" aria-label="Terminals" bind:this={row} use:strip>
-    {#each tabs.tabs as t (t.id)}
+    {#each listed as t (t.id)}
       {@const current = t.id === tabs.active}
       {@const envs = envsOf(t)}
       {@const names = namesOf(t)}
@@ -598,7 +603,7 @@
       {@const tab = tabs.tabOf(p.id)}
       {@const box = layouts.get(tab?.id ?? -1)?.get(p.id)}
       {#if tab && box}
-        {@const visible = tab.id === tabs.active}
+        {@const visible = tab.id === front?.id}
         {@const multi = paneIds(tab.layout).length > 1}
         <div
           class="slot"
@@ -649,6 +654,7 @@
               onClose={multi ? () => tabs.closePane(p.id) : undefined}
               ownTab={ownTab(p, tab)}
               onShowHostKey={() => onShowHostKey(p)}
+              onHostPage={onHostPage ? () => onHostPage(p) : undefined}
             />
           {/key}
           {:else if p.kind === 'vnc'}
@@ -696,6 +702,7 @@
               recorder={tabs.recorder}
               onExplain={onExplain ? (text) => onExplain(p, text) : undefined}
               onTools={onTools && p.kind === 'terminal' ? () => onTools(p) : undefined}
+              onHostPage={onHostPage && p.kind === 'terminal' ? () => onHostPage(p) : undefined}
             />
           {/key}
           {/if}

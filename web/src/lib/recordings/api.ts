@@ -7,6 +7,12 @@ import { maxCastBytes } from './cast';
 export const modes = ['off', 'prod', 'all'] as const;
 export type Mode = (typeof modes)[number];
 
+export const modeText: Record<Mode, string> = {
+  off: 'Off: terminals are not recorded.',
+  prod: 'Prod hosts: terminals on hosts whose environment is prod are recorded.',
+  all: 'All hosts: every terminal in this workspace is recorded.',
+};
+
 export interface Policy {
   mode: Mode;
   retentionDays: number;

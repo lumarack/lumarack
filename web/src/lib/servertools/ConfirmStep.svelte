@@ -1,7 +1,8 @@
 <!--
   The last look before a change on a host (R0.15): where, what and the
-  command in words. A prod host needs "prod" typed; a service the connection
-  may depend on needs a tick. The server asks for both again.
+  command in words. On a prod host its name is typed; what can cut the
+  connection needs a tick; what needs root asks for the sudo password in the
+  same dialog, unless sudo is on (R0.16). The server asks for all of it again.
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
@@ -10,10 +11,13 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import Input from '../components/Input.svelte';
   import { failureText, unknownOutcome, type Confirm } from './api';
-  import type { Outcome } from './context';
+  import type { Outcome, ToolsContext } from './context';
+  import SudoField from './SudoField.svelte';
 
   interface Props {
-    hostName: string;
+    ctx: ToolsContext;
+    /** The change needs root. */
+    root?: boolean;
     object: string;
     /** The command in words. */
     command: string;
@@ -21,6 +25,8 @@
     /** Why the object can carry the connection, or ''. */
     critical?: string;
     submit: string;
+    /** What the children ask for is given. */
+    complete?: boolean;
     cancel?: string;
     run: (confirm: Confirm) => Promise<ApiResult<unknown>>;
     onDone: (outcome: Outcome) => void;
@@ -30,7 +36,7 @@
     children?: Snippet;
   }
 
-  let { hostName, object, command, prod, critical = '', submit, cancel = 'Cancel', run, onDone, onCancel, pending = $bindable(false), children }: Props = $props();
+  let { ctx, root = false, object, command, prod, critical = '', submit, complete = true, cancel = 'Cancel', run, onDone, onCancel, pending = $bindable(false), children }: Props = $props();
 
   let typed = $state('');
   let understood = $state(false);
@@ -40,7 +46,11 @@
 
   const needsProd = $derived(prod || prodAsked);
   const why = $derived(critical || criticalAsked);
-  const ready = $derived((!needsProd || typed === 'prod') && (!why || understood));
+  const hostName = $derived(ctx.hostName);
+  let password = $state('');
+  const needsPassword = $derived(root && ctx.root.state === 'ask');
+  const blocked = $derived(root && ctx.root.state === 'blocked' ? ctx.root.reason : '');
+  const ready = $derived(complete && (!needsProd || typed.trim() === hostName) && (!why || understood) && (!needsPassword || password !== '') && !blocked);
 
   const reasons: Record<string, string> = {
     ssh: 'This service carries the SSH connection.',
@@ -48,6 +58,7 @@
     firewall: 'This service runs the firewall of the host.',
     vpn: 'This service runs a VPN or tunnel to the host.',
     system: 'This is a core service of the system.',
+    restart: 'All terminals and sessions on this host end. A server is usually back in a few minutes.',
     login: 'This service handles logins on the host.',
   };
 
@@ -56,7 +67,18 @@
     if (!ready || pending) return;
     pending = true;
     error = '';
-    const res = await run({ environment: needsProd ? typed : '', critical: !!why && understood });
+    if (needsPassword) {
+      // One entry is one try: the field is empty before the answer is here.
+      const typedPassword = password;
+      password = '';
+      const sudo = await ctx.turnOnSudo(typedPassword);
+      if (!sudo.ok) {
+        pending = false;
+        error = failureText(sudo);
+        return;
+      }
+    }
+    const res = await run({ host: needsProd ? typed.trim() : '', critical: !!why && understood });
     pending = false;
     if (res.ok) return onDone({ kind: 'ok', message: '' });
     if (unknownOutcome(res)) return onDone({ kind: 'unknown', message: 'The result is not known. The list was read again: check the state.' });
@@ -70,6 +92,8 @@
       return;
     }
     error = failureText(res);
+    // Sudo ended meanwhile: the dialog asks for the password again.
+    if (code && ['sudo_off', 'sudo_wrong', 'sudo_wrong_last', 'needs_root', 'login_changed'].includes(code)) void ctx.reload();
   }
 </script>
 
@@ -86,14 +110,21 @@
   {#if why}
     <div class="lr-dialog__notice" role="note">
       <p>
-        <strong>Warning.</strong> {reasons[why] ?? 'This service can carry your connection to the host.'} Lumarack's own connection to the
-        host may be cut, and you may need the BMC console to get back.
+        <strong>Warning.</strong> {reasons[why] ?? 'This service can carry your connection to the host.'}
+        {#if why !== 'restart'}
+          Lumarack's own connection to the host may be cut, and you may need the BMC console to get back.
+        {/if}
       </p>
       <label><input type="checkbox" bind:checked={understood} /> I understand</label>
     </div>
   {/if}
   {#if needsProd}
-    <Input label="Type prod to confirm" help="Type prod exactly." mono autocomplete="off" spellcheck={false} bind:value={typed} />
+    <Input label="Type {hostName} to confirm" mono autocomplete="off" autocapitalize="off" spellcheck={false} bind:value={typed} />
+  {/if}
+  {#if needsPassword}
+    <SudoField user={ctx.overview.user} {hostName} bind:value={password} />
+  {:else if blocked}
+    <p class="lr-field__error" role="alert">{blocked}</p>
   {/if}
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   <div class="lr-dialog__actions">

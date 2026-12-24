@@ -391,6 +391,17 @@ export class Api {
   }
 
   /** send as a POST the user answers at their own pace, in a dialog of the system. */
+  /**
+   * A last word as a page or window goes away: the browser delivers it after
+   * the page is gone, and nobody waits for the answer.
+   */
+  last(path: string, body: unknown) {
+    if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('last: not an API path');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.#csrfToken !== null) headers['X-CSRF-Token'] = this.#csrfToken;
+    void this.#fetch(apiHref(path), { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', keepalive: true, headers, body: JSON.stringify(body) }).catch(() => {});
+  }
+
   async sendUntimed<T>(path: string, body: unknown, isValid: (data: unknown) => data is T): Promise<ApiResult<T>> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendUntimed: not an API path');
     const res = await this.#request<unknown>('POST', path, body, true, false);

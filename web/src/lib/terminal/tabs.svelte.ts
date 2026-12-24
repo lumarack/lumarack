@@ -519,12 +519,12 @@ export class TerminalTabs {
     if (this.active === id) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.id ?? null;
   }
 
-  /** The tab after (step 1) or before (step -1) the active one, wrapping. */
-  move(step: 1 | -1) {
-    const n = this.tabs.length;
+  /** The tab after (step 1) or before (step -1) the active one, wrapping, among those on show. */
+  move(step: 1 | -1, among: TerminalTab[] = this.tabs) {
+    const n = among.length;
     if (n === 0) return;
-    const i = this.tabs.findIndex((t) => t.id === this.active);
-    this.active = this.tabs[(i + step + n) % n].id;
+    const i = among.findIndex((t) => t.id === this.active);
+    this.active = among[(i + step + n) % n].id;
   }
 
   /** Moves the active tab's focus to the next (1) or previous (-1) pane, wrapping. */

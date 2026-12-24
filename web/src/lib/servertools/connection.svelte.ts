@@ -1,0 +1,199 @@
+// One host's server tools as a screen sees them (R0.15, R0.16): what the host
+// has, what the user may do, and whether sudo is on. The password itself is
+// only ever in the field it is typed into and in one request.
+import type { Api } from '../api';
+import type { Environment } from '../types';
+import { getHost, listWorkspaces, resolvedSettings } from '../workspace/api';
+import { failureText, getOverview, leaveSudo, setToolsPolicy, turnOffSudo, turnOnSudo, type Overview, type SudoBlocked, type ToolsMode, type ToolsTarget } from './api';
+import type { LogPick, RootWay, ToolsContext } from './context';
+
+/** Where the tools are open: a pane, or a host page. */
+export interface ToolsPlace {
+  workspace: string;
+  hostId: string;
+  hostName: string;
+  environment: Environment | null;
+  endpointId: string;
+}
+
+export interface Failure {
+  message: string;
+  code: string;
+}
+
+const minutes = (seconds: number) => {
+  const n = Math.max(1, Math.ceil(seconds / 60));
+  return `${n} minute${n === 1 ? '' : 's'}`;
+};
+
+/** Why sudo cannot be turned on, in words. */
+export function sudoReason(blocked: SudoBlocked, waitSeconds: number): string {
+  switch (blocked) {
+    case 'not_installed':
+      return 'Needs root, and this host has no sudo.';
+    case 'not_allowed':
+      return 'Needs root. A workspace admin has not allowed sudo on this host.';
+    case 'forbidden':
+      return 'Needs root. You may not use sudo on this host.';
+    case 'wait':
+      return `Needs root. After wrong sudo passwords, wait ${minutes(waitSeconds)} so that the host does not lock the account.`;
+  }
+  return '';
+}
+
+export class ToolsConnection {
+  overview = $state.raw<Overview | null>(null);
+  failure = $state.raw<Failure | null>(null);
+  /** The user is an admin of the workspace; read only when the tools are off. */
+  admin = $state(false);
+  /** When the server forgets the sudo password, on this computer's clock; 0 while it is off. */
+  sudoUntil = $state(0);
+  /** Raised by every answer that may have changed what root can reach. */
+  rootChanges = $state(0);
+
+  readonly #api: Api;
+  readonly #place: ToolsPlace;
+  readonly #sudo: boolean;
+  readonly target: ToolsTarget;
+  #asking = 0;
+  #left = 0;
+  #stale = false;
+
+  /** sudo: this screen offers it, and forgets it when it goes away. */
+  constructor(api: Api, place: ToolsPlace, sudo: boolean) {
+    this.#api = api;
+    this.#place = place;
+    this.#sudo = sudo;
+    this.target = { workspace: place.workspace, hostId: place.hostId, endpointId: place.endpointId };
+  }
+
+  /** Connects; what was shown before goes. */
+  async connect() {
+    this.failure = null;
+    this.overview = null;
+    await this.reload();
+  }
+
+  /** Reads the overview again and leaves what is on screen until the answer is here. */
+  async reload() {
+    const mine = ++this.#asking;
+    const res = await getOverview(this.#api, this.target);
+    if (mine !== this.#asking) return;
+    if (res.ok) {
+      this.failure = null;
+      this.overview = res.data;
+      this.sudoUntil = this.#sudo && res.data.sudo.seconds > 0 ? Date.now() + res.data.sudo.seconds * 1000 : 0;
+      this.rootChanges++;
+      return;
+    }
+    const code = (res.kind === 'error' && res.code) || '';
+    if (code === 'tools_off') {
+      const list = await listWorkspaces(this.#api);
+      this.admin = list.ok && list.data.find((w) => w.id === this.target.workspace)?.role === 'admin';
+      if (mine !== this.#asking) return;
+    }
+    this.overview = null;
+    this.sudoUntil = 0;
+    this.failure = { message: failureText(res), code };
+  }
+
+  /** Turns the tools on for the workspace, for an admin. */
+  async allow(mode: ToolsMode) {
+    const res = await setToolsPolicy(this.#api, this.target.workspace, mode);
+    if (res.ok) await this.connect();
+    else this.failure = { message: failureText(res), code: 'tools_off' };
+  }
+
+  /** The environment and name as the server has them now; unknown counts as prod. */
+  prod = async (): Promise<boolean> => {
+    const { workspace, hostId } = this.target;
+    try {
+      const [settings, host] = await Promise.all([resolvedSettings(this.#api, workspace, { host: hostId }), getHost(this.#api, workspace, hostId)]);
+      if (host.ok) this.#place.hostName = host.data.host.name;
+      if (!settings.ok) return true;
+      this.#place.environment = (settings.data.environment.value as Environment | null) ?? null;
+      return this.#place.environment === 'prod';
+    } catch {
+      return true;
+    }
+  };
+
+  turnOnSudo = async (password: string) => {
+    const left = this.#left;
+    const res = await turnOnSudo(this.#api, this.target, password);
+    if (res.ok && left !== this.#left) {
+      // The page was left while the host was asked.
+      leaveSudo(this.#api, this.target);
+      return res;
+    }
+    if (res.ok) {
+      this.sudoUntil = Date.now() + res.data.seconds * 1000;
+      this.rootChanges++;
+    }
+    // Docker, the journal and the files a login may read change with it.
+    await this.reload();
+    return res;
+  };
+
+  /** Forgets the password. */
+  async turnOffSudo() {
+    if (!this.sudoUntil) return;
+    this.sudoUntil = 0;
+    await turnOffSudo(this.#api, this.target);
+    await this.reload();
+  }
+
+  /**
+   * The user left the page: the password is forgotten without waiting for the
+   * answer, and what the page shows is read again when they come back.
+   */
+  leave() {
+    this.#left++;
+    if (!this.sudoUntil) return;
+    leaveSudo(this.#api, this.target);
+    this.sudoUntil = 0;
+    this.#stale = true;
+  }
+
+  /** Reads again what sudo changed, after leave. */
+  back() {
+    if (!this.#stale) return;
+    this.#stale = false;
+    void this.reload();
+  }
+
+  /** The time is over: the server has forgotten the password by itself. */
+  sudoOver() {
+    this.sudoUntil = 0;
+    void this.reload();
+  }
+
+  root = $derived.by((): RootWay => {
+    const o = this.overview;
+    if (!o || o.root !== 'none' || this.sudoUntil > 0) return { state: 'ready', reason: '' };
+    if (o.sudo.blocked && o.sudo.blocked !== 'not_needed') return { state: 'blocked', reason: sudoReason(o.sudo.blocked, o.sudo.waitSeconds) };
+    return this.#sudo ? { state: 'ask', reason: '' } : { state: 'blocked', reason: 'Needs root. Open the host page to turn on sudo.' };
+  });
+
+  viewOnly = $derived.by((): string => {
+    const o = this.overview;
+    if (!o || o.mayChange) return '';
+    return o.policy === 'view' ? 'Server tools only show in this workspace: set to view only by a workspace admin.' : 'You may look but not change things on this host.';
+  });
+
+  context(more: { askSudo?: () => void; openLog?: (pick: LogPick) => void } = {}): ToolsContext | null {
+    if (!this.overview) return null;
+    return {
+      api: this.#api,
+      target: this.target,
+      hostName: this.#place.hostName,
+      overview: this.overview,
+      prod: this.prod,
+      root: this.root,
+      viewOnly: this.viewOnly,
+      turnOnSudo: this.turnOnSudo,
+      reload: () => this.reload(),
+      ...more,
+    };
+  }
+}

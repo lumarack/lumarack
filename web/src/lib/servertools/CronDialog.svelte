@@ -47,6 +47,8 @@
   let form = $state<ScheduleForm>(startForm ?? defaultForm());
   let spec = $state(first ? parts.spec : specOf(defaultForm()));
   let command = $state(parts.command);
+  const firstName = first?.name ?? '';
+  let name = $state(firstName);
   /** The line as written by hand; null while it is made from the parts. */
   let whole = $state<string | null>(first ? start : null);
   let step = $state<'edit' | 'review'>('edit');
@@ -58,9 +60,9 @@
   const fields = $derived(spec.startsWith('@') ? ['', '', '', '', ''] : [...spec.split(/[ \t]+/), '', '', '', '', ''].slice(0, 5));
   const fits = $derived(!!formOf(spec));
   const live = $derived(checked && checked.line === text ? checked : null);
-  const unchanged = $derived(!!target && target.kind !== 'off' && text === target.raw);
+  const unchanged = $derived(!!target && target.kind !== 'off' && text === target.raw && name.trim() === (target.name ?? ''));
   const ready = $derived(!!live?.job && !live.job.problem && !unchanged);
-  const dirty = $derived(command !== parts.command || (line ? text !== start : spec !== specOf(defaultForm())));
+  const dirty = $derived(name !== firstName || command !== parts.command || (line ? text !== start : spec !== specOf(defaultForm())));
   const percent = $derived(!!live?.job?.warnings.some((w) => w.code === 'percent'));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -137,7 +139,7 @@
     const res = await editCrontab(
       ctx.api,
       ctx.target,
-      { hash: current.hash, op: target ? 'replace' : 'add', index: target?.index ?? 0, old: target?.raw ?? '', new: text },
+      { hash: current.hash, op: target ? 'replace' : 'add', index: target?.index ?? 0, old: target?.raw ?? '', new: text, name: name.trim() },
       confirm,
     );
     if (res.ok) result = res.data;
@@ -226,6 +228,13 @@
           {/each}
         </div>
       {/if}
+      <Input
+        label="Name (optional)"
+        maxlength={80}
+        autocomplete="off"
+        help="Kept in the crontab as a comment above the job."
+        bind:value={name}
+      />
       <Input label="Command" mono autocomplete="off" spellcheck={false} bind:value={() => command, setCommand} />
       {#if mode === 'expert'}
         <Input label="Whole line" mono autocomplete="off" spellcheck={false} bind:value={() => whole ?? joinLine(spec, command), setWhole} />
@@ -251,7 +260,7 @@
     </form>
   {:else}
     <ConfirmStep
-      hostName={ctx.hostName}
+      {ctx}
       object="crontab of {current.user}"
       command="The crontab is written with the crontab command as {current.user}, without sudo. The previous content is kept on the host as ~/.lumarack-crontab.previous."
       {prod}
@@ -265,11 +274,11 @@
       <div class="st-compare">
         <div>
           <h3 class="label">Old line</h3>
-          <p class="mono-small st-command">{target ? escapeControls(target.raw) : 'None: a new line at the end.'}</p>
+          <p class="mono-small st-command">{#if target?.name}{`# Name: ${escapeControls(target.name)}\n`}{/if}{target ? escapeControls(target.raw) : 'None: a new line at the end.'}</p>
         </div>
         <div>
           <h3 class="label">New line</h3>
-          <p class="mono-small st-command">{escapeControls(text)}</p>
+          <p class="mono-small st-command">{#if name.trim()}{`# Name: ${escapeControls(name.trim())}\n`}{/if}{escapeControls(text)}</p>
         </div>
       </div>
     </ConfirmStep>

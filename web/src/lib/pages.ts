@@ -11,6 +11,7 @@ import ScrollText from '@lucide/svelte/icons/scroll-text';
 import Server from '@lucide/svelte/icons/server';
 import Settings from '@lucide/svelte/icons/settings';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
+import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 import Users from '@lucide/svelte/icons/users';
 
@@ -22,6 +23,7 @@ export const pages = {
   recordings: { href: '/recordings', label: 'Recordings', icon: CirclePlay },
   runbooks: { href: '/runbooks', label: 'Runbooks', icon: BookOpen },
   members: { href: '/members', label: 'Members', icon: Users },
+  workspaceSettings: { href: '/workspace-settings', label: 'Workspace settings', icon: SlidersHorizontal },
   reports: { href: '/reports', label: 'Reports', icon: ClipboardList },
   audit: { href: '/audit', label: 'Audit log', icon: ScrollText },
   admin: { href: '/admin', label: 'Administration', icon: ShieldCheck },

@@ -137,7 +137,7 @@ const (
 		`if [ -n "$u" ]; then set -- "$@" -u "$u"; fi; ` +
 		`case "$o" in "") ;; kernel) set -- "$@" _TRANSPORT=kernel;; ` +
 		`ssh) set -- "$@" _COMM=sshd _COMM=sshd-session _COMM=sshd-auth;; ` +
-		`cron) set -- "$@" _COMM=cron _COMM=crond _COMM=crontab _COMM=anacron;; *) end 43;; esac; ` +
+		`cron) set -- "$@" _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service;; *) end 43;; esac; ` +
 		`if [ -n "$a" ]; then set -- "$@" --since "@$a"; fi; ` +
 		`if [ -n "$b" ]; then set -- "$@" --until "@$b"; fi; ` +
 		`find() { if [ -n "$q" ]; then grep -iF -e "$q" -e "\"MESSAGE\":[" -e "\"MESSAGE\" : ["; else cat; fi; }; ` +
@@ -200,12 +200,14 @@ const (
 		`--no-legend --no-pager --plain --full </dev/null 2>/dev/null | head -n 200; echo "@@LRT:known@@"; fi; end 0` + toolClose
 
 	// What cron says it did in the last week, newest first, after the oldest
-	// entry there is.
+	// entry there is. By its unit, which the journal knows itself: the name of
+	// the process may be the job's already when the journal looks.
 	toolCronRuns = toolOpen +
 		`set -- --no-pager -q -o json; if journalctl --help 2>/dev/null </dev/null | grep -q -e --output-fields; then ` +
 		`set -- "$@" --output-fields=MESSAGE,_PID; fi; ` +
 		`R journalctl "$@" 2>/dev/null | head -n 1; echo "@@LRT:runs@@"; ` +
-		`R journalctl "$@" --since -7d -r -n 20000 _COMM=cron _COMM=crond 2>/dev/null | ` +
+		`R journalctl "$@" --since -7d -r -n 20000 _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service ` +
+		`SYSLOG_IDENTIFIER=CRON SYSLOG_IDENTIFIER=cron SYSLOG_IDENTIFIER=CROND SYSLOG_IDENTIFIER=crond 2>/dev/null | ` +
 		`grep -F -e " CMD (" -e "failed with exit status" | head -n 5000 | head -c 2000000; end 0` + toolClose
 
 	// toolUpdateUnit is the unit an update runs in: it goes on without the

@@ -5,7 +5,7 @@
   import type { JobLine } from './api';
   import { serverTime } from './format';
 
-  let { job }: { job: JobLine } = $props();
+  let { job, runs = true }: { job: JobLine; runs?: boolean } = $props();
 
   const notes: Record<string, string> = {
     skipped: 'the clock skips this time that day, so it runs right after the change',
@@ -21,7 +21,7 @@
 {/if}
 {#if job.user}<p class="small">Runs as <span class="mono-small">{job.user}</span></p>{/if}
 {#if job.spec}<p class="small st-muted mono-small">{job.spec}</p>{/if}
-{#if job.runs.length}
+{#if runs && job.runs.length}
   <p class="small st-muted">{job.kind === 'off' ? 'Would run next:' : 'Next runs:'}</p>
   <ol class="st-runs small">
     {#each job.runs as r (r.at)}

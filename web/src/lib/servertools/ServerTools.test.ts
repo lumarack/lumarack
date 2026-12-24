@@ -6,6 +6,7 @@ import { sessionTabs } from '../terminal/last-session';
 import { snapshot } from '../terminal/layouts';
 import { TerminalTabs, type Pane } from '../terminal/tabs.svelte';
 import ConfirmStep from './ConfirmStep.svelte';
+import type { ToolsContext } from './context';
 import LogView, { followEveryMs, unattendedMs } from './LogView.svelte';
 import ServerToolsPane from './ServerToolsPane.svelte';
 
@@ -27,6 +28,10 @@ const overview = (over: object = {}) => ({
   zoneFixed: false,
   now: '2026-12-24T10:00:00+01:00',
   skewSeconds: 0,
+  system: 'Ubuntu 24.04 LTS',
+  kernel: '6.8',
+  packages: 'apt-get',
+  sudo: { seconds: 0, blocked: 'not_needed', waitSeconds: 0, mayAllow: false },
   ...over,
 });
 const settings = (env: string) => ok({ settings: {}, resolved: { ...resolved, environment: { value: env, source: 'host' } } });
@@ -37,6 +42,8 @@ const resolved = Object.fromEntries(
     k.endsWith('profile') ? { ...unset, name: null } : unset,
   ]),
 );
+
+const detail = { id: 'h1', workspaceId: 'w1', folderId: null, name: 'db-01', notes: '', createdAt: '2026-01-01T00:00:00Z', tags: [], endpoints: [] };
 
 const container = { id: 'a'.repeat(64), name: '<img src=x onerror=alert(1)>', image: 'nginx', state: 'running', status: 'Up 2 days', ports: '80', created: '', project: 'web' };
 const sshUnit = { name: 'ssh.service', description: 'OpenSSH', load: 'loaded', active: 'active', sub: 'running', enabled: 'enabled' };
@@ -82,7 +89,7 @@ const pane = (): Pane => ({
 });
 
 function open(routes: Record<string, Reply | Reply[]>, env = 'lab') {
-  const server = fakeServer({ [`POST ${base}`]: ok(overview()), [`GET ${host}/settings`]: settings(env), ...routes });
+  const server = fakeServer({ [`POST ${base}`]: ok(overview()), [`GET ${host}/settings`]: settings(env), [`GET ${host}`]: ok(detail), ...routes });
   const view = render(ServerToolsPane, { props: { pane: pane(), visible: true, onShowHostKey: () => {} }, context: apiContext(new Api(() => {})) });
   return { server, view };
 }
@@ -108,7 +115,7 @@ describe('policy', () => {
       ...containers,
     });
     await fireEvent.click(await screen.findByRole('button', { name: 'Turn on: view only' }));
-    await screen.findByText(/changes are off/);
+    await screen.findByText(/set to view only by a workspace admin/);
     expect(server.bodyOf('PUT', '/api/workspaces/w1/server-tools-policy')).toEqual({ mode: 'view' });
   });
 
@@ -120,28 +127,35 @@ describe('policy', () => {
 });
 
 describe('docker', () => {
-  it('shows a hostile name as text and hides changes when view only', async () => {
+  it('shows a hostile name as text, and says why nothing can be changed when view only', async () => {
     open({ [`POST ${base}`]: ok(overview({ policy: 'view', mayChange: false })), ...containers });
     await screen.findByText(container.name);
     expect(document.querySelector('img')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^(Stop|Restart|Start) / })).toBeNull();
-    expect(screen.getByText(/changes are off/)).toBeTruthy();
+    const stop = screen.getByRole('button', { name: /^Stop / });
+    expect(stop.getAttribute('aria-disabled')).toBe('true');
+    expect(stop.title).toContain('view only by a workspace admin');
+    expect(screen.getByText(/Start, stop and restart are off/).textContent).toContain('view only by a workspace admin');
+    await fireEvent.click(stop);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('needs prod typed on a prod host, as the server says it is now', async () => {
+  it('needs the host name typed on a prod host, as the server says it is now', async () => {
     const { server } = open({ ...containers, [`POST ${base}/containers/change`]: { status: 204 } }, 'prod');
     await click(`Restart ${container.name}`, { getByRole: (await screen.findByRole('table'), screen.getByRole) });
     const d = await screen.findByRole('dialog');
     const submit = within(d).getByRole('button', { name: 'Restart container' });
     expect(submit).toHaveProperty('disabled', true);
-    await fireEvent.input(within(d).getByLabelText('Type prod to confirm'), { target: { value: 'prod' } });
+    const name = within(d).getByLabelText('Type db-01 to confirm');
+    await fireEvent.input(name, { target: { value: 'prod' } });
+    expect(submit).toHaveProperty('disabled', true);
+    await fireEvent.input(name, { target: { value: 'db-01' } });
     await fireEvent.click(submit);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(server.bodyOf('POST', `${base}/containers/change`)).toEqual({
       id: container.id,
       name: container.name,
       action: 'restart',
-      confirm: { environment: 'prod', critical: false },
+      confirm: { host: 'db-01', critical: false },
     });
   });
 
@@ -204,7 +218,7 @@ describe('services', () => {
     expect(submit).toHaveProperty('disabled', true);
     await fireEvent.click(within(d).getByRole('checkbox', { name: 'I understand' }));
     await fireEvent.click(submit);
-    await waitFor(() => expect(server.bodyOf('POST', `${base}/services/change`)?.confirm).toEqual({ environment: '', critical: true }));
+    await waitFor(() => expect(server.bodyOf('POST', `${base}/services/change`)?.confirm).toEqual({ host: '', critical: true }));
   });
 });
 
@@ -254,7 +268,8 @@ describe('cron', () => {
       index: 1,
       old: raw,
       new: `${raw} --all`,
-      confirm: { environment: '', critical: false },
+      name: '',
+      confirm: { host: '', critical: false },
     });
   });
 
@@ -347,7 +362,7 @@ describe('the outcome of a change', () => {
   ] as const)('of %o is %s', async (res, want) => {
     const onDone = vi.fn();
     render(ConfirmStep, {
-      props: { hostName: 'h', object: 'o', command: 'c', prod: false, submit: 'Go', run: async () => ({ ...res }), onDone, onCancel: () => {} },
+      props: { ctx: { hostName: 'h', root: { state: 'ready', reason: '' }, overview: overview() } as unknown as ToolsContext, object: 'o', command: 'c', prod: false, submit: 'Go', run: async () => ({ ...res }), onDone, onCancel: () => {} },
     });
     await click('Go');
     if (want === 'unknown') await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ kind: 'unknown' })));

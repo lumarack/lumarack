@@ -7,12 +7,12 @@
   import CircleStop from '@lucide/svelte/icons/circle-stop';
   import CircleX from '@lucide/svelte/icons/circle-x';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { changeContainer, containerLogs, failureText, listContainers, type Container, type ContainerState } from './api';
   import ConfirmStep from './ConfirmStep.svelte';
-  import type { Outcome, ToolsContext } from './context';
+  import { whyNot, type Outcome, type ToolsContext } from './context';
   import LogView from './LogView.svelte';
 
   let { ctx, visible }: { ctx: ToolsContext; visible: boolean } = $props();
@@ -85,7 +85,20 @@
     void refresh();
   }
 
+  /** Docker through sudo needs root for a change; a login in the docker group does not. */
+  const needsRoot = $derived(docker.state === 'sudo');
+  const refused = $derived(whyNot(ctx, needsRoot));
+
+  function openLogs(c: Container) {
+    if (ctx.openLog) ctx.openLog({ kind: 'container', id: c.id, name: c.name });
+    else logsOf = c;
+  }
+
   onMount(() => void refresh());
+  // Sudo turned on can make Docker usable.
+  $effect(() => {
+    if (usable) untrack(() => !list && !loading && void refresh());
+  });
 </script>
 
 {#if !usable}
@@ -97,11 +110,15 @@
     {:else if docker.state === 'down'}
       Docker is installed, but it is not running: its socket is missing.
     {:else if docker.state === 'denied'}
-      Docker is running, but the login may not use it: it is not in the docker group and sudo does not work.
+      Docker is running, but the login may not use it: it is not in the docker group.
+      {ctx.root.state === 'ask' ? 'With sudo it can.' : ctx.root.reason}
     {:else}
       Docker was not found on this host.
     {/if}
   </p>
+  {#if docker.state === 'denied' && ctx.root.state === 'ask' && ctx.askSudo}
+    <div class="st-bar"><Button onclick={ctx.askSudo}>Turn on sudo</Button></div>
+  {/if}
 {:else if logsOf}
   {@const c = logsOf}
   <div class="st-bar">
@@ -142,18 +159,17 @@
             <td data-label="Ports" class="mono-small">{c.ports}</td>
             <td data-label="Project">{c.project}</td>
             <td class="st-actions">
-              <Button aria-label="Logs of {c.name}" onclick={() => (logsOf = c)}>Logs</Button>
-              {#if ctx.overview.mayChange}
-                {#each actionsOf(c) as a (a)}
-                  <Button aria-label="{verbs[a]} {c.name}" onclick={() => void ask(c, a)}>{verbs[a]}</Button>
-                {/each}
-              {/if}
+              <Button aria-label="Logs of {c.name}" onclick={() => openLogs(c)}>Logs</Button>
+              {#each actionsOf(c) as a (a)}
+                <Button aria-label="{verbs[a]} {c.name}" disabled={refused !== ''} disabledReason={refused} onclick={() => void ask(c, a)}>{verbs[a]}</Button>
+              {/each}
             </td>
           </tr>
         {/each}
       </tbody>
     </table>
     </div>
+    {#if refused}<p class="small st-muted">Start, stop and restart are off. {refused}</p>{/if}
   {/if}
 {/if}
 
@@ -161,7 +177,8 @@
   {@const { container: c, action, prod } = change}
   <Dialog title="{verbs[action]} container {c.name}?" onClose={() => (change = null)} dirty={false} locked={pending}>
     <ConfirmStep
-      hostName={ctx.hostName}
+      {ctx}
+      root={needsRoot}
       object="{c.name} ({c.image})"
       command="docker {action} {c.name}{docker.state === 'sudo' ? ', through sudo' : ''}"
       {prod}

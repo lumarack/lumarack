@@ -1,13 +1,14 @@
 <!--
   Ask the assistant (R0.12). Always two steps: the preview shows exactly what
   would be sent and where, and only then can it be sent, with the preview's
-  hash. Any change to the inputs discards the preview. Closing cancels. The
+  hash. Any change to the inputs, the provider among them, discards the
+  preview. Another provider is never chosen for the user. Closing cancels. The
   answer is carried into an editor by the user, never run (T147, T149).
 -->
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
   import { onDestroy, tick, untrack } from 'svelte';
-  import { errorText, getApi } from '../api';
+  import { errorText, getApi, type ApiError } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { byteLength } from '../runs/text';
@@ -20,12 +21,14 @@
     maxHosts,
     maxQuestionBytes,
     maxTextBytes,
+    offeredProviders,
     previewRequest,
     providerNames,
     startRequest,
     type Input,
     type Job,
     type Kind,
+    type Offer,
     type Preview,
     type Provider,
   } from './api';
@@ -60,7 +63,26 @@
   let chosen = $state.raw(untrack(() => hosts.slice(0, maxHosts)));
   const left = untrack(() => hosts.length - Math.min(hosts.length, maxHosts));
 
-  const input = $derived<Input>({ kind, question, hostIds: chosen.map((h) => h.id), text: selected });
+  let providers = $state.raw<Offer[] | null>(null);
+  let providerId = $state('');
+  let providersError = $state('');
+
+  /** Preselects only the first time: after that the choice is the user's. */
+  async function loadProviders() {
+    providersError = '';
+    const first = providers === null;
+    const res = await offeredProviders(api, untrack(() => workspace));
+    if (gone) return;
+    if (!res.ok) {
+      providersError = errorText(res);
+      return;
+    }
+    providers = res.data.providers;
+    if (first) providerId = (providers.find((p) => p.default) ?? (providers.length === 1 ? providers[0] : undefined))?.id ?? '';
+    else if (!providers.some((p) => p.id === providerId)) providerId = '';
+  }
+
+  const input = $derived<Input>({ kind, question, hostIds: chosen.map((h) => h.id), text: selected, providerId });
   const inputKey = $derived(JSON.stringify(input));
   const problem = $derived(
     byteLength(question) > maxQuestionBytes
@@ -69,7 +91,7 @@
         ? 'The selected text is longer than 32 KiB. Shorten it.'
         : '',
   );
-  const complete = $derived(kind === 'explain' ? selected.trim() !== '' : question.trim() !== '');
+  const complete = $derived(providerId !== '' && (kind === 'explain' ? selected.trim() !== '' : question.trim() !== ''));
 
   let preview = $state.raw<Preview | null>(null);
   let previewKey = '';
@@ -78,6 +100,8 @@
   let job = $state.raw<Job | null>(null);
   /** What the request on screen was sent with. */
   let asked = $state.raw<Input | null>(null);
+  /** The name of the provider it went to. */
+  let answering = $state('');
   let sending = $state(false);
   const running = $derived(job?.state === 'running');
   /**
@@ -107,7 +131,7 @@
     busy = false;
     if (gone || key !== inputKey) return;
     if (!res.ok) {
-      error = errorText(res);
+      failed(res);
       return;
     }
     previewKey = key;
@@ -119,7 +143,7 @@
   async function send() {
     if (!preview || busy || running || inputKey !== previewKey) return;
     const sent = input;
-    const hash = preview.hash;
+    const { hash, name } = preview;
     busy = sending = true;
     error = '';
     job = null;
@@ -132,13 +156,20 @@
       return;
     }
     if (!res.ok) {
-      error = errorText(res);
+      failed(res);
       return;
     }
     asked = sent;
+    answering = name;
     job = res.data;
     failures = 0;
     schedule(res.data.id);
+  }
+
+  /** A 409 may mean the provider is off or gone: the list is read again, and the user chooses. */
+  function failed(res: ApiError & { ok: false }) {
+    error = errorText(res);
+    if (res.status === 409) void loadProviders();
   }
 
   function schedule(id: string) {
@@ -180,18 +211,20 @@
       ? ''
       : job.state === 'running'
         ? job.text
-          ? 'Answering…'
-          : 'Waiting for the answer…'
+          ? `${answering} is answering…`
+          : `Waiting for ${answering} to answer…`
         : job.state === 'done'
           ? job.truncated
-            ? 'The answer was cut short because it reached its size limit.'
-            : 'The answer is complete.'
+            ? `The answer from ${answering} was cut short because it reached its size limit.`
+            : `The answer from ${answering} is complete.`
           : job.state === 'cancelled'
-            ? 'Cancelled.'
-            : (job.error ?? 'The request failed.'),
+            ? `Cancelled the request to ${answering}.`
+            : `${answering}: ${job.error ?? 'The request failed.'}`,
   );
 
   const title = () => asked?.question.trim() || 'assistant-draft';
+
+  void loadProviders();
 </script>
 
 <Dialog title="Assistant" wide dirty={question.trim() !== '' || job !== null} {onClose}>
@@ -201,6 +234,21 @@
     </p>
     <fieldset class="inputs">
       <legend class="lr-visually-hidden">What to ask</legend>
+      <div class="lr-field">
+        <label class="lr-field__label" for="{uid}-provider">Provider</label>
+        <select id="{uid}-provider" class="lr-input" disabled={locked || !providers?.length} bind:value={providerId}>
+          {#if !providerId}<option value="">Choose a provider</option>{/if}
+          {#each providers ?? [] as p (p.id)}<option value={p.id}>{p.name}{p.default ? ' (default)' : ''}</option>{/each}
+        </select>
+        {#if providersError}
+          <p class="lr-field__error" role="alert">{providersError}</p>
+          <div><Button onclick={loadProviders}>Read the providers again</Button></div>
+        {:else if !providers}
+          <p class="small muted" role="status">Loading providers…</p>
+        {:else if providers.length === 0}
+          <p class="small muted">No AI provider is turned on.</p>
+        {/if}
+      </div>
       <div class="lr-field">
         <label class="lr-field__label" for="{uid}-kind">What is wanted</label>
         <select id="{uid}-kind" class="lr-input" disabled={locked} bind:value={kind}>
@@ -249,7 +297,7 @@
       <h3 id="{uid}-preview" class="body strong">What will be sent</h3>
       <dl class="small">
         <dt>Provider</dt>
-        <dd>{providerNames[preview.provider as Provider] ?? preview.provider}</dd>
+        <dd>{preview.name} ({providerNames[preview.provider as Provider] ?? preview.provider})</dd>
         <dt>Address</dt>
         <dd class="mono-small">{preview.address}</dd>
         <dt>Model</dt>
@@ -271,7 +319,7 @@
         because it looked like a secret. This can miss some: read the message before you send it.
       </p>
       <div class="lr-dialog__actions">
-        <Button variant="primary" disabled={busy} onclick={send}>Send</Button>
+        <Button variant="primary" disabled={busy} onclick={send}>Send to {preview.name}</Button>
       </div>
     </section>
   {/if}

@@ -150,6 +150,13 @@ describe('searching the settings', () => {
     expect(screen.getByText('1 setting matches.')).toBeInTheDocument();
   });
 
+  it.each(['recording', 'Telnet', 'server tools', 'sudo', 'Docker'])('finds the link to the workspace settings by “%s”', async (word) => {
+    await loaded();
+    await search(word);
+    expect(screen.getByRole('link', { name: 'Workspace settings' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings');
+  });
+
   it('keeps what was typed, and clears on Escape', async () => {
     await loaded();
     const font = screen.getByLabelText<HTMLInputElement>('Font size');

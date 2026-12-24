@@ -24,19 +24,28 @@
     /** The journal has a time range and priorities; a container's log has not. */
     journal?: boolean;
     visible: boolean;
-    load: (q: Omit<JournalQuery, 'unit'>) => Promise<ApiResult<Log>>;
+    load: (q: Omit<JournalQuery, 'unit' | 'source'>) => Promise<ApiResult<Log>>;
+    /** A text to begin with. */
+    find?: string;
   }
 
-  let { label, journal = false, visible, load }: Props = $props();
+  let { label, journal = false, visible, load, find = '' }: Props = $props();
   const uid = $props.id();
 
   let range = $state('60');
   let from = $state('');
   let to = $state('');
-  let priority = $state('7');
+  /** The levels on show. The host leaves out what is below the least one; the rest is hidden here. */
+  let levels = $state({ info: true, warn: true, crit: true });
+  const levelNames = [
+    ['info', 'Info'],
+    ['warn', 'Warning'],
+    ['crit', 'Error'],
+  ] as const;
+  const priority = $derived(levels.info ? 7 : levels.warn ? 4 : 3);
   let count = $state('200');
-  let typed = $state('');
-  let search = $state('');
+  let typed = $state(untrack(() => find));
+  let search = $state(untrack(() => find));
 
   let lines = $state.raw<(LogLine & { key: number })[]>([]);
   let cut = $state(false);
@@ -62,14 +71,22 @@
   /** A range that has ended gets no new lines. */
   const closed = $derived(journal && range === 'custom' && to !== '');
 
-  function query(after: string): Omit<JournalQuery, 'unit'> {
-    const q = { priority: journal ? Number(priority) : 0, lines: Number(count), after, search };
+  function query(after: string): Omit<JournalQuery, 'unit' | 'source'> {
+    const q = { priority: journal ? priority : 0, lines: Number(count), after, search };
     if (!journal || after) return q;
     if (range === 'custom') return { ...q, since: iso(from), until: iso(to) };
     return { ...q, since: new Date(Date.now() - Number(range) * 60_000).toISOString() };
   }
 
   const keyed = (list: LogLine[]) => list.map((l) => ({ ...l, key: key++ }));
+
+  const shown = $derived(journal ? lines.filter((l) => l.priority < 0 || levels[priorityClass(l.priority) as keyof typeof levels]) : lines);
+
+  function toggle(level: keyof typeof levels) {
+    const before = priority;
+    levels[level] = !levels[level];
+    if (priority !== before) void reload();
+  }
 
   async function toEnd(wanted: boolean) {
     if (!wanted) return;
@@ -162,10 +179,10 @@
   }
 
   async function copy() {
-    const text = lines.map((l) => [localTime(l.time), l.source, priorityWord(l.priority), l.text].filter(Boolean).join(' ')).join('\n');
+    const text = shown.map((l) => [localTime(l.time), l.source, priorityWord(l.priority), l.text].filter(Boolean).join(' ')).join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      copied = `${lines.length} lines copied.`;
+      copied = `${shown.length} lines copied.`;
     } catch {
       copied = 'The lines could not be copied.';
     }
@@ -192,14 +209,11 @@
         <label class="st-pick">From <input type="datetime-local" class="lr-input" bind:value={from} /></label>
         <label class="st-pick">To <input type="datetime-local" class="lr-input" bind:value={to} /></label>
       {/if}
-      <label class="st-pick" for="{uid}-priority">Priority
-        <select id="{uid}-priority" class="lr-input" bind:value={priority} onchange={() => void reload()}>
-          <option value="7">Everything</option>
-          <option value="6">Info and worse</option>
-          <option value="4">Warnings and worse</option>
-          <option value="3">Errors and worse</option>
-        </select>
-      </label>
+      <div class="st-bar" role="group" aria-label="Levels">
+        {#each levelNames as [id, name] (id)}
+          <Button aria-pressed={levels[id]} onclick={() => toggle(id)}><span class="st-dot st-dot--{id}" aria-hidden="true"></span>{name}</Button>
+        {/each}
+      </div>
     {/if}
     <label class="st-pick" for="{uid}-count">Lines
       <select id="{uid}-count" class="lr-input" bind:value={count} onchange={() => void reload()}>
@@ -214,9 +228,9 @@
       aria-pressed={following}
       disabled={closed && !following}
       disabledReason="A range with an end gets no new lines."
-      onclick={() => (following ? stop() : start())}>Follow</Button
+      onclick={() => (following ? stop() : start())}>{following ? 'Pause' : 'Follow'}</Button
     >
-    <Button disabled={lines.length === 0} onclick={() => void copy()}>Copy visible lines</Button>
+    <Button disabled={shown.length === 0} onclick={() => void copy()}>Copy visible lines</Button>
   </form>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   {#if note}
@@ -224,10 +238,11 @@
   {/if}
   {#if cut}<p class="small st-muted">Only the newest {count} lines are shown.</p>{/if}
   <p class="small st-muted">Times are in your time zone ({localZone()}); point at a time for UTC.</p>
+  {#if following}<p class="small st-muted" role="status">Following: new lines appear at the bottom.</p>{/if}
   {#if copied}<p class="small" role="status">{copied}</p>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region the keyboard must reach) -->
   <div class="st-lines mono-small" bind:this={box} tabindex="0" role="region" aria-label="Lines of {label}">
-    {#each lines as l (l.key)}
+    {#each shown as l (l.key)}
       <div class="st-line {priorityClass(l.priority)}">
         {#if l.time}<time datetime={l.time} title="{l.time} (UTC)">{localTime(l.time)}</time>{/if}
         {#if l.priority >= 0}<span class="st-priority">{priorityWord(l.priority)}</span>{/if}

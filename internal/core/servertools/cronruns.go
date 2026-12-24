@@ -68,11 +68,11 @@ func (s *Service) lastRuns(ctx context.Context, c *conn, lines []JobLine) {
 		// Cron logs what it hands to the shell; some versions the whole line.
 		for _, text := range []string{run, l.Command} {
 			if r, ok := runs[printed(text)]; ok {
-				r.Since = since
+				r.At, r.Since = r.At.In(c.probe.loc), since.In(c.probe.loc)
 				return r
 			}
 		}
-		return LastRun{State: RunNone, Since: since}
+		return LastRun{State: RunNone, Since: since.In(c.probe.loc)}
 	})
 }
 
