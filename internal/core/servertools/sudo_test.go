@@ -536,3 +536,33 @@ func TestSudoStuckScript(t *testing.T) {
 	}
 	t.Error("the connection stays")
 }
+
+// One server entered as two hosts has one count (T197), also when it was
+// learned late; another server has its own.
+func TestSudoOneServerTwoHosts(t *testing.T) {
+	t.Parallel()
+	e := sudoEnv(t, ModeChange)
+	a := e.who.key()
+	b, c := a, a
+	b.host, b.ep, c.host, c.ep = "h2", "e2", "h3", "e3"
+	e.s.tried(b, sshx.ErrSudoPassword)
+	e.s.learn(a, "fp")
+	e.s.learn(b, "fp")
+	e.s.learn(c, "other")
+	if err := e.s.reserve(e.s.begin(a)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.reserve(e.s.begin(b)); !errors.Is(err, ErrSudoTrying) {
+		t.Errorf("two passwords at once: %v", err)
+	}
+	e.s.triesOf(a).trying = false
+	e.s.tried(a, sshx.ErrSudoPassword)
+	for k, want := range map[key]error{a: ErrSudoWait, b: ErrSudoWait, c: nil} {
+		if err := e.s.reserve(e.s.begin(k)); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", k.host, err, want)
+		}
+	}
+	if e.s.SudoWait(Caller{Session: b.session, WorkspaceID: b.ws, HostID: b.host, EndpointID: b.ep}) == 0 {
+		t.Error("the page does not say how long")
+	}
+}

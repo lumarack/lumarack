@@ -157,8 +157,10 @@ type Service struct {
 	ended map[string]time.Time
 	// grants are the kept sudo passwords, tries the wrong ones by host.
 	// attempts are the passwords being tried now, by whom.
-	grants   map[key]*grant
-	tries    map[string]*tries
+	grants map[key]*grant
+	tries  map[string]*tries
+	// servers names the server behind a host, by its SSH key.
+	servers  map[string]string
 	attempts map[*attempt]struct{}
 	wg       sync.WaitGroup // connections being opened or ended
 	changes  sync.WaitGroup
@@ -182,7 +184,7 @@ func New(cfg Config) *Service {
 		cfg.SudoGrace = sudoGrace
 	}
 	return &Service{cfg: cfg, conns: map[key]*conn{}, ended: map[string]time.Time{}, grants: map[key]*grant{},
-		tries: map[string]*tries{}, attempts: map[*attempt]struct{}{}}
+		tries: map[string]*tries{}, servers: map[string]string{}, attempts: map[*attempt]struct{}{}}
 }
 
 // Caller is who asks about which host: the user, in one login session.
