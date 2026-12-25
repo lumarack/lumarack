@@ -183,8 +183,8 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 	if !p.ok || !ok {
 		return Updates{}, false
 	}
-	all, _ := parsePlan(plan)
-	out := Updates{Supported: true, Manager: "apt-get", Mode: ModePackages, Known: true, HasSecurity: true, Packages: []Package{}, ConfigFiles: []string{}}
+	all, understood := parsePlan(plan)
+	out := Updates{Supported: true, Manager: "apt-get", Mode: ModePackages, Known: understood, HasSecurity: true, Packages: []Package{}, ConfigFiles: []string{}}
 	for _, x := range all {
 		switch {
 		case x.New == "":
@@ -197,6 +197,7 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 	}
 	sortPackages(out.Packages)
 	kv := values(sec[0])
+	out.Known = out.Known && kv["known"] != "no" // apt could not work it out
 	out.Restart, out.RestartFor = parseRestart(kv)
 	out.Listed = listed(kv["listed"], now)
 	out.CanInstall, out.Broken = kv["units"] == "yes", kv["broken"] != ""

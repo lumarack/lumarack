@@ -226,12 +226,14 @@ const (
 	// toolAtWork finds a package manager that is running, by the processes'
 	// names, which every login may read. Ubuntu's service that only waits for a
 	// shutdown has the name of the unattended update, cut at 15 characters.
-	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman" && return 0; ` +
+	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|dnf5|dnf-automatic|yum|rpm|zypper|pacman" && return 0; ` +
+		// PackageKit idles most of the time: what counts is the lock of rpm.
+		`for x in $(stat -c %i /var/lib/rpm/.rpm.lock /usr/lib/sysimage/rpm/.rpm.lock 2>/dev/null </dev/null); do grep -q " WRITE .*:$x " /proc/locks 2>/dev/null && return 0; done; ` +
 		`for x in $(grep -l -x unattended-upgr /proc/[0-9]*/comm 2>/dev/null </dev/null); do ` +
 		`grep -q -a -F unattended-upgrade-shutdown "${x%comm}cmdline" 2>/dev/null </dev/null || return 0; done; return 1; }; `
 
 	toolUpdates = toolOpen + toolUpdateUnit +
-		`o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | head -c 1500000); part "$o"; ` + toolRestart +
+		`y=yes; o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null) || y=no; part "$(printf "%s" "$o" | head -c 1500000)"; k known "$y"; ` + toolRestart +
 		`t=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists; do x=$(stat -c %Y "$f" 2>/dev/null || echo 0); ` +
 		`if [ "$x" -gt "$t" ]; then t=$x; fi; done; k listed "$t"; k broken "$(ls /var/lib/dpkg/updates 2>/dev/null | head -n 1)"; ` +
 		`p=no; [ -d /run/systemd/system ] && command -v systemd-run >/dev/null && p=yes; k units "$p"; ` +

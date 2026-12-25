@@ -565,4 +565,20 @@ func TestSudoOneServerTwoHosts(t *testing.T) {
 	if e.s.SudoWait(Caller{Session: b.session, WorkspaceID: b.ws, HostID: b.host, EndpointID: b.ep}) == 0 {
 		t.Error("the page does not say how long")
 	}
+	// A host with two endpoints, each another server: neither count grows by
+	// looking from one to the other.
+	d, f := a, a
+	d.host, d.ep, f.host, f.ep = "h4", "e4", "h4", "e5"
+	for range 20 {
+		e.s.learn(d, "four")
+		e.s.learn(f, "five")
+	}
+	e.s.tried(d, sshx.ErrSudoPassword)
+	for range 20 {
+		e.s.learn(d, "four")
+		e.s.learn(f, "five")
+	}
+	if n, m := len(e.s.triesOf(d).at), len(e.s.triesOf(f).at); n != 1 || m != 0 {
+		t.Errorf("one failure became %d and %d", n, m)
+	}
 }

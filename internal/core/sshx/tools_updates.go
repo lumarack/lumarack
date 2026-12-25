@@ -15,9 +15,14 @@ const (
 		`busy() { b=$(systemctl show -p ActiveState -p SubState -- "$U" </dev/null 2>/dev/null | tr "\n" " "); ` +
 		`case "$b" in *SubState=exited*) return 1;; *=active*|*=activating*|*=deactivating*|*=reloading*) return 0;; esac; return 1; }; ` +
 		`ready() { [ -d /run/systemd/system ] && command -v systemd-run >/dev/null || end 42; busy && end 45; }; ` +
-		`go() { d="$1"; shift; R systemctl --no-ask-password stop "$U" >/dev/null 2>&1; R systemctl --no-ask-password reset-failed "$U" >/dev/null 2>&1; ` +
-		`R systemd-run --quiet --no-ask-password --unit="$U" --description="$d" --remain-after-exit -p KillMode=process -p TimeoutStopSec=900 ` +
-		`-p "SuccessExitStatus=102 103" --setenv=LC_ALL=C.UTF-8 -- "$@" >/dev/null 2>&1 && end 0; gone; busy && end 45; end 49; }; gone() { :; }; `
+		// Under one lock as root, since two starts can come at once: a unit that
+		// is at work is never stopped, only one that is over makes room.
+		`go() { d="$1"; shift; R /bin/sh -c "command -v flock >/dev/null || exit 42; exec 9</root; flock -n 9 || exit 45; ` +
+		`case \"\$(systemctl show -p SubState -- \"\$1\" 2>/dev/null)\" in SubState=exited|SubState=failed|SubState=dead|\"\") ;; *) exit 45;; esac; ` +
+		`systemctl --no-ask-password stop \"\$1\" >/dev/null 2>&1; systemctl --no-ask-password reset-failed \"\$1\" >/dev/null 2>&1; u=\"\$1\"; d=\"\$2\"; shift 2; ` +
+		`systemd-run --quiet --no-ask-password --unit=\"\$u\" --description=\"\$d\" --remain-after-exit -p KillMode=process -p TimeoutStopSec=900 ` +
+		`-p \"SuccessExitStatus=102 103\" --setenv=LC_ALL=C.UTF-8 -- \"\$@\" 9>&- || exit 49" sh "$U" "$d" "$@" >/dev/null 2>&1; r=$?; [ "$r" -eq 0 ] && end 0; gone; ` +
+		`case "$r" in 42|45) end "$r";; esac; busy && end 45; end 49; }; gone() { :; }; `
 
 	// toolOtherState is what every list begins with. Configuration files that
 	// the package manager put beside the admin's are counted, too.
@@ -53,7 +58,9 @@ const (
 		`q="%{name}|%{evr}|%{arch}|%{repoid}"; if [ "$v" = 5 ]; then q="$q\n"; fi; ` +
 		`o=$(L repoquery --upgrades --latest-limit=1 --qf "$q"); r=$?; p=no; [ "$r" -eq 0 ] && [ "$t" -gt 0 ] && p=yes; k known "$p"; ` +
 		toolOtherState + `echo "@@LRT:list@@"; printf "%s\n" "$o" | head -n 5000; ` +
-		`echo "@@LRT:security@@"; if [ "$v" = 5 ]; then L advisory list --security --available; else L updateinfo list --security; fi | head -n 20000 | head -c 1500000; ` +
+		`echo "@@LRT:security@@"; if [ "$v" = 5 ]; then A() { L advisory list "$@"; }; else A() { L updateinfo list "$@"; }; fi; ` +
+		// Repositories without a single advisory do not say what is for security.
+		`if o=$(A --security); then if [ -n "$o" ] || [ -n "$(A --all | head -n 1)" ]; then echo known; printf "%s\n" "$o" | head -n 20000 | head -c 1500000; fi; fi; ` +
 		`echo "@@LRT:installed@@"; rpm -qa --qf "%{NAME}|%{ARCH}|%{EVR}\n" 2>/dev/null </dev/null | head -n 20000 | head -c 1500000; end 0` + toolClose
 
 	toolDnfPlan = toolOpen + toolDnf + toolArgs + `[ "$#" -gt 0 ] || end 43; o=$(P "$@"); if [ -z "$o" ]; then ` +
@@ -103,7 +110,7 @@ const (
 	toolPacman = toolOtherUnit + `command -v pacman >/dev/null || end 44; ` +
 		`B=$(pacman-conf DBPath 2>/dev/null </dev/null); case "$B" in /*) ;; *) B=/var/lib/pacman/;; esac; B="${B%/}"; ` +
 		`F() { R /bin/sh -c "umask 022; T=\$(mktemp -d /run/lumarack.XXXXXXXX) || exit 1; chmod 755 \$T; ln -s \"\$1/local\" \$T/local; ` +
-		`if LC_ALL=C pacman -Sy --noconfirm --noprogressbar --dbpath \$T --logfile /dev/null >/dev/null 2>&1; then echo \$T; else rm -rf \$T; fi" sh "$B"; }; ` +
+		`find /run -maxdepth 1 -name \"lumarack.????????\" -type d -user root -mmin +60 -exec rm -rf {} +; if LC_ALL=C timeout 20 pacman -Sy --noconfirm --noprogressbar --dbpath \$T --logfile /dev/null >/dev/null 2>&1; then echo \$T; else rm -rf \$T; fi" sh "$B"; }; ` +
 		`D() { case "$1" in /run/lumarack.????????) R rm -rf "$1";; esac; }; ` +
 		// The questions pacman answers itself, such as a replaced package,
 		// are lines of the plan, too.

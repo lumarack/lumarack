@@ -252,7 +252,8 @@
   {/if}
   {#if l.configFiles?.length}
     <details class="st-note">
-      <summary>{count(l.configFiles.length, 'configuration file')} to compare: your own stayed as they are, the new versions lie beside them</summary>
+      <summary>{count(l.configFiles.length, 'configuration file')} to compare after updates</summary>
+      <p class="small st-muted">.rpmnew, .pacnew: yours stayed, the new version lies beside it. .rpmsave, .pacsave: yours was replaced, and this is the old one.</p>
       <ul class="names mono-small">{#each l.configFiles as f (f)}<li>{f}</li>{/each}</ul>
     </details>
   {/if}
@@ -306,7 +307,7 @@
       </table>
     </div>
   {:else}
-    <p class="st-muted">{l.known === false ? 'The host has no package list that this login can read. Look for new updates first.' : view === 'security' && splits && l.packages.length ? 'No security updates are waiting in this list.' : 'No updates are waiting in this list.'}</p>
+    <p class="st-muted">{l.known === false ? l.manager === 'apt-get' ? 'apt could not work out the updates. In a terminal, “sudo apt-get check” says why.' : 'The host has no package list that this login can read. Look for new updates first.' : view === 'security' && splits && l.packages.length ? 'No security updates are waiting in this list.' : 'No updates are waiting in this list.'}</p>
   {/if}
   {#if refused}
     <p class="small st-muted">Installing is off. {refused}</p>
@@ -335,7 +336,7 @@
       root
       object={a.kind === 'install' ? `${count(a.plan.packages.length, 'package')} in all` : a.kind === 'refresh' ? 'the list of available packages' : 'the whole server'}
       command={a.kind === 'install'
-        ? `${installWords[list?.manager ?? ''] ?? 'apt-get install'}, in a systemd unit on the host. Configuration files you changed stay as they are.`
+        ? `${installWords[list?.manager ?? ''] ?? 'apt-get install'}, in a systemd unit on the host. ${list?.manager === 'dnf' ? 'Most configuration files you changed stay; the page lists those that were replaced. A signing key that a repository names is accepted.' : 'Configuration files you changed stay as they are.'}`
         : a.kind === 'refresh'
           ? `${list?.manager === 'dnf' ? 'dnf makecache' : list?.manager === 'zypper' ? 'zypper refresh' : 'apt-get update'}, in a systemd unit on the host`
           : 'systemctl reboot'}

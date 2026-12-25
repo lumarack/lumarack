@@ -3,6 +3,7 @@ package servertools
 import (
 	"context"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +94,7 @@ func (s *Service) Security(ctx context.Context, who Caller) (SecurityReport, err
 		return SecurityReport{}, err
 	}
 	sec := SecurityResult{ID: CheckSecUpdates, State: SecurityUnknown, Why: "missing"}
-	if u, err := s.Updates(ctx, who, false); err == nil && u.Supported && u.Known && u.HasSecurity && !u.Listed.IsZero() {
+	if u, err := s.Updates(ctx, who, false); err == nil && u.Supported && u.Known && !u.Broken && u.HasSecurity && !u.Listed.IsZero() {
 		n := 0
 		for _, p := range u.Packages {
 			if p.Security {
@@ -144,8 +145,8 @@ var riskyPorts = map[int]string{21: "FTP", 23: "Telnet", 111: "rpcbind", 139: "W
 	6379: "Redis", 8086: "InfluxDB", 9200: "Elasticsearch", 11211: "memcached", 27017: "MongoDB"}
 
 func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, ok bool) {
-	sec, ok := sections(text, "ports", "uid0", "writable", "root", "sshconf", "empty", "nopasswd", "filter")
-	if !ok || !strings.Contains(sec[8], "done") {
+	sec, ok := sections(text, "ports", "uid0", "writable", "root", "sshconf", "empty", "nopasswd", "nft", "iptables")
+	if !ok || !strings.HasSuffix(strings.TrimSpace(sec[9]), "done") {
 		return nil, false, false
 	}
 	kv := values(sec[0])
@@ -188,6 +189,8 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 			add(id, SecurityUnknown, "", "missing")
 		case bad(v):
 			add(id, SecurityProblem, key+" "+short(v), "")
+		case conf["match"] == "yes":
+			add(id, SecurityUnknown, "", "match")
 		default:
 			add(id, SecurityOK, key+" "+short(v), "")
 		}
@@ -234,13 +237,7 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		add(CheckOldSystem, SecurityUnknown, system, "unsupported")
 	}
 
-	filter := lines(sec[8])
-	count := func(i int) int64 {
-		if i < len(filter) {
-			return number(filter[i])
-		}
-		return -1
-	}
+	rules, closed := inputFilter(sec[8], sec[9])
 	switch {
 	case kv["ufw"] == "yes":
 		add(CheckFirewall, SecurityOK, "ufw", "")
@@ -248,10 +245,12 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		add(CheckFirewall, SecurityOK, "firewalld", "")
 	case !asRoot:
 		add(CheckFirewall, SecurityUnknown, "", "root")
-	case count(0) > 0 && count(1) > 0:
-		add(CheckFirewall, SecurityOK, "nftables", "")
-	case count(2) > 0:
-		add(CheckFirewall, SecurityOK, "iptables", "")
+	case closed != "":
+		add(CheckFirewall, SecurityOK, closed, "")
+	case rules:
+		add(CheckFirewall, SecurityUnknown, "", "open_default")
+	case !strings.HasPrefix(sec[8], "known") && !strings.HasPrefix(sec[9], "known"):
+		add(CheckFirewall, SecurityUnknown, "", "missing")
 	default:
 		add(CheckFirewall, SecurityProblem, "", "")
 	}
@@ -296,10 +295,16 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		}
 		yes(CheckNoPasswd, slices.Compact(l))
 	})
-	yes(CheckWritable, lines(sec[3]))
+	if files, ok := strings.CutPrefix(sec[3], "known\n"); ok {
+		yes(CheckWritable, lines(files))
+	} else {
+		add(CheckWritable, SecurityUnknown, "", "missing")
+	}
 	switch f := strings.Fields(kv["socket"]); {
-	case len(f) != 3:
+	case len(f) == 0:
 		add(CheckDocker, SecurityOK, "", "")
+	case len(f) != 3:
+		add(CheckDocker, SecurityUnknown, "", "missing")
 	case strings.HasSuffix(f[0], "2") || strings.HasSuffix(f[0], "3") || strings.HasSuffix(f[0], "6") || strings.HasSuffix(f[0], "7"):
 		add(CheckDocker, SecurityProblem, "everybody", "")
 	case kv["dockergroup"] != "":
@@ -318,6 +323,49 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		}
 	}
 	return list, asRoot, true
+}
+
+// catchAll is a last rule that refuses whatever no rule before it allowed.
+var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( [^"]*("[^"]*")?)? )?(drop|reject( with .*)?)( comment ".*")?$`)
+
+// inputFilter reads "nft list ruleset" and "iptables -S INPUT". closed names
+// what refuses incoming IPv4 connections unless a rule allows them; rules says
+// that there are any rules for them, which can also be a ban list.
+func inputFilter(nft, iptables string) (rules bool, closed string) {
+	family, input, policy, last := "", false, false, ""
+	for l := range strings.Lines(nft) {
+		l = strings.TrimSpace(l)
+		f := strings.Fields(l)
+		switch {
+		case len(f) >= 3 && f[0] == "table" && f[len(f)-1] == "{":
+			family = f[1]
+		case len(f) >= 3 && f[0] == "chain" && f[len(f)-1] == "{":
+			input, policy, last = false, false, ""
+		case strings.HasPrefix(l, "type ") && strings.Contains(l, "hook input"):
+			input = strings.HasPrefix(l, "type filter ") && (family == "ip" || family == "inet")
+			policy = strings.Contains(l, "policy drop")
+		case l == "}":
+			if input && (policy || catchAll.MatchString(last)) {
+				closed = "nftables"
+			}
+			rules, input = rules || input && (policy || last != ""), false
+		case l != "":
+			last = l
+		}
+	}
+	last = ""
+	for l := range strings.Lines(iptables) {
+		switch l = strings.TrimSpace(l); {
+		case l == "-P INPUT DROP":
+			rules, closed = true, "iptables"
+		case strings.HasPrefix(l, "-A INPUT "):
+			rules, last = true, l
+		}
+	}
+	if last == "-A INPUT -j DROP" || last == "-A INPUT -j REJECT" || strings.HasPrefix(last, "-A INPUT -j REJECT --reject-with ") {
+		closed = "iptables"
+	}
+	return rules, closed
 }
 
 // openPorts reads "ss -Hltn": the ports that answer on other addresses than the

@@ -188,17 +188,8 @@ func (s *PinService) poolClient(ctx context.Context, workspaceID, hostID, endpoi
 	return newClient(own, cfg, g), nil
 }
 
-// current does a request's checks and returns the endpoint's pool,
+// shared does a request's checks and returns the endpoint's pool with its pin,
 // retiring one made for another address, port or pin.
-func (s *PinService) current(ctx context.Context, actorID, workspaceID, hostID, endpointID, own string) (*http.Transport, error) {
-	st, err := s.shared(ctx, actorID, false, workspaceID, hostID, endpointID, own)
-	if err != nil {
-		return nil, err
-	}
-	return st.tr, nil
-}
-
-// shared is current, returning the pool with its pin.
 // pool skips the permission check, for SessionClient only.
 func (s *PinService) shared(ctx context.Context, actorID string, pool bool, workspaceID, hostID, endpointID, own string) (*sharedTransport, error) {
 	if !pool {

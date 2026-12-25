@@ -249,7 +249,8 @@ Other package managers, and the old `yum` of version 7 systems, are named as not
 - Looking needs no root, except the plan with pacman and zypper. **Look for new updates**, installing and restarting do. On Arch, looking never touches the system's own package list, since a new list without the update can break the system.
 - Before an installation you see every package it updates, adds or removes. Removing one needs a tick of its own. The host works the list out again and starts only if it is the same.
 - The installation runs on the host as the systemd unit `lumarack-update.service`, so it goes on when you close the page or Lumarack, or lose the connection. Open the page again to see how it ended. The package manager's own log stays, nothing of Lumarack does; dnf 4 may leave an almost empty folder in `/var/tmp`.
-- Configuration files you changed stay as they are. The new version, if there is one, lies beside the file as `.dpkg-dist`, `.rpmnew` or `.pacnew`; the page lists those of dnf, zypper and pacman.
+- Configuration files you changed stay as they are, and the new version lies beside the file as `.dpkg-dist`, `.rpmnew` or `.pacnew`. Some rpm packages replace a file all the same and keep yours as `.rpmsave`. The page lists these files for dnf, zypper and pacman.
+- dnf accepts a new signing key when the configuration of a repository names it. zypper and apt refuse unknown keys.
 - Services of updated packages may restart. Others go on with the old version until they restart: **needrestart** only lists them.
 - **Restart server** is a separate step and is refused while the package manager is at work.
 

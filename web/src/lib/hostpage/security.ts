@@ -99,6 +99,8 @@ const reasons: Record<string, string> = {
   root: 'Only root can read this. Turn on sudo and check again.',
   missing: 'This server did not say it.',
   unsupported: 'This check does not know this system.',
+  match: 'The SSH configuration has Match blocks, which can say otherwise for some users or addresses. Look at them yourself.',
+  open_default: 'There are firewall rules, but no rule that refuses everything else.',
   old_list: 'The list of updates is older than a week. Look for new updates first.',
 };
 

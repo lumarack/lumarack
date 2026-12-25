@@ -90,8 +90,9 @@ func parseOther(name, text string, now time.Time) (Updates, bool) {
 	}
 	switch name {
 	case "dnf":
-		out.HasSecurity = true
-		out.Packages = parseDnfList(sec[3], sec[4], sec[5])
+		var advisories string
+		advisories, out.HasSecurity = strings.CutPrefix(strings.TrimLeft(sec[4], "\n"), "known\n")
+		out.Packages = parseDnfList(sec[3], advisories, sec[5])
 	case "zypper":
 		if kv["full"] == "yes" {
 			out.Mode = ModeFull
