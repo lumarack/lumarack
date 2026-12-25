@@ -342,6 +342,26 @@ func TestOutbox(t *testing.T) {
 	if e.count(t, `SELECT count(*) FROM notify_outbox`) != 0 || e.count(t, `SELECT count(*) FROM audit_events WHERE action = ?`, ActionFailed) != 1 {
 		t.Error("a message given up is not recorded or still waits")
 	}
+	// One queued late has its own tries, and an end is told where the
+	// beginning was.
+	put("f", time.Time{})
+	for range len(pauses) {
+		e.now = e.now.Add(2 * time.Hour)
+		e.s.Flush(ctx)
+	}
+	put("g", time.Time{})
+	e.now = e.now.Add(time.Hour)
+	e.s.Flush(ctx)
+	if e.count(t, `SELECT count(*) FROM notify_outbox WHERE pair = 'p-g'`) != 1 || e.count(t, `SELECT count(*) FROM notify_outbox WHERE pair = 'p-f'`) != 0 {
+		t.Error("a new message was given up with an old one")
+	}
+	if _, err := e.db.ExecContext(ctx, `UPDATE notify_outbox SET created_at = '2020-01-01T00:00:00Z', not_before = '2099-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Flush(ctx)
+	if e.count(t, `SELECT count(*) FROM notify_outbox`) != 0 || e.count(t, `SELECT count(*) FROM audit_events WHERE action = ? AND details LIKE '%too_old%'`, ActionFailed) != 1 {
+		t.Error("an old message went without a trace")
+	}
 	// Sealed: nothing leaves, nothing is lost or counted.
 	put("e", time.Time{})
 	e.v.Seal()

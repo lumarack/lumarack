@@ -18,9 +18,11 @@ type CheckState struct {
 	CPUTotal, CPUIdle int64
 	MemTotal, MemUsed int64
 	Disks             []Disk
-	Failed            []string
-	FailedKnown       bool
-	Restart           Restart
+	// DisksCut: the host has more than were read.
+	DisksCut    bool
+	Failed      []string
+	FailedKnown bool
+	Restart     Restart
 }
 
 // ParseCheckState reads the answer of sshx.CheckState.
@@ -40,6 +42,7 @@ func ParseCheckState(out string) (CheckState, bool) {
 	v := Vitals{MemTotal: -1, MemUsed: -1}
 	parseMemory(sec[1], &v)
 	s := CheckState{Boot: short(kv["boot"]), CPUTotal: -1, MemTotal: v.MemTotal, MemUsed: v.MemUsed, Disks: parseDisks(sec[2]), FailedKnown: known, Failed: []string{}}
+	s.DisksCut = len(s.Disks) == maxDisks || strings.Count(strings.TrimSpace(sec[2]), "\n") >= 199
 	s.Restart, _ = parseRestart(kv)
 	if total, idle, _ := parseStat(kv["cpu"]); total > 0 {
 		s.CPUTotal, s.CPUIdle = total, idle
@@ -81,10 +84,15 @@ func ParseCheckSlow(out string) (CheckSlow, bool) {
 	if at, now := number(kv["listed"]), number(kv["now"]); at > 0 && now >= at {
 		s.Listed = time.Duration(min(now-at, 1<<31)) * time.Second
 	}
-	if s.Listed >= 0 {
+	// Without the mark the tool failed, and its silence says nothing.
+	updates, said := strings.CutPrefix(strings.TrimLeft(sec[1], "\n"), "known\n")
+	if s.Listed >= 0 && said {
 		switch kv["packages"] {
 		case "apt-get":
-			list, _ := parsePlan(sec[1])
+			list, ok := parsePlan(updates)
+			if !ok {
+				break
+			}
 			s.Security = 0
 			for _, p := range list {
 				if p.Security && p.Old != "" {
@@ -93,7 +101,7 @@ func ParseCheckSlow(out string) (CheckSlow, bool) {
 			}
 		case "dnf":
 			names := map[string]bool{}
-			for _, l := range dnfAdvisory.FindAllString(sec[1], maxPackages) {
+			for _, l := range dnfAdvisory.FindAllString(updates, maxPackages) {
 				for _, w := range strings.Fields(l)[1:] {
 					if strings.Count(w, "-") >= 2 && strings.Contains(w, ".") {
 						// Several versions of one package are one update.
@@ -104,7 +112,7 @@ func ParseCheckSlow(out string) (CheckSlow, bool) {
 			}
 			s.Security = len(names)
 		case "zypper":
-			s.Security = len(parseZypperList(sec[1]))
+			s.Security = len(parseZypperList(updates))
 		}
 	}
 	if kv["cron"] == "yes" {

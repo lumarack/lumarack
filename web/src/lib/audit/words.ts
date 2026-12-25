@@ -25,6 +25,7 @@ const actions: Record<string, string> = {
   'alerts.settings': 'Changed the alert settings',
   'alerts.targets': 'Changed which hosts are checked',
   'alerts.pause': 'Alert checks paused',
+  'alerts.behind': 'Alert checks cannot keep up',
   'alerts.resume': 'Alert checks started again',
   'alerts.host': 'Checked a host by itself',
   'alerts.problem': 'A problem started or ended',

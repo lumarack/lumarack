@@ -131,7 +131,7 @@ describe('overview of all hosts', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Check these hosts' }));
     const dialog = screen.getByRole('dialog', { name: 'Check 6 hosts?' });
     expect(dialog).toHaveTextContent('logs in to these hosts by itself about every 5 minutes');
-    expect(dialog).toHaveTextContent('never as root');
+    expect(dialog).toHaveTextContent('never uses sudo');
     expect(dialog).toHaveTextContent('on behalf of you');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Check 6 hosts' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

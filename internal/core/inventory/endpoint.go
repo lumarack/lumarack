@@ -150,6 +150,19 @@ var embeddedV4 = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),
 }
 
+// EmbeddedV4 returns the IPv4 address that ip carries, if it does.
+func EmbeddedV4(ip netip.Addr) (netip.Addr, bool) {
+	if ip.Is6() && ip != netip.IPv6Unspecified() {
+		for _, p := range embeddedV4 {
+			if p.Contains(ip) {
+				b := ip.As16()
+				return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
 // DeniedAddr reports whether ip points at the server itself, its local
 // link or a metadata service: loopback, unspecified, link-local,
 // multicast, 0.0.0.0/8, broadcast and known metadata addresses, also when
@@ -157,15 +170,8 @@ var embeddedV4 = []netip.Prefix{
 // checks of T3.1 and T4.2 must use it on resolved addresses.
 func DeniedAddr(ip netip.Addr) bool {
 	ip = ip.WithZone("").Unmap()
-	if ip.Is6() {
-		for _, p := range embeddedV4 {
-			if p.Contains(ip) && ip != netip.IPv6Unspecified() {
-				b := ip.As16()
-				if DeniedAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})) {
-					return true
-				}
-			}
-		}
+	if v4, ok := EmbeddedV4(ip); ok && DeniedAddr(v4) {
+		return true
 	}
 	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() ||
 		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {

@@ -353,6 +353,9 @@ func (s *Service) Save(ctx context.Context, actorID, ws, channelID string, ch Ch
 	if err := s.cfg.Authz.Authorize(ctx, actorID, rbac.PermManageWorkspace, ws); err != nil {
 		return Channel{}, s.refused(ctx, ev, err)
 	}
+	if !slices.Contains([]Kind{KindEmail, KindSlack, KindTeams, KindWebhook}, ch.Kind) {
+		ev.Details["kind"] = "unknown"
+	}
 	c, err := s.check(ctx, &ch)
 	if err != nil {
 		return Channel{}, s.refused(ctx, ev, err)

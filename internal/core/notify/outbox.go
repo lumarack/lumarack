@@ -33,6 +33,14 @@ var pauses = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, tim
 // workspace, not to be sent before notBefore. pair names a problem, so that
 // EnqueueEndTx finds its beginning.
 func (s *Service) EnqueueTx(ctx context.Context, tx *sql.Tx, ws string, item Item, pair string, notBefore time.Time) error {
+	return s.enqueue(ctx, tx, ws, item, pair, notBefore, nil)
+}
+
+func (s *Service) enqueue(ctx context.Context, tx *sql.Tx, ws string, item Item, pair string, notBefore time.Time, except []string) error {
+	not, err := json.Marshal(append([]string{}, except...))
+	if err != nil {
+		return fmt.Errorf("encoding channels: %w", err)
+	}
 	raw, err := json.Marshal(item.clean())
 	if err != nil {
 		return fmt.Errorf("encoding a message: %w", err)
@@ -43,8 +51,8 @@ func (s *Service) EnqueueTx(ctx context.Context, tx *sql.Tx, ws string, item Ite
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notify_outbox (workspace_id, channel_id, item, pair, created_at, not_before)
 		SELECT workspace_id, id, ?2, ?3, ?4, ?5 FROM notify_channels c WHERE workspace_id = ?1 AND enabled = 1
-		AND (SELECT count(*) FROM notify_outbox o WHERE o.channel_id = c.id) < ?6`,
-		ws, string(raw), pair, now.UTC().Format(time.RFC3339), notBefore.UTC().Format(time.RFC3339), maxWaiting); err != nil {
+		AND (SELECT count(*) FROM notify_outbox o WHERE o.channel_id = c.id) < ?6 AND id NOT IN (SELECT value FROM json_each(?7))`,
+		ws, string(raw), pair, now.UTC().Format(time.RFC3339), notBefore.UTC().Format(time.RFC3339), maxWaiting, string(not)); err != nil {
 		return fmt.Errorf("queueing a message: %w", err)
 	}
 	return nil
@@ -53,14 +61,24 @@ func (s *Service) EnqueueTx(ctx context.Context, tx *sql.Tx, ws string, item Ite
 // EnqueueEndTx is EnqueueTx for the end of a problem whose beginning may never
 // have been sent: then the end is not told either.
 func (s *Service) EnqueueEndTx(ctx context.Context, tx *sql.Tx, ws string, item Item, pair string, notBefore time.Time) error {
-	res, err := tx.ExecContext(ctx, `DELETE FROM notify_outbox WHERE workspace_id = ? AND pair = ? AND attempts = 0`, ws, pair)
+	// Channel by channel: one may have sent the beginning, another not yet.
+	rows, err := tx.QueryContext(ctx, `DELETE FROM notify_outbox WHERE workspace_id = ? AND pair = ? AND attempts = 0 RETURNING channel_id`, ws, pair)
 	if err != nil {
 		return fmt.Errorf("dropping a message: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
+	var unsent []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("dropping a message: %w", err)
+		}
+		unsent = append(unsent, c)
 	}
-	return s.EnqueueTx(ctx, tx, ws, item, "", notBefore)
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("dropping a message: %w", err)
+	}
+	return s.enqueue(ctx, tx, ws, item, "", notBefore, unsent)
 }
 
 // Start sends what waits until Close.
@@ -109,7 +127,7 @@ func (s *Service) Flush(ctx context.Context) {
 		return // the addresses are in the vault
 	}
 	now := s.cfg.Now().UTC()
-	if _, err := s.cfg.DB.ExecContext(ctx, `DELETE FROM notify_outbox WHERE created_at < ?`, now.Add(-keep-24*time.Hour).Format(time.RFC3339)); err != nil && ctx.Err() == nil {
+	if err := s.dropOld(ctx, now); err != nil && ctx.Err() == nil {
 		s.cfg.Logger.Error("cleaning the outbox", "err", err)
 	}
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT o.workspace_id, w.name, o.channel_id FROM notify_outbox o
@@ -144,6 +162,42 @@ func (s *Service) Flush(ctx context.Context) {
 	wg.Wait()
 }
 
+// dropOld gives up what waited for days, in a channel that is off or while the
+// vault was sealed, and says so in the audit log.
+func (s *Service) dropOld(ctx context.Context, now time.Time) error {
+	old := now.Add(-keep - 24*time.Hour).Format(time.RFC3339)
+	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT workspace_id, channel_id, count(*) FROM notify_outbox WHERE created_at < ? GROUP BY channel_id`, old)
+	if err != nil {
+		return fmt.Errorf("reading old messages: %w", err)
+	}
+	type drop struct {
+		ws, channel string
+		n           int
+	}
+	var list []drop
+	for rows.Next() {
+		var d drop
+		if err := rows.Scan(&d.ws, &d.channel, &d.n); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("reading old messages: %w", err)
+		}
+		list = append(list, d)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("reading old messages: %w", err)
+	}
+	for _, d := range list {
+		if err := s.append(ctx, audit.Event{WorkspaceID: d.ws, Target: "channel:" + d.channel, Action: ActionFailed, Result: "failure",
+			Details: map[string]any{"messages": d.n, "error": "too_old"}}); err != nil {
+			return err
+		}
+		if _, err := s.cfg.DB.ExecContext(ctx, `DELETE FROM notify_outbox WHERE channel_id = ? AND created_at < ?`, d.channel, old); err != nil {
+			return fmt.Errorf("removing old messages: %w", err)
+		}
+	}
+	return nil
+}
+
 // deliver sends what is due for one channel in one message.
 func (s *Service) deliver(ctx context.Context, d due) error {
 	c, err := one(ctx, s.cfg.DB, d.ws, d.channel)
@@ -161,7 +215,7 @@ func (s *Service) deliver(ctx context.Context, d due) error {
 	}
 	var ids []int64
 	var items []Item
-	attempts := 0
+	attempts := map[int][]int64{} // by how often they were tried
 	for rows.Next() {
 		var n int64
 		var raw string
@@ -174,7 +228,7 @@ func (s *Service) deliver(ctx context.Context, d due) error {
 		if json.Unmarshal([]byte(raw), &it) == nil {
 			items = append(items, it)
 		}
-		ids, attempts = append(ids, n), max(attempts, tries)
+		ids, attempts[tries] = append(ids, n), append(attempts[tries], n)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return fmt.Errorf("reading messages: %w", err)
@@ -184,28 +238,31 @@ func (s *Service) deliver(ctx context.Context, d due) error {
 	}
 	// Counted before it is sent: a crash in between sends it once too often at
 	// most, never without end.
-	if attempts > len(pauses) {
-		return s.giveUp(ctx, d, c, ids, len(items))
-	}
-	next := now.Add(pauses[min(attempts, len(pauses)-1)])
-	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE notify_outbox SET attempts = ?, not_before = ? WHERE id IN (`+marks(len(ids))+`)`, // #nosec G202 -- placeholders only
-		append([]any{attempts + 1, next.Format(time.RFC3339)}, anys(ids)...)...); err != nil {
-		return fmt.Errorf("counting a try: %w", err)
+	var last []int64 // this is their last try
+	for tries, some := range attempts {
+		if tries >= len(pauses) {
+			last = append(last, some...)
+		}
+		next := now.Add(pauses[min(tries, len(pauses)-1)])
+		if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE notify_outbox SET attempts = ?, not_before = ? WHERE id IN (`+marks(len(some))+`)`, // #nosec G202 -- placeholders only
+			append([]any{tries + 1, next.Format(time.RFC3339)}, anys(some)...)...); err != nil {
+			return fmt.Errorf("counting a try: %w", err)
+		}
 	}
 	err = s.send(ctx, d.ws, c, d.workspace, items)
 	s.outcome(ctx, c.ID, err)
 	switch {
 	case err == nil:
 		return s.forget(context.WithoutCancel(ctx), ids)
-	case attempts >= len(pauses):
-		return s.giveUp(context.WithoutCancel(ctx), d, c, ids, len(items))
+	case len(last) > 0:
+		return s.giveUp(context.WithoutCancel(ctx), d, c, last)
 	}
 	return nil // tried again later; the channel shows why
 }
 
-func (s *Service) giveUp(ctx context.Context, d due, c Channel, ids []int64, n int) error {
+func (s *Service) giveUp(ctx context.Context, d due, c Channel, ids []int64) error {
 	if err := s.append(ctx, audit.Event{WorkspaceID: d.ws, Target: "channel:" + c.ID, Action: ActionFailed, Result: "failure",
-		Details: map[string]any{"messages": n, "tries": len(pauses) + 1, "name": c.Name}}); err != nil {
+		Details: map[string]any{"messages": len(ids), "tries": len(pauses) + 1, "name": c.Name}}); err != nil {
 		return err
 	}
 	return s.forget(ctx, ids)

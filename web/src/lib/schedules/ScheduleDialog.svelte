@@ -29,7 +29,7 @@
     /** The command or steps, shown with a preview. */
     command?: string;
     /** The schedule to change; null makes one. */
-    replace?: { id: string; name: string; cron: string; zone: string; notify: boolean; prod: boolean } | null;
+    replace?: { id: string; name: string; cron: string; zone: string; notify: boolean; prod: boolean; destructive?: boolean; state?: string } | null;
     admin: boolean;
     /** The preview is used up, saved or not. */
     onUsed?: () => void;
@@ -85,7 +85,8 @@
   let allowing = $state(false);
 
   const prod = !!run?.prod || !!old?.prod;
-  const destructive = !!run?.destructive;
+  // Without a preview only where saving turns a stopped one on again.
+  const destructive = run ? run.destructive : !!old?.destructive && old.state === 'stopped';
 
   const cron = $derived.by(() => {
     if (every === 'cron') return line.trim();

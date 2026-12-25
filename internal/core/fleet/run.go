@@ -284,7 +284,7 @@ func (s *Service) admit(r *run, now time.Time) error {
 		}
 	}
 	// A schedule has its own least time between two runs.
-	if r.caller.ScheduleID == "" {
+	if r.caller.ScheduleID == "" || r.caller.ByHand {
 		if len(s.started[r.caller.UserID]) >= MaxRunsPerHour {
 			return ErrRateLimited
 		}
@@ -573,6 +573,8 @@ func (s *Service) runHost(r *run, i int) {
 		res.status, res.reason = HostTimeout, "timeout"
 	case errors.Is(err, errEnvironmentChanged):
 		res.status, res.reason = HostFailed, "environment_changed"
+	case errors.Is(err, errWayChanged):
+		res.status, res.reason = HostFailed, "way_changed"
 	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember), errors.Is(err, vault.ErrSealed),
 		errors.Is(err, sshx.ErrPinRevoked):
 		res.status, res.reason = StatusRevoked, failReason(err)
@@ -609,8 +611,18 @@ func (s *Service) hostStillTarget(r *run, h Target) error {
 	if !r.prodConfirmed && hv.Environment.Value != nil && *hv.Environment.Value == envProd {
 		return errEnvironmentChanged
 	}
+	if r.caller.ScheduleID != "" {
+		way, err := s.cfg.SSH.Way(ctx, r.workspaceID, h.HostID, h.EndpointID)
+		if err != nil || way != r.caller.ways[h.HostID] {
+			return errWayChanged
+		}
+	}
 	return nil
 }
+
+// errWayChanged: a scheduled run reaches a host by another address, key or
+// login than its owner confirmed (T207).
+var errWayChanged = errors.New("the host is not reached as it was confirmed")
 
 // outputKey makes the host's own random output key, a vault secret bound
 // to the workspace, run and host, and records it in the host's row. The

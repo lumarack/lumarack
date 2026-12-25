@@ -16,9 +16,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/alerts"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/credential"
 	ie "github.com/lumarack/lumarack/internal/core/importexport"
+	"github.com/lumarack/lumarack/internal/core/schedule"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/store"
 )
@@ -443,6 +445,12 @@ func (r *restore) finish(ctx context.Context, rb *vault.BackupReader, sum string
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 		return fmt.Errorf("clearing sessions: %w", err)
+	}
+	// Nothing logs in to a host or runs there by itself for two databases.
+	if version >= 44 {
+		if err := errors.Join(schedule.Restored(ctx, tx), alerts.Restored(ctx, tx)); err != nil {
+			return err
+		}
 	}
 	if err := log.AppendTx(ctx, tx, ev); err != nil {
 		return fmt.Errorf("recording the restore: %w", err)

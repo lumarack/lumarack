@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/notify"
@@ -91,13 +93,82 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 	}
 	_ = rows.Close()
+	var all [][]job
 	for _, ws := range spaces {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.round(ctx, ws); err != nil && ctx.Err() == nil {
+		list, err := s.round(ctx, ws)
+		if err != nil && ctx.Err() == nil {
 			s.cfg.Logger.Error("checking hosts", "workspace", ws, "err", err)
 		}
+		all = append(all, list)
+	}
+	over := time.NewTimer(tickFor)
+	defer over.Stop()
+	// One host of each workspace in turn, so that a large one keeps no small
+	// one waiting; what does not fit comes first at the next tick.
+	for i, more := 0, true; more; i++ {
+		more = false
+		for _, list := range all {
+			if i >= len(list) {
+				continue
+			}
+			more = true
+			select {
+			case s.slots <- struct{}{}:
+			case <-over.C:
+				return
+			case <-ctx.Done():
+				return
+			}
+			s.begin(ctx, list[i])
+		}
+	}
+}
+
+// job is one check to make.
+type job struct {
+	ws string
+	st Settings
+	h  host
+	hw map[string][]redfish.Row
+}
+
+// begin checks a host in the slot its caller took.
+func (s *Service) begin(ctx context.Context, j job) {
+	s.mu.Lock()
+	taken := s.busy[j.h.id]
+	s.busy[j.h.id] = true
+	s.mu.Unlock()
+	if taken {
+		<-s.slots
+		return
+	}
+	s.wg.Go(func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.busy, j.h.id)
+			s.mu.Unlock()
+			<-s.slots
+		}()
+		cctx, cancel := context.WithTimeout(ctx, checkFor)
+		defer cancel()
+		err := s.check(cctx, j.ws, j.st, j.h, j.hw)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		s.cfg.Logger.Error("checking a host", "host", j.h.id, "err", err)
+		// What could not be recorded must not be tried again at every tick.
+		s.later(ctx, j.h.id, Interval)
+	})
+}
+
+func (s *Service) later(ctx context.Context, hostID string, d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+	defer cancel()
+	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE alert_hosts SET next_at = ? WHERE host_id = ?`, s.cfg.Now().Add(d).UTC().Format(timeFormat), hostID); err != nil {
+		s.cfg.Logger.Error("putting a check off", "host", hostID, "err", err)
 	}
 }
 
@@ -124,40 +195,90 @@ func (s *Service) ownerLost(ctx context.Context, ws, owner string) (string, erro
 		return "", fmt.Errorf("checking the admin: %w", err)
 	}
 	if s.cfg.Users != nil {
-		if err := s.cfg.Users.Unattended(ctx, owner); err != nil {
-			return PausedOwner, nil //nolint:nilerr // who cannot be read counts as gone
+		err := s.cfg.Users.Unattended(ctx, owner)
+		if errors.Is(err, auth.ErrInactive) {
+			return PausedOwner, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading the admin's account: %w", err)
 		}
 	}
 	return "", nil
 }
 
-func (s *Service) round(ctx context.Context, ws string) error {
+// round looks after one workspace and lists the checks that are due.
+func (s *Service) round(ctx context.Context, ws string) ([]job, error) {
 	st, err := settings(ctx, s.cfg.DB, ws)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	now := s.cfg.Now()
 	why, err := s.may(ctx, ws, st)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if why != "" {
-		return s.pause(ctx, ws, st, why, now)
+		s.unsteady(ws)
+		return nil, s.pause(ctx, ws, st, why, now)
 	}
 	if st.PausedReason != "" || !st.LastRound.IsZero() && now.Sub(st.LastRound) > longGap {
+		s.unsteady(ws)
 		if err := s.resume(ctx, ws, st, now); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if now.Sub(st.LastRound) >= time.Minute {
 		if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE alert_settings SET last_round_at = ? WHERE workspace_id = ?`, s.now(), ws); err != nil {
-			return fmt.Errorf("recording a round: %w", err)
+			return nil, fmt.Errorf("recording a round: %w", err)
 		}
 	}
 	if err := s.summary(ctx, ws, now); err != nil {
-		return err
+		return nil, err
 	}
-	return s.dispatch(ctx, ws, st, now)
+	return s.dueHosts(ctx, ws, st, now)
+}
+
+func (s *Service) unsteady(ws string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.steady, ws)
+	delete(s.behind, ws)
+}
+
+// keepsUp tells once when hosts wait so long for their check that every answer
+// is old before the next one comes (T206).
+func (s *Service) keepsUp(ctx context.Context, ws string, st Settings, now time.Time, due []host, next map[string]time.Time) error {
+	s.mu.Lock()
+	since, known := s.steady[ws]
+	if !known {
+		since = now
+		s.steady[ws] = now
+	}
+	waiting := 0
+	for _, h := range due {
+		from := next[h.id]
+		if from.Before(since) {
+			from = since
+		}
+		if now.Sub(from) > longGap {
+			waiting++
+		}
+	}
+	was := s.behind[ws]
+	s.behind[ws] = waiting > 0
+	s.mu.Unlock()
+	if waiting == 0 || was {
+		return nil
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		ev := event(ActionBehind, "", ws, "workspace:"+ws)
+		ev.Result, ev.Details["hosts"] = "failure", waiting
+		if err := s.cfg.Audit.AppendTx(ctx, tx, ev); err != nil {
+			return err
+		}
+		return s.cfg.Outbox.EnqueueTx(ctx, tx, ws, notify.Item{Event: notify.EventPaused, At: now,
+			What: "The checks cannot keep up: " + strconv.Itoa(waiting) + " hosts have waited more than 15 minutes for theirs"}, "", s.quiet(st, now))
+	})
 }
 
 // pause records once that nothing is checked any more. Losing the admin is told
@@ -263,28 +384,28 @@ func (s *Service) summary(ctx context.Context, ws string, now time.Time) error {
 	})
 }
 
-// dispatch begins the checks that are due, as far as there is room.
-func (s *Service) dispatch(ctx context.Context, ws string, st Settings, now time.Time) error {
+// dueHosts lists the checks that are due, the longest waiting first.
+func (s *Service) dueHosts(ctx context.Context, ws string, st Settings, now time.Time) ([]job, error) {
 	hosts, err := s.chosen(ctx, ws)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	hosts = hosts[:min(len(hosts), MaxHosts)]
 	next := map[string]time.Time{}
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT host_id, next_at FROM alert_hosts WHERE workspace_id = ?`, ws)
 	if err != nil {
-		return fmt.Errorf("reading the checks: %w", err)
+		return nil, fmt.Errorf("reading the checks: %w", err)
 	}
 	for rows.Next() {
 		var h, at string
 		if err := rows.Scan(&h, &at); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("reading the checks: %w", err)
+			return nil, fmt.Errorf("reading the checks: %w", err)
 		}
 		next[h] = when(at)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return fmt.Errorf("reading the checks: %w", err)
+		return nil, fmt.Errorf("reading the checks: %w", err)
 	}
 	var fresh []host
 	var due []host
@@ -301,7 +422,7 @@ func (s *Service) dispatch(ctx context.Context, ws string, st Settings, now time
 	}
 	if len(next)+len(fresh) != len(hosts) { // a host left its folder
 		if err := s.forgetOthers(ctx, ws); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(fresh) > 0 {
@@ -319,40 +440,22 @@ func (s *Service) dispatch(ctx context.Context, ws string, st Settings, now time
 			}
 			return nil
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	slices.SortStableFunc(due, func(a, b host) int { return next[a.id].Compare(next[b.id]) })
-	hw := s.hardware(ctx, ws, st.OwnerID)
-	for _, h := range due {
-		select {
-		case s.slots <- struct{}{}:
-		default:
-			return nil // the rest at the next tick, oldest first
-		}
-		s.mu.Lock()
-		taken := s.busy[h.id]
-		s.busy[h.id] = true
-		s.mu.Unlock()
-		if taken {
-			<-s.slots
-			continue
-		}
-		s.wg.Go(func() {
-			defer func() {
-				s.mu.Lock()
-				delete(s.busy, h.id)
-				s.mu.Unlock()
-				<-s.slots
-			}()
-			cctx, cancel := context.WithTimeout(ctx, checkFor)
-			defer cancel()
-			if err := s.check(cctx, ws, st, h, hw); err != nil && ctx.Err() == nil {
-				s.cfg.Logger.Error("checking a host", "host", h.id, "err", err)
-			}
-		})
+	if err := s.keepsUp(ctx, ws, st, now, due, next); err != nil {
+		return nil, err
 	}
-	return nil
+	if len(due) == 0 {
+		return nil, nil
+	}
+	hw := s.hardware(ctx, ws, st.OwnerID)
+	out := make([]job, 0, len(due))
+	for _, h := range due {
+		out = append(out, job{ws, st, h, hw})
+	}
+	return out, nil
 }
 
 // Wait returns once no check is under way (tests).
@@ -389,6 +492,8 @@ type Finding struct {
 type counters struct {
 	Boot        string `json:"boot,omitempty"`
 	Total, Idle int64
+	// SlowTried is when the slow check last failed.
+	SlowTried string `json:"slow_tried,omitempty"`
 }
 
 func (s *Service) endpoint(ctx context.Context, ws, hostID string) (string, inventory.HostView, error) {
@@ -449,6 +554,7 @@ type row struct {
 	stopped string
 	checked bool
 	reason  string
+	told    string
 	slowAt  time.Time
 	results map[Kind]Finding
 	cpu     counters
@@ -458,8 +564,8 @@ func (s *Service) load(ctx context.Context, ws, hostID string) (row, error) {
 	r := row{results: map[Kind]Finding{}}
 	var checked, slow sql.NullString
 	var results, cpu string
-	err := s.cfg.DB.QueryRowContext(ctx, `SELECT stopped, checked_at, reason, slow_at, results, counters FROM alert_hosts WHERE host_id = ? AND workspace_id = ?`, hostID, ws).
-		Scan(&r.stopped, &checked, &r.reason, &slow, &results, &cpu)
+	err := s.cfg.DB.QueryRowContext(ctx, `SELECT stopped, checked_at, reason, told, slow_at, results, counters FROM alert_hosts WHERE host_id = ? AND workspace_id = ?`, hostID, ws).
+		Scan(&r.stopped, &checked, &r.reason, &r.told, &slow, &results, &cpu)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -505,7 +611,8 @@ func (s *Service) check(ctx context.Context, ws string, st Settings, h host, hw 
 	if ep != "" {
 		if reason, slow, err = s.look(ctx, ws, st, h.id, ep, &r, found); err != nil {
 			if errors.Is(err, errLater) {
-				_, err = s.cfg.DB.ExecContext(ctx, `UPDATE alert_hosts SET next_at = ? WHERE host_id = ?`, s.cfg.Now().Add(tickEvery).UTC().Format(timeFormat), h.id)
+				s.later(ctx, h.id, tickEvery)
+				return nil
 			}
 			return err
 		}
@@ -536,17 +643,13 @@ func (s *Service) look(ctx context.Context, ws string, st Settings, hostID, ep s
 	}
 	r.stopped = ""
 	run := func(op sshx.CheckOp) (sshx.CheckResult, error) {
-		if err := s.take(ctx, ws, p.Logins); err != nil {
-			return sshx.CheckResult{Refused: -1, Failed: -1}, err
-		}
-		res, err := s.cfg.SSH.RunCheck(ctx, p, op)
-		s.give(ws, p.Logins, res)
+		res, err := s.cfg.SSH.RunCheck(ctx, p, op, func(ctx context.Context, name string) (func(bool, bool), error) { return s.take(ctx, ws, name) })
 		if res.Refused >= 0 {
-			// Whatever becomes of ctx: a refusal that is forgotten is repeated.
-			if rerr := s.refusal(context.WithoutCancel(ctx), ws, p.Logins[res.Refused]); rerr != nil {
-				s.cfg.Logger.Error("recording a refused login", "err", rerr)
-			}
 			r.stopped = path
+			// Whatever becomes of the rest: a refusal that is forgotten is repeated.
+			if _, serr := s.cfg.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE alert_hosts SET stopped = ? WHERE host_id = ? AND workspace_id = ?`, path, hostID, ws); serr != nil {
+				s.cfg.Logger.Error("recording a refused login", "err", serr)
+			}
 		}
 		return res, err
 	}
@@ -571,16 +674,30 @@ func (s *Service) look(ctx context.Context, ws string, st Settings, hostID, ep s
 	}
 	judgeState(state, st.Rules, r, found)
 
-	if s.cfg.Now().Sub(r.slowAt) < slowEvery && !unsettled(r.results) {
+	now := s.cfg.Now()
+	if now.Sub(r.slowAt) < slowEvery && !unsettled(r.results) {
 		return "", false, nil
 	}
-	if res, err = run(sshx.CheckSlow); err != nil {
-		// The host was reached a moment ago: the slow part stays as it was.
-		return "", false, nil
+	if now.Sub(when(r.cpu.SlowTried)) >= slowAgain {
+		res, err = run(sshx.CheckSlow)
+		if errors.Is(err, errLater) {
+			return "", false, nil // at the next round
+		}
+		if err == nil {
+			if x, ok := servertools.ParseCheckSlow(string(res.Output)); ok {
+				r.cpu.SlowTried = ""
+				judgeSlow(x, st.Rules, now, found)
+				return "", true, nil
+			}
+		}
+		r.cpu.SlowTried = now.UTC().Format(timeFormat)
 	}
-	if x, ok := servertools.ParseCheckSlow(string(res.Output)); ok {
-		judgeSlow(x, st.Rules, s.cfg.Now(), found)
-		return "", true, nil
+	// The host was reached a moment ago: the slow part stays as it was, but not
+	// for ever.
+	if now.Sub(r.slowAt) > 2*slowEvery {
+		for k := range slowKinds {
+			found[k] = Finding{State: Unknown, Detail: "the last looks at this failed"}
+		}
 	}
 	return "", false, nil
 }
@@ -599,12 +716,14 @@ func judgeState(c servertools.CheckState, rules Rules, r *row, found map[Kind]Fi
 	var full []string
 	for _, d := range c.Disks {
 		if d.Percent >= rules[Disk].Level {
-			full = append(full, d.Mount+" is "+strconv.Itoa(d.Percent)+" % full")
+			full = append(full, plain("disk", d.Mount)+" is "+strconv.Itoa(d.Percent)+" % full")
 		}
 	}
 	switch {
 	case len(full) > 0:
-		found[Disk] = Finding{State: Bad, Detail: "disk " + some(full)}
+		found[Disk] = Finding{State: Bad, Detail: some(full)}
+	case c.DisksCut:
+		found[Disk] = Finding{State: Unknown, Detail: "the host has more disks than are looked at"}
 	case len(c.Disks) == 0:
 		found[Disk] = Finding{State: Unknown, Detail: "the host did not name its disks"}
 	default:
@@ -620,7 +739,7 @@ func judgeState(c servertools.CheckState, rules Rules, r *row, found map[Kind]Fi
 	}
 	found[CPU] = Finding{State: Unknown, Detail: "this needs two checks since the host's last start"}
 	was := r.cpu
-	r.cpu = counters{c.Boot, c.CPUTotal, c.CPUIdle}
+	r.cpu = counters{c.Boot, c.CPUTotal, c.CPUIdle, was.SlowTried}
 	if span := c.CPUTotal - was.Total; c.Boot != "" && was.Boot == c.Boot && c.CPUTotal > 0 && was.Total > 0 && span > 0 && c.CPUIdle >= was.Idle {
 		busy := int((span - (c.CPUIdle - was.Idle)) * 100 / span)
 		found[CPU] = Finding{State: OK}
@@ -634,9 +753,9 @@ func judgeState(c servertools.CheckState, rules Rules, r *row, found map[Kind]Fi
 	case len(c.Failed) > 0:
 		names := make([]string, 0, len(c.Failed))
 		for _, n := range c.Failed {
-			names = append(names, strings.TrimSuffix(n, ".service"))
+			names = append(names, plain("service", strings.TrimSuffix(n, ".service")))
 		}
-		found[Services] = Finding{State: Bad, Detail: "failed service " + some(names)}
+		found[Services] = Finding{State: Bad, Detail: "failed: " + some(names)}
 	default:
 		found[Services] = Finding{State: OK}
 	}
@@ -684,12 +803,55 @@ func judgeSlow(c servertools.CheckSlow, rules Rules, now time.Time, found map[Ki
 	}
 }
 
+// plainName is what a mount or a service is usually called.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9/@._:+=,~\\-]+$`)
+
+// plain is a name from a host for a message. The host chooses it, so one that
+// could be read as a sentence or a link is not repeated (T204).
+func plain(what, name string) string {
+	if !plainName.MatchString(name) || strings.Contains(name, "//") || strings.Contains(strings.ToLower(name), "www.") {
+		return "a " + what + " with an unusual name"
+	}
+	if len(name) > 80 {
+		name = name[:77] + "…"
+	}
+	return what + " " + name
+}
+
+// clip bounds a finding's words, as the table does.
+func clip(s string) string {
+	if r := []rune(s); len(r) > 390 {
+		return string(r[:389]) + "…"
+	}
+	return s
+}
+
 // some names the first three of a list.
 func some(list []string) string {
 	if len(list) > 3 {
 		return strings.Join(list[:3], ", ") + " and " + strconv.Itoa(len(list)-3) + " more"
 	}
 	return strings.Join(list, ", ")
+}
+
+// uncheckedWords are the reasons that somebody must look at.
+var uncheckedWords = map[string]string{
+	"host_key_changed":     "the host could not be checked: its host key is not the confirmed one. Find out why before anybody logs in",
+	"host_key_unconfirmed": "the host could not be checked: nobody has confirmed its host key",
+	"new_address":          "the host could not be checked: the saved login is not confirmed for its address",
+	"login_refused":        "the host could not be checked: it refused the saved login",
+	"login_stopped":        "the host is not checked: its saved login was refused on other hosts",
+	"no_login":             "the host could not be checked: it has no saved login",
+	"jump_chain":           "the host could not be checked: its chain of jump hosts cannot be used",
+	"jump_unreachable":     "the host could not be checked: its jump host does not answer",
+	"denied_address":       "the host could not be checked: its address is not allowed",
+	"unreachable":          "the host could not be checked: its address was not found",
+	"handshake":            "the host could not be checked: no SSH connection could be set up",
+	"not_allowed":          "the host could not be checked: the admin the checks run for may not connect to it",
+	"timeout":              "the host could not be checked: it took too long to answer",
+	"not_understood":       "the host could not be checked: its answer was not understood",
+	"refused":              "the host could not be checked: it refused to run the check",
+	"error":                "the host could not be checked: something went wrong, the server log says more",
 }
 
 // whyNot is a constant word for a check that could not be made.
@@ -714,9 +876,10 @@ func whyNot(err error) string {
 
 // --- logins (T203) ---
 
-// login is one saved login in use. A login that worked a moment ago may be used
-// on a few hosts at once; any other is tried on one host at a time, so that a
-// password that was changed is refused once or twice, not on every host.
+// login is one saved login on its way to hosts. One that worked a moment ago
+// may be sent to two hosts at once, any other to one, and never to more than
+// may still refuse it: a password that was changed is refused twice, not on
+// every host. Only the sign-in counts, not the check after it.
 type login struct {
 	inUse int
 	okAt  time.Time
@@ -724,72 +887,90 @@ type login struct {
 
 var errStopped = errors.New("the login was refused on several hosts")
 
-func (s *Service) take(ctx context.Context, ws string, names []string) error {
-	for _, n := range names {
-		var refused int
-		err := s.cfg.DB.QueryRowContext(ctx, `SELECT refused FROM alert_logins WHERE workspace_id = ? AND login = ?`, ws, n).Scan(&refused)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("reading refused logins: %w", err)
+// take waits for the turn of a login. done must be called.
+func (s *Service) take(ctx context.Context, ws, name string) (func(accepted, refused bool), error) {
+	over := time.Now().Add(s.turn)
+	for {
+		ok, err := s.tryTake(ctx, ws, name)
+		if err != nil {
+			return nil, err
 		}
-		if refused >= maxRefused {
-			return errStopped
+		if ok {
+			return func(accepted, refused bool) { s.give(ctx, ws, name, accepted, refused) }, nil
+		}
+		if time.Now().After(over) {
+			return nil, errLater
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errLater
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.cfg.Now()
-	for _, n := range unique(names) {
-		l := s.logins[ws+"\x00"+n]
-		if l != nil && l.inUse > 0 && (now.Sub(l.okAt) > loginFresh || l.inUse >= loginsAtOnce) {
-			return errLater
-		}
-	}
-	for _, n := range unique(names) {
-		l := s.logins[ws+"\x00"+n]
-		if l == nil {
-			l = &login{}
-			s.logins[ws+"\x00"+n] = l
-		}
-		l.inUse++
-	}
-	return nil
 }
 
-func (s *Service) give(ws string, names []string, res sshx.CheckResult) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Service) tryTake(ctx context.Context, ws, name string) (bool, error) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	var refused int
+	err := s.cfg.DB.QueryRowContext(ctx, `SELECT refused FROM alert_logins WHERE workspace_id = ? AND login = ?`, ws, name).Scan(&refused)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("reading refused logins: %w", err)
+	}
+	if refused >= maxRefused {
+		return false, errStopped
+	}
 	now := s.cfg.Now()
-	for _, n := range unique(names) {
-		s.logins[ws+"\x00"+n].inUse--
-	}
-	for i, n := range names[:min(res.Tried, len(names))] {
-		l := s.logins[ws+"\x00"+n]
-		if i == res.Refused {
-			l.okAt = time.Time{}
-		} else if res.Refused < 0 && (res.Failed < 0 || i < res.Failed) {
-			l.okAt = now
-		}
-	}
 	for k, l := range s.logins {
-		if l.inUse == 0 && now.Sub(l.okAt) > time.Hour {
+		if l.inUse == 0 && now.Sub(l.okAt) > loginFresh {
 			delete(s.logins, k)
 		}
 	}
+	l := s.logins[ws+"\x00"+name]
+	if l == nil {
+		l = &login{}
+		s.logins[ws+"\x00"+name] = l
+	}
+	if l.inUse > 0 && now.Sub(l.okAt) > loginFresh || l.inUse >= maxRefused-refused {
+		return false, nil
+	}
+	l.inUse++
+	return true, nil
 }
 
-func unique(names []string) []string {
-	out := slices.Clone(names)
-	slices.Sort(out)
-	return slices.Compact(out)
+func (s *Service) give(ctx context.Context, ws, name string, accepted, refused bool) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	l := s.logins[ws+"\x00"+name]
+	l.inUse--
+	if accepted {
+		l.okAt = s.cfg.Now()
+	}
+	if !refused {
+		return
+	}
+	l.okAt = time.Time{}
+	if err := s.refusal(context.WithoutCancel(ctx), ws, name); err != nil {
+		s.cfg.Logger.Error("recording a refused login", "err", err)
+	}
 }
 
 func (s *Service) refusal(ctx context.Context, ws, name string) error {
-	if _, err := s.cfg.DB.ExecContext(ctx, `INSERT INTO alert_logins (workspace_id, login, refused, refused_at) VALUES (?, ?, 1, ?)
-		ON CONFLICT (workspace_id, login) DO UPDATE SET refused = refused + 1, refused_at = excluded.refused_at`, ws, name, s.now()); err != nil {
-		return fmt.Errorf("recording a refused login: %w", err)
-	}
-	return nil
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var refused int
+		if err := tx.QueryRowContext(ctx, `INSERT INTO alert_logins (workspace_id, login, refused, refused_at) VALUES (?, ?, 1, ?)
+			ON CONFLICT (workspace_id, login) DO UPDATE SET refused = refused + 1, refused_at = excluded.refused_at RETURNING refused`, ws, name, s.now()).Scan(&refused); err != nil {
+			return fmt.Errorf("recording a refused login: %w", err)
+		}
+		if refused != maxRefused {
+			return nil
+		}
+		return s.cfg.Outbox.EnqueueTx(ctx, tx, ws, notify.Item{Event: notify.EventPaused, At: s.cfg.Now(), What: loginStopped}, "", time.Time{})
+	})
 }
+
+// loginStopped is told once, not for each host that shares the login.
+const loginStopped = "A saved login was refused on two hosts. No host is checked with it any more until it is changed, or an admin chooses to try it again"
 
 // --- results ---
 
@@ -809,13 +990,37 @@ func (s *Service) record(ctx context.Context, ws string, st Settings, h host, en
 	if reason != "" {
 		c.failed++
 	}
-	speak := reason != r.reason && now.Sub(s.spoken[h.id]) >= eventEvery || !r.checked
+	// At most one an hour for a host that comes and goes; what was not told then
+	// is told later, and a refused login or another key always.
+	speak := !r.checked || reason != r.told && (now.Sub(s.spoken[h.id]) >= eventEvery || reason == "login_refused" || reason == "host_key_changed")
 	if speak {
 		s.spoken[h.id] = now
 	}
 	s.mu.Unlock()
 
+	if words := uncheckedWords[reason]; words != "" {
+		found[Unchecked] = Finding{State: Bad, Detail: words}
+	} else if reason == "" && found[Reachable].State == OK {
+		found[Unchecked] = Finding{State: OK}
+	}
+	told := r.told
+	if speak {
+		told = reason
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
+		// What an admin turned off meanwhile must not come back.
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT results FROM alert_hosts WHERE host_id = ? AND workspace_id = ?`, h.id, ws).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading a check: %w", err)
+		}
+		r.results = map[Kind]Finding{}
+		if err := json.Unmarshal([]byte(raw), &r.results); err != nil {
+			return fmt.Errorf("reading a check: %w", err)
+		}
 		// Turned off, or not chosen any more, since the check began.
 		live, err := settings(ctx, tx, ws)
 		if err != nil {
@@ -843,6 +1048,7 @@ func (s *Service) record(ctx context.Context, ws string, st Settings, h host, en
 					continue // it has none
 				}
 			}
+			f.Detail = clip(f.Detail)
 			n, err := s.merge(ctx, tx, ws, live, h, env, k, old, f, now)
 			if err != nil {
 				return err
@@ -866,9 +1072,9 @@ func (s *Service) record(ctx context.Context, ws string, st Settings, h host, en
 		}
 		// A little earlier or later each time, so that hosts drift apart.
 		next := now.Add(Interval - 15*time.Second + s.cfg.Jitter(30*time.Second))
-		if _, err := tx.ExecContext(ctx, `UPDATE alert_hosts SET checked_at = ?, ok_at = coalesce(?, ok_at), reason = ?, stopped = ?, next_at = ?,
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_hosts SET checked_at = ?, ok_at = coalesce(?, ok_at), reason = ?, told = ?, stopped = ?, next_at = ?,
 			slow_at = coalesce(?, slow_at), results = ?, counters = ? WHERE host_id = ? AND workspace_id = ?`,
-			s.now(), okAt, reason, r.stopped, next.UTC().Format(timeFormat), slowAt, string(results), string(cpu), h.id, ws); err != nil {
+			s.now(), okAt, reason, told, r.stopped, next.UTC().Format(timeFormat), slowAt, string(results), string(cpu), h.id, ws); err != nil {
 			return fmt.Errorf("recording a check: %w", err)
 		}
 		if !speak {
@@ -903,6 +1109,9 @@ func (s *Service) merge(ctx context.Context, tx *sql.Tx, ws string, st Settings,
 			return f, fmt.Errorf("recording a problem: %w", err)
 		}
 		f.Problem = p
+		if f.Detail == uncheckedWords["login_stopped"] {
+			return f, nil // told once for the login
+		}
 		if err := s.cfg.Audit.AppendTx(ctx, tx, problemEvent(ws, h.id, k, "start", f.Detail)); err != nil {
 			return f, err
 		}
@@ -919,8 +1128,8 @@ func (s *Service) merge(ctx context.Context, tx *sql.Tx, ws string, st Settings,
 		}
 		p := f.Problem
 		f.Problem = ""
-		if detail == "" {
-			return f, nil // ended by hand of an admin meanwhile
+		if detail == "" || detail == uncheckedWords["login_stopped"] {
+			return f, nil // ended by hand of an admin meanwhile, or never told
 		}
 		if err := s.cfg.Audit.AppendTx(ctx, tx, problemEvent(ws, h.id, k, "end", detail)); err != nil {
 			return f, err

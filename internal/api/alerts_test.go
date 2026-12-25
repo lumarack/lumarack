@@ -64,7 +64,7 @@ func TestAlertRoutes(t *testing.T) {
 		t.Error("the webhook's address came back or was logged")
 	}
 	rec = oh.do(t, req{method: "PUT", path: base + "/alerts", cookie: oh.root,
-		body: `{"enabled":true,"rules":{"reachable":{"on":true,"level":0},"disk":{"on":true,"level":90},"memory":{"on":true,"level":95},"cpu":{"on":true,"level":95},` +
+		body: `{"enabled":true,"rules":{"reachable":{"on":true,"level":0},"unchecked":{"on":true,"level":0},"disk":{"on":true,"level":90},"memory":{"on":true,"level":95},"cpu":{"on":true,"level":95},` +
 			`"services":{"on":true,"level":0},"cron":{"on":true,"level":0},"security":{"on":true,"level":0},"restart":{"on":false,"level":0},"hardware":{"on":true,"level":0},"certificate":{"on":true,"level":14}},` +
 			`"quietFrom":-1,"quietTo":-1,"zone":"Europe/Berlin"}`})
 	if rec.Code != http.StatusNoContent {

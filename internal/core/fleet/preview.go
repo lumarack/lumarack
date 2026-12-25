@@ -77,6 +77,10 @@ type Caller struct {
 	// ScheduleID is set for a schedule, which runs without the user being
 	// there (R0.17): Session then asks whether it still may.
 	ScheduleID string
+	// ByHand: a person started the schedule's run, which counts as theirs.
+	ByHand bool
+	// ways is how each host was reached when a schedule was confirmed.
+	ways map[string]string
 }
 
 // Target is one resolved host. Reason is "" for a host that can run, else
@@ -88,6 +92,8 @@ type Target struct {
 	EndpointID, Address string
 	Port                int
 	Reason              string
+	// Way is set for a schedule only (SSH.Way).
+	Way string
 }
 
 // PreviewResult is what a preview answers.

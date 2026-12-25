@@ -157,7 +157,7 @@ func toRunSchedule(x schedule.Schedule) runScheduleJSON {
 		j.Params = map[string]string{}
 	}
 	for _, h := range x.Hosts {
-		j.Hosts = append(j.Hosts, scheduleHostJSON(h))
+		j.Hosts = append(j.Hosts, scheduleHostJSON{h.ID, h.Name, h.EndpointID, h.Address, h.Port})
 	}
 	if x.Last != nil {
 		e := toEntry(*x.Last)

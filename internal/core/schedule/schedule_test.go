@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/fleet"
 	"github.com/lumarack/lumarack/internal/core/notify"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -34,7 +36,7 @@ type fakeUsers map[string]bool
 
 func (f fakeUsers) Unattended(_ context.Context, u string) error {
 	if f[u] {
-		return errors.New("gone")
+		return auth.ErrInactive
 	}
 	return nil
 }
@@ -371,6 +373,129 @@ func TestStops(t *testing.T) {
 				t.Errorf("after a new preview: %+v, %v", y, err)
 			}
 		})
+	}
+}
+
+// TestClaim: a due time is taken before anything starts, so it runs once
+// whatever happens then, and not at all when it was paused meanwhile.
+func TestClaim(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	x := e.make(nightly)
+	e.now = time.Date(2026, 12, 25, 2, 0, 0, 0, time.UTC)
+	read, _ := e.get(x.ID)
+	if err := e.s.Pause(t.Context(), "root", e.ws, x.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.due(t.Context(), read, e.now); err != nil || len(e.runs.started) != 0 {
+		t.Fatalf("a paused schedule ran: %v", err)
+	}
+	if err := e.s.Resume(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(24 * time.Hour)
+	read, _ = e.get(x.ID)
+	for range 2 { // the second Lumarack read the same
+		if err := e.s.due(t.Context(), read, e.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(e.runs.started) != 1 {
+		t.Errorf("%d runs for one time", len(e.runs.started))
+	}
+	// A crash right after the claim: the time counts as cut off, not as due.
+	e.over("run-1", 0)
+	e.now = e.now.Add(24 * time.Hour)
+	read, _ = e.get(x.ID)
+	next, _ := following(read, e.now)
+	if n, err := e.s.claim(t.Context(), read, next); err != nil || n == 0 {
+		t.Fatal(err)
+	}
+	if err := e.s.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Tick(t.Context())
+	if _, log := e.get(x.ID); len(e.runs.started) != 1 || log[0].Result != "cancelled" {
+		t.Errorf("%d runs, %+v", len(e.runs.started), log[0])
+	}
+	// A database that came from a backup runs nothing by itself.
+	tx, err := e.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(Restored(t.Context(), tx), tx.Commit()); err != nil {
+		t.Fatal(err)
+	}
+	if y, _ := e.get(x.ID); y.State != Stopped || y.Reason != IsRestored {
+		t.Errorf("after a restore: %+v", y)
+	}
+	if err := e.s.Resume(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestClockChange: a schedule does not end where the clock change brings two
+// of its times together, and they stay a quarter of an hour apart (T208).
+func TestClockChange(t *testing.T) {
+	t.Parallel()
+	x := Schedule{Name: "x", Cron: "5 1-5 * * *", Zone: "Europe/Berlin"}
+	if _, _, _, err := (Timing{Name: "x", Cron: x.Cron, Zone: x.Zone}).check(time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range []time.Time{time.Date(2027, 3, 27, 12, 0, 0, 0, time.UTC), time.Date(2027, 10, 30, 12, 0, 0, 0, time.UTC)} {
+		x.Next = day
+		for n := 0; n < 12; n++ {
+			v, err := following(x, x.Next)
+			if err != nil || when(v).Sub(x.Next) < MinGap {
+				t.Fatalf("after %v: %q, %v", x.Next, v, err)
+			}
+			x.Next = when(v)
+		}
+	}
+	if _, err := following(Schedule{Cron: x.Cron, Zone: "Gone/Zone"}, x.Next); err == nil {
+		t.Error("an unknown zone")
+	}
+}
+
+// TestDestructive: whoever starts a destructive command by hand says so again.
+func TestDestructive(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.runs.frozen.Destructive = true
+	x := e.make(nightly)
+	if _, err := e.s.RunNow(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); !errors.Is(err, fleet.ErrConfirmDestruct) {
+		t.Errorf("run now: %v", err)
+	}
+	if _, err := e.s.RunNow(t.Context(), ann, e.ws, x.ID, fleet.Confirm{Destructive: true}); err != nil || !e.runs.callers[0].ByHand {
+		t.Errorf("run now: %v", err)
+	}
+	if err := e.s.Pause(t.Context(), "ann", e.ws, x.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Resume(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); !errors.Is(err, fleet.ErrConfirmDestruct) {
+		t.Errorf("resume: %v", err)
+	}
+}
+
+// TestSaveTwice: two changes at once leave no command behind in the vault.
+func TestSaveTwice(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	x := e.make(nightly)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { _, _ = e.s.Save(t.Context(), ann, e.ws, x.ID, "p1", nightly, fleet.Confirm{}) })
+	}
+	wg.Wait()
+	vaulttest.Owns(t, e.db.DB, e.v, StoredSecrets, 1)
+}
+
+// TestReadError: a passing trouble with the database costs one run, not the
+// schedule.
+func TestReadError(t *testing.T) {
+	t.Parallel()
+	if lost(errors.New("database is locked")) != Failed || lost(rbac.ErrNotMember) != OwnerLost || lost(nil) != "" {
+		t.Error("a read error counts as a lost right")
 	}
 }
 

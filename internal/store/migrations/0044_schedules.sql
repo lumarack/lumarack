@@ -50,6 +50,8 @@ CREATE TABLE run_schedule_hosts (
 	endpoint_id TEXT NOT NULL,
 	address     TEXT NOT NULL,
 	port        INTEGER NOT NULL,
+	-- a hash of the addresses, host keys and logins on the way
+	way         TEXT NOT NULL,
 	PRIMARY KEY (schedule_id, seq)
 ) STRICT;
 
@@ -68,6 +70,8 @@ CREATE INDEX run_schedule_log_schedule ON run_schedule_log (schedule_id, id);
 -- The schedule that started a run, or NULL. No foreign key: a run outlives its
 -- schedule.
 ALTER TABLE fleet_runs ADD COLUMN schedule_id TEXT CHECK (schedule_id IS NULL OR length(schedule_id) <= 64);
+-- One schedule never runs twice at once.
+CREATE UNIQUE INDEX fleet_runs_one_scheduled ON fleet_runs (schedule_id) WHERE status = 'running' AND schedule_id IS NOT NULL;
 
 -- A schedule that goes with its user or workspace takes its secret along.
 CREATE TRIGGER run_schedules_secret AFTER DELETE ON run_schedules

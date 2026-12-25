@@ -54,6 +54,8 @@ var contentsOf = []struct {
 	{"runbooks", "runbooks", false},
 	{"macros", "macros", false},
 	{"schedules", "discovery_schedules", false},
+	{"run_schedules", "run_schedules", false},
+	{"channels", "notify_channels", false},
 	{"media_links", "vmedia_tokens", false},
 	{"preferences", "user_prefs", false},
 }

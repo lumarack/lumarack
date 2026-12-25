@@ -2,8 +2,8 @@
 // the workspace's channels when something is wrong, and when it is over
 // (R0.17, T202 to T206). It is the one place in Lumarack that logs in to a host
 // without a user asking. It does so on behalf of a workspace admin whose rights
-// are asked again each time, runs two constants that only read and never as
-// root, accepts no host key that an admin did not confirm, and stops at a
+// are asked again each time, runs two constants that only read and never use
+// sudo, accepts no host key that an admin did not confirm, and stops at a
 // refused login.
 package alerts
 
@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -41,6 +42,9 @@ const (
 	ActionProblem = "alerts.problem"
 	ActionSummary = "alerts.summary"
 	ActionRetry   = "alerts.retry"
+	// ActionBehind: chosen hosts wait longer for their check than an answer
+	// counts as new.
+	ActionBehind = "alerts.behind"
 )
 
 // Bounds and times.
@@ -50,10 +54,12 @@ const (
 	// slowEvery is how often the slow check runs, unless it found something
 	// that a second look must confirm.
 	slowEvery = 6 * time.Hour
+	// slowAgain is the wait after a slow check that failed.
+	slowAgain = time.Hour
 	// tickEvery is how often due hosts are looked for.
 	tickEvery = 10 * time.Second
 	// maxAtOnce bounds the checks of all workspaces together.
-	maxAtOnce = 8
+	maxAtOnce = 16
 	// MaxHosts bounds the hosts checked in one workspace.
 	MaxHosts = 1000
 	// checkFor bounds one host's check.
@@ -62,10 +68,12 @@ const (
 	inARow = 2
 	// longGap: without a round for so long, the checks were paused.
 	longGap = 3 * Interval
-	// loginsAtOnce bounds one login in use at once, and refusals how often one
-	// may be refused, over all hosts.
-	loginsAtOnce = 3
+	// maxRefused bounds how often one login may be refused, over all hosts, and
+	// so how many hosts it may be sent to at once. turnWait is how long a check
+	// waits for its turn, and tickFor how long one tick begins checks.
 	maxRefused   = 2
+	turnWait     = 4 * time.Second
+	tickFor      = 2 * time.Minute
 	loginFresh   = 2 * Interval
 	auditTimeout = 5 * time.Second
 	keepProblems = 90 * 24 * time.Hour
@@ -78,7 +86,9 @@ type Kind string
 
 // Kinds.
 const (
-	Reachable   Kind = "reachable"
+	Reachable Kind = "reachable"
+	// Unchecked: the host is there, but could not be looked at.
+	Unchecked   Kind = "unchecked"
 	Disk        Kind = "disk"
 	Memory      Kind = "memory"
 	CPU         Kind = "cpu"
@@ -99,7 +109,7 @@ type Rule struct {
 
 type limits struct{ least, most, first int }
 
-var kinds = []Kind{Reachable, Disk, Memory, CPU, Services, Cron, Security, Restart, Hardware, Certificate}
+var kinds = []Kind{Reachable, Unchecked, Disk, Memory, CPU, Services, Cron, Security, Restart, Hardware, Certificate}
 
 // Kinds lists every alert in the order of the page.
 func Kinds() []Kind { return slices.Clone(kinds) }
@@ -176,7 +186,7 @@ type Users interface {
 // SSH runs the checks.
 type SSH interface {
 	PlanCheck(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*sshx.CheckPlan, error)
-	RunCheck(ctx context.Context, p *sshx.CheckPlan, op sshx.CheckOp) (sshx.CheckResult, error)
+	RunCheck(ctx context.Context, p *sshx.CheckPlan, op sshx.CheckOp, turn sshx.LoginTurn) (sshx.CheckResult, error)
 }
 
 // Inventory reads hosts in their workspace.
@@ -233,7 +243,14 @@ type Service struct {
 	wg      sync.WaitGroup
 	slots   chan struct{}
 	busy    map[string]bool // hosts being checked
+	// loginMu makes sending a login and counting its refusal one step.
+	loginMu sync.Mutex
 	logins  map[string]*login
+	turn    time.Duration
+	// steady is since when a workspace's rounds run without a gap, and behind
+	// whether it was told that they cannot keep up.
+	steady map[string]time.Time
+	behind map[string]bool
 	// spoken is when a host's last "could not be checked" event was written.
 	spoken map[string]time.Time
 	counts map[string]*count
@@ -252,7 +269,8 @@ func New(cfg Config) *Service {
 	if cfg.Jitter == nil {
 		cfg.Jitter = jitter
 	}
-	return &Service{cfg: cfg, slots: make(chan struct{}, maxAtOnce), busy: map[string]bool{}, logins: map[string]*login{},
+	return &Service{cfg: cfg, slots: make(chan struct{}, maxAtOnce), busy: map[string]bool{}, logins: map[string]*login{}, turn: turnWait,
+		steady: map[string]time.Time{}, behind: map[string]bool{},
 		spoken: map[string]time.Time{}, counts: map[string]*count{}}
 }
 
@@ -381,7 +399,7 @@ func (s *Service) Save(ctx context.Context, actorID, ws string, c Change) error 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO alert_settings (workspace_id, enabled, owner_id, rules, quiet_from, quiet_to, zone, updated_at)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (workspace_id) DO UPDATE SET owner_id = ?3, rules = ?4, quiet_from = ?5, quiet_to = ?6,
 			zone = ?7, updated_at = ?8, last_round_at = CASE WHEN enabled = 1 AND ?2 = 1 THEN last_round_at END,
-			paused_reason = CASE WHEN ?2 = 1 AND paused_reason = 'sealed' THEN paused_reason ELSE '' END, enabled = ?2`,
+			paused_reason = CASE WHEN ?2 = 1 THEN paused_reason ELSE '' END, enabled = ?2`,
 			ws, c.Enabled, actorID, string(raw), c.QuietFrom, c.QuietTo, c.Zone, s.now()); err != nil {
 			return fmt.Errorf("saving the alerts' settings: %w", err)
 		}
@@ -459,17 +477,22 @@ func (s *Service) Choose(ctx context.Context, actorID, ws string, hosts, folders
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return fmt.Errorf("choosing a host: %w", err)
 			}
-			if size += len(name); size < 2000 {
+			if size += len(strconv.Quote(name)) + 1; size < 2000 {
 				names = append(names, name)
 			}
 		}
 		ev.Details["names"] = names
+		if old, err := settings(ctx, tx, ws); err != nil {
+			return err
+		} else if old.OwnerID != "" && old.OwnerID != actorID {
+			ev.Details["previous_owner"] = old.OwnerID
+		}
 		raw, err := json.Marshal(DefaultRules())
 		if err != nil {
 			return fmt.Errorf("encoding the rules: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO alert_settings (workspace_id, enabled, owner_id, rules, updated_at) VALUES (?1, 0, ?2, ?3, ?4)
-			ON CONFLICT (workspace_id) DO UPDATE SET owner_id = ?2, updated_at = ?4, paused_reason = CASE paused_reason WHEN 'owner' THEN '' ELSE paused_reason END`,
+			ON CONFLICT (workspace_id) DO UPDATE SET owner_id = ?2, updated_at = ?4`,
 			ws, actorID, string(raw), s.now()); err != nil {
 			return fmt.Errorf("choosing a host: %w", err)
 		}
@@ -614,4 +637,14 @@ func (s *Service) refused(ctx context.Context, ev audit.Event, cause error) erro
 		return errors.Join(cause, fmt.Errorf("writing audit event: %w", err))
 	}
 	return cause
+}
+
+// Restored takes the checks of a database that came from a backup away from
+// their admin: the one it was made from may still make them (T202). They pause
+// until an admin takes them over.
+func Restored(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE alert_settings SET owner_id = '' WHERE enabled = 1`); err != nil {
+		return fmt.Errorf("pausing the checks: %w", err)
+	}
+	return nil
 }

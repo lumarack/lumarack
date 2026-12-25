@@ -40,7 +40,7 @@
     {#if add}
       <p class="lr-dialog__body">
         Lumarack then logs in to {hosts.length === 1 ? 'this host' : 'these hosts'} by itself about every 5 minutes with {hosts.length === 1 ? 'its' : 'their'}
-        saved login. It only reads, and never as root. The checks run on behalf of you.
+        saved login. It only reads and never uses sudo. The checks run on behalf of you.
       </p>
     {:else}
       <p class="lr-dialog__body">

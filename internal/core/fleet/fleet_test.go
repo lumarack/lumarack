@@ -33,6 +33,7 @@ import (
 type fakeSSH struct {
 	mu       sync.Mutex
 	unpinned map[string]bool
+	ways     map[string]string
 }
 
 func (f *fakeSSH) Connect(context.Context, string, string, string, string) (*sshx.Client, error) {
@@ -51,6 +52,12 @@ func (f *fakeSSH) HostKeyPinned(_ context.Context, _, endpointID string) (bool, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.unpinned[endpointID], nil
+}
+
+func (f *fakeSSH) Way(_ context.Context, _, hostID, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return "way " + f.ways[hostID], nil
 }
 
 func (f *fakeSSH) unpin(endpointID string) {

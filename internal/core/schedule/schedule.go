@@ -78,6 +78,8 @@ const (
 	StillRuns  = "still_running"
 	NoRoom     = "no_room"
 	Failed     = "error"
+	NoTime     = "no_time"  // its time does not come any more
+	IsRestored = "restored" // the database came from a backup
 )
 
 // Errors.
@@ -196,13 +198,14 @@ type Schedule struct {
 	secret, manifest string
 	concurrency      int
 	timeout          time.Duration
-	next             string // as stored
+	next, updated    string // as stored
 }
 
 // Host is a host a schedule runs on, as it was confirmed.
 type Host struct {
 	ID, Name, EndpointID, Address string
 	Port                          int
+	way                           string
 }
 
 // Entry is what became of one of the times.
@@ -247,16 +250,19 @@ func (t Timing) check(now time.Time) (cron.Schedule, *time.Location, time.Time, 
 	if err != nil || c.Reboot {
 		return c, nil, none, ErrTime
 	}
-	runs := c.Next(now, loc, gapRuns)
-	if len(runs) == 0 {
+	first := c.Next(now, loc, 1)
+	if len(first) == 0 {
 		return c, nil, none, ErrTime
 	}
+	// In UTC, where no day has a gap that brings two runs together: following
+	// keeps them apart on such a day.
+	runs := c.Next(now, time.UTC, gapRuns)
 	for i := 1; i < len(runs); i++ {
 		if runs[i].At.Sub(runs[i-1].At) < MinGap {
 			return c, nil, none, ErrTooOften
 		}
 	}
-	return c, loc, runs[0].At, nil
+	return c, loc, first[0].At, nil
 }
 
 // Explain says in words when t runs, and the next times.
@@ -297,13 +303,13 @@ func (s *Service) mayRun(ctx context.Context, actorID, ws string) error {
 }
 
 const columns = `s.id, s.workspace_id, s.owner_id, coalesce(u.username, ''), s.name, s.kind, s.spec_secret, s.runbook_id, s.runbook_name, s.revision,
-	s.manifest, s.concurrency, s.timeout_ms, s.prod, s.destructive, s.cron, s.zone, s.notify, s.state, s.reason, coalesce(s.next_at, ''), s.last_run_id`
+	s.manifest, s.concurrency, s.timeout_ms, s.prod, s.destructive, s.cron, s.zone, s.notify, s.state, s.reason, coalesce(s.next_at, ''), s.last_run_id, s.updated_at`
 
 func scan(row interface{ Scan(...any) error }) (Schedule, error) {
 	var x Schedule
 	var ms int64
 	err := row.Scan(&x.ID, &x.WorkspaceID, &x.OwnerID, &x.OwnerName, &x.Name, &x.Kind, &x.secret, &x.RunbookID, &x.RunbookName, &x.Revision,
-		&x.manifest, &x.concurrency, &ms, &x.Prod, &x.Destructive, &x.Cron, &x.Zone, &x.Notify, &x.State, &x.Reason, &x.next, &x.LastRunID)
+		&x.manifest, &x.concurrency, &ms, &x.Prod, &x.Destructive, &x.Cron, &x.Zone, &x.Notify, &x.State, &x.Reason, &x.next, &x.LastRunID, &x.updated)
 	x.timeout = time.Duration(ms) * time.Millisecond
 	x.Next = when(x.next)
 	if c, perr := cron.ParseSchedule(x.Cron); perr == nil {
@@ -338,7 +344,7 @@ func (s *Service) get(ctx context.Context, q querier, actorID, ws, scheduleID st
 }
 
 func (s *Service) hosts(ctx context.Context, q querier, scheduleID string) ([]Host, error) {
-	rows, err := q.QueryContext(ctx, `SELECT host_id, host_name, endpoint_id, address, port FROM run_schedule_hosts WHERE schedule_id = ? ORDER BY seq`, scheduleID)
+	rows, err := q.QueryContext(ctx, `SELECT host_id, host_name, endpoint_id, address, port, way FROM run_schedule_hosts WHERE schedule_id = ? ORDER BY seq`, scheduleID)
 	if err != nil {
 		return nil, fmt.Errorf("reading a schedule's hosts: %w", err)
 	}
@@ -346,7 +352,7 @@ func (s *Service) hosts(ctx context.Context, q querier, scheduleID string) ([]Ho
 	out := []Host{}
 	for rows.Next() {
 		var h Host
-		if err := rows.Scan(&h.ID, &h.Name, &h.EndpointID, &h.Address, &h.Port); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.EndpointID, &h.Address, &h.Port, &h.way); err != nil {
 			return nil, fmt.Errorf("reading a schedule's hosts: %w", err)
 		}
 		out = append(out, h)
@@ -499,6 +505,9 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 		if old.State == Stopped && old.Reason == Changed {
 			return fail(ErrConfirmAgain)
 		}
+		if old.State == Stopped && old.Destructive && !cf.Destructive {
+			return fail(fleet.ErrConfirmDestruct) // it turns it on again
+		}
 	}
 	var f fleet.Frozen
 	if previewID != "" {
@@ -513,6 +522,16 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 		ev.Target = "schedule:" + x.ID
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		if scheduleID != "" {
+			// Read again: somebody may have paused or saved it meanwhile.
+			seen := old
+			if old, err = s.get(ctx, tx, c.UserID, ws, scheduleID); err != nil {
+				return err
+			}
+			if !old.Mine || old.Prod && !seen.Prod {
+				return ErrState
+			}
+		}
 		if previewID == "" {
 			return s.retime(ctx, tx, old, x, ev)
 		}
@@ -567,7 +586,7 @@ func refusedHosts(names []string) error {
 func (s *Service) put(ctx context.Context, tx *sql.Tx, old, x Schedule, f fleet.Frozen, ev audit.Event) error {
 	hosts := make([]Host, 0, len(f.Hosts))
 	for _, h := range f.Hosts {
-		hosts = append(hosts, Host{h.HostID, h.HostName, h.EndpointID, h.Address, h.Port})
+		hosts = append(hosts, Host{h.HostID, h.HostName, h.EndpointID, h.Address, h.Port, h.Way})
 	}
 	if names, err := s.notAllowed(ctx, tx, x.WorkspaceID, hosts); err != nil || len(names) > 0 {
 		return errors.Join(err, refusedHosts(names))
@@ -614,8 +633,8 @@ func (s *Service) put(ctx context.Context, tx *sql.Tx, old, x Schedule, f fleet.
 		return fmt.Errorf("saving a schedule's hosts: %w", err)
 	}
 	for i, h := range hosts {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_schedule_hosts (schedule_id, seq, host_id, host_name, endpoint_id, address, port) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			x.ID, i, h.ID, h.Name, h.EndpointID, h.Address, h.Port); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_schedule_hosts (schedule_id, seq, host_id, host_name, endpoint_id, address, port, way) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			x.ID, i, h.ID, h.Name, h.EndpointID, h.Address, h.Port, h.way); err != nil {
 			return fmt.Errorf("saving a schedule's hosts: %w", err)
 		}
 	}
@@ -676,6 +695,8 @@ func (s *Service) Resume(ctx context.Context, c fleet.Caller, ws, scheduleID str
 				return ErrConfirmAgain
 			case x.Prod && cf.Environment != envProd:
 				return ErrProd
+			case x.Destructive && !cf.Destructive:
+				return fleet.ErrConfirmDestruct
 			}
 			hosts, err := s.hosts(ctx, tx, x.ID)
 			if err != nil {

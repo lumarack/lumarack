@@ -47,7 +47,7 @@ func TestDialOutside(t *testing.T) {
 	for ip, want := range map[string][2]error{ // without and with the tick for internal ones
 		"203.0.113.7": {ErrUnreachable, ErrUnreachable}, "2001:db9::1": {ErrUnreachable, ErrUnreachable},
 		"10.1.2.3": {ErrPrivate, ErrUnreachable}, "192.168.1.9": {ErrPrivate, ErrUnreachable}, "fd12::1": {ErrPrivate, ErrUnreachable},
-		"100.64.0.9": {ErrPrivate, ErrUnreachable}, "::ffff:10.1.2.3": {ErrPrivate, ErrUnreachable},
+		"64:ff9b::a01:203": {ErrPrivate, ErrUnreachable}, "100.64.0.9": {ErrPrivate, ErrUnreachable}, "::ffff:10.1.2.3": {ErrPrivate, ErrUnreachable},
 		"127.0.0.1": {ErrDenied, ErrDenied}, "::1": {ErrDenied, ErrDenied}, "169.254.169.254": {ErrDenied, ErrDenied},
 		"fe80::1": {ErrDenied, ErrDenied}, "0.0.0.0": {ErrDenied, ErrDenied}, "10.9.9.9": {ErrDenied, ErrDenied},
 	} {

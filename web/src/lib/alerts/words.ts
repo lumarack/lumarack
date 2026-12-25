@@ -4,6 +4,7 @@ import type { ChannelKind, Kind } from './api';
 
 export const kindNames: Record<Kind, string> = {
   reachable: 'Host does not answer',
+  unchecked: 'Host could not be checked',
   disk: 'Disk nearly full',
   memory: 'Memory nearly full',
   cpu: 'Processor busy for long',
@@ -17,6 +18,7 @@ export const kindNames: Record<Kind, string> = {
 
 export const kindAbout: Record<Kind, string> = {
   reachable: 'Whether the host answers over SSH. Not known when Lumarack cannot try, for example without a saved login.',
+  unchecked: 'Whether Lumarack could look at the host at all: a refused login, a changed host key, no answer in time.',
   disk: 'How full each disk is. Not known when the host does not name its disks.',
   memory: 'Memory in use at the time of the check. Not known when the host does not give it.',
   cpu: 'How busy the processor was between two checks. Not known right after the host started.',

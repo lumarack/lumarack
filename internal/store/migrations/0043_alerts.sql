@@ -8,7 +8,7 @@ CREATE TABLE user_signins (
 	user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
 	at      TEXT NOT NULL
 ) STRICT;
-INSERT INTO user_signins (user_id, at) SELECT id, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM users;
+INSERT INTO user_signins (user_id, at) SELECT id, strftime('%Y-%m-%dT%H:%M:%S', 'now') || '.000000000Z' FROM users;
 CREATE TRIGGER user_signins_session AFTER INSERT ON sessions
 BEGIN
 	INSERT INTO user_signins (user_id, at) VALUES (NEW.user_id, NEW.created_at)
@@ -54,6 +54,8 @@ CREATE TABLE alert_hosts (
 	checked_at   TEXT,
 	ok_at        TEXT,
 	reason       TEXT NOT NULL DEFAULT '',
+	-- the reason the audit log last named
+	told         TEXT NOT NULL DEFAULT '',
 	stopped      TEXT NOT NULL DEFAULT '',
 	next_at      TEXT NOT NULL,
 	slow_at      TEXT,

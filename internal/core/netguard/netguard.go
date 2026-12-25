@@ -180,7 +180,8 @@ func (g Guard) outside(ctx context.Context, address string, internal bool) ([]ne
 		if self(a) {
 			return nil, ErrDenied
 		}
-		if !internal && (a.IsPrivate() || sharedPrefix.Contains(a)) {
+		v4, _ := inventory.EmbeddedV4(a)
+		if !internal && (a.IsPrivate() || sharedPrefix.Contains(a) || v4.IsPrivate() || v4.IsValid() && sharedPrefix.Contains(v4)) {
 			return nil, ErrPrivate
 		}
 	}

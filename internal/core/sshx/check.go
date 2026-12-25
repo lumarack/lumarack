@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,9 +25,9 @@ const (
 	checkState = checkOpen +
 		`k os "$(uname -s)"; k boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; ` + toolRestart +
 		`k cpu "$(head -n 1 /proc/stat 2>/dev/null)"; echo "@@LRT:mem@@"; head -n 60 /proc/meminfo 2>/dev/null; ` +
-		`echo "@@LRT:disks@@"; { df -kPl -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null </dev/null || df -kP / 2>/dev/null; } | head -n 60; ` +
-		`echo; echo "@@LRT:failed@@"; if [ -d /run/systemd/system ]; then systemctl list-units --type=service --state=failed --all ` +
-		`--no-legend --no-pager --plain --full </dev/null 2>/dev/null | head -n 200; echo "@@LRT:known@@"; fi; end 0'`
+		`echo "@@LRT:disks@@"; { df -kPl -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null </dev/null || df -kP / 2>/dev/null; } | head -n 200; ` +
+		`echo; echo "@@LRT:failed@@"; if [ -d /run/systemd/system ] && o=$(systemctl list-units --type=service --state=failed --all ` +
+		`--no-legend --no-pager --plain --full </dev/null 2>/dev/null); then printf "%s\n" "$o" | head -n 200; echo "@@LRT:known@@"; fi; end 0'`
 
 	// checkSlow takes longer and changes seldom: waiting security updates from
 	// the lists the host has, failed cron jobs of the last day where the login
@@ -41,11 +40,13 @@ const (
 		`e=; if command -v openssl >/dev/null && command -v timeout >/dev/null; then ` +
 		`e=$(timeout 5 openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null); fi; k cert "$e"; ` +
 		`echo "@@LRT:security@@"; case "$p" in ` +
-		`apt-get) apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | grep "^Inst " | head -c 700000;; ` +
-		`dnf) if T=$(mktemp -d /tmp/lumarack.XXXXXXXX); then case "$(readlink -f "$(command -v dnf)")" in *dnf5) set -- /var/cache/libdnf5 advisory list --security --available;; ` +
-		`*) set -- /var/cache/dnf updateinfo list --security;; esac; d="$1"; shift; ` +
-		`XDG_STATE_HOME="$T" XDG_CACHE_HOME="$T" timeout 20 dnf -q -C --setopt=cachedir="$d" --setopt=logdir="$T" "$@" 2>/dev/null </dev/null | head -c 700000; rm -rf "$T"; fi;; ` +
-		`zypper) timeout 20 zypper -n --no-refresh -x list-patches --category security 2>/dev/null </dev/null | grep -E "^ *<update " | head -c 700000;; esac; ` +
+		`apt-get) if o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null); then echo known; printf "%s\n" "$o" | grep "^Inst " | head -c 700000; fi;; ` +
+		`dnf) if T=$(mktemp -d /tmp/lumarack.XXXXXXXX); then case "$(readlink -f "$(command -v dnf)")" in *dnf5) d=/var/cache/libdnf5; q() { x "$d" "$T" advisory list "$@"; };; ` +
+		`*) d=/var/cache/dnf; q() { x "$d" "$T" updateinfo list "$@"; };; esac; ` +
+		`x() { a="$1"; b="$2"; shift 2; XDG_STATE_HOME="$b" XDG_CACHE_HOME="$b" timeout 20 dnf -q -C --setopt=cachedir="$a" --setopt=logdir="$b" "$@" 2>/dev/null </dev/null; }; ` +
+		// Without one advisory at all the repositories do not say which updates are for security.
+		`if o=$(q --security); then if [ -n "$o" ] || [ -n "$(q --all | head -n 1)" ]; then echo known; printf "%s\n" "$o" | head -c 700000; fi; fi; rm -rf "$T"; fi;; ` +
+		`zypper) if o=$(timeout 20 zypper -n --no-refresh -x list-patches --category security 2>/dev/null </dev/null); then echo known; printf "%s\n" "$o" | grep -E "^ *<update " | head -c 700000; fi;; esac; ` +
 		`echo; echo "@@LRT:cron@@"; if [ "$c" = yes ]; then journalctl --no-pager -q -o cat --since -24h _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service ` +
 		`2>/dev/null </dev/null | grep -c "failed with exit status"; fi; end 0'`
 )
@@ -105,7 +106,7 @@ func (s *Service) PlanCheck(ctx context.Context, actorID, workspaceID, hostID, e
 		if pins.pinned == nil {
 			return nil, ErrHostKeyUnconfirmed
 		}
-		p.Logins = append(p.Logins, strings.Join([]string{h.profile.ID, strconv.Itoa(h.profile.Revision), h.user}, ":"))
+		p.Logins = append(p.Logins, h.account())
 		path = append(path, h.login(), pins.pinned.Fingerprint)
 	}
 	p.Path = strings.Join(path, "\x00")
@@ -115,10 +116,9 @@ func (s *Service) PlanCheck(ctx context.Context, actorID, workspaceID, hostID, e
 // CheckResult is how a background check went.
 type CheckResult struct {
 	Output []byte
-	// Tried is how many of the plan's logins were sent. Refused is the index of
-	// the one that was refused, or that may have been when the connection ended
-	// right after it was sent, or -1.
-	Tried, Refused int
+	// Refused is the index of the plan's login that was refused, or that may
+	// have been when the connection ended right after it was sent, or -1.
+	Refused int
 	// Failed is the index of the hop that could not be passed, or -1. Before
 	// the last one it is a jump host, which says nothing about the host.
 	Failed int
@@ -126,19 +126,18 @@ type CheckResult struct {
 
 // RunCheck connects as Connect does, with its host keys and confirmed
 // addresses, runs one constant and closes the connection. It writes no event
-// and marks no login as used: the caller records what changed (T202).
-func (s *Service) RunCheck(ctx context.Context, p *CheckPlan, op CheckOp) (CheckResult, error) {
+// and marks no login as used: the caller records what changed (T202). turn is
+// asked before each login is sent (T203).
+func (s *Service) RunCheck(ctx context.Context, p *CheckPlan, op CheckOp, turn LoginTurn) (CheckResult, error) {
 	res := CheckResult{Refused: -1, Failed: -1}
 	checkCommand, ok := checkScripts[op]
-	if !ok || p == nil {
+	if !ok || p == nil || turn == nil {
 		return res, ErrToolInput
 	}
-	c, failed, _, err := s.dialChain(ctx, p.actorID, p.workspaceID, p.hostID, p.hops, &p.ev)
 	for i := range p.hops {
-		if p.hops[i].used {
-			res.Tried++
-		}
+		p.hops[i].turn = turn
 	}
+	c, failed, _, err := s.dialChain(ctx, p.actorID, p.workspaceID, p.hostID, p.hops, &p.ev)
 	if err != nil {
 		res.Failed = failed
 		if errors.Is(err, ErrAuthFailed) {

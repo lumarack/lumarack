@@ -7,7 +7,9 @@ export const stateNames: Record<Schedule['state'], string> = { active: 'On', pau
 const reasons: Record<string, string> = {
   owner_lost: 'the person it belongs to may not run it any more',
   host_not_allowed: 'a workspace admin does not allow schedules on one of its hosts',
-  changed: 'its hosts, their addresses or its runbook changed. Its owner must preview and confirm it again',
+  no_time: 'its time does not come any more. Give it a new one',
+  restored: 'this Lumarack was restored from a backup, and the first one may still run it. Its owner can turn it on again',
+  changed: 'its hosts, their addresses, host keys or logins, or its runbook changed. Its owner must preview and confirm it again',
   missed: 'Lumarack was closed, locked or sealed at that time',
   sealed: 'the vault was sealed',
   still_running: 'its last run was not over yet',

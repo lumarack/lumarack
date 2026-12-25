@@ -134,7 +134,7 @@ describe('schedules page', () => {
 
   it('says why a schedule stopped and offers only to preview it again', async () => {
     await page('operator', {});
-    expect(screen.getAllByText(/Stopped, because its hosts, their addresses or its runbook changed/)).not.toHaveLength(0);
+    expect(screen.getAllByText(/Stopped, because its hosts, their addresses/)).not.toHaveLength(0);
     expect(screen.getByText(/Did not run: Lumarack was closed/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Preview again' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument();

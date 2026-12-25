@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/notify"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -60,10 +61,19 @@ func (f *fakeSSH) PlanCheck(_ context.Context, actorID, _, hostID, _ string) (*s
 	return p, nil
 }
 
-func (f *fakeSSH) RunCheck(_ context.Context, p *sshx.CheckPlan, op sshx.CheckOp) (sshx.CheckResult, error) {
+func (f *fakeSSH) RunCheck(ctx context.Context, p *sshx.CheckPlan, op sshx.CheckOp, turn sshx.LoginTurn) (sshx.CheckResult, error) {
 	f.mu.Lock()
 	name := f.plans[p]
 	h := *f.hosts[name]
+	f.mu.Unlock()
+	if h.err != nil {
+		return sshx.CheckResult{Refused: -1, Failed: h.failed}, h.err
+	}
+	done, err := turn(ctx, h.login)
+	if err != nil {
+		return sshx.CheckResult{Refused: -1, Failed: 0}, err
+	}
+	f.mu.Lock()
 	f.runs = append(f.runs, name+" "+string(op))
 	f.now++
 	f.most = max(f.most, f.now)
@@ -72,25 +82,21 @@ func (f *fakeSSH) RunCheck(_ context.Context, p *sshx.CheckPlan, op sshx.CheckOp
 	if block != nil {
 		<-block
 	}
-	defer func() {
-		f.mu.Lock()
-		f.now--
-		f.mu.Unlock()
-	}()
+	f.mu.Lock()
+	f.now--
+	f.mu.Unlock()
+	done(!h.refuse, h.refuse)
 	if h.refuse {
-		return sshx.CheckResult{Refused: 0, Failed: 0, Tried: 1}, sshx.ErrAuthFailed
-	}
-	if h.err != nil {
-		return sshx.CheckResult{Refused: -1, Failed: h.failed}, h.err
+		return sshx.CheckResult{Refused: 0, Failed: 0}, sshx.ErrAuthFailed
 	}
 	out := h.slow
 	if op == sshx.CheckState {
 		out = fmt.Sprintf("os=Linux\nboot=b\nrestart=no\nrestartfor=\ncpu=cpu  %d 0 0 %d 0 0 0 0 0 0\n@@LRT:mem@@\nMemTotal: 1000 kB\nMemAvailable: 500 kB\n"+
 			"@@LRT:disks@@\n/dev/sda1 1000 %d 40 %d%% /var\n\n@@LRT:failed@@\n@@LRT:known@@\n", h.cpu[0], h.cpu[1], h.disk*10, h.disk)
 	} else if out == "" {
-		out = "packages=apt-get\nlisted=1000\nnow=1100\ncron=none\ncert=\n@@LRT:security@@\n\n@@LRT:cron@@\n"
+		out = "packages=apt-get\nlisted=1000\nnow=1100\ncron=none\ncert=\n@@LRT:security@@\nknown\n\n@@LRT:cron@@\n"
 	}
-	return sshx.CheckResult{Output: []byte(out), Refused: -1, Failed: -1, Tried: 1}, nil
+	return sshx.CheckResult{Output: []byte(out), Refused: -1, Failed: -1}, nil
 }
 
 type fakeOutbox struct {
@@ -135,7 +141,7 @@ type fakeUsers struct{ gone bool }
 
 func (u *fakeUsers) Unattended(context.Context, string) error {
 	if u.gone {
-		return errors.New("gone")
+		return auth.ErrInactive
 	}
 	return nil
 }
@@ -361,15 +367,15 @@ func TestProblem(t *testing.T) {
 	h.err = sshx.ErrHandshake
 	e.rounds(3)
 	r := e.row("a")
-	if len(e.out.items) != 1 || r.Reason != "handshake" || r.Findings[Disk].State != Unknown || len(r.Problems) != 1 || !r.Stale {
+	if len(e.out.items) != 2 || !strings.Contains(e.said(), "no SSH connection could be set up") || r.Reason != "handshake" || r.Findings[Disk].State != Unknown || len(r.Problems) != 2 || !r.Stale {
 		t.Fatalf("said %q, %+v", e.said(), r)
 	}
 	h.err, h.disk = nil, 10
 	e.rounds(2)
-	if e.said() != "problem a disk /var is 97 % full|resolved a disk /var is 98 % full" || len(e.row("a").Problems) != 0 {
+	if n := len(e.out.items); n != 4 || !strings.Contains(e.said(), "|resolved a disk /var is 98 % full") || len(e.row("a").Problems) != 0 {
 		t.Fatalf("said %q", e.said())
 	}
-	if n := e.events(ActionProblem); n != 2 {
+	if n := e.events(ActionProblem); n != 4 {
 		t.Errorf("%d problem events", n)
 	}
 	// Twelve rounds, but only: first look, not checked (once an hour at most).
@@ -398,7 +404,7 @@ func TestUnreachableAndHardware(t *testing.T) {
 	h.err = sshx.ErrUnreachable
 	j.err, j.failed = sshx.ErrUnreachable, -1 // a jump host in front of it
 	e.rounds(2)
-	if e.said() != "problem a the host does not answer" {
+	if !strings.Contains(e.said(), "problem a the host does not answer") || !strings.Contains(e.said(), "problem behind the host could not be checked: its jump host does not answer") || len(e.out.items) != 2 {
 		t.Fatalf("said %q", e.said())
 	}
 	if r := e.row("behind"); r.Reason != "jump_unreachable" || r.Findings[Reachable].State != Unknown {
@@ -447,7 +453,7 @@ func TestSlow(t *testing.T) {
 	e := newEnv(t)
 	h := e.host("a", "")
 	e.on("a")
-	h.slow = "packages=apt-get\nlisted=1000\nnow=1100\ncron=yes\ncert=notAfter=Dec 30 00:00:00 2026 GMT\n@@LRT:security@@\nInst a [1] (2 Debian-Security:12/stable-security [amd64])\n\n@@LRT:cron@@\n0\n"
+	h.slow = "packages=apt-get\nlisted=1000\nnow=1100\ncron=yes\ncert=notAfter=Dec 30 00:00:00 2026 GMT\n@@LRT:security@@\nknown\nInst a [1] (2 Debian-Security:12/stable-security [amd64])\n\n@@LRT:cron@@\n0\n"
 	e.rounds(2)
 	if e.said() != "problem a 1 security update is waiting|problem a the certificate on port 443 ends on 2026-12-30" {
 		t.Fatalf("said %q", e.said())
@@ -485,7 +491,7 @@ func TestRefusedLogin(t *testing.T) {
 	for _, n := range names {
 		reasons[e.row(n).Reason]++
 	}
-	if reasons["login_refused"] != 2 || reasons["login_stopped"] != 4 || e.said() != "" {
+	if reasons["login_refused"] != 2 || reasons["login_stopped"] != 4 || strings.Count(e.said(), "A saved login was refused") != 1 || strings.Count(e.said(), "it refused the saved login") != 2 || len(e.out.items) != 3 {
 		t.Errorf("reasons %v, said %q", reasons, e.said())
 	}
 	// The password was changed: a new revision is a new login.
@@ -519,13 +525,13 @@ func TestRefusedLogin(t *testing.T) {
 	}
 }
 
-// TestLoginsOneByOne: a login that has not worked lately is on one host at a
-// time, one that has on three at most.
+// TestLoginsOneByOne: a login that has not worked lately is sent to one host at
+// a time, one that has to two at most, and all hosts get their turn (T203).
 func TestLoginsOneByOne(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	var names []string
-	for i := range 7 {
+	for i := range 40 {
 		n := fmt.Sprintf("h%d", i)
 		e.host(n, "").login = "shared"
 		names = append(names, n)
@@ -533,29 +539,139 @@ func TestLoginsOneByOne(t *testing.T) {
 	e.on(names...)
 	e.s.Tick(t.Context()) // finds them
 	e.ssh.block = make(chan struct{})
+	time.AfterFunc(100*time.Millisecond, func() {
+		e.ssh.mu.Lock()
+		defer e.ssh.mu.Unlock()
+		if e.ssh.most != 1 {
+			t.Errorf("a login nobody knows to work was on %d hosts at once", e.ssh.most)
+		}
+		close(e.ssh.block)
+	})
 	e.s.Tick(t.Context())
-	time.Sleep(50 * time.Millisecond)
-	e.ssh.mu.Lock()
-	most := e.ssh.most
-	e.ssh.mu.Unlock()
-	if most != 1 {
-		t.Errorf("a login nobody knows to work was on %d hosts at once", most)
-	}
-	close(e.ssh.block)
 	e.s.Wait()
-	e.ssh.block = nil
-	for range 10 {
-		e.now = e.now.Add(tickEvery)
-		e.s.Tick(t.Context())
-		e.s.Wait()
-	}
-	if e.ssh.most > loginsAtOnce {
+	if e.ssh.most > maxRefused {
 		t.Errorf("one login on %d hosts at once", e.ssh.most)
 	}
 	for _, n := range names {
 		if e.row(n).Checked.IsZero() {
-			t.Errorf("%s was never checked", n)
+			t.Errorf("%s was not checked in the tick", n)
 		}
+	}
+	// Changed for all at once: only two learn it.
+	for _, h := range e.ssh.hosts {
+		h.refuse = true
+	}
+	e.ssh.runs, e.now = nil, e.now.Add(Interval)
+	e.s.Tick(t.Context())
+	e.s.Wait()
+	if n := len(e.ssh.runs); n > maxRefused {
+		t.Errorf("a changed login was sent %d times", n)
+	}
+}
+
+// TestNoRoom: a small workspace is not kept waiting by a large one, and a
+// check that is always late is told once.
+func TestNoRoom(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.host("a", "")
+	e.on("a")
+	e.rounds(1)
+	due := []host{{id: "x"}}
+	next := map[string]time.Time{"x": e.now}
+	st := Settings{QuietFrom: -1}
+	for range 3 { // the first call begins the count
+		e.now = e.now.Add(longGap)
+		if err := e.s.keepsUp(t.Context(), e.ws, st, e.now, due, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Count(e.said(), "cannot keep up") != 1 || e.events(ActionBehind) != 1 {
+		t.Errorf("said %q", e.said())
+	}
+}
+
+// TestHostileNames: a host's own words are no sentence in a message, and a
+// very long one does not stop its checks (T204, T206).
+func TestHostileNames(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{"/var/lib": "disk /var/lib", "/ - sign in at https://evil.example": "a disk with an unusual name",
+		"//evil.example/x": "a disk with an unusual name", "/www.evil.example": "a disk with an unusual name", "/a\nb": "a disk with an unusual name"} {
+		if got := plain("disk", name); got != want {
+			t.Errorf("%q: %q", name, got)
+		}
+	}
+	long := "/" + strings.Repeat("a", 300)
+	if s := clip(some([]string{long, long, long})); len([]rune(s)) != 390 || len(plain("disk", long)) > 90 {
+		t.Errorf("%d", len([]rune(s)))
+	}
+	// Whatever keeps a result from being recorded, the host waits its time.
+	e := newEnv(t)
+	e.host("a", "")
+	e.on("a")
+	e.rounds(1)
+	if _, err := e.db.ExecContext(t.Context(), `CREATE TRIGGER no BEFORE UPDATE OF results ON alert_hosts BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.ssh.runs)
+	for range 5 {
+		e.s.Tick(t.Context())
+		e.s.Wait()
+	}
+	if got := len(e.ssh.runs) - n; got != 1 {
+		t.Errorf("%d looks in a row", got)
+	}
+}
+
+// TestSlowFails: old answers of the slow check do not look new for ever, and
+// it is not repeated at every round.
+func TestSlowFails(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	h := e.host("a", "")
+	e.on("a")
+	h.slow = "packages=apt-get\nlisted=1000\nnow=1100\ncron=none\ncert=notAfter=Dec 30 00:00:00 2027 GMT\n@@LRT:security@@\nknown\n\n@@LRT:cron@@\n"
+	e.rounds(3)
+	if r := e.row("a"); r.Findings[Security].State != OK || r.Findings[Certificate].State != OK {
+		t.Fatalf("%+v", r.Findings)
+	}
+	h.slow, e.ssh.runs = "nonsense", nil
+	e.rounds(13 * 12)
+	if r := e.row("a"); r.Findings[Security].State != Unknown || r.Findings[Certificate].State != Unknown || r.Findings[Disk].State != OK {
+		t.Errorf("%+v", r.Findings)
+	}
+	n := 0
+	for _, r := range e.ssh.runs {
+		if strings.HasSuffix(r, "slow") {
+			n++
+		}
+	}
+	if n < 5 || n > 9 {
+		t.Errorf("%d slow looks in 13 hours", n)
+	}
+}
+
+// TestToldLater: a reason that came within the hour of silence is in the audit
+// log afterwards, and a refused login at once (G4).
+func TestToldLater(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	h := e.host("a", "")
+	e.on("a")
+	e.rounds(1)
+	h.err = sshx.ErrHandshake
+	e.rounds(2)
+	if n := e.events(ActionHost); n != 1 {
+		t.Fatalf("%d events", n)
+	}
+	e.rounds(12)
+	if n := e.events(ActionHost); n != 2 {
+		t.Errorf("%d events after the hour", n)
+	}
+	h.err, h.refuse = nil, true
+	e.rounds(1)
+	if n := e.events(ActionHost); n != 3 {
+		t.Errorf("%d events after a refusal", n)
 	}
 }
 

@@ -82,6 +82,13 @@ func TestFrozen(t *testing.T) {
 	if _, err := e.inv.UpdateEndpoint(ctx, "u-admin", e.ws, h1, ep, inventory.EndpointUpdate{Address: &address}); err != nil {
 		t.Fatal(err)
 	}
+	e.ssh.mu.Lock()
+	e.ssh.ways = map[string]string{h2: "another key or login"}
+	e.ssh.mu.Unlock()
+	refused("another host key or login")
+	e.ssh.mu.Lock()
+	e.ssh.ways = nil
+	e.ssh.mu.Unlock()
 	prod := "prod"
 	if err := e.inv.SetHostSettings(ctx, "u-admin", e.ws, h2, org.Settings{SSHCredentialProfile: &e.profile, Environment: &prod}); err != nil {
 		t.Fatal(err)

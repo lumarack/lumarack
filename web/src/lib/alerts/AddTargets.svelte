@@ -47,7 +47,7 @@
       <p class="lr-dialog__body"><strong>Hosts added to this folder later are checked, too.</strong></p>
     {/if}
     <p class="lr-dialog__body">
-      Lumarack logs in to them by itself about every 5 minutes with their saved login. It only reads, and never as root. The checks run on behalf of you.
+      Lumarack logs in to them by itself about every 5 minutes with their saved login. It only reads and never uses sudo. The checks run on behalf of you.
     </p>
     {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
     <div class="lr-dialog__actions">

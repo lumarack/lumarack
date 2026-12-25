@@ -215,20 +215,27 @@ func (s *Service) post(ctx context.Context, c Channel, conf *tls.Config, address
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Lumarack")
-	var dialErr error
+	dialed := make(chan error, 1) // the dial can outlive the request
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: conf, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 64 << 10,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				conn, err := s.cfg.Guard.DialOutside(ctx, u.Hostname(), portOf(u), c.Internal)
-				dialErr = err
+				select {
+				case dialed <- err:
+				default:
+				}
 				return conn, err
 			}},
 	}
 	res, err := client.Do(req) // #nosec G107 G704 -- the address an admin set, dialled through the guard
 	if err != nil {
-		if dialErr != nil {
-			return dialErr
+		select {
+		case derr := <-dialed:
+			if derr != nil {
+				return derr
+			}
+		default:
 		}
 		return tlsError(err) // never err itself: it quotes the address
 	}

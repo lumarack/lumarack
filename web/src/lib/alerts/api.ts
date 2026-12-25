@@ -6,7 +6,7 @@ import { clean } from '../redfish/api';
 import { isCount, isId, isObj, isStr, isTime, nameOf } from '../runs/api';
 import { enc } from '../workspace/api';
 
-export const kinds = ['reachable', 'disk', 'memory', 'cpu', 'services', 'cron', 'security', 'restart', 'hardware', 'certificate'] as const;
+export const kinds = ['reachable', 'unchecked', 'disk', 'memory', 'cpu', 'services', 'cron', 'security', 'restart', 'hardware', 'certificate'] as const;
 export type Kind = (typeof kinds)[number];
 
 /** The bounds of the number of a rule, as alerts.go has them; the others have 0. */

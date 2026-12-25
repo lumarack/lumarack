@@ -522,6 +522,14 @@ func TestWorkspaceContentsCoversSchema(t *testing.T) {
 		"runbook_files":         "goes with its runbook",
 		"runbook_revisions":     "likewise",
 		"fleet_runbook_runs":    "goes with its run",
+		"login_addresses":       "goes with its credential profile",
+		"alert_settings":        "a policy, not something a user made",
+		"alert_targets":         "goes with its host or folder",
+		"alert_hosts":           "goes with its host",
+		"alert_logins":          "a count of refused logins",
+		"alert_problems":        "goes with its host",
+		"notify_outbox":         "goes with its channel",
+		"schedule_hosts":        "goes with its host",
 	}
 	e := newEnv(t)
 	rows, err := e.db.QueryContext(t.Context(), `SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
