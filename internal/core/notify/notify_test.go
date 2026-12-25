@@ -350,7 +350,7 @@ func TestOutbox(t *testing.T) {
 	status = http.StatusOK
 	e.now = e.now.Add(30 * time.Second)
 	e.s.Flush(ctx)
-	if last := (*got)[len(*got)-1]; strings.Index(last, `"problem"`) < 0 || strings.Index(last, `"problem"`) > strings.Index(last, `"resolved"`) {
+	if last := (*got)[len(*got)-1]; !strings.Contains(last, `"problem"`) || strings.Index(last, `"problem"`) > strings.Index(last, `"resolved"`) {
 		t.Errorf("got %s", last)
 	}
 	status = http.StatusInternalServerError
