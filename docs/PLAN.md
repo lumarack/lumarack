@@ -138,7 +138,7 @@ The vault uses envelope encryption and is fully separate from user login. Users 
 - Every secret (password, SSH key, API token) is encrypted with a single data encryption key (DEK, 256-bit) using AES-256-GCM. Each record carries its own nonce and uses its record ID as associated data.
 - The DEK is stored as two separate wrapped copies. **Passphrase mode:** wrapped with a key derived from the unseal passphrase via Argon2id. **Key mode:** wrapped with a 256-bit key read from a file or environment variable. The admin enables one or both.
 - The service starts sealed. If key mode is enabled it unseals automatically; otherwise an admin unseals it from the web UI with the passphrase. While sealed, users can log in but connections and BMC actions are disabled. A user with TOTP cannot be asked for a code while sealed: they use a recovery code, or an instance admin unseals from the second login step (T1.8).
-- Changing the unseal passphrase only rewraps the DEK; secrets are not re-encrypted. DEK rotation is a separate, explicit admin operation.
+- Changing the unseal passphrase only rewraps the DEK; secrets are not re-encrypted. DEK rotation is a separate, explicit admin operation (**New data key**, 0.17): every secret is encrypted again in one transaction, after a backup.
 - Vault backups wrap the DEK with a separate export passphrase, so a backup is portable independently of the server's unseal key.
 
 ### User login
@@ -486,12 +486,25 @@ One page for each host with everything about it, actions as root with a sudo pas
 - [x] R0.16D Logs by source and files below `/var/log`; names and last runs of cron jobs
 - [x] R0.16E Workspace settings page; several AI providers
 
+## Release 0.17: alerts, overview and schedules
+
+Lumarack looks at chosen hosts by itself and sends a message when something is wrong, one page shows all hosts, commands and runbooks run at a set time, updates also with dnf, zypper and pacman, a security check for one host, and the two limits of the vault that 0.15 left open, as one branch, one PR and one release (`docs/tasks/R0.17-alerts-schedules.md`, which holds the decisions and the progress table). Security threats T202–T213 (`docs/THREAT_MODEL.md` section 6.22).
+
+- [x] R0.17A Feedback on 0.16: many tabs, short marks, sortable tables, a Power menu, corrected texts
+- [x] R0.17B Updates with dnf, zypper and pacman
+- [x] R0.17C Alerts: background checks on chosen hosts, ready-made alerts, email, Slack, Teams and webhooks
+- [x] R0.17D Overview of all hosts
+- [x] R0.17E Scheduled commands and runbooks
+- [x] R0.17F Security check of one host
+- [x] R0.17G Fresh proof before a saved password goes to a new address; a new data key for the vault
+
 ## Decisions
 
 - Name: Lumarack.
-- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates.
-- 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: alerts by mail or webhook, scheduled commands, changing passwords on servers.
-- 0.16 decisions (maintainer, 2026-12-24): Lumarack asks for the sudo password every time, never stores it and never takes it from the saved login; a workspace admin allows it host by host. Planned for 0.17: alerts, scheduled commands, an overview of all hosts, a security check.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates, 0.17 alerts, overview and schedules, 0.18 fixes and polish.
+- 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: changing passwords on servers. (Alerts by mail or webhook and scheduled commands were left out here, too; 0.17 replaces that.)
+- 0.16 decisions (maintainer, 2026-12-24): Lumarack asks for the sudo password every time, never stores it and never takes it from the saved login; a workspace admin allows it host by host. Alerts, scheduled commands, an overview of all hosts and a security check follow in 0.17.
+- 0.17 decisions (maintainer, 2026-12-24): Lumarack may log in to a host by itself with the saved login, only on hosts chosen for it, off by default, with commands that only read and never with sudo; commands and runbooks may run at a set time with their owner's rights, on hosts an admin allowed. Not planned now: sudo in the background or on many hosts, stopping processes, deleting containers, editing the system's cron, automatic installation of updates, long-term graphs, command suggestions, Kubernetes, plugins, changing passwords on servers.
 - 0.15 decisions (maintainer, 2026-12-24): containers are never deleted, created or entered from Lumarack; no sudo password, ever (replaced in 0.16); cron must explain itself. Not planned now: a process list, ping tools, editing the system's cron.
 - 0.13 decisions (maintainer, 2026-12-23): single sign-on accepted with Keycloak alone; LDAP and Active Directory sign-in with one LDAP library; no sign-in with Claude, Gemini or ChatGPT subscriptions; BMC drivers without a capture only as experimental, off by default. BMC hardware checks, the macOS app and serial hardware wait for devices, and 1.0 waits for them.
 - Backend: Go (legacy TLS support, single binary, Wails, good fit for code-generation models).

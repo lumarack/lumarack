@@ -40,6 +40,8 @@ These features exist and have automated tests, mostly against fakes, but nobody 
 
 - **Automatic login to BMC panels** with a real iDRAC, iLO or Supermicro board.
 - **Virtual media** on any BMC (see above).
+- **Alerts by email, Slack and Teams** with a real service: only local stand-ins got messages.
+- **Updates** on Red Hat Enterprise Linux and SUSE Linux Enterprise: tried in containers of Fedora, Rocky Linux, openSUSE and Arch only.
 - **Serial console** with a real adapter and console device.
 - **Linux desktop** on a real GNOME desktop with Wayland: the short checklist in [T10.4](tasks/T10.4-desktop-macos-linux.md). It was tried on a virtual screen, and the isolation of its window is tested on every change.
 - **Single sign-on** with anything but Keycloak (Entra ID, Google Workspace, Authentik).

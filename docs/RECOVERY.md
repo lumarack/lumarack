@@ -112,6 +112,16 @@ An encrypted backup that is restored with a new passphrase has no recovery key: 
 
 **Administration**, **Vault** changes it with the current one, or with the recovery key. Hosts, stored credentials and sessions stay as they are, and the system keychain, key files and the recovery key keep working. **Backups made before still need the old passphrase**, so keep it as long as you keep them. If the old passphrase became known to someone, a copy of the database they already have can still be opened with it: change the stored passwords on your devices, too.
 
+## A new data key
+
+Changing the passphrase or revoking the recovery key does not change the key that encrypts the stored passwords. If an old passphrase, recovery key or key file may be in the wrong hands, make a **new data key**: **Administration**, **Vault**, **Make a new data key**. It needs the current passphrase.
+
+- Lumarack first makes a backup, then encrypts everything stored again in one step. If anything fails, nothing has changed.
+- If you had a recovery key, it stops working and you get a new one, shown once.
+- The passphrase stays the same; key file and system keychain go on working. If their key cannot be read, Lumarack asks whether to give it up.
+- **What it cannot do:** a copy of the database that somebody made before, and every old backup, still opens with the old secrets and still holds the old passwords. If somebody may have such a copy, change the passwords on your devices, too.
+- Delete the backup from before, and older ones, once everything works. Keep the old secrets as long as you keep old backups.
+
 ## A lost unseal passphrase without a recovery key cannot be recovered
 
 This is by design. The key that encrypts every stored credential (the DEK) is stored only wrapped, by the unseal passphrase and by the other ways to unseal that you set up. Lumarack keeps no other copy, and nobody, including the Lumarack project, can unwrap it without one of them.

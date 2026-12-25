@@ -8,4 +8,9 @@ Everything about one host in the full window (R0.16, `web/src/lib/hostpage/`).
 - **What cannot be done stays visible,** switched off, with the reason in words on the button and once below the list: "Needs root. A workspace admin has not allowed sudo on this host."
 - **Confirming:** one dialog names host, object and command, and holds everything the change needs: the host's name on prod, a tick for a risk, the sudo password. The password field is empty again as soon as it is sent.
 - **Figures:** a panel each, with the number in `heading-1` and a meter. The meter turns to `status-warn` when it needs attention; the words below say the same.
+- **Power** is a menu in the head, always visible. What cannot be done is off, with its reason.
+- **Security check:** one row for each question: a dot and a word (Passed, Problem, Could not be checked), the question as a statement, what was found, and for a problem what it means and how to fix it. Problems first. Printing uses `lr-printsheet`.
 - **Unknown is a state of its own.** What was not read is listed under "Not checked", never left out.
+- **Sorting:** a column's name is a button with an arrow for the current order (`SortHeader`), and `aria-sort` on the header cell.
+
+The pages **Overview**, **Alerts** and **Schedules** (R0.17) use the same rules: a state is always a word beside its dot, "Could not be checked" and "Not sure" are never shown as OK, times come with their age, and a pause is a notice at the top, not a small mark.
