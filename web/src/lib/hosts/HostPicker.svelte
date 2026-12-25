@@ -309,7 +309,8 @@
     background: var(--bg-200);
   }
 
-  .list li.active {
+  /* The marked host, while the keyboard is in the search field. */
+  .hostpicker:focus-within .list li.active {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }

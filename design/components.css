@@ -80,6 +80,10 @@
 .lr-hostrow__meta { color: var(--ink-200); font-size: 12px; }
 
 /* Tree (organization). Rows are flat treeitems; depth comes from aria-level, so no inline style is needed. Deeper levels keep the level-12 indent. */
+/* A link in a text. Links that look like buttons have a class of their own. */
+a:not([class*="lr-"]) { color: var(--accent-text); }
+a:not([class*="lr-"]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+
 .lr-tree { display: flex; flex-direction: column; flex: 1 0 auto; padding-bottom: var(--space-8); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-tree:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lr-tree__item { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2); border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; color: var(--ink-100); }

@@ -294,7 +294,11 @@
 
       <section aria-labelledby="alerts-hosts">
         <h2 class="heading-2" id="alerts-hosts">Hosts and folders</h2>
-        <p class="small">{s.hosts === 1 ? '1 host is checked' : `${s.hosts.toLocaleString('en-US')} hosts are checked`}. At most 1,000 hosts per workspace.</p>
+        {#if s.enabled || s.targets.length === 0}
+          <p class="small">{s.hosts === 1 ? '1 host is checked' : `${s.hosts.toLocaleString('en-US')} hosts are checked`}. At most 1,000 hosts per workspace.</p>
+        {:else}
+          <p class="body strong" role="status">Alerts are off, so nothing is checked. Tick “Alerts are on” below and save.</p>
+        {/if}
         {#if s.limit}
           <p class="lr-field__error" role="alert">More than 1,000 hosts are chosen. Only the first 1,000 are checked.</p>
         {/if}
