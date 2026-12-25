@@ -279,6 +279,8 @@ describe('run command from a macro (T9.5)', () => {
         options: { macro: { id: mid, revision: 3 } },
       }),
     );
+    // The command is locked until the first preview has arrived.
+    await screen.findByRole('button', { name: 'Preview hosts' });
     await type(screen.getByLabelText('Command'), 'systemctl restart sshd');
     expect(screen.getByText(/runs as your own command/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview hosts' }));
