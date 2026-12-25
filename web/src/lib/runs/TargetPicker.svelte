@@ -26,9 +26,11 @@
     initial: Initial;
     /** The targets as picked, or null while the pick is incomplete. */
     value: Targets | null;
+    /** The ways to pick that are offered; all of them when left out. */
+    modes?: Mode[];
   }
 
-  let { workspace, initial, value = $bindable() }: Props = $props();
+  let { workspace, initial, value = $bindable(), modes }: Props = $props();
 
   const api = getApi();
   const modeText: Record<Mode, string> = { hosts: 'Hosts', folder: 'Folder', smart: 'Smart folder', tag: 'Tag' };
@@ -124,7 +126,7 @@
 <fieldset class="picker">
   <legend class="label">Targets</legend>
   <div class="modes" role="radiogroup" aria-label="Pick targets by">
-    {#each Object.entries(modeText) as [m, text] (m)}
+    {#each Object.entries(modeText).filter(([m]) => !modes || modes.includes(m as Mode)) as [m, text] (m)}
       <label class="mode"><input type="radio" name="{uid}-mode" value={m} bind:group={mode} />{text}</label>
     {/each}
   </div>

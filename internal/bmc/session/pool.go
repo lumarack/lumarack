@@ -94,7 +94,7 @@ type Settings interface {
 // Credentials reads and uses credential profiles.
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
-	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
 	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 
@@ -551,7 +551,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 	sc.Jar = e.jar
 	// The user's own pinned client: the pin is checked in the handshake
 	// before the credential is sent (G7, T29, T44).
-	uc, err := p.cfg.Pins.Client(ctx, s.UserID, k.workspaceID, k.hostID, k.endpointID, tlslegacy.ClientConfig{})
+	uc, err := p.cfg.Pins.Client(ctx, s.UserID, k.workspaceID, k.hostID, k.endpointID, tlslegacy.ClientConfig{Fingerprint: k.fingerprint})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -563,8 +563,11 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 	case !on || driver != k.driver:
 		return nil, nil, "", proxy.ErrBMCLogin
 	}
-	cred, err := p.cfg.Credentials.UseForHost(ctx, s.UserID, k.workspaceID, k.hostID, k.profileID, credential.KindBMC)
+	cred, err := p.cfg.Credentials.UseForHost(ctx, s.UserID, k.workspaceID, k.hostID, k.profileID, credential.KindBMC,
+		credential.Address{Host: k.address, Port: k.port, Key: k.fingerprint, Endpoint: k.endpointID})
 	switch {
+	case errors.Is(err, credential.ErrNewAddress):
+		return nil, nil, "new_address", err
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrUnreadable),
 		errors.Is(err, credential.ErrWrongKind):
 		return nil, nil, "credential", err

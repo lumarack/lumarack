@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
+
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
@@ -289,6 +291,7 @@ func TestRecordRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	vaulttest.Owns(t, e.db.DB, e.vault, StoredSecrets, 1)
 	e.clock.add(1500 * time.Millisecond)
 	euro := []byte("€") // split across two reads
 	for _, b := range [][]byte{[]byte("MARKER-OUT price "), euro[:1], euro[1:], []byte("\x1b[31m<b>red</b>\r\n")} {

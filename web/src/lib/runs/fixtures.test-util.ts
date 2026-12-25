@@ -10,6 +10,7 @@ export const runInfo = (over: Record<string, unknown> = {}) => ({
   confirmedEnvironment: false,
   confirmedDestructive: false,
   rerunOf: null,
+  scheduled: false,
   startedAt: '2026-12-12T10:00:00Z',
   endedAt: null,
   status: 'running',

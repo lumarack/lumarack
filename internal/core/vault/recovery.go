@@ -185,11 +185,15 @@ func (s *Service) PrepareUnsealWithRecoveryKey(ctx context.Context, text []byte)
 	if s.unsealed() {
 		return nil, ErrAlreadyUnsealed
 	}
+	epoch, err := s.repo.epoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	_, dek, err := s.unwrapRecovery(ctx, text)
 	if err != nil {
 		return nil, err
 	}
-	return &PendingUnseal{s: s, dek: dek}, nil
+	return &PendingUnseal{s: s, dek: dek, epoch: epoch}, nil
 }
 
 // SetPassphraseWithRecoveryKey sets a new unseal passphrase for someone who

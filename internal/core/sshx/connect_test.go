@@ -36,11 +36,11 @@ type countingCreds struct {
 	uses int
 }
 
-func (c *countingCreds) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error) {
+func (c *countingCreds) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error) {
 	c.mu.Lock()
 	c.uses++
 	c.mu.Unlock()
-	return c.Service.UseForHost(ctx, actorID, workspaceID, hostID, profileID, k)
+	return c.Service.UseForHost(ctx, actorID, workspaceID, hostID, profileID, k, to)
 }
 
 func (c *countingCreds) count() int {

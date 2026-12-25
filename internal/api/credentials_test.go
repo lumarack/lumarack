@@ -35,7 +35,7 @@ func newCredentialHarnessWith(t *testing.T, more func(*Config, *store.DB, *audit
 		if err := v.Initialize(t.Context(), vault.InitOptions{Key: bytes.Repeat([]byte{9}, 32)}); err != nil {
 			t.Fatal(err)
 		}
-		cfg.Credentials = credential.New(db.DB, log, v, authz)
+		cfg.Credentials = credential.NewForTests(db.DB, log, v, authz)
 		cfg.Inventory = inventory.New(db.DB, log, authz)
 		if more != nil {
 			more(cfg, db, log, authz, v)

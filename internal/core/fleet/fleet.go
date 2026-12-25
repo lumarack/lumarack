@@ -68,6 +68,11 @@ const (
 	// MaxRunsPerWorkspace is how many runs a workspace keeps; the purge
 	// deletes the oldest beyond it.
 	MaxRunsPerWorkspace = 100
+	// MaxRunsPerSchedule is how many of a schedule's runs are kept, beside
+	// those that users started.
+	MaxRunsPerSchedule = 20
+	// MaxScheduledBytes is how much output of schedules one workspace keeps.
+	MaxScheduledBytes = 2 << 30
 	// DefaultRetentionDays and MaxRetentionDays bound a policy.
 	DefaultRetentionDays = 30
 	MaxRetentionDays     = 365
@@ -162,6 +167,8 @@ type SSH interface {
 	CopyFile(ctx context.Context, actorID, workspaceID string, c *sshx.Client, dest, mode string, sudo bool, size int64,
 		r io.Reader, timeout time.Duration) error
 	HostKeyPinned(ctx context.Context, workspaceID, endpointID string) (bool, error)
+	// Way names how a host is reached now, for a schedule.
+	Way(ctx context.Context, workspaceID, hostID, endpointID string) (string, error)
 }
 
 // Config holds the service's dependencies.
@@ -224,6 +231,7 @@ type Service struct {
 	closing    bool
 	wg         sync.WaitGroup
 	reads      chan struct{}
+	onEnd      func(context.Context, Ended)
 }
 
 // New returns the service and creates its directory.

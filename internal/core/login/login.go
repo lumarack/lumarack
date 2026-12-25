@@ -83,6 +83,9 @@ type Service struct {
 	BMC   BMC
 	VNC   VNC
 	Keys  Keys
+	// Typed confirms where a password goes that was typed for a host (R0.17,
+	// T211); nil leaves that to an admin.
+	Typed func(ctx context.Context, actorID, workspaceID, hostID, profileID string) error
 
 	// generate lets one key be made at a time: an RSA key takes seconds of
 	// a processor.
@@ -115,14 +118,19 @@ func (s *Service) CreateHost(ctx context.Context, actorID, workspaceID string, i
 			}
 		}
 	}()
+	var made []string
 	for _, l := range logins {
-		mk, err := s.maker(ctx, actorID, workspaceID, l.Kind, l.Login)
+		mk, err := s.maker(ctx, actorID, workspaceID, l.Kind, l.Login, &made)
 		if err != nil {
 			return inventory.CreatedHost{}, err
 		}
 		in.Logins = append(in.Logins, inventory.SetupLogin{Kind: string(l.Kind), ForFolder: l.ForFolder, Endpoint: l.Endpoint, Make: mk})
 	}
-	return s.Inv.CreateHostSetup(ctx, actorID, workspaceID, in)
+	out, err := s.Inv.CreateHostSetup(ctx, actorID, workspaceID, in)
+	if err == nil {
+		s.typed(ctx, actorID, workspaceID, out.Host.ID, made)
+	}
+	return out, err
 }
 
 // Change assigns a login to an existing host.
@@ -140,25 +148,41 @@ type Change struct {
 // profile it stores (T154).
 func (s *Service) Set(ctx context.Context, actorID, workspaceID, hostID string, c Change) error {
 	ch := inventory.LoginChange{Kind: string(c.Kind), EndpointID: c.EndpointID, ForFolder: c.ForFolder, Unverified: c.Unverified}
+	var made []string
 	if c.ProfileID != "" || c.New != nil {
 		if c.New != nil {
 			defer c.New.Clear()
 		}
-		mk, err := s.maker(ctx, actorID, workspaceID, c.Kind, c.Login)
+		mk, err := s.maker(ctx, actorID, workspaceID, c.Kind, c.Login, &made)
 		if err != nil {
 			return err
 		}
 		ch.Make = mk
 	}
-	return s.Inv.SetHostLogin(ctx, actorID, workspaceID, hostID, ch)
+	err := s.Inv.SetHostLogin(ctx, actorID, workspaceID, hostID, ch)
+	if err == nil {
+		s.typed(ctx, actorID, workspaceID, hostID, made)
+	}
+	return err
+}
+
+// typed confirms the host's addresses for the logins that were typed for it.
+// If that fails, an admin is asked to confirm them, as for a stored login.
+func (s *Service) typed(ctx context.Context, actorID, workspaceID, hostID string, profiles []string) {
+	for _, id := range profiles {
+		if s.Typed != nil {
+			_ = s.Typed(ctx, actorID, workspaceID, hostID, id)
+		}
+	}
 }
 
 // maker checks l and returns what gives its profile inside the transaction.
 // A key to generate is made here, before the database is locked, and only
 // for an actor who may store it. A login that may not or cannot be stored is
 // refused by what is returned, so that the inventory service, which checks
-// the rights again, records the refusal.
-func (s *Service) maker(ctx context.Context, actorID, workspaceID string, kind credential.Kind, l Login) (inventory.MakeLogin, error) {
+// the rights again, records the refusal. made collects the new profiles.
+func (s *Service) maker(ctx context.Context, actorID, workspaceID string, kind credential.Kind, l Login,
+	made *[]string) (inventory.MakeLogin, error) {
 	if (l.ProfileID != "") == (l.New != nil) {
 		return nil, ErrInvalid
 	}
@@ -200,6 +224,7 @@ func (s *Service) maker(ctx context.Context, actorID, workspaceID string, kind c
 			}
 			return "", "", err
 		}
+		*made = append(*made, p.ID)
 		return p.ID, p.Username, nil
 	}, nil
 }

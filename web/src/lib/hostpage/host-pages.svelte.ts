@@ -3,11 +3,12 @@
 // remounts one. Pages live in memory only; a reload connects nothing.
 import type { Api } from '../api';
 import { ToolsConnection } from '../servertools/connection.svelte';
+import type { SecurityReport } from '../servertools/api';
 import type { LogPick } from '../servertools/context';
 import type { Environment } from '../types';
 import type { PaneKind, TerminalTab, TerminalTabs } from '../terminal/tabs.svelte';
 
-export type Section = 'overview' | 'terminal' | 'files' | 'docker' | 'services' | 'logs' | 'cron' | 'updates' | 'bmc';
+export type Section = 'overview' | 'terminal' | 'files' | 'docker' | 'services' | 'logs' | 'cron' | 'updates' | 'security' | 'bmc';
 
 /** The sections whose content is the window's tabs. */
 export const isTabSection = (s: Section): s is 'terminal' | 'files' => s === 'terminal' || s === 'files';
@@ -35,6 +36,8 @@ export class HostPage implements HostTarget {
   log = $state.raw<{ pick: LogPick; n: number } | null>(null);
   /** Services opens with only the failed ones; a count, as above. */
   failed = $state(0);
+  /** The last security check, for as long as the page is open. */
+  security = $state.raw<SecurityReport | null>(null);
   /** Notes beside the sections' names, such as "1 failed". */
   notes = $state<Partial<Record<Section, string>>>({});
   readonly tools: ToolsConnection;

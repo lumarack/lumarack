@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/recording"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -484,6 +485,8 @@ func terminalRefusal(err error) (code, msg string) {
 		return "auth_failed", "The host refused the stored login."
 	case errors.Is(err, sshx.ErrJumpChain):
 		return "jump_chain", msgJumpChain
+	case errors.Is(err, credential.ErrNewAddress):
+		return "new_address", msgNewAddress
 	case errors.Is(err, sshx.ErrNoCredential):
 		return "no_credential", "No usable SSH login is stored for this host."
 	case errors.Is(err, sshx.ErrSealed):

@@ -185,7 +185,11 @@ const (
 	// toolRestart says whether the system asks for a restart. Without the
 	// file, "no" is an answer only where something would have made it.
 	toolRestart = `r=unknown; if [ -f /run/reboot-required ] || [ -f /var/run/reboot-required ]; then r=yes; ` +
-		`elif [ -x /usr/share/update-notifier/notify-reboot-required ] || [ -f /etc/kernel/postinst.d/unattended-upgrades ]; then r=no; fi; ` +
+		`elif [ -x /usr/share/update-notifier/notify-reboot-required ] || [ -f /etc/kernel/postinst.d/unattended-upgrades ]; then r=no; ` +
+		`elif [ -f /run/reboot-needed ] || [ -f /var/run/reboot-needed ]; then r=yes; elif command -v zypper >/dev/null; then r=no; ` +
+		`elif command -v pacman >/dev/null && [ -d /usr/lib/modules ]; then if [ -d "/usr/lib/modules/$(uname -r)" ]; then r=no; else r=yes; fi; ` +
+		`elif command -v dnf >/dev/null; then x=$(rpm -q kernel-core --qf "%{INSTALLTIME} %{VERSION}-%{RELEASE}.%{ARCH}\n" 2>/dev/null </dev/null | sort -n | tail -n 1); ` +
+		`case "$x" in [0-9]*" $(uname -r)") ;; [0-9]*) r=yes;; esac; fi; ` +
 		`k restart "$r"; k restartfor "$(sort -u /run/reboot-required.pkgs 2>/dev/null | head -n 30 | tr "\n" " ")"; `
 
 	// The figures of the host page, taken twice, a second apart. Processes by
@@ -222,12 +226,14 @@ const (
 	// toolAtWork finds a package manager that is running, by the processes'
 	// names, which every login may read. Ubuntu's service that only waits for a
 	// shutdown has the name of the unattended update, cut at 15 characters.
-	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|yum|rpm|zypper|pacman" && return 0; ` +
+	toolAtWork = `atwork() { cat /proc/[0-9]*/comm 2>/dev/null | grep -q -x -E "apt|apt-get|aptitude|dpkg|dnf|dnf5|dnf-automatic|yum|rpm|zypper|pacman" && return 0; ` +
+		// PackageKit idles most of the time: what counts is the lock of rpm.
+		`for x in $(stat -c %i /var/lib/rpm/.rpm.lock /usr/lib/sysimage/rpm/.rpm.lock 2>/dev/null </dev/null); do grep -q " WRITE .*:$x " /proc/locks 2>/dev/null && return 0; done; ` +
 		`for x in $(grep -l -x unattended-upgr /proc/[0-9]*/comm 2>/dev/null </dev/null); do ` +
 		`grep -q -a -F unattended-upgrade-shutdown "${x%comm}cmdline" 2>/dev/null </dev/null || return 0; done; return 1; }; `
 
 	toolUpdates = toolOpen + toolUpdateUnit +
-		`o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null | head -c 1500000); part "$o"; ` + toolRestart +
+		`y=yes; o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null) || y=no; part "$(printf "%s" "$o" | head -c 1500000)"; k known "$y"; ` + toolRestart +
 		`t=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists; do x=$(stat -c %Y "$f" 2>/dev/null || echo 0); ` +
 		`if [ "$x" -gt "$t" ]; then t=$x; fi; done; k listed "$t"; k broken "$(ls /var/lib/dpkg/updates 2>/dev/null | head -n 1)"; ` +
 		`p=no; [ -d /run/systemd/system ] && command -v systemd-run >/dev/null && p=yes; k units "$p"; ` +
@@ -268,9 +274,10 @@ const (
 		`case "$a" in remove) ;; "") set -- --no-remove "$@";; *) end 43;; esac; ` +
 		`go "Lumarack: install updates" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade "$@"` + toolClose
 
-	toolReboot = toolOpen + toolAtWork +
-		`atwork && end 45; ` +
-		`[ -d /run/systemd/system ] || end 42; R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
+	// Restart and shut down. Neither begins while a package manager works.
+	toolPowerReady = toolOpen + toolAtWork + `atwork && end 45; [ -d /run/systemd/system ] || end 42; `
+	toolReboot     = toolPowerReady + `R systemctl --no-ask-password reboot >/dev/null 2>&1; end "$?"` + toolClose
+	toolPoweroff   = toolPowerReady + `R systemctl --no-ask-password poweroff >/dev/null 2>&1; end "$?"` + toolClose
 
 	// Regular files below /var/log, each ended by a NUL, and how many folders
 	// could not be looked into.
@@ -322,8 +329,22 @@ const (
 	ToolUpdateRefresh   ToolOp = "update_refresh" //
 	ToolUpdateInstall   ToolOp = "update_install" // SHA-256 of the plan, "remove" or "", then as the plan
 	ToolReboot          ToolOp = "reboot"
-	ToolLogFiles        ToolOp = "log_files"
-	ToolLogFile         ToolOp = "log_file" // path, lines, inode, offset, search
+	ToolPoweroff        ToolOp = "poweroff"
+	// The same for the other package managers (tools_updates.go).
+	ToolDnfUpdates    ToolOp = "dnf_updates"
+	ToolDnfPlan       ToolOp = "dnf_plan"
+	ToolDnfRefresh    ToolOp = "dnf_refresh"
+	ToolDnfInstall    ToolOp = "dnf_install"
+	ToolZypperUpdates ToolOp = "zypper_updates"
+	ToolZypperPlan    ToolOp = "zypper_plan"
+	ToolZypperRefresh ToolOp = "zypper_refresh"
+	ToolZypperInstall ToolOp = "zypper_install"
+	ToolPacmanUpdates ToolOp = "pacman_updates"
+	ToolPacmanPlan    ToolOp = "pacman_plan"
+	ToolPacmanInstall ToolOp = "pacman_install"
+	ToolSecurity      ToolOp = "security"
+	ToolLogFiles      ToolOp = "log_files"
+	ToolLogFile       ToolOp = "log_file" // path, lines, inode, offset, search
 )
 
 // toolScripts are the only commands RunTool runs. TestToolScripts checks that
@@ -348,15 +369,29 @@ var toolScripts = map[ToolOp]string{
 	ToolUpdateRefresh:   toolUpdateRefresh,
 	ToolUpdateInstall:   toolUpdateInstall,
 	ToolReboot:          toolReboot,
+	ToolPoweroff:        toolPoweroff,
+	ToolDnfUpdates:      toolDnfUpdates,
+	ToolDnfPlan:         toolDnfPlan,
+	ToolDnfRefresh:      toolDnfRefresh,
+	ToolDnfInstall:      toolDnfInstall,
+	ToolZypperUpdates:   toolZypperUpdates,
+	ToolZypperPlan:      toolZypperPlan,
+	ToolZypperRefresh:   toolZypperRefresh,
+	ToolZypperInstall:   toolZypperInstall,
+	ToolPacmanUpdates:   toolPacmanUpdates,
+	ToolPacmanPlan:      toolPacmanPlan,
+	ToolPacmanInstall:   toolPacmanInstall,
 	ToolLogFiles:        toolLogFiles,
 	ToolLogFile:         toolLogFile,
+	ToolSecurity:        toolSecurity,
 }
 
 // Changes reports whether op changes the host, which needs
 // change_server_tools.
 func (op ToolOp) Changes() bool {
 	switch op {
-	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot:
+	case ToolContainerChange, ToolUnitChange, ToolCrontabWrite, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff,
+		ToolDnfRefresh, ToolDnfInstall, ToolZypperRefresh, ToolZypperInstall, ToolPacmanInstall:
 		return true
 	}
 	return false
@@ -367,7 +402,8 @@ func (op ToolOp) Changes() bool {
 func (op ToolOp) AsRoot() bool {
 	switch op {
 	case ToolContainers, ToolContainerLogs, ToolContainerChange, ToolUnitChange, ToolJournal, ToolSystemCron, ToolSudoCheck,
-		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolLogFiles, ToolLogFile:
+		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff, ToolLogFiles, ToolLogFile,
+		ToolDnfPlan, ToolDnfRefresh, ToolDnfInstall, ToolZypperPlan, ToolZypperRefresh, ToolZypperInstall, ToolPacmanUpdates, ToolSecurity, ToolPacmanPlan, ToolPacmanInstall:
 		return true
 	}
 	return false

@@ -22,6 +22,8 @@ const maxResolvedAddrs = 8
 var (
 	ErrDenied      = errors.New("the address is not allowed")
 	ErrUnreachable = errors.New("the address cannot be reached")
+	// ErrPrivate: an internal address where only public ones were expected.
+	ErrPrivate = errors.New("the address is an internal one")
 )
 
 // Resolver looks up a name's addresses; *net.Resolver implements it.
@@ -154,6 +156,63 @@ func (g Guard) Dial(ctx context.Context, address string, port int) (net.Conn, st
 		}
 	}
 	return nil, last, ErrUnreachable
+}
+
+// sharedPrefix is the address space of carriers' NAT, internal as well.
+var sharedPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// CheckOutside resolves address and applies the rules of DialOutside.
+func (g Guard) CheckOutside(ctx context.Context, address string, internal bool) error {
+	_, err := g.outside(ctx, address, internal)
+	return err
+}
+
+func (g Guard) outside(ctx context.Context, address string, internal bool) ([]netip.Addr, error) {
+	addrs, err := g.resolve(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	self, err := g.Self(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		if self(a) {
+			return nil, ErrDenied
+		}
+		v4, _ := inventory.EmbeddedV4(a)
+		if !internal && (a.IsPrivate() || sharedPrefix.Contains(a) || v4.IsPrivate() || v4.IsValid() && sharedPrefix.Contains(v4)) {
+			return nil, ErrPrivate
+		}
+	}
+	return addrs, nil
+}
+
+// DialOutside is Dial for a server that an administrator named to send
+// something to (R0.17, T205): the server's own, loopback, link-local and
+// metadata addresses are refused always, and an internal one unless the
+// administrator said that it is meant (internal), so that a public name which
+// points inside is noticed.
+func (g Guard) DialOutside(ctx context.Context, address string, port int, internal bool) (net.Conn, error) {
+	if port < 1 || port > 65535 {
+		return nil, ErrDenied
+	}
+	addrs, err := g.outside(ctx, address, internal)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		dctx, cancel := context.WithTimeout(ctx, g.Timeout)
+		c, err := g.Dialer.DialContext(dctx, "tcp", netip.AddrPortFrom(a, uint16(port)).String()) // #nosec G115 -- checked above
+		cancel()
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, ErrUnreachable
 }
 
 // DialLocal is Dial for a service an administrator deliberately placed on

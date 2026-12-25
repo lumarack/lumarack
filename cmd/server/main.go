@@ -41,7 +41,6 @@ import (
 	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
-	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/store"
 	"github.com/lumarack/lumarack/web"
 )
@@ -206,6 +205,10 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
+	if err != nil {
+		return err
+	}
 	go creds.RunExpiry(ctx, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
@@ -331,6 +334,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt, Self: self}
 	telnet := compose.Telnet(telnetCfg)
+	// Deferred after the run engine, so it stops first: nothing new begins
+	// while the runs and the database close.
+	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Self: self, Logger: logger})
+	if err != nil {
+		return err
+	}
+	defer stopUnattended()
 	remote := compose.Remote(telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
 	dir := directory.New(directory.Deps{DB: db.DB, Accounts: users, Groups: authz, Vault: vlt, Audit: auditLog, Log: logger})
@@ -367,6 +378,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	if err := authz.DropOldIssuers(ctx, groupIssuers); err != nil {
 		return err
 	}
+	backups := importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
+		Vault: vlt, AppVersion: appVersion()})
+	var vaultKey func(context.Context) ([]byte, error) // nil: no key file is configured
+	if cfg.vaultKeyFile != "" {
+		vaultKey = func(context.Context) ([]byte, error) { return readKeyFile(cfg.vaultKeyFile) }
+	}
+	vaultKeys, stopCompacting := compose.VaultKeys(vlt, auditLog, db, backups, vaultKey, logger)
+	defer stopCompacting()
 	return api.NewServer(api.Config{
 		OIDC:           sso,
 		SSOProviders:   issuers,
@@ -380,20 +399,20 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		VaultKeys:      vaultkeys.New(vlt, auditLog),
+		VaultKeys:      vaultKeys,
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
 		Version:        appVersion(),
-		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote),
+		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
+		LoginAddresses: addresses,
 		TLSPins:        pins,
 		Redfish:        redfish,
 		Discovery:      disc,
 		ImportExport:   importexport.New(importexport.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: importexport.NewBackups(importexport.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
-			Vault: vlt, AppVersion: appVersion()}),
+		Backups:        backups,
 		Terminals:      ssh,
 		Telnet:         telnet,
 		Remote:         remote,
@@ -410,6 +429,9 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UserPrefs:      userPrefs,
 		Files:          ssh,
 		ServerTools:    tools,
+		Alerts:         unattended.Alerts,
+		Channels:       unattended.Channels,
+		Schedules:      unattended.Schedules,
 		BMC:            bmc,
 		BMCCertificate: bmcCert,
 		Users:          users,

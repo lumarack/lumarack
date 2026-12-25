@@ -298,6 +298,8 @@ describe('terminal tabs', () => {
     sock.receive('{"type":"connected","recording":true}');
     expect(await within(pane('db-01')).findByText('Recording')).toBeInTheDocument();
     expect(within(bar()).getByText('Recording')).toBeInTheDocument();
+    expect(within(bar()).getByTitle('Recording')).toHaveTextContent('R');
+    expect(within(bar()).getByRole('button', { name: /^db-01.*Recording/ })).toBeInTheDocument();
     expect(pane('db-01')).toHaveAccessibleName('Terminal on db-01, recorded');
   });
 

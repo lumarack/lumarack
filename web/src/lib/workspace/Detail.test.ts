@@ -864,6 +864,8 @@ describe('Telnet targets (T9.7)', () => {
     const d = detail();
     expect(await within(d).findByText('10.0.0.9:23')).toBeInTheDocument();
     expect(within(d).getByText('Telnet is off')).toBeInTheDocument();
+    expect(within(d).getByText(/Telnet is off in this workspace/)).toHaveTextContent('Workspace admins turn it on in Workspace settings.');
+    expect(within(d).getByRole('link', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings?w=w1#telnet');
     expect(within(d).queryByRole('button', { name: /Open Telnet/ })).toBeNull();
     expect(within(d).queryByRole('button', { name: /Telnet target/ })).toBeNull();
   });

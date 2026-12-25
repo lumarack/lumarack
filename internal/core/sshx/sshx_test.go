@@ -245,7 +245,7 @@ func newEnv(t *testing.T) *env {
 	log := audit.New(db.DB)
 	authz := rbac.New(db.DB, log)
 	e := &env{org: org.New(db.DB, log, allowAll{}), inv: inventory.New(db.DB, log, allowAll{}),
-		creds: credential.New(db.DB, log, v, authz), rbac: authz, vault: v, db: db,
+		creds: credential.NewForTests(db.DB, log, v, authz), rbac: authz, vault: v, db: db,
 		net: &fakeNet{names: map[string][]netip.Addr{}, servers: map[string]func(net.Conn){}}}
 	e.cc = &countingCreds{Service: e.creds}
 	e.s = New(Config{DB: db.DB, Audit: log, Authz: authz, Inventory: e.inv, Credentials: e.cc, Vault: v,

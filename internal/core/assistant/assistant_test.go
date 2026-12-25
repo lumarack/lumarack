@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
+
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/netguard"
@@ -712,6 +714,7 @@ func TestKeyIsBoundToItsAddress(t *testing.T) {
 	}
 	s.Vault = v
 	local(t, s, "http://127.0.0.1:9")
+	vaulttest.Owns(t, s.DB, v, StoredSecrets, 1)
 	in := Input{Kind: KindCommand, Question: "q"}
 	if _, err := s.DB.ExecContext(t.Context(), `UPDATE assistant_providers SET base_url = ?`, srv.URL+"/v1"); err != nil {
 		t.Fatal(err)

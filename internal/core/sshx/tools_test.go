@@ -13,6 +13,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,15 @@ func TestToolScripts(t *testing.T) {
 	}
 	consts := map[string]bool{}
 	entries, assigned := 0, 0
-	for _, d := range f.Decls {
+	more, err := parser.ParseFile(token.NewFileSet(), "tools_updates.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := parser.ParseFile(token.NewFileSet(), "tools_security.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range slices.Concat(f.Decls, more.Decls, third.Decls) {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
 			for _, s := range g.Specs {
 				for _, n := range s.(*ast.ValueSpec).Names {
@@ -190,6 +199,8 @@ func (b toolBox) run(op ToolOp, body string, args ...string) ToolResult {
 func (b toolBox) runAs(op ToolOp, root, body string, args ...string) ToolResult {
 	b.t.Helper()
 	script := strings.Replace(toolScripts[op], "PATH=", "PATH="+b.bin+":", 1)
+	// The lock of an installation is a folder only root may open; no test is root.
+	script = strings.Replace(script, "9</root;", "9<"+b.home+";", 1)
 	script = strings.NewReplacer("/var/log", b.home+"/log", "/run/systemd/system", b.home, "/usr/bin/apt-get", "apt-get",
 		"/etc/pam.d", b.home+"/pam", "/proc/[0-9]*/comm", b.home+"/procs/*/comm").Replace(script)
 	cmd := osexec.CommandContext(b.t.Context(), "/bin/sh", "-c", script) // #nosec G204 -- the constant scripts
@@ -653,4 +664,68 @@ func TestRunToolRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a viewer", rbac.ErrForbidden, ToolSudoCheck, r)
+}
+
+// TestOtherUpdateScripts: dnf and zypper start only the plan that was shown,
+// and what was chosen stays an argument.
+func TestOtherUpdateScripts(t *testing.T) {
+	t.Parallel()
+	b := newToolBox(t)
+	table := "Package Arch Version Repository Size\\nUpgrading:\\n a  x86_64 2-1 updates 1 k\\n\\nTransaction Summary:\\n"
+	b.program("dnf", `echo "$*" >>"`+b.home+`/dnf.log"; printf "`+table+`"`)
+	b.program("zypper", `echo "$*" >>"`+b.home+`/zypper.log"; printf "<install-summary x>\n<to-upgrade>\n<solvable name=x>\n<description>\n</to-upgrade>\n</install-summary>\n"`)
+	b.program("systemctl", `echo "$*" >>"`+b.home+`/systemctl.log"; case "$*" in *"-p SubState -- "*) cat "`+b.home+`/state";; esac`)
+	state := func(v string) {
+		if err := os.WriteFile(filepath.Join(b.home, "state"), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state("SubState=dead\n")
+	b.program("systemd-run", `for a; do printf "[%s]" "$a" >>"`+b.home+`/unit.log"; done`)
+	for _, tc := range []struct {
+		plan, install ToolOp
+		log, arg      string
+		text, want    string
+	}{
+		{ToolDnfPlan, ToolDnfInstall, "dnf.log", "a-2-1.x86_64", "Upgrading:\n a x86_64 2-1 updates 1 k", "[dnf][-y][--setopt=metadata_expire=never][upgrade][$(touch pwned)][a-2-1.x86_64]"},
+		{ToolZypperPlan, ToolZypperInstall, "zypper.log", "a=1", "<to-upgrade>\n<solvable name=x>\n</to-upgrade>", "[zypper][-n][--no-refresh][install][-t][patch][$(touch pwned)][a=1]"},
+	} {
+		if r := b.run(tc.plan, "", tc.arg, ""); r.Status != 0 || strings.TrimSpace(string(r.Output)) != fmt.Sprintf("%d\n%s", len(tc.text), tc.text) {
+			t.Fatalf("%s: %d %q", tc.plan, r.Status, r.Output)
+		}
+		if r := b.run(tc.install, "", hash("x"), tc.arg, ""); r.Status != 46 || b.read("unit.log") != "" {
+			t.Errorf("%s with another plan: %d", tc.install, r.Status)
+		}
+		if r := b.run(tc.install, "", hash(tc.text), ""); r.Status != 43 {
+			t.Errorf("%s without a choice: %d", tc.install, r.Status)
+		}
+		if r := b.run(tc.install, "", hash(tc.text), "$(touch pwned)", tc.arg, ""); r.Status != 0 || !strings.HasSuffix(b.read("unit.log"), tc.want) {
+			t.Errorf("%s: %d %s", tc.install, r.Status, b.read("unit.log"))
+		}
+		if err := os.WriteFile(filepath.Join(b.home, "unit.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Another one began while the plan was made: it is not stopped, nor is
+		// one whose state cannot be read (T209).
+		if err := os.Remove(filepath.Join(b.home, "systemctl.log")); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{"SubState=running\n", ""} {
+			state(v)
+			if r := b.run(tc.install, "", hash(tc.text), tc.arg, ""); r.Status != 45 || strings.Contains(b.read("systemctl.log"), " stop ") || b.read("unit.log") != "" {
+				t.Errorf("%s beside another, state %q: %d %s", tc.install, v, r.Status, b.read("systemctl.log"))
+			}
+		}
+		state("SubState=exited\n")
+		if r := b.run(tc.install, "", hash(tc.text), tc.arg, ""); r.Status != 0 || !strings.Contains(b.read("systemctl.log"), " stop ") {
+			t.Errorf("%s after another is over: %d", tc.install, r.Status)
+		}
+		if err := os.WriteFile(filepath.Join(b.home, "unit.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state("SubState=dead\n")
+	}
+	if b.read("pwned") != "" {
+		t.Error("a value ran")
+	}
 }

@@ -196,7 +196,7 @@ func (s *Service) installKey(ctx context.Context, actorID, workspaceID, hostID, 
 	if prod && !in.ProdConfirmed {
 		return none, KeyInstalled{}, ErrKeyProd
 	}
-	key, err := s.creds.UseForHost(ctx, actorID, workspaceID, hostID, in.ProfileID, credential.KindSSH)
+	key, err := s.creds.UseForHost(ctx, actorID, workspaceID, hostID, in.ProfileID, credential.KindSSH, credential.Address{})
 	switch {
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrWrongKind), errors.Is(err, credential.ErrUnreadable):
 		return none, KeyInstalled{}, ErrKeyProfile

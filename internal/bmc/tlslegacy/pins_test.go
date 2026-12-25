@@ -186,7 +186,7 @@ func newPinEnv(t *testing.T) *pinEnv {
 	lg := audit.New(db.DB)
 	authz := rbac.New(db.DB, lg)
 	e := &pinEnv{org: org.New(db.DB, lg, allowAll{}), inv: inventory.New(db.DB, lg, allowAll{}),
-		creds: credential.New(db.DB, lg, v, authz), rbac: authz, vault: v, db: db,
+		creds: credential.NewForTests(db.DB, lg, v, authz), rbac: authz, vault: v, db: db,
 		net: &fakeNet{names: map[string][]netip.Addr{}, servers: map[string]func(net.Conn){}}}
 	e.s = NewPinService(PinConfig{DB: db.DB, Audit: lg, Authz: authz, Inventory: e.inv, Credentials: e.creds,
 		Vault: v, Resolver: e.net, Dialer: e.net, HandshakeTimeout: 2 * time.Second,

@@ -57,7 +57,7 @@ func newEnv(t *testing.T) env {
 	}
 	log := audit.New(db.DB)
 	authz := rbac.New(db.DB, log)
-	return env{s: New(db.DB, log, v, authz), org: org.New(db.DB, log, allowAll{}), rbac: authz, vault: v, db: db}
+	return env{s: NewForTests(db.DB, log, v, authz), org: org.New(db.DB, log, allowAll{}), rbac: authz, vault: v, db: db}
 }
 
 func ptr[T any](v T) *T { return &v }

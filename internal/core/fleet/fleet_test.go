@@ -33,6 +33,7 @@ import (
 type fakeSSH struct {
 	mu       sync.Mutex
 	unpinned map[string]bool
+	ways     map[string]string
 }
 
 func (f *fakeSSH) Connect(context.Context, string, string, string, string) (*sshx.Client, error) {
@@ -51,6 +52,12 @@ func (f *fakeSSH) HostKeyPinned(_ context.Context, _, endpointID string) (bool, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.unpinned[endpointID], nil
+}
+
+func (f *fakeSSH) Way(_ context.Context, _, hostID, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return "way " + f.ways[hostID], nil
 }
 
 func (f *fakeSSH) unpin(endpointID string) {
@@ -130,7 +137,7 @@ func newEnv(t *testing.T, tune ...func(*Config)) *env {
 		t.Fatal(err)
 	}
 	e.inv = inventory.New(db.DB, e.log, e.authz)
-	creds := credential.New(db.DB, e.log, e.vlt, e.authz)
+	creds := credential.NewForTests(db.DB, e.log, e.vlt, e.authz)
 	p, err := creds.CreateProfile(ctx, "u-root", a.ID, credential.NewProfile{Name: "root", Kind: credential.KindSSH,
 		SecretType: credential.SecretPassword, Username: "root", Secret: []byte("pw")})
 	if err != nil {

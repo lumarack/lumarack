@@ -51,9 +51,11 @@ export function unchecked(o: Overview, v: Vitals | null, u: Updates | null, c: C
   if (!v) out.push('CPU, memory, disks and services: the host could not be read');
   else if (!v.failedKnown) out.push('Failed services: the host has no systemd');
   if (!u) out.push('Updates: they could not be read');
+  else if (u.supported && u.known === false) out.push('Updates: this host has no readable package list yet');
   else if (!u.supported) out.push(`Updates: ${managerName(u.manager)} is not supported yet`);
   else if (!u.listed) out.push('Updates: nobody knows how old the package list is');
   else if (now.getTime() - Date.parse(u.listed) > oldListDays * 86_400_000) out.push(`Updates since ${serverTime(u.listed)}: the package list was not refreshed`);
+  if (u?.supported && u.hasSecurity === false) out.push(`Security updates: ${managerName(u.manager)} does not say which ones they are`);
   if ((v?.restart ?? 'unknown') === 'unknown' && (u?.restart ?? 'unknown') === 'unknown') out.push('Whether a restart is needed: this system does not say');
   if (!o.cron.available) out.push('Cron jobs: the host has no crontab command');
   else if (!c) out.push('Cron jobs: the crontab could not be read');

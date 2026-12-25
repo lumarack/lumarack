@@ -35,7 +35,7 @@
 <style>
   .spark {
     width: 5rem;
-    height: var(--space-5);
+    height: auto;
     flex: none;
     color: var(--ink-200);
   }

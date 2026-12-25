@@ -201,6 +201,24 @@ func (db *DB) vacuumInto(ctx context.Context, abs string) error {
 	return err
 }
 
+// Compact writes the database file anew, so that rows which were replaced or
+// deleted are not left in its free pages or in the WAL. It needs free space of
+// the database's size and holds up writers while it runs.
+func (db *DB) Compact(ctx context.Context) error {
+	if _, err := db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("compacting the database: %w", err)
+	}
+	// A reader in the way is an answer here, not an error.
+	var busy, frames, done int
+	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		return fmt.Errorf("compacting the database: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("compacting the database: somebody reads the old pages")
+	}
+	return nil
+}
+
 // BackupNamed writes a backup as name in the backup directory, creating
 // the directory if needed. name must be a plain file name.
 func (db *DB) BackupNamed(ctx context.Context, name string) (BackupInfo, error) {

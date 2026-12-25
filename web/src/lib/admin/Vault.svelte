@@ -11,6 +11,7 @@
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import RecoveryKeyDialog from './RecoveryKeyDialog.svelte';
+  import NewDataKey from './NewDataKey.svelte';
   import { changePassphrase, createRecoveryKey, recoveryStatus, revokeRecoveryKey } from './vault-api';
 
   const api = getApi();
@@ -193,6 +194,8 @@
   {/if}
   {#if keyError}<p class="lr-field__error" role="alert">{keyError}</p>{/if}
   {#if keyNotice}<p class="body" role="status">{keyNotice}</p>{/if}
+
+  <NewDataKey onRecoveryKey={(key) => (shown = key)} />
 </section>
 
 {#if shown}

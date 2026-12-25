@@ -24,3 +24,24 @@ export async function createRecoveryKey(api: Api, passphrase: string): Promise<A
 
 export const revokeRecoveryKey = (api: Api, passphrase: string) =>
   api.send<undefined>('POST', '/api/vault/recovery-key/revoke', { passphrase });
+
+/** What a new data key covered. recoveryKey is '' where there was none before. */
+export interface Rekeyed {
+  secrets: number;
+  unreadable: number;
+  backup: string;
+  droppedKey: boolean;
+  recoveryKey: string;
+}
+const isRekeyed = (d: unknown): d is Rekeyed => {
+  if (!d || typeof d !== 'object') return false;
+  const v = d as Record<string, unknown>;
+  return (
+    Number.isInteger(v.secrets) && Number.isInteger(v.unreadable) && typeof v.backup === 'string' && typeof v.droppedKey === 'boolean' &&
+    typeof v.recoveryKey === 'string' && (v.recoveryKey === '' || keyForm.test(v.recoveryKey))
+  );
+};
+
+/** Encrypts everything stored again under a new data key, after a backup (R0.17). */
+export const newDataKey = (api: Api, passphrase: string, dropKey: boolean) =>
+  api.send('POST', '/api/vault/data-key', { passphrase, dropKey }, isRekeyed);

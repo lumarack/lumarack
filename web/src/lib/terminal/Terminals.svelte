@@ -2,9 +2,10 @@
   The middle pane's terminal tabs and the panes they are split into. Every
   tab shows its hosts, the environment words and the top edge of its most
   critical environment; every pane repeats its own host, word and edge.
-  A tab with a Telnet pane says "Telnet, unencrypted" beside its
-  environments (T9.7); one with a serial pane says "Serial" (T10.5b2), one
-  with a local terminal "This computer" (R0.11), one with a VNC screen "VNC". Each tab, close control and divider is a real button. Hidden tabs keep
+  A tab with a Telnet pane marks it beside its environments, "Telnet,
+  unencrypted" in full (T9.7); serial (T10.5b2), VNC, local (R0.11) and
+  recorded terminals have short marks too. The row is a TabStrip. Each tab,
+  close control and divider is a real button. Hidden tabs keep
   their terminals running. A one-pane tab dragged onto a pane edge moves
   there still connected; a host dragged from the tree opens there.
 -->
@@ -14,15 +15,21 @@
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Wrench from '@lucide/svelte/icons/wrench';
   import ServerToolsPane from '../servertools/ServerToolsPane.svelte';
-  import { tick, untrack, type Snippet } from 'svelte';
-  import { strip } from '../strip';
+  import { untrack, type Snippet } from 'svelte';
+  import TabStrip from '../tabstrip/TabStrip.svelte';
+  import type { TabEntry } from '../tabstrip/entries';
+  import RecordingMark from '../components/RecordingMark.svelte';
+  import TabMark from '../components/TabMark.svelte';
+  import Cable from '@lucide/svelte/icons/cable';
+  import Monitor from '@lucide/svelte/icons/monitor';
+  import ScreenShare from '@lucide/svelte/icons/screen-share';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import X from '@lucide/svelte/icons/x';
   import Badge from '../components/Badge.svelte';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import Menu, { type MenuItem } from '../components/Menu.svelte';
   import MenuButton from '../components/MenuButton.svelte';
-  import LocalBadges from '../local/LocalBadges.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Copy from '@lucide/svelte/icons/copy';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -154,16 +161,6 @@
 
   const screenMode = new WindowFullscreen();
   $effect(() => screenMode.watch());
-
-  // The tab in front is in sight, however it came to the front.
-  let row = $state<HTMLElement>();
-  $effect(() => {
-    const id = tabs.active;
-    void tick().then(() => {
-      const tab = [...(row?.querySelectorAll<HTMLElement>('[data-tab]') ?? [])].find((b) => b.dataset.tab === String(id));
-      tab?.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    });
-  });
 
   // The maximized pane follows the focus within its tab, and ends with its tab or pane.
   $effect(() => {
@@ -345,6 +342,15 @@
     [...new Set(tabs.panesOf(t).filter((p) => p.kind !== 'empty').map((p) => p.hostName))].join(', ') || 'Empty pane';
 
   const listed = $derived(only ? tabs.tabs.filter(only) : tabs.tabs);
+  /** The row's tabs for the list of all of them, with the words of their marks. */
+  const entries = $derived(
+    listed.map((t): TabEntry => {
+      const panes = tabs.panesOf(t);
+      const kinds = [...new Set(panes.map((p) => ({ sftp: 'Files', tools: 'Server tools', telnet: 'Telnet, unencrypted', serial: 'Serial', vnc: 'VNC', local: 'This computer' })[p.kind as string]))];
+      const names = t.label ? [namesOf(t)] : [];
+      return { id: t.id, label: t.label ?? namesOf(t), environments: envsOf(t), detail: [...names, ...kinds.filter(Boolean)].join(' · ') };
+    }),
+  );
   const front = $derived(listed.find((t) => t.id === tabs.active));
   const layouts = $derived(new Map(tabs.tabs.map((t) => [t.id, place(t.layout).panes])));
   const dividers = $derived(front ? place(front.layout).dividers : []);
@@ -483,7 +489,7 @@
     {/if}
   </div>
   <div class="strip">
-  <ul class="bar" aria-label="Terminals" bind:this={row} use:strip>
+  <TabStrip label="Terminals" {entries} active={tabs.active} onPick={(id) => (tabs.active = id)}>
     {#each listed as t (t.id)}
       {@const current = t.id === tabs.active}
       {@const envs = envsOf(t)}
@@ -519,28 +525,29 @@
           {#if t.label}<span class="name">{t.label}</span>{/if}
           <span class="name" class:sub={t.label}>{names}</span>
           {#each envs as env (env)}
-            <EnvironmentTag environment={env} />
+            <EnvironmentTag environment={env} letter />
           {/each}
           {#if tabs.panesOf(t).some((p) => p.kind === 'telnet')}
-            <Badge status="warn" label="Telnet, unencrypted" />
+            <TabMark icon={TriangleAlert} name="Telnet, unencrypted" short="Telnet" warn />
           {/if}
           {#if tabs.panesOf(t).some((p) => p.kind === 'serial')}
-            <Badge status="unknown" label="Serial" />
+            <TabMark icon={Cable} name="Serial" />
           {/if}
           {#if tabs.panesOf(t).some((p) => p.kind === 'vnc')}
-            <Badge status="unknown" label="VNC" />
+            <TabMark icon={ScreenShare} name="VNC" />
           {/if}
           {#if locals.length}
-            <LocalBadges elevated={locals.some(elevatedOf)} />
+            <TabMark icon={Monitor} name="This computer" short="Local" />
+            {#if locals.some(elevatedOf)}<Badge status="warn" label="Administrator" />{/if}
           {/if}
           {#if tabs.panesOf(t).some((p) => recorded.includes(p.id))}
-            <span class="rec small">Recording</span>
+            <RecordingMark />
           {/if}
         </button>
         {#if canBroadcast && tabs.panesOf(t).some((p) => p.kind === 'terminal')}
           <button
             type="button"
-            class="close"
+            class="close extra"
             aria-label="Broadcast to…: {names}"
             title="Broadcast to the terminals of this tab"
             onclick={() => broadcast.pick(tabs.panesOf(t).filter((p) => p.kind === 'terminal').map((p) => p.id))}
@@ -551,7 +558,7 @@
         {#if move && canMoveTab(t)}
           <button
             type="button"
-            class="close"
+            class="close extra"
             aria-label="{move.kind === 'out' ? 'Move to new window' : 'Move back'}: {names}"
             title={move.kind === 'out' ? 'Move to new window' : 'Move back to the main window'}
             onclick={() => move.run(paneIds(t.layout))}
@@ -570,12 +577,14 @@
         </button>
       </li>
     {/each}
-  </ul>
-  {#if newTabItems}
-    <MenuButton label="New tab" variant="ghost" iconOnly items={newTabItems}>
-      {#snippet icon()}<Plus />{/snippet}
-    </MenuButton>
-  {/if}
+  {#snippet after()}
+    {#if newTabItems}
+      <MenuButton label="New tab" variant="ghost" iconOnly items={newTabItems}>
+        {#snippet icon()}<Plus />{/snippet}
+      </MenuButton>
+    {/if}
+  {/snippet}
+  </TabStrip>
   </div>
   {#if tabs.notice}
     <p class="notice small" role="alert">{tabs.notice}</p>
@@ -842,28 +851,11 @@
     border-bottom: 1px solid var(--border-100);
   }
 
-  .bar {
-    display: flex;
-    flex: 0 1 auto;
-    min-width: 0;
-    gap: var(--space-1);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    overflow-x: auto;
-    scrollbar-width: none; /* strip.ts */
-  }
-
-  .strip > :global(.lr-menubutton) {
-    flex: none;
-  }
-
   .sub {
     color: var(--ink-200);
   }
 
   .lr-tab {
-    flex: none;
     gap: var(--space-1);
     padding: 0 var(--space-1) 0 0;
     background: var(--bg-000);
@@ -911,17 +903,6 @@
   /* A tab of this computer only (R0.11): a neutral edge, no environment colour. */
   .lr-tab.local {
     box-shadow: inset 0 3px 0 var(--ink-100);
-  }
-
-  .rec {
-    color: var(--ink-200);
-  }
-
-  .name {
-    max-width: 16rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .notice {

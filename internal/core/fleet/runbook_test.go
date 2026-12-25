@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
+
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/runbook"
@@ -972,6 +974,7 @@ func TestRunbookStepOutputEncrypted(t *testing.T) {
 	if len(keys) != 3 {
 		t.Fatalf("%d distinct keys for 3 steps", len(keys))
 	}
+	vaulttest.Owns(t, re.db.DB, re.vlt, StoredSecrets, 2+3+3) // command, parameters, and a key and head for each step
 	// 100 bytes per host: step 0 keeps its 90, step 1 gets the rest and the
 	// cut marker, step 2 only the marker.
 	st := re.steps(t, id)
@@ -1102,7 +1105,8 @@ func TestRunbookRevisionKeptWhileReferenced(t *testing.T) {
 
 // TestRunbookStartCallers: nothing starts a runbook but the HTTP handler of
 // the start request (T10.2 design review, auto-execution): no other
-// non-test file names StartRunbook.
+// non-test file names StartRunbook, and only internal/core/schedule names
+// StartFrozen, which repeats what a user confirmed (R0.17).
 func TestRunbookStartCallers(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../..")
@@ -1132,8 +1136,13 @@ func TestRunbookStartCallers(t *testing.T) {
 			return err
 		}
 		if !allowed[rel] && (bytes.Contains(b, []byte("engineRunbook(")) || bytes.Contains(b, []byte(".start("))) &&
-			strings.HasPrefix(rel, "internal/core/fleet/") && rel != "internal/core/fleet/runbook_run.go" {
+			strings.HasPrefix(rel, "internal/core/fleet/") && rel != "internal/core/fleet/runbook_run.go" && rel != "internal/core/fleet/frozen.go" {
 			t.Errorf("%s calls the run starter or the runbook engine directly", rel)
+		}
+		// What runs without its user is what the user confirmed (T207): only
+		// schedules start it.
+		if bytes.Contains(b, []byte("StartFrozen(")) && rel != "internal/core/fleet/frozen.go" && !strings.HasPrefix(rel, "internal/core/schedule/") {
+			t.Errorf("%s names StartFrozen; only a schedule may start a run without its user", rel)
 		}
 		if rel == "internal/core/fleet/run.go" {
 			if n := strings.Count(string(b), ", true)\n"); n != 1 || strings.Count(string(b), "s.start(") != 2 ||

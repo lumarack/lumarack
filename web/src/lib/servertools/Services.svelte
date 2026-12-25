@@ -5,11 +5,14 @@
   import { onMount, untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import SortHeader from '../components/SortHeader.svelte';
+  import { byText, nextSort, sorted, type Sort } from '../sort';
   import { changeService, failureText, listServices, readJournal, serviceStatus, type Service, type ServiceStatus } from './api';
   import ConfirmStep from './ConfirmStep.svelte';
   import { whyNot, type Outcome, type ToolsContext } from './context';
   import { bytes } from './format';
   import LogView from './LogView.svelte';
+  import { serviceRank } from './order';
 
   let { ctx, visible, failedFirst = false }: { ctx: ToolsContext; visible: boolean; failedFirst?: boolean } = $props();
 
@@ -41,11 +44,22 @@
     ...(s.enabled === 'enabled' ? ['disable'] : s.enabled === 'disabled' ? ['enable'] : []),
   ];
 
+  type Column = 'name' | 'state' | 'start';
+  // Failed first until the user chooses.
+  let sort = $state<Sort<Column>>({ key: 'state', asc: true });
+  const sortOf = (key: Column) => (sort.key === key ? sort.asc : undefined);
+  const columns: Record<Column, (a: Service, b: Service) => number> = {
+    name: (a, b) => byText(a.name, b.name),
+    state: (a, b) => serviceRank(a) - serviceRank(b),
+    start: (a, b) => byText(a.enabled, b.enabled),
+  };
+
   const shown = $derived.by(() => {
     const q = search.trim().toLowerCase();
-    return (list ?? []).filter(
+    const found = (list ?? []).filter(
       (s) => (!failedOnly || s.active === 'failed') && (!q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)),
     );
+    return sorted(found, columns[sort.key], sort.asc, columns.name);
   });
 
   async function refresh() {
@@ -191,7 +205,13 @@
     <div class="st-cq">
     <table class="lr-hosttable st-table">
       <thead>
-        <tr><th scope="col">Name</th><th scope="col">Description</th><th scope="col">State</th><th scope="col">At start</th><th scope="col"><span class="lr-visually-hidden">Actions</span></th></tr>
+        <tr>
+          <SortHeader label="Name" asc={sortOf('name')} onSort={() => (sort = nextSort(sort, 'name'))} />
+          <th scope="col">Description</th>
+          <SortHeader label="State" asc={sortOf('state')} onSort={() => (sort = nextSort(sort, 'state'))} />
+          <SortHeader label="At start" asc={sortOf('start')} onSort={() => (sort = nextSort(sort, 'start'))} />
+          <th scope="col"><span class="lr-visually-hidden">Actions</span></th>
+        </tr>
       </thead>
       <tbody>
         {#each shown as s (s.name)}

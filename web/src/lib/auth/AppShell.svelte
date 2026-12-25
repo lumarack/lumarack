@@ -509,6 +509,7 @@
     const settingsPage = pages.workspaceSettings;
     out.push({ id: 'workspace-settings', label: settingsPage.label, icon: settingsPage.icon, href: link(settingsPage.href) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members') });
+    if (canManageMembers) out.push({ id: 'alerts', label: pages.alerts.label, icon: pages.alerts.icon, href: link('/alerts') });
     if (hasWorkspace) out.push({ id: 'reports', label: pages.reports.label, icon: pages.reports.icon, href: link('/reports') });
     // A team window reads the server's log one workspace at a time.
     if (canManageMembers || (s.user.instanceAdmin && !teamId)) {
@@ -525,7 +526,13 @@
 
   /** The sections of the top bar; a page opened from a menu joins them while it is on screen. */
   const sections = $derived.by(() => {
-    const out: (typeof pages)[keyof typeof pages][] = [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings];
+    const out: (typeof pages)[keyof typeof pages][] = [
+      pages.hosts,
+      ...(hasWorkspace ? [pages.overview] : []),
+      pages.credentials,
+      ...(canDiscover ? [pages.discovery, pages.runs, pages.schedules] : []),
+      pages.recordings,
+    ];
     const here = Object.values(pages).find((p) => p.href === path);
     return here && !out.includes(here) ? [...out, here] : out;
   });
@@ -745,6 +752,38 @@
   }
 
   /* A narrow window, or a large scale: icons, with the word of the page on screen. */
+  /* Room for every link on one line on a common laptop. */
+  @media (max-width: 90rem) {
+    .sections {
+      gap: 0;
+    }
+
+    .sections :global(.lr-navlink) {
+      padding-inline: var(--space-2);
+      gap: var(--space-1);
+    }
+
+    .account > :global(.lr-btn:last-child .word) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+
+  /* A phone's width: the links get a line of their own. */
+  @media (max-width: 40rem) {
+    .topbar {
+      flex-wrap: wrap;
+    }
+
+    .sections {
+      flex: 1 0 100%;
+      order: 1;
+    }
+  }
+
   @media (max-width: 60rem) {
     .topbar {
       gap: var(--space-2);

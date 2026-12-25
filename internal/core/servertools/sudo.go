@@ -93,7 +93,7 @@ type failure struct {
 	ep string
 }
 
-// tries counts the wrong passwords for a host, over all its logins.
+// tries counts the wrong passwords for a server, over all its logins.
 type tries struct {
 	at []failure
 	// blocked: a host that counts failures got one, for the login of blockedBy.
@@ -159,11 +159,46 @@ func (s *Service) reserve(a *attempt) error {
 	return nil
 }
 
+// server is what the tries of k's host are counted under: the server's own SSH
+// key once a connection showed it, so that one server entered as two hosts, or
+// in two workspaces, has one count (R0.17, T197).
+func (s *Service) server(k key) string {
+	if fp := s.servers[k.hostKey()+"\x00"+k.ep]; fp != "" {
+		return fp
+	}
+	return k.hostKey()
+}
+
+// learn notes which server k's host is, and brings its count along.
+func (s *Service) learn(k key, fingerprint string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was, now := s.server(k), "server\x00"+fingerprint
+	old := s.tries[was]
+	if fingerprint == "" || was == now || old != nil && old.trying {
+		return
+	}
+	s.servers[k.hostKey()+"\x00"+k.ep] = now
+	// Only what was counted before the server was known is brought along, once:
+	// another key is another server.
+	if old == nil || strings.HasPrefix(was, "server\x00") {
+		return
+	}
+	delete(s.tries, was)
+	t := s.triesOf(k)
+	t.at = append(t.at, old.at...)
+	slices.SortFunc(t.at, func(a, b failure) int { return a.at.Compare(b.at) })
+	if old.blocked.After(t.blocked) {
+		t.blocked, t.blockedBy = old.blocked, old.blockedBy
+	}
+}
+
 func (s *Service) triesOf(k key) *tries {
-	t := s.tries[k.hostKey()]
+	at := s.server(k)
+	t := s.tries[at]
 	if t == nil {
 		t = &tries{}
-		s.tries[k.hostKey()] = t
+		s.tries[at] = t
 	}
 	return t
 }
@@ -211,7 +246,7 @@ func (s *Service) forgetAttempt(a *attempt) {
 func (s *Service) SudoWait(who Caller) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t := s.tries[who.key().hostKey()]; t != nil {
+	if t := s.tries[s.server(who.key())]; t != nil {
 		return t.wait(s.cfg.Now())
 	}
 	return 0
@@ -277,6 +312,7 @@ func (s *Service) TurnOnSudo(ctx context.Context, who Caller, password []byte, v
 		if err := s.maySudo(ctx, who); err != nil {
 			return err
 		}
+		s.learn(c.key, c.client.Fingerprint)
 		if err := s.reserve(try); err != nil {
 			return err
 		}

@@ -112,7 +112,7 @@ func TestSecretBoundToProfile(t *testing.T) {
 		if got, err := e.s.Reveal(t.Context(), admin, ws, p.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 			t.Errorf("%s: reveal %q, %v", what, got, err)
 		}
-		if c, err := e.s.Use(t.Context(), ops, ws, p.ID, k); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
+		if c, err := e.s.Use(t.Context(), ops, ws, p.ID, k, there); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
 			t.Errorf("%s: use %v, %v", what, c, err)
 		}
 	}
@@ -165,7 +165,7 @@ func TestSecretBoundToWorkspaceAndType(t *testing.T) {
 	if got, err := e.s.Reveal(t.Context(), otherAdmin, other, moved.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 		t.Errorf("moved workspace: reveal %q, %v", got, err)
 	}
-	if c, err := e.s.Use(t.Context(), otherOps, other, moved.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
+	if c, err := e.s.Use(t.Context(), otherOps, other, moved.ID, KindSSH, there); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
 		t.Errorf("moved workspace: use %v, %v", c, err)
 	}
 
@@ -173,7 +173,7 @@ func TestSecretBoundToWorkspaceAndType(t *testing.T) {
 	if got, err := e.s.Reveal(t.Context(), admin, ws, typed.ID, ConfirmedPassword); !errors.Is(err, ErrUnreadable) || got != nil {
 		t.Errorf("type changed: reveal %q, %v", got, err)
 	}
-	if c, err := e.s.Use(t.Context(), ops, ws, typed.ID, KindSSH); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
+	if c, err := e.s.Use(t.Context(), ops, ws, typed.ID, KindSSH, there); !errors.Is(err, ErrUnreadable) || c.Secret != nil {
 		t.Errorf("type changed: use %v, %v", c, err)
 	}
 }
@@ -187,7 +187,7 @@ func TestUse(t *testing.T) {
 	p := e.mkProfile(t, ws, "web", KindSSH, "use-Secret-42")
 	events := e.count(t, `SELECT count(*) FROM audit_events`)
 
-	c, err := e.s.Use(t.Context(), ops, ws, p.ID, KindSSH)
+	c, err := e.s.Use(t.Context(), ops, ws, p.ID, KindSSH, there)
 	if err != nil || string(c.Secret) != "use-Secret-42" || c.Username != "root" || c.SecretType != SecretPassword || c.ProfileID != p.ID {
 		t.Fatalf("Use = %v, %v", c, err)
 	}
@@ -222,12 +222,12 @@ func TestUse(t *testing.T) {
 		{"missing", ops, ws, id.New(), KindSSH, ErrNotFound},
 	}
 	for _, tc := range tests {
-		if c, err := e.s.Use(t.Context(), tc.actor, tc.ws, tc.id, tc.kind); !errors.Is(err, tc.want) || c.Secret != nil {
+		if c, err := e.s.Use(t.Context(), tc.actor, tc.ws, tc.id, tc.kind, there); !errors.Is(err, tc.want) || c.Secret != nil {
 			t.Errorf("%s: %v, %v, want %v", tc.name, c, err, tc.want)
 		}
 	}
 	e.vault.Seal()
-	if c, err := e.s.Use(t.Context(), ops, ws, p.ID, KindSSH); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
+	if c, err := e.s.Use(t.Context(), ops, ws, p.ID, KindSSH, there); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
 		t.Fatalf("sealed: %v, %v", c, err)
 	}
 }
@@ -236,6 +236,9 @@ func TestUse(t *testing.T) {
 // connects to (T10.1b2): a folder-scoped operator inside their grant gets
 // it, outside it or for a missing host gets rbac.ErrNotVisible, a viewer
 // grant gets rbac.ErrForbidden; workspace members get Authorize's answer.
+// there is where these tests send secrets; newEnv trusts every address.
+var there = Address{Host: "192.0.2.1", Port: 22, Key: "SHA256:x"}
+
 func TestUseForHost(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -266,10 +269,10 @@ func TestUseForHost(t *testing.T) {
 	}
 	p := e.mkProfile(t, ws, "web", KindSSH, "host-Secret-7")
 
-	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH); err != nil || string(c.Secret) != "host-Secret-7" {
+	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH, there); err != nil || string(c.Secret) != "host-Secret-7" {
 		t.Fatalf("scoped operator inside the grant: %v, %v", c, err)
 	}
-	if c, err := e.s.UseForHost(t.Context(), ops, ws, hb, p.ID, KindSSH); err != nil || c.Secret == nil {
+	if c, err := e.s.UseForHost(t.Context(), ops, ws, hb, p.ID, KindSSH, there); err != nil || c.Secret == nil {
 		t.Fatalf("workspace operator: %v, %v", c, err)
 	}
 	tests := []struct {
@@ -284,17 +287,17 @@ func TestUseForHost(t *testing.T) {
 		{"workspace viewer", viewer, ha, rbac.ErrForbidden, false},
 	}
 	for _, tc := range tests {
-		c, err := e.s.UseForHost(t.Context(), tc.actor, ws, tc.host, p.ID, KindSSH)
+		c, err := e.s.UseForHost(t.Context(), tc.actor, ws, tc.host, p.ID, KindSSH, there)
 		if !errors.Is(err, tc.want) || errors.Is(err, rbac.ErrNotVisible) != tc.wantNotVisib || c.Secret != nil {
 			t.Errorf("%s: %v, %v, want %v", tc.name, c, err, tc.want)
 		}
 	}
 	// The workspace-wide Use still refuses folder-scoped members (ErrScoped).
-	if c, err := e.s.Use(t.Context(), scoped, ws, p.ID, KindSSH); !errors.Is(err, rbac.ErrScoped) || c.Secret != nil {
+	if c, err := e.s.Use(t.Context(), scoped, ws, p.ID, KindSSH, there); !errors.Is(err, rbac.ErrScoped) || c.Secret != nil {
 		t.Fatalf("Use for a scoped member: %v, %v", c, err)
 	}
 	e.vault.Seal()
-	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
+	if c, err := e.s.UseForHost(t.Context(), scoped, ws, ha, p.ID, KindSSH, there); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
 		t.Fatalf("sealed: %v, %v", c, err)
 	}
 }
@@ -306,7 +309,7 @@ func TestUseUnattended(t *testing.T) {
 	ws, other := e.workspace(t, "A"), e.workspace(t, "B")
 	p := e.mkProfile(t, ws, "bmc", KindBMC, "unattended-Secret-7")
 	events := e.count(t, `SELECT count(*) FROM audit_events`)
-	c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC)
+	c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC, there)
 	if err != nil || string(c.Secret) != "unattended-Secret-7" || c.ProfileID != p.ID {
 		t.Fatalf("UseUnattended = %v, %v", c, err)
 	}
@@ -322,12 +325,12 @@ func TestUseUnattended(t *testing.T) {
 		{"wrong kind", ws, p.ID, KindSSH, ErrWrongKind},
 		{"missing", ws, id.New(), KindBMC, ErrNotFound},
 	} {
-		if c, err := e.s.UseUnattended(t.Context(), tc.ws, tc.id, tc.kind); !errors.Is(err, tc.want) || c.Secret != nil {
+		if c, err := e.s.UseUnattended(t.Context(), tc.ws, tc.id, tc.kind, there); !errors.Is(err, tc.want) || c.Secret != nil {
 			t.Errorf("%s: %v, %v, want %v", tc.name, c, err, tc.want)
 		}
 	}
 	e.vault.Seal()
-	if c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
+	if c, err := e.s.UseUnattended(t.Context(), ws, p.ID, KindBMC, there); !errors.Is(err, vault.ErrSealed) || c.Secret != nil {
 		t.Fatalf("sealed: %v, %v", c, err)
 	}
 }

@@ -95,6 +95,8 @@ Restore works offline and never replaces a database. `--data-dir` is required an
 
 Then start the server with `--data-dir` set to the new directory (it migrates an older backup to the current schema, taking a pre-migration backup first) and unseal it. `lumarack audit verify` passes and shows `backup.restore`. An audit anchor published by the old server after the backup was taken reports truncation on the restored server. That is expected: the `backup.restore` event records the head the backup ended at. A backup whose own audit chain was already broken is restored as it is, with a warning, and the event records `backup_chain: broken`. Whoever knows an export passphrase can make a backup that restores, so restore only backups from a source you trust.
 
+After such a restore no schedule runs and no alert check is made until somebody turns them on again: the first server may still do both. Owners resume their schedules, and a workspace admin takes over the alerts. If you copy the plain database file to a second server instead, pause them yourself, or both servers run them.
+
 ## The vault's recovery key
 
 The recovery key is optional. An instance admin creates it under **Administration**, **Vault**, with the vault unsealed and the current passphrase. It looks like `LRK1-7K2M-…`, 14 groups of four letters and digits, and is shown **once**: print it, or save it and move the file away from this computer.
@@ -111,6 +113,16 @@ An encrypted backup that is restored with a new passphrase has no recovery key: 
 ## Changing the unseal passphrase
 
 **Administration**, **Vault** changes it with the current one, or with the recovery key. Hosts, stored credentials and sessions stay as they are, and the system keychain, key files and the recovery key keep working. **Backups made before still need the old passphrase**, so keep it as long as you keep them. If the old passphrase became known to someone, a copy of the database they already have can still be opened with it: change the stored passwords on your devices, too.
+
+## A new data key
+
+Changing the passphrase or revoking the recovery key does not change the key that encrypts the stored passwords. If an old passphrase, recovery key or key file may be in the wrong hands, make a **new data key**: **Administration**, **Vault**, **Make a new data key**. It needs the current passphrase.
+
+- Lumarack first makes a backup, then encrypts everything stored again in one step. If anything fails, nothing has changed.
+- If you had a recovery key, it stops working and you get a new one, shown once.
+- The passphrase stays the same; key file and system keychain go on working. If their key cannot be read, Lumarack asks whether to give it up.
+- **What it cannot do:** a copy of the database that somebody made before, and every old backup, still opens with the old secrets and still holds the old passwords. If somebody may have such a copy, change the passwords on your devices, too.
+- Delete the backup from before, and older ones, once everything works. Keep the old secrets as long as you keep old backups.
 
 ## A lost unseal passphrase without a recovery key cannot be recovered
 

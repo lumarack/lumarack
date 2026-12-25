@@ -12,6 +12,7 @@
   import type { LogPick, ToolsContext } from '../servertools/context';
   import { bytes } from '../servertools/format';
   import LogView from '../servertools/LogView.svelte';
+  import { byText } from '../sort';
   import type { HostPage } from './host-pages.svelte';
 
   let { ctx, page, visible }: { ctx: ToolsContext; page: HostPage; visible: boolean } = $props();
@@ -65,9 +66,14 @@
   const nameOf = (p: LogPick) =>
     p.kind === 'journal' ? sources.find((s) => s[0] === p.source)![1] : p.kind === 'unit' ? p.unit : p.kind === 'file' ? p.path : p.name;
 
+  let order = $state<'' | 'name' | 'size' | 'changed'>('');
   const shownFiles = $derived.by(() => {
     const q = find.trim().toLowerCase();
-    return (files?.files ?? []).filter((f) => !q || f.path.toLowerCase().includes(q));
+    const found = (files?.files ?? []).filter((f) => !q || f.path.toLowerCase().includes(q));
+    if (order === 'name') return found.toSorted((a, b) => byText(a.path, b.path));
+    if (order === 'size') return found.toSorted((a, b) => b.size - a.size);
+    if (order === 'changed') return found.toSorted((a, b) => (Date.parse(b.changed) || 0) - (Date.parse(a.changed) || 0));
+    return found;
   });
   const fold = 12;
   const file = $derived(pick.kind === 'file' ? files?.files.find((f) => pick.kind === 'file' && f.path === pick.path) : undefined);
@@ -126,6 +132,17 @@
     {:else}
       {#if files.files.length > fold}
         <input class="lr-input" type="search" aria-label="Find a log file" placeholder="Find a log file" bind:value={find} />
+      {/if}
+      {#if files.files.length > 1}
+        <label class="small">
+          Sort files
+          <select class="lr-input" bind:value={order}>
+            <option value="">As listed</option>
+            <option value="name">By name</option>
+            <option value="size">Largest first</option>
+            <option value="changed">Newest first</option>
+          </select>
+        </label>
       {/if}
       <ul>
         {#each allFiles || find ? shownFiles : shownFiles.slice(0, fold) as f (f.path)}

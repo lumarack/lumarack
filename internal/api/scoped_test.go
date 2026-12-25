@@ -9,10 +9,12 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/lumarack/lumarack/internal/core/alerts"
 	"github.com/lumarack/lumarack/internal/core/assistant"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
 	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/notify"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -71,13 +73,25 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/vitals":            "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files":             "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files/read":        "workspace(view_server_tools).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/security":          "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates":           "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/plan":      "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/sudo/off":          "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/refresh":   "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/install":   "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/restart":           "workspace(change_server_tools).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/shut-down":         "workspace(change_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/sudo":              "workspace(use_sudo).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/overview":                                                   "workspace(view).scoped(list)",
+	"GET /api/workspaces/{workspace}/schedules":                                                  "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/schedules":                                                 "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/schedules/explain":                                         "workspace(view).scoped(own)",
+	"GET /api/workspaces/{workspace}/schedules/{schedule}":                                       "workspace(view).scoped(own)",
+	"PUT /api/workspaces/{workspace}/schedules/{schedule}":                                       "workspace(view).scoped(own)",
+	"DELETE /api/workspaces/{workspace}/schedules/{schedule}":                                    "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/schedules/{schedule}/pause":                                "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/schedules/{schedule}/resume":                               "workspace(view).scoped(own)",
+	"POST /api/workspaces/{workspace}/schedules/{schedule}/run":                                  "workspace(view).scoped(own)",
 	"GET /api/workspaces/{workspace}/server-tools-policy":                                        "workspace(view).scoped(own)",
 	"DELETE /api/workspaces/{workspace}/recent":                                                  "workspace(view).scoped(own)",
 	"POST /api/workspaces/{workspace}/hosts/bulk/preview":                                        "workspace(edit).scoped(create)",
@@ -410,6 +424,8 @@ func TestScopedMemberRoutes(t *testing.T) {
 			cfg.Inventory = inventory.New(db.DB, log, authz)
 			cfg.Assistant = assistant.New(assistant.Deps{DB: db.DB, Inv: inventory.New(db.DB, log, authz), Authz: authz,
 				Vault: openVault{}, Audit: log})
+			cfg.Alerts = alerts.New(alerts.Config{DB: db.DB, Audit: log, Authz: authz, Inventory: inventory.New(db.DB, log, authz)})
+			cfg.Channels = notify.New(notify.Config{DB: db.DB, Audit: log, Authz: authz})
 		})
 		ctx := t.Context()
 		a := oh.a.ID

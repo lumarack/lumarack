@@ -220,10 +220,34 @@ export interface UpdateRun {
   ended: string;
   error: string;
   packages: number;
+  /** The package manager updated itself first: more is waiting. */
+  again?: boolean;
+}
+/** The answer to one question of the security check. */
+export interface SecurityResult {
+  id: string;
+  state: 'ok' | 'problem' | 'unknown';
+  detail: string;
+  why: string;
+}
+export interface SecurityReport {
+  at: string;
+  system: string;
+  asRoot: boolean;
+  results: SecurityResult[];
 }
 export interface Updates {
   supported: boolean;
   manager: string;
+  /** Single packages, patches, or only everything at once. */
+  mode?: 'packages' | 'patches' | 'full' | '';
+  /** The host works out what an installation changes only as root. */
+  rootPlan?: boolean;
+  /** The list could be read, and says which updates are for security. */
+  known?: boolean;
+  hasSecurity?: boolean;
+  /** New versions of configuration files beside the admin's, to compare by hand. */
+  configFiles?: string[];
   packages: Package[];
   new: number;
   removed: number;
@@ -357,6 +381,8 @@ const isRunState = (v: unknown): v is UpdateRun =>
 const isUpdates = (d: unknown): d is Updates =>
   isObj(d) &&
   bool(d.supported) &&
+  (d.mode === undefined || oneOf(d.mode, '', 'packages', 'patches', 'full')) &&
+  (d.configFiles === undefined || listOf(d.configFiles, 50, str)) &&
   strs(d, 'manager', 'listed') &&
   listOf(d.packages, 2000, isPackage) &&
   nums(d, 'new', 'removed') &&
@@ -365,6 +391,8 @@ const isUpdates = (d: unknown): d is Updates =>
   bool(d.canInstall) &&
   bool(d.broken) &&
   isRunState(d.run);
+const isSecurityResult = (v: unknown): v is SecurityResult => isObj(v) && strs(v, 'id', 'detail', 'why') && oneOf(v.state, 'ok', 'problem', 'unknown');
+const isSecurity = (d: unknown): d is SecurityReport => isObj(d) && strs(d, 'at', 'system') && bool(d.asRoot) && listOf(d.results, 100, isSecurityResult);
 const isPlan = (d: unknown): d is Plan => isObj(d) && listOf(d.packages, 2000, isPackage) && str(d.hash) && listOf(d.conflicts, 50, str);
 const isSudoHosts = (d: unknown): d is { hosts: SudoHost[] } =>
   isObj(d) && listOf(d.hosts, 10_000, (v): v is SudoHost => isObj(v) && strs(v, 'id', 'name', 'allowedAt'));
@@ -420,7 +448,9 @@ export const readVitals = (api: Api, t: ToolsTarget) => post(api, t, '/vitals', 
 export const listLogFiles = (api: Api, t: ToolsTarget) => post(api, t, '/files', {}, isLogFiles);
 export const readLogFile = (api: Api, t: ToolsTarget, q: { path: string; lines: number; after: string; search: string }) =>
   post(api, t, '/files/read', q, isLog);
-export const listUpdates = (api: Api, t: ToolsTarget) => post(api, t, '/updates', {}, isUpdates);
+export const checkSecurity = (api: Api, t: ToolsTarget) => post(api, t, '/security', {}, isSecurity);
+/** fresh asks the servers of a rolling system, as root, and leaves its own list alone. */
+export const listUpdates = (api: Api, t: ToolsTarget, fresh = false) => post(api, t, '/updates', { fresh }, isUpdates);
 export interface PackageChoice {
   name: string;
   version: string;
@@ -430,6 +460,7 @@ export const refreshUpdates = (api: Api, t: ToolsTarget, confirm: Confirm) => po
 export const installUpdates = (api: Api, t: ToolsTarget, packages: PackageChoice[], hash: string, removals: boolean, confirm: Confirm) =>
   post<unknown>(api, t, '/updates/install', { packages, hash, removals, confirm });
 export const restartHost = (api: Api, t: ToolsTarget, confirm: Confirm) => post<unknown>(api, t, '/restart', { confirm });
+export const shutDownHost = (api: Api, t: ToolsTarget, confirm: Confirm) => post<unknown>(api, t, '/shut-down', { confirm });
 
 /** Sends the password once. The caller drops it, whatever the answer. */
 export const turnOnSudo = (api: Api, t: ToolsTarget, password: string) =>

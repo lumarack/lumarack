@@ -69,6 +69,8 @@
     vpn: 'This service runs a VPN or tunnel to the host.',
     system: 'This is a core service of the system.',
     restart: 'All terminals and sessions on this host end. A server is usually back in a few minutes.',
+    off: 'All terminals and sessions on this host end, and the server stays off until somebody turns it on. This host has a BMC in Lumarack, which can do that.',
+    off_no_bmc: 'All terminals and sessions on this host end, and Lumarack cannot turn it on again: it knows no BMC for this host. Somebody has to press its power button, or start it where it is hosted.',
     login: 'This service handles logins on the host.',
   };
 
@@ -126,7 +128,7 @@
     <div class="lr-dialog__notice" role="note">
       <p>
         <strong>Warning.</strong> {reasons[why] ?? 'This service can carry your connection to the host.'}
-        {#if why !== 'restart'}
+        {#if !['restart', 'off', 'off_no_bmc'].includes(why)}
           Lumarack's own connection to the host may be cut, and you may need the BMC console to get back.
         {/if}
       </p>

@@ -36,11 +36,12 @@ type ServerTools interface {
 	Vitals(ctx context.Context, who servertools.Caller) (servertools.Vitals, error)
 	LogFiles(ctx context.Context, who servertools.Caller) (servertools.LogFiles, error)
 	LogFile(ctx context.Context, who servertools.Caller, q servertools.LogFileQuery) (servertools.Log, error)
-	Updates(ctx context.Context, who servertools.Caller) (servertools.Updates, error)
+	Updates(ctx context.Context, who servertools.Caller, fresh bool) (servertools.Updates, error)
+	Security(ctx context.Context, who servertools.Caller) (servertools.SecurityReport, error)
 	PlanUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice) (servertools.Plan, error)
 	RefreshUpdates(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
 	InstallUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice, hash string, removals bool, c servertools.Confirm) error
-	RestartHost(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
+	PowerHost(ctx context.Context, who servertools.Caller, off bool, c servertools.Confirm) error
 	TurnOnSudo(ctx context.Context, who servertools.Caller, password []byte, valid func(context.Context) bool) (time.Time, error)
 	TurnOffSudo(who servertools.Caller, left bool)
 	SudoWait(who servertools.Caller) time.Duration
@@ -92,11 +93,13 @@ func (h *serverToolHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/vitals", view, h.on(h.vitals))
 	rt.handle("POST "+base+"/files", view, h.on(h.logFiles))
 	rt.handle("POST "+base+"/files/read", view, h.on(h.logFile))
+	rt.handle("POST "+base+"/security", view, h.on(h.security))
 	rt.handle("POST "+base+"/updates", view, h.on(h.updates))
 	rt.handle("POST "+base+"/updates/plan", view, h.on(h.planUpdates))
 	rt.handle("POST "+base+"/updates/refresh", change, h.on(h.refreshUpdates))
 	rt.handle("POST "+base+"/updates/install", change, h.on(h.installUpdates))
-	rt.handle("POST "+base+"/restart", change, h.on(h.restart))
+	rt.handle("POST "+base+"/restart", change, h.on(h.power(false)))
+	rt.handle("POST "+base+"/shut-down", change, h.on(h.power(true)))
 	sudo := workspace(rbac.PermUseSudo).scopedHost("host")
 	rt.handle("POST "+base+"/sudo", sudo, h.on(h.turnOnSudo))
 	// Forgetting a password needs no more than the right to see the tools.
@@ -810,15 +813,42 @@ func toPackages(list []servertools.Package) []packageJSON {
 }
 
 func (h *serverToolHandlers) updates(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
-	u, err := h.s.Updates(r.Context(), who)
+	var in struct {
+		// Fresh asks the servers of pacman, as root, beside the system's list.
+		Fresh bool `json:"fresh"`
+	}
+	if r.ContentLength != 0 && !decodeJSONMax(w, r, &in, 1<<10) {
+		return
+	}
+	u, err := h.s.Updates(r.Context(), who, in.Fresh)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"supported": u.Supported, "manager": u.Manager, "packages": toPackages(u.Packages),
+	writeJSON(w, http.StatusOK, map[string]any{"supported": u.Supported, "manager": u.Manager, "mode": string(u.Mode),
+		"rootPlan": u.RootPlan, "known": u.Known, "hasSecurity": u.HasSecurity, "configFiles": append([]string{}, u.ConfigFiles...), "packages": toPackages(u.Packages),
 		"new": u.New, "removed": u.Removed, "listed": stamp(u.Listed), "restart": string(u.Restart), "restartFor": u.RestartFor,
 		"canInstall": u.CanInstall, "broken": u.Broken, "run": map[string]any{"state": u.Run.State, "kind": u.Run.Kind, "exit": u.Run.Exit,
-			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages}})
+			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages, "again": u.Run.Again}})
+}
+
+func (h *serverToolHandlers) security(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	rep, err := h.s.Security(r.Context(), who)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	type result struct {
+		ID     string `json:"id"`
+		State  string `json:"state"`
+		Detail string `json:"detail"`
+		Why    string `json:"why"`
+	}
+	out := make([]result, 0, len(rep.Results))
+	for _, x := range rep.Results {
+		out = append(out, result{x.ID, string(x.State), x.Detail, x.Why})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"at": stamp(rep.At), "system": rep.System, "asRoot": rep.AsRoot, "results": out})
 }
 
 type choiceJSON struct {
@@ -872,12 +902,14 @@ func (h *serverToolHandlers) installUpdates(w http.ResponseWriter, r *http.Reque
 	h.done(w, h.s.InstallUpdates(r.Context(), who, toChoices(in.Packages), in.Hash, in.Removals, in.Confirm.confirm()))
 }
 
-func (h *serverToolHandlers) restart(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
-	var in struct {
-		Confirm toolConfirmJSON `json:"confirm"`
+func (h *serverToolHandlers) power(off bool) func(http.ResponseWriter, *http.Request, servertools.Caller) {
+	return func(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+		var in struct {
+			Confirm toolConfirmJSON `json:"confirm"`
+		}
+		if !decodeJSONMax(w, r, &in, maxToolBody) {
+			return
+		}
+		h.done(w, h.s.PowerHost(r.Context(), who, off, in.Confirm.confirm()))
 	}
-	if !decodeJSONMax(w, r, &in, maxToolBody) {
-		return
-	}
-	h.done(w, h.s.RestartHost(r.Context(), who, in.Confirm.confirm()))
 }

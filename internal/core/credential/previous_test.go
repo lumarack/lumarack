@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
+
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
@@ -70,6 +72,7 @@ func TestRestorePrevious(t *testing.T) {
 		Revision: ptr(1)}); !errors.Is(err, ErrChanged) {
 		t.Fatalf("stale change: %v", err)
 	}
+	vaulttest.Owns(t, e.db.DB, e.vault, StoredSecrets, 2) // the login and the one before
 	if _, err := e.s.RestorePrevious(ctx, "admin", ws, p.ID, 1); !errors.Is(err, ErrChanged) {
 		t.Fatalf("stale restore: %v", err)
 	}

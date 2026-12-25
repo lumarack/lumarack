@@ -30,7 +30,7 @@ func TestStartCollector(t *testing.T) {
 	vlt := vault.New(db.DB)
 	authz := rbac.New(db.DB, lg)
 	inv := inventory.New(db.DB, lg, authz)
-	creds := credential.New(db.DB, lg, vlt, authz)
+	creds := credential.NewForTests(db.DB, lg, vlt, authz)
 	pins := tlslegacy.NewPinService(tlslegacy.PinConfig{DB: db.DB, Audit: lg, Authz: authz, Inventory: inv,
 		Credentials: creds, Vault: vlt})
 	for _, tc := range []struct {

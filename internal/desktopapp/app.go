@@ -41,7 +41,6 @@ import (
 	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
-	"github.com/lumarack/lumarack/internal/core/vaultkeys"
 	"github.com/lumarack/lumarack/internal/desktop"
 	"github.com/lumarack/lumarack/internal/rdpclient"
 	"github.com/lumarack/lumarack/internal/store"
@@ -210,6 +209,11 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
+	if err != nil {
+		stopBG()
+		return nil, err
+	}
 	expired := make(chan struct{})
 	go func() {
 		defer close(expired)
@@ -313,6 +317,13 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	telnetCfg := compose.TelnetConfig{DB: db.DB, Audit: auditLog, Authz: authz, Inv: inv, SSH: ssh, Creds: creds,
 		Vault: vlt}
 	telnet := compose.Telnet(telnetCfg)
+	// Only while the app is open and unlocked, as the scheduled scans.
+	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger})
+	if err != nil {
+		return nil, err
+	}
+	a.closers = append(a.closers, stopUnattended)
 	remote := compose.Remote(telnetCfg, auditLog)
 	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
 		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
@@ -328,31 +339,35 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 			logger.Error("closing serial ports", "err", err)
 		}
 	})
+	backups := ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
+		Vault: vlt, AppVersion: opts.Version})
+	vaultKeys, stopCompacting := compose.VaultKeys(vlt, auditLog, db, backups, a.desktop.UnsealKey, logger)
+	a.closers = append(a.closers, stopCompacting)
 	cfg := api.Config{
-		Logger:       logger,
-		UI:           opts.UI,
-		Auth:         users,
-		Vault:        api.VaultService(vlt),
-		VaultKeys:    vaultkeys.New(vlt, auditLog),
-		RBAC:         authz,
-		Org:          orgs,
-		Inventory:    inv,
-		Credentials:  creds,
-		HostKeys:     ssh,
-		Logins:       compose.Logins(creds, inv, authz, ssh, redfish, remote),
-		TLSPins:      pins,
-		Redfish:      redfish,
-		Discovery:    disc,
-		ImportExport: ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
-		Backups: ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
-			Vault: vlt, AppVersion: opts.Version}),
-		Terminals:     ssh,
-		Telnet:        telnet,
-		Remote:        remote,
-		Assistant:     compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
-		RDPClient:     rdp,
-		Recordings:    recordings,
-		RecordingsDir: compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
+		Logger:         logger,
+		UI:             opts.UI,
+		Auth:           users,
+		Vault:          api.VaultService(vlt),
+		VaultKeys:      vaultKeys,
+		RBAC:           authz,
+		Org:            orgs,
+		Inventory:      inv,
+		Credentials:    creds,
+		HostKeys:       ssh,
+		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
+		LoginAddresses: addresses,
+		TLSPins:        pins,
+		Redfish:        redfish,
+		Discovery:      disc,
+		ImportExport:   ie.New(ie.Config{Org: orgs, Inventory: inv, Audit: auditLog, Authz: authz}),
+		Backups:        backups,
+		Terminals:      ssh,
+		Telnet:         telnet,
+		Remote:         remote,
+		Assistant:      compose.Assistant(telnetCfg, listenerPorts(opts.Listener)...),
+		RDPClient:      rdp,
+		Recordings:     recordings,
+		RecordingsDir:  compose.RecordingsDir(opts.DataDir), DesktopOpenFolder: opts.OpenFolder,
 		Runs:            runs,
 		Runbooks:        runbooks,
 		RunbookRuns:     runs,
@@ -363,6 +378,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UserPrefs:       userPrefs,
 		Files:           ssh,
 		ServerTools:     tools,
+		Alerts:          unattended.Alerts,
+		Channels:        unattended.Channels,
+		Schedules:       unattended.Schedules,
 		Users:           users,
 		Members:         authz,
 		Audit:           auditLog,

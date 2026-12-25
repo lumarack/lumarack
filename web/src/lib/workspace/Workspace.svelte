@@ -2269,6 +2269,10 @@
     const src = selectedFleet;
     if (src) out.push({ id: 'fleet', icon: Activity, label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
+    const goPage = (href: string) => () => goto(`${href}?${new URLSearchParams({ w: ws!.id })}`);
+    if (ws) out.push({ id: 'overview', label: 'Open the overview of all hosts', icon: pages.overview.icon, run: goPage(pages.overview.href) });
+    if (ws && ws.role === 'admin' && !ws.limited) out.push({ id: 'alerts', label: 'Open alerts', icon: pages.alerts.icon, run: goPage(pages.alerts.href) });
+    if (ws && canRunFleet) out.push({ id: 'schedules', label: 'Open schedules', icon: pages.schedules.icon, run: goPage(pages.schedules.href) });
     if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', icon: KeyRound, run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
     if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
     if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });

@@ -89,7 +89,7 @@ func newTOTPHarness(t *testing.T, enrolment bool, more ...func(*Config)) totpHar
 	cfg.Auth, cfg.TwoFactor, cfg.Users = users, users, users
 	cfg.RBAC, cfg.TOTPPolicy, cfg.Members = authz, authz, authz
 	cfg.Org, cfg.Audit, cfg.Vault = o, log, VaultService(vlt)
-	h.creds = credential.New(db.DB, log, vlt, authz)
+	h.creds = credential.NewForTests(db.DB, log, vlt, authz)
 	cfg.Credentials, cfg.VaultKeys = h.creds, vaultkeys.New(vlt, log)
 	cfg.TOTPEnrolment = enrolment
 	for _, m := range more {

@@ -136,6 +136,7 @@ var vncRefusals = map[string]string{ // #nosec G101 -- messages, not secrets
 	"unverified_path":     "The stored password is not used here: this path cannot prove who the server is. A workspace admin can allow it for this endpoint, or type the password.",
 	"password_rejected":   "The VNC server did not accept the stored password. It reads the first 8 characters only.",
 	"auth_unsupported":    "The VNC server asks for a kind of authentication Lumarack does not have.",
+	"new_address":         msgNewAddress,
 	"credential_unusable": "The stored password could not be read. Check the endpoint's credential profile.",
 	"not_vnc":             "The target did not answer as a VNC server.",
 }

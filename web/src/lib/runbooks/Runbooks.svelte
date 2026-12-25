@@ -43,7 +43,7 @@
   } from './api';
   import { diffLines } from './diff';
   import RunbookRun from './RunbookRun.svelte';
-  import { takeRunbookDraft } from '../macros/handoff';
+  import { takeAgain, takeRunbookDraft, type Again } from '../macros/handoff';
   import TotpNotice from '../totp/Notice.svelte';
 
   const api = getApi();
@@ -74,6 +74,8 @@ steps:
   let diffFrom = $state<Revision | null>(null);
   let confirmDelete = $state(false);
   let gen = 0;
+  /** A stopped schedule of a runbook, to be confirmed again (R0.17). */
+  let again = $state<Again | null>(null);
 
   const admin = $derived(!!current && current.role === 'admin' && !current.limited);
 
@@ -135,6 +137,7 @@ steps:
     const q = new URL(location.href).searchParams;
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces[0];
     if (!ws) return;
+    again = takeAgain(ws.id);
     await open(ws, q.get('runbook'));
     // A draft handed over by the assistant on the Hosts page.
     const draft = takeRunbookDraft(ws.id);
@@ -478,7 +481,7 @@ steps:
         {#if opened && !creating}
           {#if current.runFleet}
             {#key `${opened.id}:${opened.revision}`}
-              <RunbookRun workspace={current.id} runbook={opened} onStarted={started} />
+              <RunbookRun workspace={current.id} runbook={opened} onStarted={started} {admin} again={again?.runbookId === opened.id ? again : null} />
             {/key}
           {:else}
             <p class="small muted">Running a runbook needs the admin role or a grant from a workspace admin.</p>
@@ -569,7 +572,7 @@ steps:
   ul,
   ol {
     margin: 0;
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
   }
 
   .diff pre {

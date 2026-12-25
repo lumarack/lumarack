@@ -249,6 +249,60 @@ describe('updates', () => {
   });
 });
 
+describe('a rolling release', () => {
+  const rolling = { ...updates(), manager: 'pacman', mode: 'full', rootPlan: true, known: true, hasSecurity: false, configFiles: ['/etc/pam.d/other.pacnew'], packages: [pkg('base', false)] };
+
+  it('offers everything or nothing, and asks for sudo before the plan', async () => {
+    const { server } = await openPage({ [`POST ${base}/updates`]: ok(rolling) });
+    await go('Updates');
+    await screen.findByText('/etc/pam.d/other.pacnew');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Security \d/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Update everything' }));
+    expect(sudoField()).toBeTruthy();
+    expect(server.calls.some((c) => c.path.endsWith('/updates/plan'))).toBe(false);
+  });
+
+  it('plans and installs without a choice of packages', async () => {
+    const { server } = await openPage({
+      [`POST ${base}`]: ok(overview({ seconds: 300 })),
+      [`POST ${base}/updates`]: ok(rolling),
+      [`POST ${base}/updates/plan`]: ok({ packages: [pkg('base', false)], hash: 'p1', conflicts: [] }),
+      [`POST ${base}/updates/install`]: { status: 204 },
+    });
+    await go('Updates');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Update everything' }));
+    await screen.findByRole('dialog');
+    expect(server.bodyOf('POST', `${base}/updates/plan`)).toEqual({ packages: [] });
+    await fireEvent.click(dialog().getByRole('button', { name: 'Install' }));
+    await settle();
+    expect(server.bodyOf('POST', `${base}/updates/install`)).toEqual({ packages: [], hash: 'p1', removals: false, confirm: { host: '', critical: false } });
+  });
+});
+
+describe('power', () => {
+  it('is on every host page and warns before a shutdown that Lumarack cannot undo', async () => {
+    const { server } = await openPage({ [`POST ${base}`]: ok(overview({ seconds: 300 }, { packages: 'none' })), [`POST ${base}/shut-down`]: { status: 204 } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Shut down…' }));
+    await screen.findByRole('dialog');
+    const text = document.querySelector('[role="dialog"]')!.textContent;
+    expect(text).toMatch(/Lumarack cannot turn it on again|This host has a BMC/);
+    const submit = dialog().getByRole('button', { name: 'Shut down server' });
+    expect(submit).toHaveProperty('disabled', true);
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fireEvent.click(submit);
+    await screen.findByText('The server is shutting down.');
+    expect(server.bodyOf('POST', `${base}/shut-down`)).toEqual({ confirm: { host: '', critical: true } });
+  });
+
+  it('says why it cannot be used', async () => {
+    await openPage({ [`POST ${base}`]: ok(overview({}, { mayChange: false, policy: 'view' })) });
+    const button = await screen.findByRole('button', { name: 'Power' });
+    await waitFor(() => expect(button.getAttribute('aria-disabled') ?? String((button as HTMLButtonElement).disabled)).toBe('true'));
+  });
+});
+
 describe('logs', () => {
   it('lists files, refuses what is no text, and asks for sudo where root is needed', async () => {
     const file = (path: string, more: object = {}) => ({ path: `/var/log/${path}`, size: 10, changed: '2026-12-24T09:00:00Z', readable: true, kind: 'text', ...more });
@@ -384,5 +438,63 @@ describe('what is not on screen', () => {
     await settle();
     await fireEvent.click(screen.getByRole('button', { name: 'All hosts' }));
     expect(server.bodyOf('POST', `${base}/sudo/off`)).toBeTruthy();
+  });
+});
+
+describe('sorting', () => {
+  const header = (name: string) => screen.getByRole('columnheader', { name: new RegExp(name) });
+  const sortBy = (name: string) => fireEvent.click(within(header(name)).getByRole('button'));
+  const firstCells = () => screen.getAllByRole('row').slice(1).map((r) => within(r).getByRole('rowheader').textContent?.trim());
+
+  it('lists failed services first, and any column by its header', async () => {
+    const svc = (name: string, active: string) => ({ ...service, name, active });
+    await openPage({ [`POST ${base}/services`]: ok({ services: [svc('a.service', 'active'), svc('b.service', 'failed')] }) });
+    await go('Services');
+    await screen.findByRole('button', { name: 'a.service' });
+    expect(header('State').getAttribute('aria-sort')).toBe('ascending');
+    expect(header('Name').getAttribute('aria-sort')).toBeNull();
+    expect(firstCells()).toEqual(['b.service', 'a.service']);
+    await sortBy('Name');
+    expect(header('Name').getAttribute('aria-sort')).toBe('ascending');
+    expect(firstCells()).toEqual(['a.service', 'b.service']);
+    await sortBy('Name');
+    expect(header('Name').getAttribute('aria-sort')).toBe('descending');
+    expect(firstCells()).toEqual(['b.service', 'a.service']);
+  });
+
+  it('sorts processes by CPU or memory, and updates by name or security', async () => {
+    const proc = (pid: number, name: string, cpu: number, mem: number) => ({ pid, name, user: 'root', cpu, memory: mem });
+    await openPage({ [`POST ${base}/vitals`]: ok({ ...vitals, processes: [proc(1, 'one', 1, 9), proc(2, 'two', 5, 2)] }) });
+    await screen.findByText('two');
+    expect(firstCells()).toEqual(['one', 'two']);
+    await sortBy('CPU');
+    expect(header('CPU').getAttribute('aria-sort')).toBe('descending');
+    expect(firstCells()).toEqual(['two', 'one']);
+    await sortBy('Memory');
+    expect(firstCells()).toEqual(['one', 'two']);
+
+    await go('Updates');
+    await fireEvent.click(await screen.findByRole('button', { name: 'All 2' }));
+    await sortBy('Package');
+    expect(header('Package').getAttribute('aria-sort')).toBe('ascending');
+    expect(firstCells()).toEqual(['curl', 'libc6']);
+    await sortBy('Why');
+    expect(firstCells()).toEqual(['libc6', 'curl']);
+  });
+
+  it('sorts the log files by name, size or time', async () => {
+    const file = (path: string, size: number, changed: string) => ({ path: `/var/log/${path}`, size, changed, readable: true, kind: 'text' });
+    await openPage({
+      [`POST ${base}/files`]: ok({ files: [file('b.log', 1, '2026-12-24T09:00:00Z'), file('a.log', 5, '2026-12-23T09:00:00Z')], hidden: 0, cut: false }),
+      [`POST ${base}/journal`]: ok({ lines: [], cut: false, next: '' }),
+    });
+    await go('Logs');
+    const select = await screen.findByLabelText('Sort files');
+    const names = () => screen.getAllByRole('button', { name: /\.log$/ }).map((b) => b.textContent?.trim());
+    expect(names()).toEqual(['b.log', 'a.log']);
+    for (const [value, want] of [['name', ['a.log', 'b.log']], ['size', ['a.log', 'b.log']], ['changed', ['b.log', 'a.log']]] as const) {
+      await fireEvent.change(select, { target: { value } });
+      expect(names()).toEqual(want);
+    }
   });
 });

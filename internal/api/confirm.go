@@ -277,7 +277,7 @@ func (c *confirmer) password(w http.ResponseWriter, r *http.Request, password st
 
 // confirmPages are the pages the provider's callback returns to, by the name
 // of what the confirmation is for. The browser sends the name, never a path.
-var confirmPages = map[string]string{"": "/credentials", "backup": "/admin"}
+var confirmPages = map[string]string{"": "/credentials", "backup": "/admin", "address": "/"}
 
 // atProvider sends a user without a password to their sign-in provider, to
 // authenticate there again. The callback remembers the confirmation.

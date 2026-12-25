@@ -75,6 +75,8 @@ export function describeItem({ kind, count }: WorkspaceItem): string {
     runbooks: ['runbook', 'runbooks'],
     macros: ['macro', 'macros'],
     schedules: ['discovery schedule', 'discovery schedules'],
+    run_schedules: ['schedule for commands', 'schedules for commands'],
+    channels: ['alert channel', 'alert channels'],
     media_links: ['media link', 'media links'],
     preferences: ['saved layout or other preference', 'saved layouts and other preferences'],
   };

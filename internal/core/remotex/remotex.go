@@ -101,6 +101,8 @@ func Code(err error) string {
 		return "auth_unsupported"
 	case errors.Is(err, vncauth.ErrProtocol):
 		return "not_vnc"
+	case errors.Is(err, credential.ErrNewAddress):
+		return "new_address"
 	case errors.Is(err, credential.ErrUnreadable), errors.Is(err, credential.ErrWrongKind),
 		errors.Is(err, credential.ErrNotFound):
 		return "credential_unusable"
@@ -165,7 +167,7 @@ func (d SSHDialer) DialFrom(ctx context.Context, actorID, workspaceID, hostID st
 // Credentials gives a stored password to a connection the user makes, after
 // its own check of connect on the host.
 type Credentials interface {
-	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind) (credential.Credential, error)
+	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
 	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 
@@ -445,7 +447,8 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	if err := storedAllowed(t); err != nil {
 		return err
 	}
-	cred, err := x.s.cfg.Creds.UseForHost(ctx, t.ActorID, t.WorkspaceID, t.HostID, t.Endpoint.Credential, credential.KindVNC)
+	cred, err := x.s.cfg.Creds.UseForHost(ctx, t.ActorID, t.WorkspaceID, t.HostID, t.Endpoint.Credential, credential.KindVNC,
+		credential.Address{Host: t.Endpoint.Address, Port: t.Endpoint.Port, Key: tunnelKey(x.tunnel)})
 	if err != nil {
 		return err
 	}
@@ -461,6 +464,19 @@ func (x *Session) Authenticate(ctx context.Context, version []byte, timeout time
 	}
 	return nil
 }
+
+// tunnelKey names the SSH server a connection runs through: an address behind
+// it, such as its loopback, means nothing without it (T211).
+func tunnelKey(t Tunnel) string {
+	if k, ok := t.(interface{ HostKey() string }); ok {
+		return ThroughKey(k.HostKey())
+	}
+	return ""
+}
+
+// ThroughKey is the key of a credential.Address reached through the SSH server
+// with this fingerprint.
+func ThroughKey(fingerprint string) string { return "ssh:" + fingerprint }
 
 // Recheck is Service.Recheck for x.
 func (x *Session) Recheck(ctx context.Context) error { return x.s.Recheck(ctx, x.Target, x.tunnel) }

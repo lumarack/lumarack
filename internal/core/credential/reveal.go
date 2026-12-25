@@ -113,7 +113,7 @@ func (c Credential) MarshalJSON() ([]byte, error) { return json.Marshal(c.String
 // (T3.1, T4.1). It checks connect through rbac.Authorize and that the
 // profile is of kind k. It writes no audit event: the connection's event
 // records the profile. It never reaches an HTTP response.
-func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID string, k Kind) (Credential, error) {
+func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID string, k Kind, to Address) (Credential, error) {
 	if err := s.authorize(ctx, actorID, rbac.PermConnect, workspaceID); err != nil {
 		return Credential{}, err
 	}
@@ -123,6 +123,9 @@ func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID strin
 	}
 	if p.Kind != k {
 		return Credential{}, ErrWrongKind
+	}
+	if err := s.checkAddress(ctx, p, to); err != nil {
+		return Credential{}, err
 	}
 	secret, err := s.open(ctx, s.db, p, secretRef)
 	if err != nil {
@@ -139,9 +142,11 @@ func (s *Service) Use(ctx context.Context, actorID, workspaceID, profileID strin
 // and its credential is used for the target's connection. The caller
 // passes only profiles that hostID or its jump chain resolves, never one a
 // request named, except sshx.InstallKey, which asks for manage_credentials
-// first (R0.14): its holders could assign the profile to the host. A host outside a scoped member's grants refuses with
+// first (R0.14): its holders could assign the profile to the host. to is where
+// the secret goes; a password is refused with ErrNewAddress where nobody
+// confirmed that (T211). A host outside a scoped member's grants refuses with
 // rbac.ErrNotVisible, as a missing one does.
-func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k Kind) (Credential, error) {
+func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k Kind, to Address) (Credential, error) {
 	err := rbac.CheckHost(ctx, s.authz, actorID, rbac.PermConnect, workspaceID, hostID)
 	if err != nil && !errors.Is(err, rbac.ErrForbidden) && !errors.Is(err, rbac.ErrNotMember) {
 		return Credential{}, fmt.Errorf("authorizing: %w", err)
@@ -155,6 +160,9 @@ func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, 
 	}
 	if p.Kind != k {
 		return Credential{}, ErrWrongKind
+	}
+	if err := s.checkAddress(ctx, p, to); err != nil {
+		return Credential{}, err
 	}
 	secret, err := s.open(ctx, s.db, p, secretRef)
 	if err != nil {
@@ -170,13 +178,16 @@ func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, 
 // never one a request named, and sends it only over a pinned client
 // (G7). It checks the workspace, the kind and the seal, and writes no
 // audit event: the collector's own events record the profile.
-func (s *Service) UseUnattended(ctx context.Context, workspaceID, profileID string, k Kind) (Credential, error) {
+func (s *Service) UseUnattended(ctx context.Context, workspaceID, profileID string, k Kind, to Address) (Credential, error) {
 	p, secretRef, err := profileRow(ctx, s.db, workspaceID, profileID)
 	if err != nil {
 		return Credential{}, err
 	}
 	if p.Kind != k {
 		return Credential{}, ErrWrongKind
+	}
+	if err := s.checkAddress(ctx, p, to); err != nil {
+		return Credential{}, err
 	}
 	secret, err := s.open(ctx, s.db, p, secretRef)
 	if err != nil {

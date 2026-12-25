@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -67,6 +68,8 @@ type run struct {
 
 	mu     sync.Mutex
 	counts map[string]int
+	// good counts the hosts where everything ended with exit code 0.
+	good int
 	// done marks the hosts whose results are written (guarded by mu).
 	done map[int]bool
 }
@@ -257,7 +260,9 @@ func (s *Service) admit(r *run, now time.Time) error {
 	}
 	user, ws := 0, 0
 	for _, o := range s.running {
-		if o.caller.UserID == r.caller.UserID {
+		// What a user starts and what their schedules start do not block each
+		// other.
+		if o.caller.UserID == r.caller.UserID && (o.caller.ScheduleID == "") == (r.caller.ScheduleID == "") {
 			user++
 		}
 		if o.workspaceID == r.workspaceID {
@@ -278,10 +283,13 @@ func (s *Service) admit(r *run, now time.Time) error {
 			s.started[u] = ts[i:]
 		}
 	}
-	if len(s.started[r.caller.UserID]) >= MaxRunsPerHour {
-		return ErrRateLimited
+	// A schedule has its own least time between two runs.
+	if r.caller.ScheduleID == "" || r.caller.ByHand {
+		if len(s.started[r.caller.UserID]) >= MaxRunsPerHour {
+			return ErrRateLimited
+		}
+		s.started[r.caller.UserID] = append(s.started[r.caller.UserID], now)
 	}
-	s.started[r.caller.UserID] = append(s.started[r.caller.UserID], now)
 	s.running[r.id] = r
 	// Counted under the lock that Close takes, so Close waits for it.
 	s.wg.Add(1)
@@ -333,6 +341,9 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 	if r.opts.RerunOf != "" {
 		ev.Details["rerun_of"] = r.opts.RerunOf
 	}
+	if r.caller.ScheduleID != "" {
+		ev.Details["schedule"] = r.caller.ScheduleID
+	}
 	if m := r.opts.Macro; m != nil {
 		ev.Details["macro"], ev.Details["macro_revision"] = m.ID, m.Revision
 	}
@@ -355,12 +366,12 @@ func (s *Service) create(ctx context.Context, r *run, cf Confirm, prod, destruct
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO fleet_runs (id, workspace_id, user_id, username,
 			command_secret, command_sha256, command_bytes, targets_sha256, host_count, concurrency, timeout_ms,
-			confirmed_environment, confirmed_destructive, rerun_of, started_at, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+			confirmed_environment, confirmed_destructive, rerun_of, started_at, status, schedule_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', nullif(?, ''))`,
 			r.id, r.workspaceID, r.caller.UserID, clip(r.caller.Username, 64), commandID,
 			ev.Details["command_sha256"], len(r.command), ev.Details["targets_sha256"], len(r.hosts),
 			r.opts.Concurrency, r.opts.Timeout.Milliseconds(), cf.Environment == envProd, cf.Destructive, rerun,
-			now); err != nil {
+			now, r.caller.ScheduleID); err != nil {
 			return fmt.Errorf("writing run: %w", err)
 		}
 		for i, h := range r.hosts {
@@ -562,6 +573,8 @@ func (s *Service) runHost(r *run, i int) {
 		res.status, res.reason = HostTimeout, "timeout"
 	case errors.Is(err, errEnvironmentChanged):
 		res.status, res.reason = HostFailed, "environment_changed"
+	case errors.Is(err, errWayChanged):
+		res.status, res.reason = HostFailed, "way_changed"
 	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember), errors.Is(err, vault.ErrSealed),
 		errors.Is(err, sshx.ErrPinRevoked):
 		res.status, res.reason = StatusRevoked, failReason(err)
@@ -598,8 +611,18 @@ func (s *Service) hostStillTarget(r *run, h Target) error {
 	if !r.prodConfirmed && hv.Environment.Value != nil && *hv.Environment.Value == envProd {
 		return errEnvironmentChanged
 	}
+	if r.caller.ScheduleID != "" {
+		way, err := s.cfg.SSH.Way(ctx, r.workspaceID, h.HostID, h.EndpointID)
+		if err != nil || way != r.caller.ways[h.HostID] {
+			return errWayChanged
+		}
+	}
 	return nil
 }
+
+// errWayChanged: a scheduled run reaches a host by another address, key or
+// login than its owner confirmed (T207).
+var errWayChanged = errors.New("the host is not reached as it was confirmed")
 
 // outputKey makes the host's own random output key, a vault secret bound
 // to the workspace, run and host, and records it in the host's row. The
@@ -657,7 +680,7 @@ func failReason(err error) string {
 	}{
 		{sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrHostKeyChanged, "host_key_changed"},
 		{sshx.ErrHostKeyType, "host_key_type"}, {sshx.ErrAuthFailed, "auth_failed"},
-		{sshx.ErrNoCredential, "no_profile"}, {sshx.ErrJumpChain, "jump_chain"},
+		{sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"},
 		{sshx.ErrHandshake, "handshake"}, {sshx.ErrEndpointChanged, "endpoint_changed"},
 		{sshx.ErrChainChanged, "chain_changed"}, {sshx.ErrNotFound, "not_found"},
@@ -767,6 +790,9 @@ func (s *Service) finishBatch(r *run, results map[int]hostResult, direct bool) {
 	r.mu.Lock()
 	for i, res := range results {
 		r.counts[res.status]++
+		if res.status == HostDone && (res.exit == nil || *res.exit == 0) {
+			r.good++
+		}
 		r.done[i] = true
 	}
 	r.mu.Unlock()
@@ -884,6 +910,16 @@ func (s *Service) endRun(r *run) {
 		s.cfg.Logger.Error("ending run", "run", r.id, "err", err)
 	}
 	s.release(r)
+	if r.caller.ScheduleID != "" && s.onEnd != nil {
+		e := Ended{WorkspaceID: r.workspaceID, ScheduleID: r.caller.ScheduleID, RunID: r.id, Status: status, Hosts: len(r.hosts)}
+		if stopped {
+			e.Status = evStatus
+		}
+		r.mu.Lock()
+		e.Bad = e.Hosts - r.good
+		r.mu.Unlock()
+		s.onEnd(ctx, e)
+	}
 	if _, err := s.purgeWorkspaceIfUnsealed(ctx, r.workspaceID); err != nil {
 		s.cfg.Logger.Warn("purging runs", "err", err)
 	}

@@ -39,8 +39,32 @@ export function takeRunbookDraft(workspace: string): string | null {
   return d && d.workspace === workspace ? d.body : null;
 }
 
+/** A schedule that stopped because something changed, to be previewed and confirmed again (R0.17). */
+export interface Again {
+  workspace: string;
+  schedule: { id: string; name: string; cron: string; zone: string; notify: boolean; prod: boolean };
+  command: string;
+  runbookId: string;
+  params: Record<string, string>;
+  hostIds: string[];
+}
+
+let again: Again | null = null;
+
+export function handOffAgain(a: Again) {
+  again = structuredClone(a);
+}
+
+/** The schedule to confirm again in the workspace, once; null if there is none. */
+export function takeAgain(workspace: string): Again | null {
+  const a = again;
+  again = null;
+  return a && a.workspace === workspace ? a : null;
+}
+
 /** Forgets a pending text: at sign-out, so nothing of one user reaches the next. */
 export function forgetHandoff() {
   pending = null;
   draft = null;
+  again = null;
 }

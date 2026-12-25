@@ -31,7 +31,7 @@
     /** What to do instead where the provider cannot be opened. */
     elsewhere: string;
     /** What the confirmation is for; decides the page the provider returns to. */
-    purpose?: 'backup';
+    purpose?: 'backup' | 'address';
     onProof: (proof: Proof) => void;
     /** Leaves the page for the sign-in provider. */
     go?: (url: string) => void;

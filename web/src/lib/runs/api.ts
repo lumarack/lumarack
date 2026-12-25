@@ -60,6 +60,8 @@ export interface RunInfo {
   confirmedEnvironment: boolean;
   confirmedDestructive: boolean;
   rerunOf: string | null;
+  /** Started by a schedule of the user, not by hand. */
+  scheduled: boolean;
   startedAt: string;
   endedAt: string | null;
   status: RunStatus;
@@ -192,6 +194,7 @@ export function runInfoOf(v: unknown): RunInfo | null {
     confirmedEnvironment: v.confirmedEnvironment === true,
     confirmedDestructive: v.confirmedDestructive === true,
     rerunOf: isId(v.rerunOf) ? v.rerunOf : null,
+    scheduled: v.scheduled === true,
     startedAt: v.startedAt,
     endedAt: timeOrNull(v.endedAt),
     status: v.status,

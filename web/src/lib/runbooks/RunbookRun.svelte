@@ -19,6 +19,8 @@
   import { escapeControls, hiddenChars } from '../runs/text';
   import { duration, hostStatusText, reasonText, resultBadge, resultOf, runStatusText } from '../runs/words';
   import { relativeTime } from '../time';
+  import type { Again } from '../macros/handoff';
+  import ScheduleDialog from '../schedules/ScheduleDialog.svelte';
   import RunbookResults from './RunbookResults.svelte';
   import { asRunPreview, previewRunbook, startRunbook, type Runbook, type RunbookPreview } from './api';
 
@@ -27,17 +29,27 @@
     runbook: Runbook;
     /** Called when a run starts, with the runbook revision it ran. */
     onStarted?: (revision: number, manifest: string) => void;
+    /** Whether the user is a workspace admin, who may allow hosts for schedules. */
+    admin?: boolean;
+    /** A stopped schedule of this runbook, to be previewed and confirmed again (R0.17). */
+    again?: Again | null;
   }
 
-  let { workspace, runbook, onStarted }: Props = $props();
+  let { workspace, runbook, onStarted, admin = false, again = null }: Props = $props();
+  // svelte-ignore state_referenced_locally
+  const before = again;
 
   const api = getApi();
   const uid = $props.id();
 
   // The parent keys this component by runbook and revision, so the parameters are fixed here.
   // svelte-ignore state_referenced_locally
-  let values = $state<Record<string, string>>(Object.fromEntries(runbook.spec.params.map((p) => [p.name, ''])));
-  let custom = $state(false);
+  let values = $state<Record<string, string>>(Object.fromEntries(runbook.spec.params.map((p) => [p.name, before?.params[p.name] ?? ''])));
+  let custom = $state(!!before);
+  let scheduling = $state<{ preview: RunbookPreview; command: string } | null>(null);
+  /** The schedule being confirmed again; gone once it is saved. */
+  let replacing = $state(before?.schedule ?? null);
+  let scheduled = $state('');
   let targets = $state<Targets | null>(null);
   let concurrency = $state(defaultConcurrency);
   let preview = $state<RunbookPreview | null>(null);
@@ -71,6 +83,7 @@
     const key = inputKey;
     previewing = true;
     error = '';
+    scheduled = '';
     preview = null;
     const res = await previewRunbook(api, workspace, runbook.id, {
       revision: runbook.revision,
@@ -147,6 +160,12 @@
 
 <section class="run" aria-labelledby="{uid}-h">
   <h3 id="{uid}-h" class="heading-2">Run this runbook</h3>
+  {#if replacing}
+    <p class="small" role="status">
+      This is what the schedule {replacing.name} ran. Check the values and hosts, preview, and choose “Schedule…” to confirm it again.
+      <Button variant="ghost" onclick={() => (replacing = null)}>Make it a new schedule instead</Button>
+    </p>
+  {/if}
   {#each runbook.spec.params as p (p.name)}
     <Input label={p.name} help={p.pattern ? `Must match ${p.pattern}` : 'One printable line.'} mono autocomplete="off" spellcheck={false} bind:value={values[p.name]} />
   {/each}
@@ -155,7 +174,7 @@
     <label><input type="radio" name="{uid}-t" checked={!custom} onchange={() => (custom = false)} /> The runbook's own targets{runbook.spec.targets ? '' : ' (none set: choose targets)'}</label>
     <label><input type="radio" name="{uid}-t" checked={custom} onchange={() => (custom = true)} /> Choose targets</label>
   </fieldset>
-  {#if custom}<TargetPicker {workspace} initial={{ mode: 'hosts' }} bind:value={targets} />{/if}
+  {#if custom}<TargetPicker {workspace} initial={{ mode: 'hosts', hostIds: before?.hostIds }} bind:value={targets} />{/if}
   <div class="lr-field">
     <label class="lr-field__label" for="{uid}-c">Hosts at a time (at most the batch size, {runbook.spec.strategy.batchSize})</label>
     <input id="{uid}-c" class="lr-input" type="number" min={concurrencyRange[0]} max={concurrencyRange[1]} step="1" bind:value={concurrency} />
@@ -164,6 +183,11 @@
     {previewing ? 'Resolving hosts…' : 'Preview (dry run)'}
   </Button>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+  {#if scheduled}
+    <p class="small" role="status">
+      The schedule was saved. <a href="/schedules?{new URLSearchParams({ w: workspace, schedule: scheduled })}">Open it</a>
+    </p>
+  {/if}
 
   {#if preview}
     {@const p = preview}
@@ -232,9 +256,12 @@
           </tbody>
         </table>
       {/if}
-      <Button variant={p.prod || p.destructive ? 'danger' : 'primary'} onclick={() => (confirming = true)}>
-        Run on {p.hosts.length} {p.hosts.length === 1 ? 'host' : 'hosts'}…
-      </Button>
+      <div class="actions">
+        <Button variant={p.prod || p.destructive ? 'danger' : 'primary'} onclick={() => (confirming = true)}>
+          Run on {p.hosts.length} {p.hosts.length === 1 ? 'host' : 'hosts'}…
+        </Button>
+        <Button onclick={() => (scheduling = { preview: p, command: confirmText })}>Schedule…</Button>
+      </div>
     </section>
   {/if}
 
@@ -248,7 +275,7 @@
         {@const r = detail.run}
         <p class="small" role="status">
           {runStatusText[r.status]}. Started <time datetime={r.startedAt}>{relativeTime(new Date(r.startedAt))}</time> by
-          <span class="mono-small">{r.username}</span> on {r.hostCount} {r.hostCount === 1 ? 'host' : 'hosts'}{r.confirmedEnvironment ? ', prod confirmed' : ''}{r.confirmedDestructive ? ', destructive confirmed' : ''}.
+          <span class="mono-small">{r.username}</span>{r.scheduled ? ', from a schedule,' : ''} on {r.hostCount} {r.hostCount === 1 ? 'host' : 'hosts'}{r.confirmedEnvironment ? ', prod confirmed' : ''}{r.confirmedDestructive ? ', destructive confirmed' : ''}.
         </p>
         <div class="actions">
           {#if r.status === 'running'}<Button variant="danger" disabled={cancelling} onclick={cancel}>Cancel run</Button>{/if}
@@ -282,6 +309,19 @@
 
 {#if confirming && preview}
   <ConfirmDialog preview={asRunPreview(preview)} command={confirmText} {send} onClose={() => (confirming = false)} />
+{/if}
+
+{#if scheduling}
+  <ScheduleDialog
+    {workspace}
+    preview={scheduling.preview}
+    command={scheduling.command}
+    replace={replacing}
+    {admin}
+    onUsed={() => (preview = null)}
+    onSaved={(s) => ((scheduled = s.id), (scheduling = null), (replacing = null))}
+    onClose={() => (scheduling = null)}
+  />
 {/if}
 
 <style>
@@ -330,7 +370,7 @@
   .batches {
     align-self: stretch;
     margin: 0;
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);

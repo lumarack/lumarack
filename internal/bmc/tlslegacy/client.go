@@ -92,6 +92,9 @@ type ClientConfig struct {
 	// included; zero means DefaultRequestTimeout. A context deadline, which
 	// may be longer, replaces it.
 	RequestTimeout time.Duration
+	// Fingerprint, when set, is the only pin PinService.Client goes on with:
+	// that of the certificate a password was checked for.
+	Fingerprint string
 }
 
 // NewClient returns an HTTP client for one endpoint. Every connection

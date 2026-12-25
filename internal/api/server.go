@@ -77,6 +77,9 @@ type Config struct {
 	// Logins enters and tries the logins of hosts (R0.13); nil answers 500
 	// on its routes and refuses logins with a new host (tests).
 	Logins Logins
+	// LoginAddresses confirms where saved passwords may go (R0.17); nil
+	// answers 500 on its routes (tests).
+	LoginAddresses LoginAddresses
 	// HostKeys manages SSH host keys; nil answers 500 on its routes
 	// (tests).
 	HostKeys HostKeys
@@ -112,6 +115,11 @@ type Config struct {
 	// ServerTools shows and changes a host's containers, services and cron
 	// jobs (R0.15); nil answers 500 on its routes (tests).
 	ServerTools ServerTools
+	// Alerts, Channels and Schedules run without a user (R0.17); nil answers
+	// 500 on their routes (tests).
+	Alerts    Alerts
+	Channels  Channels
+	Schedules Schedules
 	// Files opens SFTP connections; nil answers 500 on its routes (tests).
 	Files FilesOpener
 	// Runs previews and runs commands on many hosts (T9.3b); nil answers
@@ -504,6 +512,7 @@ func (s *Server) routes() http.Handler {
 		ch.users = s.cfg.Inventory
 	}
 	ch.register(rt)
+	(&loginAddressHandlers{s: s.cfg.LoginAddresses, confirm: ch.confirm, logger: s.logger}).register(rt)
 	newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
@@ -569,6 +578,8 @@ func (s *Server) routes() http.Handler {
 	}
 	fh.register(rt)
 	newServerToolHandlers(s.cfg.ServerTools, s.logger, s.cfg.Now).register(rt)
+	(&alertHandlers{alerts: s.cfg.Alerts, channels: s.cfg.Channels, logger: s.logger}).register(rt)
+	(&scheduleHandlers{s: s.cfg.Schedules, logger: s.logger, now: s.cfg.Now}).register(rt)
 	files := &fileHandlers{sftp: fh, jobs: s.jobs, authz: s.cfg.RBAC}
 	s.registerLocalFiles(rt, files)
 	files.register(rt)

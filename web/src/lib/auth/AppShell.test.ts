@@ -860,7 +860,7 @@ describe('user menu', () => {
     return openMenu(username);
   }
   const sections = () => within(screen.getByRole('navigation', { name: 'Sections' })).getAllByRole('link').map((a) => a.textContent!.trim());
-  const links = ['Hosts', 'Credential profiles', 'Discover devices', 'Run command', 'Recordings'];
+  const links = ['Hosts', 'Overview', 'Credential profiles', 'Discover devices', 'Run command', 'Schedules', 'Recordings'];
 
   it('holds the account entries on the web, and only the section links stay in the bar', async () => {
     fakeServer(signedIn(operator, 'operator'));
@@ -878,7 +878,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Members', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Members', 'Alerts', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(within(menu).getByRole('menuitem', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
@@ -893,7 +893,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Workspace settings', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Workspace settings', 'Alerts', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 

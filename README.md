@@ -14,7 +14,7 @@
 
 ---
 
-> **Status: release candidate (0.16.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.17.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
@@ -36,13 +36,14 @@ Lumarack is built around three ideas:
 - Inventory with workspaces, folders, environments (prod, staging, lab), tags and smart folders
 - Multi-user with per-workspace roles (admin, operator, viewer), folder permissions and a hash-chained audit log of every connection, power action, credential view and change, with a page to search it, fixed reports, and export to a file or syslog
 - Installing an SSH key on a host, tried before the host uses it
-- A page for each host: overview, terminal, files, Docker containers, systemd services, logs, cron jobs explained in plain words, updates with apt, and BMC; actions as root ask for the sudo password, which is never stored
+- A page for each host: overview, terminal, files, Docker containers, systemd services, logs, cron jobs explained in plain words, updates with apt, dnf, zypper and pacman, a security check, and BMC; actions as root ask for the sudo password, which is never stored
 - TOTP two-factor login, OpenID Connect single sign-on, and sign-in with LDAP or Active Directory; groups can give roles
 - BMC panels in the browser through an isolating reverse proxy, on per-endpoint host names, with certificates pinned after an admin confirms them
 - Redfish health, temperatures, fans, alerts and power actions across the fleet
 - Network discovery of Redfish, IPMI, vendor web panels and SSH hosts
 - In-browser SSH terminal with tabs and split panes, SFTP, jump hosts, macros, host statistics and session recording; Telnet, off until an admin turns it on
-- Run command on many hosts, MultiExec (type into several terminals at once) and YAML runbooks
+- Alerts: background checks of the hosts you choose, with messages by email, Slack, Teams or webhook, and an overview of all hosts
+- Run command on many hosts, MultiExec (type into several terminals at once) and YAML runbooks; commands and runbooks at a set time
 - Virtual media over Redfish, and scheduled network scans
 - A desktop app for Windows and Linux, which adds port forwards and a serial console
 - Prometheus metrics
@@ -58,7 +59,7 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.16.0-rc.1     # a release candidate
+sudo git checkout v0.17.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d

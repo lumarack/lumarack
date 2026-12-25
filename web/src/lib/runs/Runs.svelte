@@ -19,7 +19,8 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { relativeTime } from '../time';
   import { listWorkspaces, type Workspace } from '../workspace/api';
-  import { takeHandoff, type Handoff } from '../macros/handoff';
+  import { takeAgain, takeHandoff, type Again, type Handoff } from '../macros/handoff';
+  import ScheduleDialog from '../schedules/ScheduleDialog.svelte';
   import {
     cancelRun,
     concurrencyRange,
@@ -77,6 +78,11 @@
   let previewing = $state(false);
   let previewError = $state('');
   let confirming = $state(false);
+  /** The preview that is being scheduled (R0.17); kept while its dialog is open. */
+  let scheduling = $state<{ preview: Preview; command: string } | null>(null);
+  /** A schedule that stopped, previewed here to be confirmed again. */
+  let again = $state<Again | null>(null);
+  let scheduled = $state('');
   let composer = $state<HTMLElement>();
 
   let runs = $state<RunInfo[]>([]);
@@ -128,6 +134,11 @@
       else fromAssistant = true;
       command = h.command;
     }
+    const a = takeAgain(ws.id);
+    if (a && !a.runbookId) {
+      again = a;
+      command = a.command;
+    }
     await open(ws, params.get('run'));
   }
 
@@ -136,6 +147,8 @@
     current = ws;
     follow(null);
     preview = null;
+    scheduling = null;
+    scheduled = '';
     runs = [];
     [runsError, previewError] = ['', ''];
     if (at > 1) {
@@ -143,6 +156,7 @@
       pickerGen++;
       fromMacro = null;
       fromAssistant = false;
+      again = null;
     }
     writeURL(ws.id, followId);
     const list = await listRuns(api, ws.id);
@@ -205,6 +219,7 @@
     const key = inputKey;
     previewing = true;
     previewError = '';
+    scheduled = '';
     preview = null;
     const res = await previewRun(api, current.id, { command, targets, concurrency, timeoutSeconds, rerunOf: rerunOf || undefined, macro: macroRef });
     previewing = false;
@@ -317,6 +332,12 @@
           <TargetPicker workspace={current.id} {initial} bind:value={targets} />
         {/key}
         <CommandEditor bind:value={command} disabled={previewing} />
+        {#if again}
+          <p class="small" role="status">
+            This is what the schedule {again.schedule.name} ran. Check the hosts, preview, and choose “Schedule…” to confirm it again.
+            <Button variant="ghost" onclick={() => (again = null)}>Make it a new schedule instead</Button>
+          </p>
+        {/if}
         {#if fromAssistant}
           <p class="small" role="status">This command came from the assistant. Read it before you run it.</p>
         {/if}
@@ -351,6 +372,11 @@
           {previewing ? 'Resolving hosts…' : 'Preview hosts'}
         </Button>
         {#if previewError}<p class="lr-field__error" role="alert">{previewError}</p>{/if}
+        {#if scheduled}
+          <p class="small" role="status">
+            The schedule was saved. <a href="/schedules?{new URLSearchParams({ w: current.id, schedule: scheduled })}">Open it</a>
+          </p>
+        {/if}
 
         {#if preview}
           {@const p = preview}
@@ -392,9 +418,12 @@
                 </tbody>
               </table>
             {/if}
-            <Button variant={p.prod || p.destructive ? 'danger' : 'primary'} onclick={() => (confirming = true)}>
-              Run on {p.hosts.length} {p.hosts.length === 1 ? 'host' : 'hosts'}…
-            </Button>
+            <div class="actions">
+              <Button variant={p.prod || p.destructive ? 'danger' : 'primary'} onclick={() => (confirming = true)}>
+                Run on {p.hosts.length} {p.hosts.length === 1 ? 'host' : 'hosts'}…
+              </Button>
+              <Button onclick={() => (scheduling = { preview: p, command })}>Schedule…</Button>
+            </div>
           </section>
         {/if}
       </section>
@@ -413,7 +442,7 @@
         {:else}
           {@const r = detail.run}
           <p class="small" role="status">
-            {runStatusText[r.status]}. Started {@render when(r.startedAt)} by <span class="mono-small">{r.username}</span> on {r.hostCount}
+            {runStatusText[r.status]}. Started {@render when(r.startedAt)} by <span class="mono-small">{r.username}</span>{r.scheduled ? ', from a schedule,' : ''} on {r.hostCount}
             {r.hostCount === 1 ? 'host' : 'hosts'}{r.confirmedEnvironment ? ', prod confirmed' : ''}{r.confirmedDestructive ? ', destructive confirmed' : ''}.
           </p>
           {#if detail.runbook}
@@ -465,7 +494,7 @@
             {#each runs as r (r.id)}
               <tr>
                 <td>{@render when(r.startedAt)}</td>
-                <td class="mono-small">{r.username}</td>
+                <td><span class="mono-small">{r.username}</span>{r.scheduled ? ' (schedule)' : ''}</td>
                 <td>{r.hostCount}{r.rerunOf ? ' (re-run)' : ''}</td>
                 <td>{runStatusText[r.status]}</td>
                 <td>
@@ -484,6 +513,19 @@
 
 {#if confirming && preview}
   <ConfirmDialog {preview} {command} {send} onClose={() => (confirming = false)} />
+{/if}
+
+{#if scheduling && current}
+  <ScheduleDialog
+    workspace={current.id}
+    preview={scheduling.preview}
+    command={scheduling.command}
+    replace={again?.schedule ?? null}
+    admin={current.role === 'admin' && !current.limited}
+    onUsed={() => (preview = null)}
+    onSaved={(s) => ((scheduled = s.id), (scheduling = null), (again = null))}
+    onClose={() => (scheduling = null)}
+  />
 {/if}
 
 {#if viewing && current && poll}

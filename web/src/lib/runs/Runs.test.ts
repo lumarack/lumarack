@@ -293,3 +293,25 @@ describe('run command from a macro (T9.5)', () => {
     expect(screen.getByLabelText('Command')).toHaveValue('');
   });
 });
+
+describe('schedule from a preview (R0.17)', () => {
+  it('opens the schedule dialog with the previewed hosts, beside Run', async () => {
+    routes({
+      [`POST ${base}/preview`]: { status: 200, body: previewBody() },
+      'GET /api/workspaces/w1/schedule-hosts': { status: 200, body: { hosts: [{ id: 'h1', name: 'web-01' }] } },
+      'POST /api/workspaces/w1/schedules/explain': { status: 200, body: { words: 'Every day at 04:00', next: [] } },
+    });
+    await start();
+    await type(await screen.findByLabelText('Command'), 'reboot');
+    await screen.findByRole('button', { name: 'Remove web-01' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview hosts' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Schedule…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Schedule this' });
+    expect(within(dialog).getByRole('list', { name: 'Hosts it runs on' })).toHaveTextContent('web-02');
+    // web-02 is not allowed yet, and an operator cannot allow it.
+    expect(await within(dialog).findByRole('list', { name: 'Hosts not allowed' })).toHaveTextContent('web-02');
+    expect(within(dialog).getByLabelText('Type prod to confirm')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Run the destructive command at these times')).not.toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Create schedule' })).toBeDisabled();
+  });
+});

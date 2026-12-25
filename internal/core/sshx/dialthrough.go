@@ -34,6 +34,9 @@ func (c *ThroughConn) Recheck(ctx context.Context) error {
 	return c.s.recheck(ctx, c.client.actorID, c.client.workspaceID, c.client)
 }
 
+// HostKey is the fingerprint the SSH server at the end of the chain proved.
+func (c *ThroughConn) HostKey() string { return c.client.Fingerprint }
+
 // Close closes the channel, then the SSH connection.
 func (c *ThroughConn) Close() error {
 	var err error

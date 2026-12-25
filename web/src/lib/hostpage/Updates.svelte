@@ -16,6 +16,8 @@
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import SortHeader from '../components/SortHeader.svelte';
+  import { byText, nextSort, sorted, type Sort } from '../sort';
   import {
     failureText,
     installUpdates,
@@ -47,6 +49,11 @@
   /** Packages the user took out, by name and version: a newer version is chosen again. */
   let left = $state<Record<string, boolean>>({});
   let planning = $state(false);
+  const full = $derived(list?.mode === 'full');
+  const patches = $derived(list?.mode === 'patches');
+  const security = $derived((list?.packages ?? []).filter((p) => p.security));
+  /** Only a system that names its security updates gets the choice. */
+  const splits = $derived(list?.hasSecurity !== false);
   type Ask = { prod: boolean } & ({ kind: 'install'; plan: Plan; chosen: Package[] } | { kind: 'refresh' } | { kind: 'restart' });
   let ask = $state.raw<Ask | null>(null);
   let removals = $state(false);
@@ -58,9 +65,8 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const keyOf = (p: Package) => `${p.name}=${p.new}`;
-  const security = $derived((list?.packages ?? []).filter((p) => p.security));
-  const shown = $derived(view === 'security' ? security : (list?.packages ?? []));
-  const chosen = $derived(shown.filter((p) => !left[keyOf(p)]));
+  const shown = $derived(view === 'security' && splits ? security : (list?.packages ?? []));
+  const chosen = $derived(full ? shown : shown.filter((p) => !left[keyOf(p)]));
   const running = $derived(list?.run.state === 'running');
   const refused = $derived(whyNot(ctx, true));
   const locked = $derived(ctx.root.state !== 'ready');
@@ -68,12 +74,12 @@
     refused || (list && !list.canInstall ? 'An installation from here needs systemd on the host.' : list?.broken ? 'Finish the interrupted installation first.' : running ? 'An update is running.' : ''),
   );
 
-  async function load() {
+  async function load(fresh = false) {
     const mine = ++reading;
     clearTimeout(timer);
     loading = true;
     const was = running;
-    const res = await listUpdates(ctx.api, ctx.target);
+    const res = await listUpdates(ctx.api, ctx.target, fresh);
     if (mine !== reading) return;
     loading = false;
     if (res.ok) {
@@ -97,12 +103,12 @@
   });
 
   async function install() {
-    if (planning || !chosen.length) return;
+    if (planning || !chosen.length || sudoFirst('This package manager works out what would change only as root.')) return;
     planning = true;
     notice = error = '';
     conflicts = [];
     const packages = chosen;
-    const [plan, prod] = await Promise.all([planUpdates(ctx.api, ctx.target, choices(packages)), ctx.prod()]);
+    const [plan, prod] = await Promise.all([planUpdates(ctx.api, ctx.target, full ? [] : choices(packages)), ctx.prod()]);
     planning = false;
     if (!plan.ok) {
       error = failureText(plan);
@@ -115,16 +121,37 @@
     removals = false;
     ask = { kind: 'install', plan: plan.data, chosen: packages, prod };
   }
+  /** Asks for sudo where even the plan needs root; the user then clicks again. */
+  function sudoFirst(why: string): boolean {
+    if (!list?.rootPlan || ctx.root.state === 'ready') return false;
+    notice = `${why} Turn on sudo first, then try again.`;
+    ctx.askSudo?.();
+    return true;
+  }
+  function look() {
+    if (list?.manager !== 'pacman') return void begin('refresh');
+    if (sudoFirst('Looking for new updates needs root here.')) return;
+    notice = '';
+    void load(true);
+  }
   async function begin(kind: 'refresh' | 'restart') {
     notice = '';
     ask = { kind, prod: await ctx.prod() };
   }
 
+  /** The host's order until a header is chosen; it changes what is shown, not what is asked for. */
+  let sort = $state<Sort<'name' | 'security'> | null>(null);
+  const sortOf = (key: 'name' | 'security') => (sort?.key === key ? sort.asc : undefined);
+  const byName = (a: Package, b: Package) => byText(a.name, b.name);
+  const rows = $derived(
+    sort ? sorted(shown, sort.key === 'name' ? byName : (a, b) => Number(b.security) - Number(a.security), sort.asc, byName) : shown,
+  );
+
   const choices = (ps: Package[]) => ps.map((p) => ({ name: p.name, version: p.new }));
 
   function run(confirm: Confirm): Promise<ApiResult<unknown>> {
     const a = ask!;
-    if (a.kind === 'install') return installUpdates(ctx.api, ctx.target, choices(a.chosen), a.plan.hash, removals, confirm);
+    if (a.kind === 'install') return installUpdates(ctx.api, ctx.target, full ? [] : choices(a.chosen), a.plan.hash, removals, confirm);
     return a.kind === 'refresh' ? refreshUpdates(ctx.api, ctx.target, confirm) : restartHost(ctx.api, ctx.target, confirm);
   }
 
@@ -141,6 +168,7 @@
     void load();
   }
 
+  const installWords: Record<string, string> = { dnf: 'dnf upgrade', zypper: 'zypper', pacman: 'pacman -Su, with exactly the package lists shown here' };
   const upgrades = (p: Plan) => p.packages.filter((x) => x.old && x.new);
   const added = (p: Plan) => p.packages.filter((x) => !x.old);
   const removed = (p: Plan) => p.packages.filter((x) => !x.new);
@@ -154,13 +182,13 @@
   <h2 class="heading-2 grow">Updates</h2>
   <Button disabled={loading} onclick={() => void load()}>{#snippet icon()}<RefreshCw />{/snippet}Refresh</Button>
   {#if list?.supported}
-    <Button disabled={cannotInstall !== ''} disabledReason={cannotInstall} icon={rootIcon} onclick={() => void begin('refresh')}>Look for new updates</Button>
+    <Button disabled={cannotInstall !== ''} disabledReason={cannotInstall} icon={rootIcon} onclick={look}>Look for new updates</Button>
     <Button
       variant="primary"
       disabled={cannotInstall !== '' || chosen.length === 0 || planning}
       disabledReason={cannotInstall || (chosen.length === 0 ? 'Choose a package first.' : 'Asking the host…')}
       icon={rootIcon}
-      onclick={() => void install()}>{planning ? 'Asking the host…' : `Install ${count(chosen.length, 'update')}`}</Button
+      onclick={() => void install()}>{planning ? 'Asking the host…' : full ? 'Update everything' : `Install ${count(chosen.length, patches ? 'patch' : 'update', patches ? 'patches' : 'updates')}`}</Button
     >
   {/if}
 </div>
@@ -168,7 +196,7 @@
 {#if notice}<p class="st-note small" role="status">{notice}</p>{/if}
 {#if conflicts.length}
   <div class="st-note run" role="alert">
-    <p><strong>These updates cannot be installed on their own:</strong> they need other packages to change, too. Nothing was started. apt says:</p>
+    <p><strong>These updates cannot be installed on their own:</strong> they need other packages to change, too. Nothing was started. {managerName(list?.manager ?? '')} says:</p>
     <ul class="names mono-small">{#each conflicts as c, i (i)}<li>{c}</li>{/each}</ul>
     {#if view === 'security' || chosen.length < (list?.packages.length ?? 0)}
       <div><Button onclick={() => ((view = 'all'), (left = {}), (conflicts = []))}>Choose all updates</Button></div>
@@ -181,7 +209,7 @@
 {:else if !list.supported}
   <p class="body">
     {list.manager === 'none' ? 'No known package manager was found on this host.' : `This host uses ${managerName(list.manager)}.`} Updates are supported
-    for apt (Debian, Ubuntu) only, not yet for others. Use a terminal.
+    for apt, dnf, zypper and pacman, not yet for others. Use a terminal.
   </p>
 {:else}
   {@const l = list}
@@ -206,7 +234,9 @@
           <strong>{l.run.kind === 'refresh' ? 'Refreshing the package list failed.' : 'The last installation failed.'}</strong>
           {l.run.error}{l.run.exit > 0 ? ` Exit code ${l.run.exit}.` : ''} The log says why.
         {:else}
-          The last installation from Lumarack changed {count(l.run.packages, 'package')}, finished {l.run.ended} (the server's time).
+          {#if l.run.kind === 'refresh'}The package list was refreshed{:else if l.run.packages}The last installation from Lumarack changed {count(l.run.packages, 'package')}{:else}The
+            last installation from Lumarack is done{/if}, finished {l.run.ended} (the server's time).
+          {#if l.run.again}<strong>The package manager updated itself first.</strong> Install again for the rest.{/if}
         {/if}
       </p>
       <div><Button aria-expanded={showLog} onclick={() => (showLog = !showLog)}>{showLog ? 'Hide log' : 'Show log'}</Button></div>
@@ -220,9 +250,22 @@
       {/if}
     </section>
   {/if}
+  {#if l.configFiles?.length}
+    <details class="st-note">
+      <summary>{count(l.configFiles.length, 'configuration file')} to compare after updates</summary>
+      <p class="small st-muted">.rpmnew, .pacnew: yours stayed, the new version lies beside it. .rpmsave, .pacsave: yours was replaced, and this is the old one.</p>
+      <ul class="names mono-small">{#each l.configFiles as f (f)}<li>{f}</li>{/each}</ul>
+    </details>
+  {/if}
+  {#if full}
+    <p class="small st-muted">
+      This is a rolling release: it is always updated as a whole. Single packages would break it, so Lumarack offers none.
+      {#if l.manager === 'pacman'}Arch asks you to read its news before an update: archlinux.org/news. pacman does not say which updates are for security.{/if}
+    </p>
+  {/if}
   <div class="st-bar" role="group" aria-label="Which updates">
-    <Button aria-pressed={view === 'security'} onclick={() => (view = 'security')}>Security {security.length}</Button>
-    <Button aria-pressed={view === 'all'} onclick={() => (view = 'all')}>All {l.packages.length}</Button>
+    {#if splits}<Button aria-pressed={view === 'security'} onclick={() => (view = 'security')}>Security {security.length}</Button>
+    <Button aria-pressed={view === 'all'} onclick={() => (view = 'all')}>All {l.packages.length}</Button>{:else}<strong>{count(l.packages.length, 'update')}</strong>{/if}
     <span class="small st-muted">
       {l.listed ? `Package list from ${relativeTime(new Date(l.listed))}` : 'The age of the package list is not known'}{#if l.restart === 'unknown'}. This
         system does not say whether it needs a restart{/if}
@@ -232,37 +275,39 @@
     <div class="st-cq">
       <table class="lr-hosttable st-table">
         <thead><tr>
-          <th scope="col">
-            <label class="st-pick">
-              <input
+          <SortHeader label={patches ? 'Patch' : 'Package'} asc={sortOf('name')} onSort={() => (sort = nextSort(sort, 'name'))}>
+            {#snippet lead()}
+              {#if !full}<input
                 type="checkbox"
                 aria-label="Choose every package shown"
                 checked={chosen.length === shown.length}
                 indeterminate={chosen.length > 0 && chosen.length < shown.length}
                 onchange={(e) => (left = { ...left, ...Object.fromEntries(shown.map((p) => [keyOf(p), !e.currentTarget.checked])) })}
-              />
-              Package
-            </label>
-          </th><th scope="col">Installed</th><th scope="col">New</th><th scope="col">Why</th></tr></thead>
+              />{/if}
+            {/snippet}
+          </SortHeader>
+          <th scope="col">Installed</th><th scope="col">New</th>
+          <SortHeader label="Why" asc={sortOf('security')} onSort={() => (sort = nextSort(sort, 'security'))} />
+        </tr></thead>
         <tbody>
-          {#each shown as p (keyOf(p))}
+          {#each rows as p (keyOf(p))}
             <tr>
               <th scope="row">
                 <label class="st-pick">
-                  <input type="checkbox" checked={!left[keyOf(p)]} onchange={(e) => (left[keyOf(p)] = !e.currentTarget.checked)} />
+                  {#if !full}<input type="checkbox" checked={!left[keyOf(p)]} onchange={(e) => (left[keyOf(p)] = !e.currentTarget.checked)} />{/if}
                   <span class="mono-small">{p.name}</span>
                 </label>
               </th>
               <td data-label="Installed" class="mono-small st-muted">{p.old}</td>
               <td data-label="New" class="mono-small">{p.new}</td>
-              <td data-label="Why"><span class="st-state"><span class="st-dot" class:st-dot--warn={p.security} aria-hidden="true"></span>{p.security ? 'Security' : 'Other update'}</span></td>
+              <td data-label="Why"><span class="st-state"><span class="st-dot" class:st-dot--warn={p.security} aria-hidden="true"></span>{p.security ? 'Security' : splits ? 'Other update' : 'Update'}</span>{#if patches}<span class="small st-muted"> {p.origin}</span>{/if}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
   {:else}
-    <p class="st-muted">{view === 'security' && l.packages.length ? 'No security updates are waiting in this list.' : 'No updates are waiting in this list.'}</p>
+    <p class="st-muted">{l.known === false ? l.manager === 'apt-get' ? 'apt could not work out the updates. In a terminal, “sudo apt-get check” says why.' : 'The host has no package list that this login can read. Look for new updates first.' : view === 'security' && splits && l.packages.length ? 'No security updates are waiting in this list.' : 'No updates are waiting in this list.'}</p>
   {/if}
   {#if refused}
     <p class="small st-muted">Installing is off. {refused}</p>
@@ -284,16 +329,16 @@
 
 {#if ask}
   {@const a = ask}
-  {@const title = a.kind === 'install' ? `Install ${count(a.chosen.length, 'update')}?` : a.kind === 'refresh' ? 'Look for new updates?' : 'Restart the server?'}
+  {@const title = a.kind === 'install' ? full ? 'Update everything?' : `Install ${count(a.chosen.length, 'update')}?` : a.kind === 'refresh' ? 'Look for new updates?' : 'Restart the server?'}
   <Dialog {title} onClose={() => (ask = null)} dirty={false} locked={pending} wide={a.kind === 'install'}>
     <ConfirmStep
       {ctx}
       root
       object={a.kind === 'install' ? `${count(a.plan.packages.length, 'package')} in all` : a.kind === 'refresh' ? 'the list of available packages' : 'the whole server'}
       command={a.kind === 'install'
-        ? 'apt-get install, in a systemd unit on the host. Configuration files you changed stay as they are.'
+        ? `${installWords[list?.manager ?? ''] ?? 'apt-get install'}, in a systemd unit on the host. ${list?.manager === 'dnf' ? 'Most configuration files you changed stay; the page lists those that were replaced. A signing key that a repository names is accepted.' : 'Configuration files you changed stay as they are.'}`
         : a.kind === 'refresh'
-          ? 'apt-get update, in a systemd unit on the host'
+          ? `${list?.manager === 'dnf' ? 'dnf makecache' : list?.manager === 'zypper' ? 'zypper refresh' : 'apt-get update'}, in a systemd unit on the host`
           : 'systemctl reboot'}
       prod={a.prod}
       critical={a.kind === 'restart' ? 'restart' : ''}
@@ -330,6 +375,10 @@
   h2,
   p {
     margin: 0;
+  }
+
+  h2.grow {
+    flex-basis: 12rem;
   }
 
   .run,

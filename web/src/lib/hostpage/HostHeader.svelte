@@ -14,6 +14,7 @@
   import { sudoReason } from '../servertools/connection.svelte';
   import SudoDialog from '../servertools/SudoDialog.svelte';
   import type { HostPage } from './host-pages.svelte';
+  import PowerMenu from './PowerMenu.svelte';
 
   let { page, asking = $bindable(false) }: { page: HostPage; asking?: boolean } = $props();
   const api = getApi();
@@ -97,6 +98,7 @@
     {:else}
       <Badge status="unknown" label="No SSH address" />
     {/if}
+    <PowerMenu {page} {ctx} />
   </div>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   <p class="lr-visually-hidden" role="status">{said}</p>

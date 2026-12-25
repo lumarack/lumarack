@@ -209,7 +209,7 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 
 ## Server tools
 
-A **host page** holds everything about one host in the full window: Overview, Terminal, Files, Docker, Services, Logs, Cron, Updates and BMC. Open it from the host's menu (**Open host page**), its details, the **Tools** menu, the toolbar of its terminal, or the command palette. Several can be open at once. Terminals and files opened there are ordinary tabs of the window: they stay connected when you change the section, the host or go back to **All hosts**. The smaller **Server tools** pane beside a terminal is still there. A double click on a host opens its terminal, as before.
+A **host page** holds everything about one host in the full window: Overview, Terminal, Files, Docker, Services, Logs, Cron, Updates, Security check and BMC. Open it from the host's menu (**Open host page**), its details, the **Tools** menu, the toolbar of its terminal, or the command palette. Several can be open at once. Terminals and files opened there are ordinary tabs of the window: they stay connected when you change the section, the host or go back to **All hosts**. The smaller **Server tools** pane beside a terminal is still there. A double click on a host opens its terminal, as before.
 
 - **Off until a workspace admin turns it on** in **Workspace settings**, for viewing only or also for changes. Admins and operators may use it, folder members on the hosts they may connect to; viewers may not, because logs and cron jobs can hold secrets. What you may not do is shown, switched off, with the reason.
 - **It uses the host's saved login.** If the login is root, or `sudo` works without a password for every command, everything works at once. Otherwise see [Sudo](#sudo). Lumarack finds out with `sudo -n true`; for a user without any sudo rights this leaves a line in the host's log.
@@ -219,6 +219,9 @@ A **host page** holds everything about one host in the full window: Overview, Te
 - **Logs:** the systemd journal (all of it, the kernel, SSH logins, cron, or one service) by level, time and text; plain text files below `/var/log`; and the logs of containers. Compressed and binary files are not shown; links, and files with a second name, are not followed. Of a file the last megabyte is read, and a search looks through the last 20. **Follow** asks every 3 seconds, and stops after 30 minutes or when nobody used the page for 10; nothing stays running on the host.
 - **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. A job can have a name, which is kept in the crontab as a line `# Name: …` above it. **Last run** comes from the journal. Cron records that a job started, but on most systems not how it ended; Lumarack then says so. (On Debian and Ubuntu, `EXTRA_OPTS="-L 5"` in `/etc/default/cron` makes cron record failures.) You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
 - **On prod hosts** every change asks you to type the host's name. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
+
+- **Tables** sort by a column when you click its name; a second click turns the order around.
+- **Power** (at the top of the page, also under a narrow window's menu) restarts the server or shuts it down. It is always there; if you may not use it, it says why. Both need root and the usual confirmation. Before a shutdown Lumarack warns you when it knows no BMC for the host, because then nobody can switch the server on again from here.
 
 ### Sudo
 
@@ -233,14 +236,82 @@ Some things need root: changing services, installing updates, reading protected 
 
 ### Updates
 
-For hosts with **apt** (Debian, Ubuntu). Other systems are named as not supported yet.
+| System | Tool | What you choose |
+| --- | --- | --- |
+| Debian, Ubuntu | apt | single updates; security updates are marked |
+| Fedora, Red Hat, Rocky, Alma and others with dnf | dnf 4 or 5 | single updates; security updates are marked where the distribution names them |
+| openSUSE Leap, SUSE | zypper | patches; security patches are marked |
+| openSUSE Tumbleweed | zypper dup | everything or nothing |
+| Arch and its relatives | pacman | everything or nothing; Arch does not say which updates are for security |
 
-- Looking needs no root. **Look for new updates**, installing and restarting do.
+Other package managers, and the old `yum` of version 7 systems, are named as not supported.
+
+- Looking needs no root, except the plan with pacman and zypper. **Look for new updates**, installing and restarting do. On Arch, looking never touches the system's own package list, since a new list without the update can break the system.
 - Before an installation you see every package it updates, adds or removes. Removing one needs a tick of its own. The host works the list out again and starts only if it is the same.
-- The installation runs on the host as the systemd unit `lumarack-update.service`, so it goes on when you close the page or Lumarack, or lose the connection. Open the page again to see how it ended. Afterwards nothing of Lumarack stays on the host; apt's own history is in `/var/log/apt/history.log`.
-- Configuration files you changed stay as they are (`--force-confold`). The new version, if there is one, lies beside the file as `.dpkg-dist`.
+- The installation runs on the host as the systemd unit `lumarack-update.service`, so it goes on when you close the page or Lumarack, or lose the connection. Open the page again to see how it ended. The package manager's own log stays, nothing of Lumarack does; dnf 4 may leave an almost empty folder in `/var/tmp`.
+- Configuration files you changed stay as they are, and the new version lies beside the file as `.dpkg-dist`, `.rpmnew` or `.pacnew`. Some rpm packages replace a file all the same and keep yours as `.rpmsave`. The page lists these files for dnf, zypper and pacman.
+- dnf accepts a new signing key when the configuration of a repository names it. zypper and apt refuse unknown keys.
 - Services of updated packages may restart. Others go on with the old version until they restart: **needrestart** only lists them.
 - **Restart server** is a separate step and is refused while the package manager is at work.
+
+### Security check
+
+The section **Security check** asks one server 16 common questions, when you click: SSH logins, waiting and automatic updates, a needed restart, the end of support, the firewall, risky open ports, accounts without a password or with the rights of root, sudo without a password, files everybody may change, Docker, the clock and memory protection.
+
+- Each answer is **Passed**, **Problem** or **Could not be checked** with the reason. A problem comes with what it means and how to fix it. Lumarack changes nothing.
+- Some answers need root. Turn on sudo first, or they stay "Could not be checked".
+- It is a list of common mistakes, not a proof that a server is safe. A firewall in front of the server and paid extended support are not visible to it.
+- **Save as CSV** and **Print** keep the result; Lumarack itself does not store it. That someone ran the check is in the audit log.
+
+## Overview
+
+**Overview** in the main menu shows every host you may see in one table: its state, what is wrong, when it was last checked, and the hardware state from its BMC. Filter by state, name and environment, or sort by a column.
+
+States: **Problems**, **Could not be checked**, **Not sure** (the last answer is old, there is none yet, or something bad was seen only once), **OK**, and **Not checked** for hosts that nobody chose for [alerts](#alerts). Opening the page asks no host anything: it shows what the alerts found.
+
+## Alerts
+
+Lumarack can look at hosts by itself and send a message when something is wrong. A workspace admin sets it up under **Alerts** in the user menu.
+
+- **Off until you turn it on, and only on the hosts and folders you choose.** A chosen folder counts for hosts that are added to it later.
+- **Every 5 minutes** Lumarack logs in with the host's saved login and runs one of two fixed checks that only read and never use sudo. (If the saved login is root, they read as root.) The host's own log shows each login.
+- **It works only while Lumarack runs and the vault is open.** The desktop app checks nothing while it is closed or locked. After a pause the page and, with the first round, a message to the channels say how long nothing was checked. If Lumarack itself is down, nobody is told: watch `/readyz` with another tool if that matters to you.
+- **In whose name:** the checks run with the rights of the admin who last turned them on or took them over; the page names them. If that person leaves or loses the right, the checks pause until another admin takes them over. An account from a directory or single sign-on also counts as gone when it was not used for 30 days.
+- **What is watched:** the host does not answer, disk (from 90 %), memory (95 %), processor (95 % between two checks), failed services, failed cron jobs, waiting security updates, needed restart, hardware problems from the BMC, and the certificate on port 443 (14 days). Each can be switched off, and the levels changed. Cron jobs, security updates and certificates are looked at every 6 hours, and every hour while one of them is a problem.
+- **Messages:** one when a problem was seen twice in a row, one when it is over. Problems of the same minute come in one message. In quiet hours nothing is sent; what still counts is sent afterwards.
+- **"Could not be checked" is its own state**, never OK, and says why.
+- **A refused login is not tried again** until the login changes or an admin chooses **Try again**, so that Lumarack does not lock the account. A saved login that two hosts refused is not used for checks any more. A changed host key also stops the checks of that host.
+- At most 1000 hosts for each workspace. Ended problems are kept for 90 days.
+
+### Channels
+
+| Channel | What you need |
+| --- | --- |
+| Email | An SMTP server with TLS (port 587 or 465), a sender, up to 10 recipients, and a user name and password if the server wants them |
+| Slack | The address of an incoming webhook |
+| Teams | The address of a workflow that posts to a channel when it gets a webhook request |
+| Webhook | Any `https` address that takes JSON |
+
+- **Send a test** says in words what went wrong. Set up a channel first, then turn on the alerts.
+- The password and the webhook's address are secrets in the vault and are never shown again. When you change the server, you enter them again.
+- The connection is always encrypted and the certificate checked. For a server of your own you can add its certificate authority. For an address inside your network tick **internal**. The Lumarack server itself, and addresses such as `169.254.169.254`, are always refused.
+- A message names the host and the problem in Lumarack's own words, never log text or a command. You can also leave the host's details out.
+- A message that fails is tried again for some time and then given up; both are on the page and in the audit log.
+
+A webhook gets a `POST` with a JSON body. Use the **test** button to see its form.
+
+## Schedules
+
+**Schedules** in the main menu runs a command or a runbook at a set time, for example every night at 4.
+
+- **An admin allows the hosts first**, one by one, at the bottom of the page. Nothing is scheduled anywhere else.
+- **Preview first:** open **Run command** or a runbook, preview it, and choose **Schedule…**. What you confirmed is what runs: the same command on the same hosts and addresses. If anything of that changes, the runbook included, the schedule stops until someone looks at it and confirms again.
+- **It runs with your rights and stops when you lose them.** Nobody else can change what it does; admins can pause or delete it.
+- **It has no sudo password.** Commands that need root work only where the login is root or `sudo` asks for no password.
+- Times use the time zone you choose. The dialog says the time in words and shows the next runs. At most every 15 minutes.
+- **Missed times are not made up**, for example while Lumarack was closed or the vault sealed. The page says that a time was missed. A run never starts while the one before still runs.
+- Results are kept like those of Run command. Channels of the [alerts](#channels) can get a message when a run fails.
+- At most 100 schedules for each workspace and 25 for each user.
 
 ## Telnet
 
@@ -343,6 +414,12 @@ The search box at the top finds a setting by its name, its explanation or its se
 ## Showing a stored password
 
 Revealing a stored password or key asks who you are first: the vault passphrase in the desktop app; on a server your password, with a code if you use two-factor login, your directory password, or a new sign-in at your provider. This holds for 5 minutes in the same session. An account with none of these cannot reveal. Making an encrypted backup asks for the same, because the file holds every stored password.
+
+## A saved password and a new address
+
+A saved password goes only to addresses somebody confirmed for it. When a host gets a new address, port or key, or a saved login is given to another host, Lumarack asks for your own password (or your sign-in) once before it sends the saved password there. Whoever may manage credentials can confirm; for many hosts at once after an import. What was in use before the update to 0.17 counts as confirmed. A login you type yourself, and SSH keys, need no confirmation: a private key is never sent to the host.
+
+Until it is confirmed, background work with that login (hardware state, alerts, schedules) waits, too, and says so.
 
 ## Audit log and reports
 

@@ -34,6 +34,22 @@
 .lr-tab--staging { box-shadow: inset 0 3px 0 var(--env-staging); }
 .lr-tab--lab { box-shadow: inset 0 3px 0 var(--env-lab); }
 
+/* A narrow inactive tab shows the environment's first letter; the full word stays its name and tooltip. */
+.lr-env__letter { display: none; }
+.lr-tab[data-narrow]:not(.current) .lr-env:has(.lr-env__letter) { font-size: 0; }
+.lr-tab[data-narrow]:not(.current) .lr-env__letter { display: inline; font-size: 12px; }
+
+/* Short marks in tabs: an icon and at most a short word. */
+.lr-tabmark { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink-200); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.lr-tabmark svg { width: 16px; height: 16px; flex: none; }
+.lr-tabmark--warn svg { color: var(--status-warn); }
+
+/* The server records this terminal: an orange dot with "R". It pulses while new, never with reduced motion. */
+.lr-recmark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--space-4); height: var(--space-4); border-radius: var(--radius-full); background: var(--status-warn); color: var(--bg-100); font-size: 12px; line-height: 16px; font-weight: 600; }
+.lr-recmark--pulse { animation: lr-pulse 1s ease-in-out 4; }
+@keyframes lr-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .lr-recmark--pulse { animation: none; } }
+
 /* Input */
 .lr-field { display: flex; flex-direction: column; gap: var(--space-1); }
 .lr-field__label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-100); }
@@ -228,7 +244,7 @@
 @media print {
   body:has(> .lr-printsheet) { color-scheme: light; background: Canvas; }
   body:has(> .lr-printsheet) > :not(.lr-printsheet) { display: none !important; }
-  .lr-printsheet { display: block; color: CanvasText; font-family: var(--font-sans); }
+  .lr-printsheet { display: block; color: CanvasText; font-family: var(--font-sans); overflow-wrap: anywhere; }
 }
 
 /* The text of a paste before it is sent (R0.15): bounded, scrolling. */

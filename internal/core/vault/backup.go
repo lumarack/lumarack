@@ -188,6 +188,12 @@ func (s *Service) WriteBackup(ctx context.Context, w io.Writer, snapshot io.Read
 	if err := s.withDEK(func(dek []byte) error { copy(keys, dek); return nil }); err != nil {
 		return BackupMeta{}, err
 	}
+	// The snapshot and the key must belong together. A copy made here is one of
+	// after or before a new data key, never of both: Backups makes none while
+	// one is made, and this finds one that another process made.
+	if err := s.current(ctx); err != nil {
+		return BackupMeta{}, err
+	}
 	_, _ = rand.Read(keys[keySize:])
 
 	meta.ID = id.New()
@@ -233,6 +239,9 @@ func (s *Service) WriteBackup(ctx context.Context, w io.Writer, snapshot io.Read
 		return BackupMeta{}, fmt.Errorf("writing backup: %w", err)
 	}
 	if err := writeChunks(ctx, w, snapshot, gcm, chunkAAD(prefix, blob)); err != nil {
+		return BackupMeta{}, err
+	}
+	if err := s.current(ctx); err != nil {
 		return BackupMeta{}, err
 	}
 	return meta, nil
@@ -595,7 +604,7 @@ func (b *BackupReader) Vault(db *sql.DB) (*Service, error) {
 	}
 	s := New(db)
 	s.cost = b.cost
-	s.setDEK(bytes.Clone(b.dek))
+	s.setDEK(bytes.Clone(b.dek), 0) // it only reads
 	return s, nil
 }
 

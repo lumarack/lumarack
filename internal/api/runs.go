@@ -203,19 +203,21 @@ type fleetRunJSON struct {
 	ConfirmedEnvironment bool    `json:"confirmedEnvironment"`
 	ConfirmedDestructive bool    `json:"confirmedDestructive"`
 	RerunOf              *string `json:"rerunOf"`
-	StartedAt            string  `json:"startedAt"`
-	EndedAt              *string `json:"endedAt"`
-	Status               string  `json:"status"`
-	OutputBytes          int64   `json:"outputBytes"`
-	CommandSHA256        string  `json:"commandSha256"`
-	TargetsSHA256        string  `json:"targetsSha256"`
+	// Scheduled: a schedule of this user started it, not a person.
+	Scheduled     bool    `json:"scheduled"`
+	StartedAt     string  `json:"startedAt"`
+	EndedAt       *string `json:"endedAt"`
+	Status        string  `json:"status"`
+	OutputBytes   int64   `json:"outputBytes"`
+	CommandSHA256 string  `json:"commandSha256"`
+	TargetsSHA256 string  `json:"targetsSha256"`
 }
 
 func toFleetRunJSON(i fleet.RunInfo) fleetRunJSON {
 	j := fleetRunJSON{ID: i.ID, UserID: i.UserID, Username: i.Username, HostCount: i.HostCount, Concurrency: i.Concurrency,
 		TimeoutSeconds: i.Timeout.Seconds(), ConfirmedEnvironment: i.ConfirmedEnvironment,
 		ConfirmedDestructive: i.ConfirmedDestructive, StartedAt: i.StartedAt.UTC().Format(time.RFC3339),
-		Status: i.Status, OutputBytes: i.OutputBytes, CommandSHA256: i.CommandSHA256, TargetsSHA256: i.TargetsSHA256}
+		Scheduled: i.ScheduleID != "", Status: i.Status, OutputBytes: i.OutputBytes, CommandSHA256: i.CommandSHA256, TargetsSHA256: i.TargetsSHA256}
 	if i.RerunOf != "" {
 		v := i.RerunOf
 		j.RerunOf = &v

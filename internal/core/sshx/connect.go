@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -174,9 +176,20 @@ type hop struct {
 	// used is true once the hop's credential was offered, unclear that the
 	// handshake then ended without the server refusing it.
 	used, unclear bool
+	// turn, when set, is asked right before the credential is sent.
+	turn LoginTurn
 	// addrs are the checked addresses of the first hop; later hops are
 	// dialed by the hop before them.
 	addrs []netip.Addr
+}
+
+// LoginTurn waits until login (CheckPlan.Logins) may be sent to a host. done
+// says how that went: accepted, refused, or neither when nobody knows.
+type LoginTurn func(ctx context.Context, login string) (done func(accepted, refused bool), err error)
+
+// account names h's saved login: one may serve many hosts.
+func (h *hop) account() string {
+	return strings.Join([]string{h.profile.ID, strconv.Itoa(h.profile.Revision), h.user}, ":")
 }
 
 // login names where and as whom h connects. It holds no secret.
@@ -221,6 +234,44 @@ func (s *Service) sameLogin(ctx context.Context, workspaceID string, c *Client) 
 		}
 	}
 	return nil
+}
+
+// Way names how an endpoint is reached now: each address, confirmed host key,
+// login profile and user on the way, jump hosts first. It holds no secret and
+// stays the same when only a password changes. A schedule compares it with the
+// one its owner confirmed (R0.17, T207).
+func (s *Service) Way(ctx context.Context, workspaceID, hostID, endpointID string) (string, error) {
+	t, err := s.target(ctx, workspaceID, hostID, endpointID)
+	if err != nil {
+		return "", err
+	}
+	_, r, err := s.inv.HostSettings(ctx, workspaceID, hostID)
+	if err != nil {
+		return "", fmt.Errorf("resolving settings: %w", err)
+	}
+	jumps, err := s.jumpChain(ctx, workspaceID, t, r.JumpHost.Value)
+	if err != nil {
+		return "", err
+	}
+	slices.Reverse(jumps)
+	sum := sha256.New()
+	for _, ch := range append(jumps, chainHost{target: t, settings: r}) {
+		h, err := s.hop(ctx, workspaceID, ch)
+		if err != nil {
+			return "", err
+		}
+		p, err := loadPins(ctx, s.db, workspaceID, h.ep.ID)
+		if err != nil {
+			return "", err
+		}
+		if p.pinned == nil {
+			return "", ErrHostKeyUnconfirmed
+		}
+		for _, v := range []string{h.host.ID, h.ep.ID, dest(h.ep), h.profile.ID, h.user, p.pinned.Fingerprint} {
+			_, _ = fmt.Fprintf(sum, "%d:%s", len(v), v)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // Connect opens an authenticated SSH connection to an endpoint (connect),
@@ -429,7 +480,10 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, typed: h.typed, kc: kc}
+			profileID: h.profile.ID, typed: h.typed, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
+		if i == 0 {
+			a.endpoint = h.ep.ID
+		}
 		secretType := h.profile.SecretType
 		if h.typed != nil {
 			secretType = h.typed.SecretType
@@ -448,6 +502,9 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		c, herr := handshake(ctx, conn, dialed, cfg, stuck...)
 		a.clear()
 		h.used = a.used
+		if a.done != nil {
+			a.done(herr == nil, herr != nil && errors.Is(a.failure(kc), ErrAuthFailed))
+		}
 		h.unclear = herr != nil && a.used && !refusedLogin(herr)
 		if kc.seen != nil {
 			details[i]["fingerprint"] = ssh.FingerprintSHA256(kc.seen)
@@ -485,9 +542,15 @@ type hopAuth struct {
 	actorID, workspaceID, forHostID, profileID string
 	typed                                      *credential.Credential
 	kc                                         *keyCheck
+	address                                    string
+	port                                       int
 	used                                       bool
 	err                                        error
 	edKey                                      ed25519.PrivateKey
+	endpoint                                   string // where it is dialled directly
+	turn                                       LoginTurn
+	login                                      string
+	done                                       func(accepted, refused bool)
 }
 
 func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
@@ -506,6 +569,12 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		a.err = ErrHostKeyUnconfirmed
 		return credential.Credential{}, a.err
 	}
+	if a.turn != nil {
+		if a.done, a.err = a.turn(a.ctx, a.login); a.err != nil {
+			a.done = nil
+			return credential.Credential{}, a.err
+		}
+	}
 	a.used = true
 	if a.typed != nil {
 		// A copy: the caller clears what the handshake used.
@@ -513,14 +582,16 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		c.Secret = bytes.Clone(c.Secret)
 		return c, nil
 	}
-	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH)
+	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH,
+		credential.Address{Host: a.address, Port: a.port, Key: ssh.FingerprintSHA256(a.kc.seen), Endpoint: a.endpoint})
 	switch {
 	case err == nil:
 		return c, nil
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrWrongKind),
 		errors.Is(err, credential.ErrUnreadable):
 		a.err = ErrNoCredential
-	case errors.Is(err, vault.ErrSealed), errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember):
+	case errors.Is(err, vault.ErrSealed), errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember),
+		errors.Is(err, credential.ErrNewAddress):
 		a.err = err
 	default:
 		a.err = fmt.Errorf("using credential: %w", err)

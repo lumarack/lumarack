@@ -80,7 +80,7 @@ func TestUpdates(t *testing.T) {
 			fmt.Sprint(now.Add(-time.Hour).Unix()) + "\nbroken=\nunits=yes\n@@LRT:unit@@\n" + unit + "@@LRT:history@@\n" + history)}
 	}
 	answer(unit, history)
-	u, err := e.s.Updates(ctx, e.who)
+	u, err := e.s.Updates(ctx, e.who, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +90,11 @@ func TestUpdates(t *testing.T) {
 		t.Errorf("updates %+v", u)
 	}
 	answer("LoadState=loaded\nActiveState=active\nDescription=Lumarack: install updates\n", history)
-	if u, err := e.s.Updates(ctx, e.who); err != nil || u.Run.State != "running" || u.Run.Kind != "install" {
+	if u, err := e.s.Updates(ctx, e.who, false); err != nil || u.Run.State != "running" || u.Run.Kind != "install" {
 		t.Errorf("running: %+v, %v", u.Run, err)
 	}
 	answer("LoadState=loaded\nActiveState=failed\nExecMainStatus=100\nDescription=Lumarack: refresh the package list\n", history)
-	if u, err := e.s.Updates(ctx, e.who); err != nil || u.Run.State != "failed" || u.Run.Kind != "refresh" || u.Run.Exit != 100 {
+	if u, err := e.s.Updates(ctx, e.who, false); err != nil || u.Run.State != "failed" || u.Run.Kind != "refresh" || u.Run.Exit != 100 {
 		t.Errorf("failed: %+v, %v", u.Run, err)
 	}
 
@@ -113,7 +113,7 @@ func TestUpdates(t *testing.T) {
 		if _, err := e.s.PlanUpdates(ctx, e.who, []Choice{bad}); !errors.Is(err, ErrInput) {
 			t.Errorf("%+v: %v", bad, err)
 		}
-		if err := e.s.InstallUpdates(ctx, e.who, []Choice{bad}, p.Hash, true, Confirm{}); !errors.Is(err, ErrInput) {
+		if err := e.s.InstallUpdates(ctx, e.who, []Choice{bad}, p.Hash, true, Confirm{}); !errors.Is(err, ErrNeedsRoot) {
 			t.Errorf("install %+v: %v", bad, err)
 		}
 	}
@@ -133,6 +133,11 @@ func TestUpdates(t *testing.T) {
 		t.Errorf("without root: %v", err)
 	}
 	e.on(t)
+	for _, bad := range []Choice{{"-o", "1"}, {"a", "$(id)"}, {"a\nb", "1"}} {
+		if err := e.s.InstallUpdates(ctx, e.who, []Choice{bad}, p.Hash, true, Confirm{}); !errors.Is(err, ErrInput) {
+			t.Errorf("install %+v: %v", bad, err)
+		}
+	}
 	e.inv.env = "prod"
 	if err := e.s.InstallUpdates(ctx, e.who, want, p.Hash, true, Confirm{Host: "prod"}); !errors.Is(err, ErrProdUnconfirmed) {
 		t.Errorf("prod: %v", err)
@@ -161,19 +166,27 @@ func TestUpdates(t *testing.T) {
 	if err := install(p.Hash, true); !errors.Is(err, ErrBusy) {
 		t.Errorf("a second one: %v", err)
 	}
-	if err := e.s.RestartHost(ctx, e.who, Confirm{Host: "web-01"}); !errors.Is(err, ErrCritical) {
-		t.Errorf("restart without the tick: %v", err)
-	}
-	if err := e.s.RestartHost(ctx, e.who, Confirm{Host: "web-01", Critical: true}); err != nil {
-		t.Errorf("restart: %v", err)
+	for off, op := range map[bool]sshx.ToolOp{false: sshx.ToolReboot, true: sshx.ToolPoweroff} {
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Host: "web-01"}); !errors.Is(err, ErrCritical) {
+			t.Errorf("%s without the tick: %v", op, err)
+		}
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Critical: true}); !errors.Is(err, ErrProdUnconfirmed) {
+			t.Errorf("%s without the name: %v", op, err)
+		}
+		if n := len(e.ssh.called(op)); n != 0 {
+			t.Errorf("%s ran unconfirmed", op)
+		}
+		if err := e.s.PowerHost(ctx, e.who, off, Confirm{Host: "web-01", Critical: true}); err != nil || len(e.ssh.called(op)) != 1 {
+			t.Errorf("%s: %v", op, err)
+		}
 	}
 }
 
 func TestUpdatesElsewhere(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, ModeChange)
-	e.ssh.probe = strings.Replace(e.ssh.probe, "packages=apt-get", "packages=dnf", 1)
-	if u, err := e.s.Updates(t.Context(), e.who); err != nil || u.Supported || u.Manager != "dnf" || u.Restart != RestartUnknown {
+	e.ssh.probe = strings.Replace(e.ssh.probe, "packages=apt-get", "packages=apk", 1)
+	if u, err := e.s.Updates(t.Context(), e.who, false); err != nil || u.Supported || u.Manager != "apk" || u.Restart != RestartUnknown {
 		t.Errorf("%+v, %v", u, err)
 	}
 	if err := e.s.RefreshUpdates(t.Context(), e.who, Confirm{}); !errors.Is(err, ErrUnavailable) {

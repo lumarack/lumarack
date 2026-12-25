@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	ie "github.com/lumarack/lumarack/internal/core/importexport"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/vault"
 	"github.com/lumarack/lumarack/internal/core/vaultkeys"
@@ -24,6 +25,8 @@ type VaultKeys interface {
 	ResetPassphrase(ctx context.Context, a vaultkeys.Actor, recoveryKey, next []byte) error
 	CreateRecoveryKey(ctx context.Context, a vaultkeys.Actor, passphrase []byte) (vault.RecoveryKey, error)
 	RevokeRecoveryKey(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
+	// Rekey gives the vault a new data key, after a backup (R0.17, T212).
+	Rekey(ctx context.Context, a vaultkeys.Actor, passphrase []byte, dropKey bool) (vaultkeys.Rekeyed, error)
 }
 
 // Codes of a refused passphrase or recovery key.
@@ -43,6 +46,7 @@ func (h *vaultHandlers) registerKeys(rt *router) {
 	rt.handle("GET /api/vault/recovery-key", manage, h.recoveryStatus)
 	rt.handle("POST /api/vault/recovery-key", manage, h.createRecovery)
 	rt.handle("POST /api/vault/recovery-key/revoke", manage, h.revokeRecovery)
+	rt.handle("POST /api/vault/data-key", manage, h.rekey)
 }
 
 // vaultSecretsBody is a request that carries unseal secrets. It formats and
@@ -111,6 +115,16 @@ func (h *vaultHandlers) refuseSecret(w http.ResponseWriter, doing string, err er
 		writeErrorCode(w, http.StatusBadRequest, codeInvalidRecoveryKey, msgTypedRecovery)
 	case errors.Is(err, vault.ErrSealed):
 		writeErrorCode(w, http.StatusLocked, codeVaultSealed, "Unseal the vault first.")
+	case errors.Is(err, vault.ErrKeyNeeded):
+		writeErrorCode(w, http.StatusConflict, "key_needed", "This vault is also unsealed with a key file or a keychain key that Lumarack cannot read now. Nothing was changed.")
+	case errors.Is(err, vault.ErrUnclaimed):
+		h.logger.Error(doing, "err", err)
+		writeErrorCode(w, http.StatusConflict, "unknown_secret", "The database holds a secret that no part of Lumarack knows. Nothing was changed. Please report this.")
+	case errors.Is(err, ie.ErrBackupBusy):
+		writeErrorCode(w, http.StatusConflict, "backup_busy", "Another backup is being made. Try again in a minute.")
+	case errors.Is(err, ie.ErrBackupFirst):
+		h.logger.Error(doing, "err", err)
+		writeErrorCode(w, http.StatusConflict, "backup_failed", "The backup before the change failed, so nothing was changed. Check the free space and the server log.")
 	case errors.Is(err, vault.ErrModeNotEnabled):
 		writeErrorCode(w, http.StatusConflict, "not_enabled", "The vault has no such unseal method.")
 	case errors.Is(err, vault.ErrSlotChanged):
@@ -205,4 +219,48 @@ func (h *vaultHandlers) revokeRecovery(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// rekeyBody is a request for a new data key. It formats and logs redacted.
+type rekeyBody struct {
+	Passphrase string `json:"passphrase"`
+	// DropKey removes the key slot, whose key is not at hand.
+	DropKey bool `json:"dropKey"`
+}
+
+func (rekeyBody) String() string { return "api.rekeyBody{" + redacted + "}" }
+
+// GoString implements fmt.GoStringer for %#v.
+func (b rekeyBody) GoString() string { return b.String() }
+
+// LogValue implements slog.LogValuer.
+func (b rekeyBody) LogValue() slog.Value { return slog.StringValue(b.String()) }
+
+// Format writes the redacted form for every verb.
+func (b rekeyBody) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, b.String()) }
+
+// MarshalJSON encodes the redacted form.
+func (b rekeyBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
+
+// rekey gives the vault a new data key and answers what that covered, with the
+// new recovery key, this once (T212).
+func (h *vaultHandlers) rekey(w http.ResponseWriter, r *http.Request) {
+	var body rekeyBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	var out vaultkeys.Rekeyed
+	ok := h.prove(w, r, vaultkeys.ActionRekey, func(ctx context.Context, a vaultkeys.Actor) error {
+		var err error
+		// Whoever closes the page does not cut it short.
+		out, err = h.keys.Rekey(context.WithoutCancel(ctx), a, []byte(body.Passphrase), body.DropKey)
+		return err
+	})
+	if !ok {
+		return
+	}
+	defer out.RecoveryKey.Clear()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": out.Secrets, "unreadable": out.Unreadable, "backup": out.Backup, "droppedKey": out.DroppedKey,
+		"recoveryKey": string(out.RecoveryKey.Text())})
 }

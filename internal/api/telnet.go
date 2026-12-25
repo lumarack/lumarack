@@ -221,7 +221,7 @@ func (h *telnetHandlers) remove(w http.ResponseWriter, r *http.Request) {
 
 const (
 	msgNoTelnetTarget = "No such host or Telnet target."
-	msgTelnetDisabled = "Telnet is turned off for this workspace. A workspace admin can turn it on in Recordings."
+	msgTelnetDisabled = "Telnet is turned off for this workspace. A workspace admin can turn it on in Workspace settings."
 )
 
 // telnetRefusal maps a telnetx error to a status, its constant code
@@ -260,6 +260,8 @@ func telnetRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, code, msgJumpChain
 	case "jump_no_credential":
 		return http.StatusConflict, code, msgNoJumpCred
+	case "jump_new_address":
+		return http.StatusConflict, code, msgNewAddress
 	case "jump_auth_failed":
 		return http.StatusBadGateway, code, msgJumpAuth
 	case "jump_handshake":
