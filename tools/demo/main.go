@@ -1,0 +1,299 @@
+// Command demo fills an empty Lumarack with invented hosts, for the pictures of
+// the README (docs/SCREENSHOTS.md) and for measuring.
+//
+//	go run ./tools/demo seed -token <setup token> -save demo.json
+//
+// It talks only to a server on this computer, sets up a new one, and refuses
+// one that is in use. Every name is made up and every address is one of the
+// ranges kept for documentation (RFC 5737).
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "demo:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("use: demo seed [flags]")
+	}
+	fs := flag.NewFlagSet("demo "+args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "seed":
+		o := seedOptions{}
+		fs.StringVar(&o.url, "url", "http://127.0.0.1:8443", "address of the new server, on this computer")
+		fs.StringVar(&o.token, "token", "", "setup token from the server's output")
+		fs.StringVar(&o.save, "save", "demo.json", "file for the new admin's login")
+		fs.IntVar(&o.hosts, "hosts", 0, "add this many more hosts, for measuring")
+		fs.StringVar(&o.ssh, "ssh", "", "user:password that the hosts take, to confirm their keys and turn on checks")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return seed(context.Background(), o)
+	}
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// login is what seed saves for the scripts beside this file.
+type login struct {
+	URL       string `json:"url"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+	Workspace string `json:"workspace"`
+}
+
+// client is a session on the server.
+type client struct {
+	base, cookie, csrf string
+	http               http.Client
+}
+
+// local refuses any server that is not on this computer.
+func local(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("%q is not an address of a server", raw)
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return "", errors.New("only a server on this computer is filled with example data")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func (c *client) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Origin", c.base)
+	req.Header.Set("Content-Type", "application/json")
+	if c.cookie != "" {
+		req.Header.Set("Cookie", c.cookie)
+		req.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("%s %s: %s: %.300s", method, path, res.Status, data)
+	}
+	// Sent by hand: a cookie jar keeps a Secure cookie from a plain loopback address.
+	for _, k := range res.Cookies() {
+		c.cookie = k.Name + "=" + k.Value
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+type seedOptions struct {
+	url, token, save, ssh string
+	hosts                 int
+}
+
+type id struct {
+	ID string `json:"id"`
+}
+
+type endpoint struct {
+	ID      string `json:"id,omitempty"`
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+}
+
+type host struct {
+	name, folder, env string
+	ssh, bmc          int // the last number of the address; 0 for none
+	tags              []string
+}
+
+// The example data center: small, and like a real one.
+var (
+	folders = []string{"Berlin", "Berlin/Rack 1", "Berlin/Rack 2", "Vienna", "Vienna/Rack 1", "Lab"}
+	example = []host{
+		{"web-01", "Berlin/Rack 1", "prod", 10, 110, []string{"role:web", "os:ubuntu"}},
+		{"web-02", "Berlin/Rack 1", "prod", 11, 111, []string{"role:web", "os:ubuntu"}},
+		{"db-01", "Berlin/Rack 1", "prod", 12, 112, []string{"role:database"}},
+		{"db-02", "Berlin/Rack 2", "prod", 13, 113, []string{"role:database"}},
+		{"cache-01", "Berlin/Rack 2", "prod", 14, 114, []string{"role:cache"}},
+		{"mail-01", "Berlin/Rack 2", "prod", 15, 115, []string{"role:mail"}},
+		{"backup-01", "Vienna/Rack 1", "prod", 20, 120, []string{"role:backup"}},
+		{"monitor-01", "Vienna/Rack 1", "prod", 21, 0, []string{"role:monitoring"}},
+		{"web-staging-01", "Vienna/Rack 1", "staging", 30, 0, []string{"role:web"}},
+		{"db-staging-01", "Vienna/Rack 1", "staging", 31, 0, []string{"role:database"}},
+		{"build-01", "Lab", "lab", 40, 0, []string{"role:ci"}},
+		{"build-02", "Lab", "lab", 41, 0, []string{"role:ci"}},
+		{"test-vm-01", "Lab", "lab", 42, 0, nil},
+	}
+)
+
+func secret() string { return "demo-" + rand.Text() }
+
+func seed(ctx context.Context, o seedOptions) error {
+	base, err := local(o.url)
+	if err != nil {
+		return err
+	}
+	c := &client{base: base}
+	l := login{URL: base, Username: "demo", Password: secret()}
+	if err := c.call(ctx, "POST", "/api/setup", map[string]string{"token": o.token, "username": l.Username, "password": l.Password, "vaultPassphrase": secret()}, nil); err != nil {
+		return fmt.Errorf("setting up: %w", err)
+	}
+	var s struct {
+		CSRF string `json:"csrfToken"`
+	}
+	if err := c.call(ctx, "GET", "/api/session", nil, &s); err != nil {
+		return err
+	}
+	c.csrf = s.CSRF
+	var ws id
+	if err := c.call(ctx, "POST", "/api/admin/workspaces", map[string]string{"name": "Example GmbH"}, &ws); err != nil {
+		return err
+	}
+	if err := c.call(ctx, "PUT", "/api/admin/workspaces/"+ws.ID+"/members/"+l.Username, map[string]string{"role": "admin"}, nil); err != nil {
+		return err
+	}
+	l.Workspace = ws.ID
+	data, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(o.save, data, 0o600); err != nil {
+		return err
+	}
+	at := "/api/workspaces/" + ws.ID
+	ids := map[string]string{}
+	mkdir := func(path string) error {
+		parent, name := "", path
+		if i := strings.LastIndex(path, "/"); i > 0 {
+			parent, name = path[:i], path[i+1:]
+		}
+		in := map[string]any{"name": name}
+		if parent != "" {
+			in["parentId"] = ids[parent]
+		}
+		var f id
+		err := c.call(ctx, "POST", at+"/folders", in, &f)
+		ids[path] = f.ID
+		return err
+	}
+	for _, f := range folders {
+		if err := mkdir(f); err != nil {
+			return err
+		}
+	}
+	all := example
+	for i := range o.hosts {
+		// 50 hosts in a rack, 10 racks in a room.
+		room, rack := fmt.Sprintf("Room %02d", i/500+1), ""
+		rack = fmt.Sprintf("%s/Rack %02d", room, i/50+1)
+		for _, f := range []string{room, rack} {
+			if ids[f] == "" {
+				if err := mkdir(f); err != nil {
+					return err
+				}
+			}
+		}
+		env := []string{"prod", "prod", "staging", "lab"}[i%4]
+		all = append(all, host{fmt.Sprintf("node-%04d", i+1), rack, env, i%60 + 1, 0, []string{"role:" + []string{"web", "db", "worker"}[i%3], fmt.Sprintf("batch:%d", i/100)}})
+	}
+	user, password, live := strings.Cut(o.ssh, ":")
+	profile := ""
+	if live {
+		var p id
+		if err := c.call(ctx, "POST", at+"/credential-profiles", map[string]string{"name": "Linux admin", "kind": "ssh", "secretType": "password", "username": user, "secret": password}, &p); err != nil {
+			return err
+		}
+		profile = p.ID
+	}
+	if err := c.call(ctx, "PUT", at+"/server-tools-policy", map[string]string{"mode": "change"}, nil); err != nil {
+		return err
+	}
+	start := time.Now()
+	for i, h := range all {
+		eps := []endpoint{}
+		if h.ssh > 0 {
+			eps = append(eps, endpoint{Kind: "ssh", Address: fmt.Sprintf("192.0.2.%d", h.ssh), Port: 22})
+		}
+		if h.bmc > 0 {
+			eps = append(eps, endpoint{Kind: "bmc", Address: fmt.Sprintf("198.51.100.%d", h.bmc), Port: 443})
+		}
+		settings := map[string]any{"environment": h.env}
+		if profile != "" {
+			settings["ssh_credential_profile"] = profile
+		}
+		in := map[string]any{"name": h.name, "folderId": ids[h.folder], "endpoints": eps, "settings": settings}
+		if h.tags != nil {
+			in["tags"] = h.tags
+		}
+		var made struct {
+			id
+			Endpoints []endpoint `json:"endpoints"`
+		}
+		if err := c.call(ctx, "POST", at+"/hosts", in, &made); err != nil {
+			return fmt.Errorf("adding %s: %w", h.name, err)
+		}
+		if live && (i < len(example) || i < len(example)+200) {
+			if err := trust(ctx, c, at, made.ID, made.Endpoints[0].ID); err != nil {
+				fmt.Fprintf(os.Stderr, "demo: %s: %v\n", h.name, err)
+			}
+		}
+	}
+	fmt.Printf("%d hosts in %s. The login is in %s.\n", len(all), time.Since(start).Round(time.Millisecond), o.save)
+	return nil
+}
+
+// trust fetches a host's key and confirms it.
+func trust(ctx context.Context, c *client, at, hostID, endpointID string) error {
+	path := at + "/hosts/" + hostID + "/endpoints/" + endpointID + "/host-key"
+	if err := c.call(ctx, "POST", path+"/scan", nil, nil); err != nil {
+		return err
+	}
+	var k struct {
+		Pending *struct {
+			Fingerprint string `json:"fingerprint"`
+		} `json:"pending"`
+	}
+	if err := c.call(ctx, "GET", path, nil, &k); err != nil {
+		return err
+	}
+	if k.Pending == nil {
+		return errors.New("no key to confirm")
+	}
+	return c.call(ctx, "POST", path+"/confirm", map[string]string{"fingerprint": k.Pending.Fingerprint}, nil)
+}
