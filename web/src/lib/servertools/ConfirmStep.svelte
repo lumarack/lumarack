@@ -5,7 +5,7 @@
   same dialog, unless sudo is on (R0.16). The server asks for all of it again.
 -->
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import type { ApiResult } from '../api';
   import Button from '../components/Button.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -52,6 +52,14 @@
   const blocked = $derived(root && ctx.root.state === 'blocked' ? ctx.root.reason : '');
   const ready = $derived(complete && (!needsProd || typed.trim() === hostName) && (!why || understood) && (!needsPassword || password !== '') && !blocked);
 
+  /** The dialog went with its page while the host was asked. */
+  let gone = false;
+  onDestroy(() => {
+    gone = true;
+    pending = false; // nothing here can end it any more
+    password = typed = '';
+  });
+
   // The page is left: nothing typed stays behind it, and the question goes.
   $effect(() => {
     if (ctx.onScreen) return;
@@ -89,6 +97,7 @@
         error = failureText(sudo);
         return;
       }
+      if (gone) return; // nothing is changed that nobody sees any more
       if (!ctx.onScreen) {
         pending = false;
         error = 'You left the page. Nothing was changed.';
@@ -117,7 +126,7 @@
 <form class="lr-dialog__form" onsubmit={go}>
   <dl class="st-facts">
     <dt>Host</dt>
-    <dd>{hostName} {#if needsProd}<EnvironmentTag environment="prod" />{/if}</dd>
+    <dd>{hostName} <EnvironmentTag environment={needsProd ? 'prod' : ctx.environment} /></dd>
     <dt>What</dt>
     <dd class="mono-small">{object}</dd>
     <dt>Command</dt>

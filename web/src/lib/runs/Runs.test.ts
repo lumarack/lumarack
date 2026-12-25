@@ -46,6 +46,7 @@ function routes(extra: Record<string, Reply | Reply[]> = {}, runFleet = true) {
   return fakeServer({
     'GET /api/session': { status: 200, body: operator },
     'GET /api/workspaces': workspaces(runFleet),
+    'GET /api/workspaces/w1/hosts?limit=100': { status: 200, body: { hosts: [], next: null } },
     'GET /api/workspaces/w1/folders': { status: 200, body: { folders: [] } },
     'GET /api/workspaces/w1/smart-folders': { status: 200, body: { smartFolders: [] } },
     'GET /api/workspaces/w1/hosts/h1': {
@@ -278,6 +279,8 @@ describe('run command from a macro (T9.5)', () => {
         options: { macro: { id: mid, revision: 3 } },
       }),
     );
+    // The command is locked until the first preview has arrived.
+    await screen.findByRole('button', { name: 'Preview hosts' });
     await type(screen.getByLabelText('Command'), 'systemctl restart sshd');
     expect(screen.getByText(/runs as your own command/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview hosts' }));

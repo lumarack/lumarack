@@ -102,6 +102,9 @@ type authHandlers struct {
 	// onLogout, when set, ends what belongs to the session named by its
 	// token's hash (its terminals).
 	onLogout func(sessionRef string)
+	// onRenew, when set, forgets what waits for a session that a password change
+	// replaced.
+	onRenew func(sessionRef string)
 	// secondFactor answers a login that needs its second step.
 	secondFactor func(ctx context.Context, w http.ResponseWriter, c *auth.Challenge)
 	// authz tells the page whether to show administration.

@@ -73,6 +73,7 @@ const (
 	// waits for its turn, and tickFor how long one tick begins checks.
 	maxRefused   = 2
 	turnWait     = 4 * time.Second
+	recordWait   = 10 * time.Second
 	tickFor      = 2 * time.Minute
 	loginFresh   = 2 * Interval
 	auditTimeout = 5 * time.Second
@@ -247,6 +248,8 @@ type Service struct {
 	loginMu sync.Mutex
 	logins  map[string]*login
 	turn    time.Duration
+	// recordFor is how long the database may take to keep a result.
+	recordFor time.Duration
 	// steady is since when a workspace's rounds run without a gap, and behind
 	// whether it was told that they cannot keep up.
 	steady map[string]time.Time
@@ -269,7 +272,7 @@ func New(cfg Config) *Service {
 	if cfg.Jitter == nil {
 		cfg.Jitter = jitter
 	}
-	return &Service{cfg: cfg, slots: make(chan struct{}, maxAtOnce), busy: map[string]bool{}, logins: map[string]*login{}, turn: turnWait,
+	return &Service{cfg: cfg, slots: make(chan struct{}, maxAtOnce), busy: map[string]bool{}, logins: map[string]*login{}, turn: turnWait, recordFor: recordWait,
 		steady: map[string]time.Time{}, behind: map[string]bool{},
 		spoken: map[string]time.Time{}, counts: map[string]*count{}}
 }

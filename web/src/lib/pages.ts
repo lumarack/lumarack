@@ -20,7 +20,7 @@ import Users from '@lucide/svelte/icons/users';
 
 export const pages = {
   hosts: { href: '/', label: 'Hosts', icon: Server },
-  overview: { href: '/overview', label: 'Overview', icon: Gauge },
+  overview: { href: '/overview', label: 'Host status', icon: Gauge },
   credentials: { href: '/credentials', label: 'Credential profiles', icon: KeyRound },
   discovery: { href: '/discovery', label: 'Discover devices', icon: Radar },
   runs: { href: '/runs', label: 'Run command', icon: SquareTerminal },

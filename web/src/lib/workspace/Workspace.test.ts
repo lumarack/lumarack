@@ -271,7 +271,7 @@ describe('workspace', () => {
     await tree();
     expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
     expect(itemNames(await openMenu('Tools'))).toEqual(['Export workspace…']);
-    expect(itemNames(await openMenu('Actions for Paris'))).toEqual(['Fleet status']);
+    expect(itemNames(await openMenu('Actions for Paris'))).toEqual(['Hardware status']);
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     item('Paris').focus();
     await key('F2');
@@ -326,16 +326,16 @@ describe('workspace', () => {
     await tree();
     await fireEvent.click(item('Unfiled'));
     const aside = screen.getByRole('complementary', { name: 'Detail' });
-    await fireEvent.click(within(aside).getByRole('button', { name: 'Fleet status' }));
-    expect(await screen.findByRole('heading', { name: 'Fleet status: Unfiled' })).toBeInTheDocument();
+    await fireEvent.click(within(aside).getByRole('button', { name: 'Hardware status' }));
+    expect(await screen.findByRole('heading', { name: 'Hardware status: Unfiled' })).toBeInTheDocument();
     expect(await screen.findByText('No hosts here.')).toBeInTheDocument();
     expect(document.querySelector('section[aria-label="Tabs"]')).toHaveAttribute('hidden');
 
     await fireEvent.click(item('Smart folders'));
     await fireEvent.click(await screen.findByRole('treeitem', { name: /Racked/ }));
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    await fireEvent.click(await screen.findByRole('option', { name: 'Show fleet status of Racked' }));
-    expect(await screen.findByRole('heading', { name: 'Fleet status: Racked' })).toBeInTheDocument();
+    await fireEvent.click(await screen.findByRole('option', { name: 'Show hardware status of Racked' }));
+    expect(await screen.findByRole('heading', { name: 'Hardware status: Racked' })).toBeInTheDocument();
     await waitFor(() => expect(server.calls.some((c) => c.path === `${ws}/smart-folders/s1/hosts?limit=1000`)).toBe(true));
     expect(await screen.findByRole('button', { name: 'db-01' })).toBeInTheDocument();
   });

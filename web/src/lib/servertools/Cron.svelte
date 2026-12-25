@@ -5,6 +5,7 @@
 <script lang="ts">
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onMount } from 'svelte';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { diffLines } from '../runbooks/diff';
@@ -71,20 +72,23 @@
 
   async function edit(line: JobLine | null) {
     notice = '';
+    const mine = question();
     const prod = await ctx.prod();
-    if (tab) editing = { line, tab, prod };
+    if (tab && mine()) editing = { line, tab, prod };
   }
 
   async function ask(kind: 'remove' | 'off' | 'on', line: JobLine) {
     notice = '';
+    const mine = question();
     const prod = await ctx.prod();
-    if (tab) change = { kind, line, tab, prod };
+    if (tab && mine()) change = { kind, line, tab, prod };
   }
 
   async function askUndo() {
     notice = '';
+    const mine = question();
     const prod = await ctx.prod();
-    if (tab) change = { kind: 'undo', tab, prod };
+    if (tab && mine()) change = { kind: 'undo', tab, prod };
   }
 
   async function apply(confirm: Confirm) {
@@ -172,7 +176,7 @@
       {@const strange = tab.lines.filter((l) => l.kind === 'unknown')}
       {#if jobs.length}
         <div class="st-cq">
-          <table class="lr-hosttable st-table">
+          <table class="lr-hosttable st-table st-table--wide">
             <thead>
               <tr><th scope="col">Job</th><th scope="col">When</th><th scope="col">Next run</th><th scope="col">Last run</th><th scope="col"><span class="lr-visually-hidden">Actions</span></th></tr>
             </thead>

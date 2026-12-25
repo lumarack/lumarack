@@ -119,7 +119,7 @@ An encrypted backup that is restored with a new passphrase has no recovery key: 
 Changing the passphrase or revoking the recovery key does not change the key that encrypts the stored passwords. If an old passphrase, recovery key or key file may be in the wrong hands, make a **new data key**: **Administration**, **Vault**, **Make a new data key**. It needs the current passphrase.
 
 - Lumarack first makes a backup, then encrypts everything stored again in one step. If anything fails, nothing has changed.
-- If you had a recovery key, it stops working and you get a new one, shown once.
+- If you had a recovery key, it stops working and you get a new one, shown once. With many stored passwords this can take longer than half a minute: leave the page open. If the new key never reached the page, the Vault page says so; make another one there.
 - The passphrase stays the same; key file and system keychain go on working. If their key cannot be read, Lumarack asks whether to give it up.
 - **What it cannot do:** a copy of the database that somebody made before, and every old backup, still opens with the old secrets and still holds the old passwords. If somebody may have such a copy, change the passwords on your devices, too.
 - Delete the backup from before, and older ones, once everything works. Keep the old secrets as long as you keep old backups.

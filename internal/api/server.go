@@ -299,6 +299,10 @@ type Server struct {
 	handler http.Handler
 	// confirmed are the sessions whose user just proved again who they are.
 	confirmed *confirmations
+	// dropRekey forgets the answer of a new data key that nobody fetched.
+	dropRekey func()
+	// endRekey does so for one session, at its logout.
+	endRekey func(session string)
 	// tickets are the desktop's socket tickets (T8.D2).
 	tickets *socketTickets
 	// forwards are the desktop's running port forwards (T8.D2).
@@ -449,11 +453,13 @@ func (s *Server) routes() http.Handler {
 	rt.origins = s.origins
 	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
+	ah.onRenew = func(ref string) { s.endRekey(ref) }
 	ah.onLogout = func(ref string) {
 		if s.cfg.ServerTools != nil {
 			go s.cfg.ServerTools.EndSession(ref)
 		}
 		s.confirmed.drop(ref)
+		s.endRekey(ref)
 		s.terminals.closeSession(ref)
 		s.endAssistant(ref)
 		wait := s.jobs.EndSession(ref)
@@ -468,6 +474,7 @@ func (s *Server) routes() http.Handler {
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
 	vh.keys = s.cfg.VaultKeys
 	vh.register(rt)
+	s.dropRekey, s.endRekey = vh.rekeys.drop, vh.rekeys.dropSession
 	tf := newTOTPHandlers(s.cfg.TwoFactor, s.cfg.TOTPPolicy, s.cfg.TOTPEnrolment, ah, vh, s.cfg.RBAC, s.logger, s.cfg.Now)
 	ah.secondFactor = tf.challenge
 	tf.register(rt)
@@ -688,6 +695,7 @@ func (s *Server) routes() http.Handler {
 // dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
 	s.confirmed.drop(ref)
+	s.dropRekey()
 	s.closeTools(ref)
 	if s.tickets != nil {
 		s.tickets.clear()

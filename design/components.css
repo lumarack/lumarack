@@ -2,7 +2,7 @@
 .lr-root, .lr-btn, .lr-badge, .lr-env, .lr-input, .lr-hostrow, .lr-tree, .lr-dialog { font-family: var(--font-sans); box-sizing: border-box; }
 
 /* Button */
-.lr-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); border: 1px solid transparent; font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; background: var(--bg-100); color: var(--ink-100); }
+.lr-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); border: 1px solid transparent; font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; background: var(--bg-100); color: var(--ink-100); /* Its words stay whole, also in a table whose names may break anywhere. */ overflow-wrap: normal; }
 .lr-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lr-btn:disabled, .lr-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .lr-btn--primary { background: var(--accent); color: var(--on-accent); }
@@ -80,6 +80,10 @@
 .lr-hostrow__meta { color: var(--ink-200); font-size: 12px; }
 
 /* Tree (organization). Rows are flat treeitems; depth comes from aria-level, so no inline style is needed. Deeper levels keep the level-12 indent. */
+/* A link in a text. Links that look like buttons have a class of their own. */
+a:not([class*="lr-"]) { color: var(--accent-text); }
+a:not([class*="lr-"]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+
 .lr-tree { display: flex; flex-direction: column; flex: 1 0 auto; padding-bottom: var(--space-8); color: var(--ink-100); font-size: 14px; line-height: 20px; }
 .lr-tree:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lr-tree__item { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2); border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; color: var(--ink-100); }
@@ -135,6 +139,7 @@
 
 /* Dialog: a modal panel over a dimmed backdrop. */
 .lr-backdrop { position: fixed; inset: 0; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; padding: var(--space-12) var(--space-4); background: color-mix(in srgb, var(--bg-000) 70%, transparent); z-index: 10; }
+.lr-backdrop[data-top] { z-index: 11; }
 .lr-dialog { display: flex; flex-direction: column; gap: var(--space-4); width: 100%; max-width: 28rem; padding: var(--space-6); background: var(--bg-100); color: var(--ink-100); border: 1px solid var(--border-100); border-radius: var(--radius-lg); box-shadow: var(--shadow-popover); }
 .lr-dialog--wide { max-width: 44rem; }
 .lr-dialog__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }

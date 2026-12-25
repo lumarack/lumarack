@@ -232,11 +232,14 @@ const (
 		`for x in $(grep -l -x unattended-upgr /proc/[0-9]*/comm 2>/dev/null </dev/null); do ` +
 		`grep -q -a -F unattended-upgrade-shutdown "${x%comm}cmdline" 2>/dev/null </dev/null || return 0; done; return 1; }; `
 
-	toolUpdates = toolOpen + toolUpdateUnit +
+	toolUpdates = toolOpen + toolUpdateUnit + toolAtWork +
 		`y=yes; o=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null </dev/null) || y=no; part "$(printf "%s" "$o" | head -c 1500000)"; k known "$y"; ` + toolRestart +
 		`t=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists; do x=$(stat -c %Y "$f" 2>/dev/null || echo 0); ` +
 		`if [ "$x" -gt "$t" ]; then t=$x; fi; done; k listed "$t"; k broken "$(ls /var/lib/dpkg/updates 2>/dev/null | head -n 1)"; ` +
 		`p=no; [ -d /run/systemd/system ] && command -v systemd-run >/dev/null && p=yes; k units "$p"; ` +
+		// Without D-Bus systemd does not tell of the unit: then only this knows an
+		// installation that is under way from one that was cut off.
+		`p=no; atwork && p=yes; k atwork "$p"; ` +
 		`echo "@@LRT:unit@@"; systemctl show --no-pager -p LoadState -p ActiveState -p Result -p ExecMainStatus -p Description ` +
 		`-p ExecMainStartTimestamp -- "$U" </dev/null 2>/dev/null | head -c 4000; ` +
 		`echo "@@LRT:history@@"; tail -c 200000 /var/log/apt/history.log 2>/dev/null; end 0` + toolClose

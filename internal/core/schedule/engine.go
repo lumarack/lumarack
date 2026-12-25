@@ -106,6 +106,7 @@ func (s *Service) due(ctx context.Context, x Schedule, now time.Time) error {
 	case !waiting && behind > late:
 		why = Missed
 	}
+	var err error
 	if why == "" {
 		if st, err := s.cfg.Vault.Status(ctx); err != nil {
 			return fmt.Errorf("reading vault status: %w", err)
@@ -113,9 +114,11 @@ func (s *Service) due(ctx context.Context, x Schedule, now time.Time) error {
 			return nil // until it is late: then it was missed
 		}
 	}
-	next, err := following(x, now)
-	if err != nil {
-		return s.end(ctx, x, now, NoTime)
+	next := ""
+	if x.Once == "" {
+		if next, err = following(x, now); err != nil {
+			return s.end(ctx, x, now, NoTime)
+		}
 	}
 	entry, err := s.claim(ctx, x, next)
 	if err != nil || entry == 0 {
@@ -148,10 +151,15 @@ func (s *Service) due(ctx context.Context, x Schedule, now time.Time) error {
 }
 
 // claim plans the time after this one and notes the attempt, unless x is not
-// any more what the tick read. It returns the note's number, or 0.
+// any more what the tick read. It returns the note's number, or 0. One that
+// runs once has no next time: it is over from here on, whatever happens (T216).
 func (s *Service) claim(ctx context.Context, x Schedule, next string) (entry int64, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE run_schedules SET next_at = ? WHERE id = ? AND state = 'active' AND next_at = ? AND updated_at = ?`, next, x.ID, x.next, x.updated)
+		q, args := `UPDATE run_schedules SET next_at = ? WHERE id = ? AND state = 'active' AND next_at = ? AND updated_at = ?`, []any{next, x.ID, x.next, x.updated}
+		if x.Once != "" {
+			q, args = `UPDATE run_schedules SET next_at = NULL, state = 'paused', reason = ? WHERE id = ? AND state = 'active' AND next_at = ? AND updated_at = ?`, []any{Done, x.ID, x.next, x.updated}
+		}
+		res, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("planning the next run: %w", err)
 		}
@@ -179,7 +187,11 @@ func (s *Service) unclaim(ctx context.Context, x Schedule, next string, entry in
 		if _, err := tx.ExecContext(ctx, `DELETE FROM run_schedule_log WHERE id = ?`, entry); err != nil {
 			return fmt.Errorf("recording a schedule's run: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET next_at = ? WHERE id = ? AND state = 'active' AND next_at = ? AND updated_at = ?`, x.next, x.ID, next, x.updated); err != nil {
+		q, args := `UPDATE run_schedules SET next_at = ? WHERE id = ? AND state = 'active' AND next_at = ? AND updated_at = ?`, []any{x.next, x.ID, next, x.updated}
+		if x.Once != "" {
+			q, args = `UPDATE run_schedules SET next_at = ?, state = 'active', reason = '' WHERE id = ? AND state = 'paused' AND reason = ? AND updated_at = ?`, []any{x.next, x.ID, Done, x.updated}
+		}
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return fmt.Errorf("planning the next run: %w", err)
 		}
 		return nil
@@ -366,7 +378,8 @@ func (s *Service) RunNow(ctx context.Context, c fleet.Caller, ws, scheduleID str
 func (s *Service) noteRun(ctx context.Context, x Schedule, entry int64, run string) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET last_run_id = ? WHERE id = ?`, run, x.ID); err != nil {
+		// One that missed its only time and is run by hand has run.
+		if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET last_run_id = ?1, reason = CASE WHEN once <> '' AND state = 'paused' AND reason <> '' THEN ?3 ELSE reason END WHERE id = ?2`, run, x.ID, Done); err != nil {
 			return fmt.Errorf("recording a schedule's run: %w", err)
 		}
 		var over int
@@ -420,6 +433,11 @@ func (s *Service) skipped(ctx context.Context, x Schedule, now time.Time, entry 
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE run_schedule_log SET result = ? WHERE id = ?`, why, entry); err != nil {
 			return fmt.Errorf("recording a skipped run: %w", err)
+		}
+		if x.Once != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET reason = ? WHERE id = ? AND state = 'paused' AND reason = ? AND updated_at = ?`, why, x.ID, Done, x.updated); err != nil {
+				return fmt.Errorf("recording a skipped run: %w", err)
+			}
 		}
 		if err := s.trim(ctx, tx, x.ID); err != nil {
 			return err
@@ -524,11 +542,56 @@ func (s *Service) Ended(ctx context.Context, e fleet.Ended) {
 // Recover notes the runs that a crash or shutdown cut off, whose end nobody
 // told. Call it once, after the run engine has marked them.
 func (s *Service) Recover(ctx context.Context) error {
+	if err := s.recoverOnce(ctx); err != nil {
+		return err
+	}
 	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE run_schedule_log SET result = 'cancelled' WHERE result = 'running'
 		AND run_id NOT IN (SELECT id FROM fleet_runs WHERE status = 'running')`); err != nil {
 		return fmt.Errorf("repairing the schedules' history: %w", err)
 	}
 	return nil
+}
+
+// recoverOnce finds those whose only time was taken when the program ended, before
+// anything started: they did not run, and must not say that they did (T216).
+func (s *Service) recoverOnce(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM run_schedules s LEFT JOIN users u ON u.id = s.owner_id
+			WHERE s.once <> '' AND s.state = 'paused' AND s.reason = ? AND EXISTS (SELECT 1 FROM run_schedule_log l WHERE l.result = 'running' AND l.run_id = ''
+			AND l.id = (SELECT max(id) FROM run_schedule_log WHERE schedule_id = s.id)
+			-- A run that began right before the end has its own row, only its name was not noted yet.
+			AND NOT EXISTS (SELECT 1 FROM fleet_runs r WHERE r.schedule_id = s.id AND substr(r.started_at, 1, 19) >= substr(l.at, 1, 19)))`, Done)
+		if err != nil {
+			return fmt.Errorf("repairing schedules: %w", err)
+		}
+		var cut []Schedule
+		for rows.Next() {
+			x, err := scan(rows)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("repairing schedules: %w", err)
+			}
+			cut = append(cut, x)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("repairing schedules: %w", err)
+		}
+		for _, x := range cut {
+			if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET reason = ? WHERE id = ?`, Failed, x.ID); err != nil {
+				return fmt.Errorf("repairing schedules: %w", err)
+			}
+			ev := s.event(ActionSkip, "", x.WorkspaceID, x.ID)
+			ev.Result = "failure"
+			ev.Details["name"], ev.Details["owner"], ev.Details["reason"], ev.Details["once"] = x.Name, x.OwnerID, Failed, x.Once
+			if err := s.cfg.Audit.AppendTx(ctx, tx, ev); err != nil {
+				return err
+			}
+			if err := s.tell(ctx, tx, x, s.cfg.Now(), "did not run, because "+words[Failed]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Restored stops every schedule of a database that came from a backup: the

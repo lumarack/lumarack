@@ -5,14 +5,14 @@
   a typing error stays, to be corrected), and when the page goes.
 -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { errorText, getApi, type ApiError } from '../api';
   import { newPassphraseError, passphraseHelp } from '../auth/passphrase';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import RecoveryKeyDialog from './RecoveryKeyDialog.svelte';
   import NewDataKey from './NewDataKey.svelte';
-  import { changePassphrase, createRecoveryKey, recoveryStatus, revokeRecoveryKey } from './vault-api';
+  import { changePassphrase, createRecoveryKey, recoveryShown, recoveryStatus, revokeRecoveryKey, waitingDataKey } from './vault-api';
 
   const api = getApi();
   let alive = true;
@@ -56,6 +56,15 @@
 
   /** Whether a recovery key exists; null until known. */
   let exists = $state<boolean | null>(null);
+  /** The database file still waits to be cleaned of old rows. */
+  let cleaning = $state(false);
+  /** The old recovery key is dead, and nobody was shown the new one. */
+  let unseen = $state(false);
+  /** The data key whose recovery key nobody was shown, or 0. */
+  let waiting = 0;
+  /** A new data key is being made in the dialog below. */
+  let making = $state(false);
+  let lookAgain: ReturnType<typeof setTimeout> | undefined;
   let proof = $state('');
   let keyError = $state('');
   let keyNotice = $state('');
@@ -63,11 +72,34 @@
   /** A new recovery key, on screen once. */
   let shown = $state('');
 
+  /** The key of a new data key is on screen from here on, and the server hears so. */
+  function show(key: string, number: number) {
+    shown = key;
+    unseen = false;
+    void tick().then(() => {
+      if (alive && shown === key) void recoveryShown(api, number);
+    });
+  }
+
   async function load() {
     const res = await recoveryStatus(api);
     if (!alive) return;
-    if (res.ok) exists = res.data.exists;
-    else keyError = why(res);
+    if (res.ok) {
+      exists = res.data.exists;
+      cleaning = res.data.cleaning === true;
+      unseen = res.data.unseen === true && !shown && !making;
+      waiting = res.data.number ?? 0;
+      if (unseen && !shown) {
+        // Its answer may still wait for this sign-in.
+        const late = await waitingDataKey(api);
+        if (!alive) return;
+        if (late?.recoveryKey) {
+          show(late.recoveryKey, late.number);
+        }
+      }
+      clearTimeout(lookAgain);
+      if (cleaning) lookAgain = setTimeout(() => void load(), 15_000);
+    } else keyError = why(res);
   }
 
   async function create(event: SubmitEvent) {
@@ -82,7 +114,8 @@
     keyBusy = false;
     if (res.ok) {
       exists = true;
-      shown = res.data;
+      if (waiting) show(res.data, waiting);
+      else shown = res.data;
     } else keyError = why(res);
   }
 
@@ -99,12 +132,14 @@
     keyBusy = false;
     if (res.ok) {
       exists = false;
+      unseen = false;
       keyNotice = 'The recovery key was revoked.';
     } else keyError = why(res);
   }
 
   onDestroy(() => {
     alive = false;
+    clearTimeout(lookAgain);
     current = key = first = again = proof = shown = '';
   });
 
@@ -176,6 +211,11 @@
       There is no recovery key yet.
     {/if}
   </p>
+  {#if unseen}
+    <p class="lr-field__error" role="alert">
+      Your old recovery key does not work any more: a new data key replaced it, and the new one was never shown. Replace it here to get one that works.
+    </p>
+  {/if}
   {#if exists !== null}
     <form class="lr-formrow" onsubmit={create} aria-label="Recovery key">
       <Input
@@ -195,7 +235,13 @@
   {#if keyError}<p class="lr-field__error" role="alert">{keyError}</p>{/if}
   {#if keyNotice}<p class="body" role="status">{keyNotice}</p>{/if}
 
-  <NewDataKey onRecoveryKey={(key) => (shown = key)} />
+  <NewDataKey bind:busy={making} onRecoveryKey={show} onDone={() => void load()} />
+  {#if cleaning}
+    <p class="body" role="status">
+      The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again by itself, also after a
+      restart. If this stays, check the free space on the disk.
+    </p>
+  {/if}
 </section>
 
 {#if shown}

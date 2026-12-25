@@ -128,11 +128,11 @@ func hostsQuery(extra string) string {
 	if extra != "" {
 		extra = " AND " + extra
 	}
-	return `WITH RECURSIVE tree (id, depth, visible, environment, environment_src, default_tags, default_tags_src) AS (
-			SELECT f.id, 1, ` + grantedSQL + `, ` + envTop + `, ` + tagsTop + `
+	return `WITH RECURSIVE tree (id, depth, path, visible, environment, environment_src, default_tags, default_tags_src) AS (
+			SELECT f.id, 1, f.name, ` + grantedSQL + `, ` + envTop + `, ` + tagsTop + `
 			FROM folders f WHERE f.workspace_id = ?1 AND f.parent_id IS NULL
 			UNION ALL
-			SELECT f.id, t.depth + 1, t.visible OR ` + grantedSQL + `, ` + envChild + `, ` + tagsChild + `
+			SELECT f.id, t.depth + 1, t.path || ' / ' || f.name, t.visible OR ` + grantedSQL + `, ` + envChild + `, ` + tagsChild + `
 			FROM folders f JOIN tree t ON f.parent_id = t.id
 			WHERE f.workspace_id = ?1 AND t.depth < ?2)
 		SELECT h.id, coalesce(h.folder_id, ''), h.name, h.icon, h.detected_icon, h.folder_id IS NULL OR t.id IS NOT NULL,

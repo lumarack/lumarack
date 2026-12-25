@@ -8,6 +8,7 @@
   import CircleX from '@lucide/svelte/icons/circle-x';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onMount, untrack } from 'svelte';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import SortHeader from '../components/SortHeader.svelte';
@@ -87,7 +88,9 @@
 
   async function ask(container: Container, action: string) {
     notice = '';
-    change = { container, action, prod: await ctx.prod() };
+    const mine = question();
+    const prod = await ctx.prod();
+    if (mine()) change = { container, action, prod };
   }
 
   function done(outcome: Outcome) {

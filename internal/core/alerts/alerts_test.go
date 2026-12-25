@@ -543,8 +543,9 @@ func TestLoginsOneByOne(t *testing.T) {
 		names = append(names, n)
 	}
 	e.on(names...)
-	e.s.Tick(t.Context())      // finds them
-	e.s.turn = 5 * time.Minute // a slow computer is no reason to come later
+	e.s.Tick(t.Context()) // finds them
+	// A slow computer is no reason to come later, or to give up on the database.
+	e.s.turn, e.s.recordFor = 5*time.Minute, 5*time.Minute
 	e.ssh.block = make(chan struct{})
 	most := func() int {
 		e.ssh.mu.Lock()

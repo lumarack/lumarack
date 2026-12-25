@@ -73,9 +73,9 @@ describe('start routing', () => {
     history.replaceState(null, '', '/?w=w1&host=h1');
     start();
     const nav = await screen.findByRole('navigation', { name: 'Sections' });
-    const link = within(nav).getByRole('link', { name: 'Credential profiles' });
+    const link = within(nav).getByRole('link', { name: 'Hosts' });
     await fireEvent.focus(link);
-    expect(link).toHaveAttribute('href', '/credentials?w=w1');
+    expect(link).toHaveAttribute('href', '/?w=w1');
     history.replaceState(null, '', '/');
   });
 
@@ -661,7 +661,8 @@ describe('discovery link', () => {
   it('is shown to an operator', async () => {
     fakeServer({ ...session, 'GET /api/workspaces': member('operator') });
     start();
-    expect(await screen.findByRole('link', { name: 'Discover devices' })).toHaveAttribute('href', '/discovery');
+    await screen.findByRole('link', { name: 'Run command' });
+    expect(within(await openMenu('More')).getByRole('menuitem', { name: 'Discover devices' })).toHaveAttribute('href', '/discovery');
   });
 
   it('counts new and changed devices of unopened scheduled runs, and counts again once one is opened (T9.8b)', async () => {
@@ -676,7 +677,7 @@ describe('discovery link', () => {
     start();
     expect(await screen.findByRole('link', { name: 'Discover devices 3 new' })).toHaveAttribute('href', '/discovery');
     window.dispatchEvent(new CustomEvent('lumarack:discovery-seen'));
-    expect(await screen.findByRole('link', { name: 'Discover devices' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Discover devices/ })).not.toBeInTheDocument());
   });
 
   it('is not shown to a viewer', async () => {
@@ -684,7 +685,7 @@ describe('discovery link', () => {
     start();
     await screen.findByRole('link', { name: 'Hosts' });
     await waitFor(() => expect(server.calls.some((c) => c.path === '/api/workspaces')).toBe(true));
-    expect(screen.queryByRole('link', { name: 'Discover devices' })).not.toBeInTheDocument();
+    expect(itemNames(await openMenu('More'))).not.toContain('Discover devices');
   });
 });
 
@@ -854,13 +855,13 @@ describe('user menu', () => {
     'GET /api/vault/status': unsealed,
     'GET /api/workspaces': { status: 200, body: { workspaces: [{ id: 'w1', name: 'Client A', role }] } },
   });
-  /** The menu once the role is read (the Discover link shows it was). */
+  /** The menu once the role is read (the Run command link shows it was). */
   async function menuOf(username: string) {
-    await screen.findByRole('link', { name: 'Discover devices' });
+    await screen.findByRole('link', { name: 'Run command' });
     return openMenu(username);
   }
   const sections = () => within(screen.getByRole('navigation', { name: 'Sections' })).getAllByRole('link').map((a) => a.textContent!.trim());
-  const links = ['Hosts', 'Overview', 'Credential profiles', 'Discover devices', 'Run command', 'Schedules', 'Recordings'];
+  const links = ['Hosts', 'Host status', 'Run command'];
 
   it('holds the account entries on the web, and only the section links stay in the bar', async () => {
     fakeServer(signedIn(operator, 'operator'));
@@ -878,7 +879,7 @@ describe('user menu', () => {
     fakeServer(signedIn(admin, 'admin'));
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Members', 'Alerts', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Account', 'Change password', 'Settings', 'Highlighting', 'Workspace settings', 'Members', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(within(menu).getByRole('menuitem', { name: 'Workspace settings' })).toHaveAttribute('href', '/workspace-settings?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Members' })).toHaveAttribute('href', '/members?w=w1');
     expect(within(menu).getByRole('menuitem', { name: 'Administration' })).toHaveAttribute('href', '/admin?w=w1');
@@ -893,7 +894,7 @@ describe('user menu', () => {
     });
     start();
     const menu = await menuOf('root-admin');
-    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Workspace settings', 'Alerts', 'Reports', 'Audit log', 'Administration', 'About']);
+    expect(itemNames(menu)).toEqual(['Settings', 'Highlighting', 'Workspace settings', 'Reports', 'Audit log', 'Administration', 'About']);
     expect(screen.getByRole('button', { name: 'Lock' })).toBeInTheDocument();
   });
 
@@ -922,6 +923,21 @@ describe('user menu', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
     expect(document.documentElement.dataset.theme).not.toBe(before);
     expect(await screen.findByRole('button', { name: 'Switch to light theme' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['admin', ['Schedules', 'Runbooks', 'Alerts', 'Credential profiles', 'Discover devices', 'Recordings']],
+    ['operator', ['Schedules', 'Runbooks', 'Credential profiles', 'Discover devices', 'Recordings']],
+    ['viewer', ['Credential profiles', 'Recordings']],
+  ])('keeps every other page under More for the role %s, with the open workspace', async (role, want) => {
+    history.replaceState(null, '', '/?w=w1');
+    fakeServer(signedIn(operator, role));
+    start();
+    await screen.findByRole('link', { name: role === 'viewer' ? 'Host status' : 'Run command' });
+    const menu = await openMenu('More');
+    expect(itemNames(menu)).toEqual(want);
+    expect(within(menu).getByRole('menuitem', { name: 'Recordings' })).toHaveAttribute('href', '/recordings?w=w1');
+    history.replaceState(null, '', '/');
   });
 
   it('marks the page on screen in the bar', async () => {

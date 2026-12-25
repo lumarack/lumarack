@@ -9,6 +9,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
@@ -57,11 +58,17 @@
     lock = res.ok ? res.data : null;
   }
 
+  // Off the screen the question ends, and when there is nothing to release.
+  $effect(() => {
+    if (!visible || (!lock && !busy)) untrack(() => (open = false));
+  });
+
   async function begin() {
     formError = '';
     message = '';
+    const mine = question();
     await beforeAsk?.();
-    open = true;
+    if (visible && mine()) open = true;
   }
 
   function close() {

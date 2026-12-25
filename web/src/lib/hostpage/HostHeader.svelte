@@ -16,7 +16,8 @@
   import type { HostPage } from './host-pages.svelte';
   import PowerMenu from './PowerMenu.svelte';
 
-  let { page, asking = $bindable(false) }: { page: HostPage; asking?: boolean } = $props();
+  /** visible: the page is on screen, not covered by another one. */
+  let { page, visible = true, asking = $bindable(false) }: { page: HostPage; visible?: boolean; asking?: boolean } = $props();
   const api = getApi();
 
   const tools = $derived(page.tools);
@@ -37,6 +38,10 @@
   const timer = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => clearInterval(timer));
 
+  $effect(() => {
+    if (!ctx) asking = false;
+  });
+
   async function off() {
     error = '';
     if (await tools.turnOffSudo()) said = 'The sudo password was forgotten.';
@@ -54,7 +59,7 @@
   }
 
   const user = $derived(o?.user ? `${o.user}@` : '');
-  const ctx = $derived(tools.context());
+  const ctx = $derived(tools.context({ onScreen: visible }));
 </script>
 
 <header class="host edge-{page.environment ?? 'none'}">
@@ -113,6 +118,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    align-content: flex-start;
     gap: var(--space-2) var(--space-3);
     padding: var(--space-3) var(--space-6);
     background: var(--bg-100);

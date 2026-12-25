@@ -108,7 +108,7 @@
 <section class="fleet" aria-labelledby="fleet-title">
   <header class="fleet-head">
     <Button variant="ghost" onclick={onBack}>{#snippet icon()}<ArrowLeft />{/snippet}Back to tabs</Button>
-    <h1 id="fleet-title" class="heading-2" tabindex="-1" bind:this={heading}>Fleet status: {sourceName(source)}</h1>
+    <h1 id="fleet-title" class="heading-2" tabindex="-1" bind:this={heading}>Hardware status: {sourceName(source)}</h1>
   </header>
 
   {#if phase === 'loading'}

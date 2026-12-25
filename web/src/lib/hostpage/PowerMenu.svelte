@@ -7,6 +7,7 @@
   import Power from '@lucide/svelte/icons/power';
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import { getApi } from '../api';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import MenuButton from '../components/MenuButton.svelte';
@@ -33,10 +34,19 @@
           : whyNot(ctx, true),
   );
 
+  // Without the connection the question is over: it must not come back by itself.
+  $effect(() => {
+    if (ctx) return;
+    ask = null;
+    pending = false;
+  });
+
   async function begin(off: boolean) {
     if (!ctx) return;
     notice = '';
+    const mine = question();
     const [prod, host] = await Promise.all([ctx.prod(), off ? getHost(api, page.workspace, page.hostId) : null]);
+    if (!mine() || !ctx) return;
     // What could not be read counts as no BMC: the stronger warning.
     ask = { off, prod, bmc: !!host?.ok && host.data.endpoints.some((e) => e.kind === 'bmc') };
   }

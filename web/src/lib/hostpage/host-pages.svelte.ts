@@ -31,7 +31,9 @@ export class HostPage implements HostTarget {
   hostName = $state('');
   environment = $state<Environment | null>(null);
   endpoint = $state('');
-  section = $state<Section>('overview');
+  #section = $state<Section>('overview');
+  /** The page beside this one (R0.18). They share the section and nothing else (T214). */
+  beside = $state.raw<HostPage | null>(null);
   /** The log another section asked for, and a count, so that the same one can be asked for again. */
   log = $state.raw<{ pick: LogPick; n: number } | null>(null);
   /** Services opens with only the failed ones; a count, as above. */
@@ -53,6 +55,16 @@ export class HostPage implements HostTarget {
     this.tools = new ToolsConnection(api, this, true);
   }
 
+  get section(): Section {
+    return this.#section;
+  }
+
+  /** Changes the section, and that of the page beside this one. */
+  set section(s: Section) {
+    this.#section = s;
+    if (this.beside) this.beside.#section = s;
+  }
+
   openLog(pick: LogPick) {
     this.log = { pick, n: (this.log?.n ?? 0) + 1 };
     this.section = 'logs';
@@ -63,29 +75,40 @@ export class HostPage implements HostTarget {
     return !['terminal', 'sftp', 'tools'].includes(kind) || endpointId === this.endpointId;
   }
 
-  /** Whether a tab belongs to this page: every pane of it is on its host. */
-  owns(tabs: TerminalTabs, tab: TerminalTab): boolean {
-    const panes = tabs.panesOf(tab).filter((p) => p.kind !== 'empty');
-    return panes.length > 0 && panes.every((p) => p.workspace === this.workspace && p.hostId === this.hostId && this.reaches(p.kind, p.endpointId)) && !panes.every((p) => p.kind === 'tools');
-  }
+}
 
-  /** Whether a tab of this page shows in the section: files alone are Files, all else is Terminal. */
-  shows(tabs: TerminalTabs, tab: TerminalTab, section: Section): boolean {
-    if (!isTabSection(section) || !this.owns(tabs, tab)) return false;
-    const files = tabs.panesOf(tab).every((p) => p.kind === 'sftp' || p.kind === 'empty');
-    return files === (section === 'files');
-  }
+/** Whether a tab belongs to pages on screen: every pane of it is on one of their hosts. */
+export function owned(pages: HostPage[], tabs: TerminalTabs, tab: TerminalTab): boolean {
+  const panes = tabs.panesOf(tab).filter((p) => p.kind !== 'empty');
+  return (
+    panes.length > 0 &&
+    panes.every((p) => pages.some((x) => p.workspace === x.workspace && p.hostId === x.hostId && x.reaches(p.kind, p.endpointId))) &&
+    !panes.every((p) => p.kind === 'tools')
+  );
+}
 
-  /** Tabs that hold a terminal or files of this host beside panes of other hosts. */
-  mixed(tabs: TerminalTabs): TerminalTab[] {
-    return tabs.tabs.filter((t) => !this.owns(tabs, t) && tabs.panesOf(t).some((p) => p.workspace === this.workspace && p.hostId === this.hostId && p.kind !== 'tools'));
-  }
+/** Whether a tab of these pages shows in the section: files alone are Files, all else is Terminal. */
+export function shows(pages: HostPage[], tabs: TerminalTabs, tab: TerminalTab, section: Section): boolean {
+  if (!isTabSection(section) || !owned(pages, tabs, tab)) return false;
+  const files = tabs.panesOf(tab).every((p) => p.kind === 'sftp' || p.kind === 'empty');
+  return files === (section === 'files');
+}
+
+/** Tabs that hold a terminal or files of these hosts beside panes of others. */
+export function mixed(pages: HostPage[], tabs: TerminalTabs): TerminalTab[] {
+  return tabs.tabs.filter(
+    (t) => !owned(pages, tabs, t) && tabs.panesOf(t).some((p) => p.kind !== 'tools' && pages.some((x) => p.workspace === x.workspace && p.hostId === x.hostId)),
+  );
 }
 
 export class HostPages {
   list = $state<HostPage[]>([]);
   /** The page on show, or null for the workspace. */
   current = $state<number | null>(null);
+  /** The two pages that stand side by side whenever one of them is on show (R0.18), left and right. */
+  pair = $state.raw<readonly [number, number] | null>(null);
+  /** The window has no room for two. */
+  narrow = $state(false);
   readonly #api: Api;
   #next = 1;
 
@@ -95,6 +118,32 @@ export class HostPages {
 
   get page(): HostPage | null {
     return this.list.find((p) => p.id === this.current) ?? null;
+  }
+
+  /** The pages on screen: none, one, or two side by side. */
+  shown = $derived.by((): HostPage[] => {
+    const page = this.page;
+    if (!page) return [];
+    if (this.narrow || !this.pair?.includes(page.id)) return [page];
+    return this.pair.map((id) => this.list.find((p) => p.id === id)).filter((p) => p !== undefined);
+  });
+
+  /** Puts another open page of the same workspace beside a page, in its section. */
+  setBeside(left: HostPage, right: HostPage): boolean {
+    if (left.id === right.id || left.workspace !== right.workspace) return false;
+    this.alone();
+    this.pair = [left.id, right.id];
+    left.beside = right;
+    right.beside = left;
+    right.section = left.section;
+    this.current = left.id;
+    return true;
+  }
+
+  /** Ends side by side; both pages stay open. */
+  alone() {
+    for (const p of this.list) p.beside = null;
+    this.pair = null;
   }
 
   /** Shows a host's page, opening it if it is not open. */
@@ -127,9 +176,15 @@ export class HostPages {
   close(id: number) {
     const i = this.list.findIndex((p) => p.id === id);
     if (i < 0) return;
+    const other = this.list[i].beside;
     this.list[i].tools.leave();
+    if (other) this.alone();
     this.list.splice(i, 1);
     if (this.current !== id) return;
+    if (other) {
+      this.current = other.id;
+      return;
+    }
     this.current = this.list[Math.min(i, this.list.length - 1)]?.id ?? null;
   }
 }

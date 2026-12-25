@@ -43,7 +43,8 @@ func VaultKeys(v *vault.Service, log *audit.Log, db *store.DB, backups *importex
 			return e.Name, err
 		},
 		// Beside the answer, which holds the new recovery key and must not wait.
-		After: func(context.Context) { c.kick() }})
+		After:    func(context.Context) { c.kick() },
+		Cleaning: c.waiting, DB: db.DB})
 	return s, c.close
 }
 
@@ -58,17 +59,23 @@ type compactor struct {
 	wg     sync.WaitGroup
 }
 
+// compactAgain is the longest pause between two tries. The first come soon: most
+// often somebody just read the old pages at that moment.
 const compactAgain = 10 * time.Minute
 
 func newCompactor(db *store.DB, logger *slog.Logger) *compactor {
 	ctx, stop := context.WithCancel(context.Background())
 	c := &compactor{db: db, logger: logger, wake: make(chan struct{}, 1), stop: stop}
 	c.wg.Go(func() {
+		pause := time.Second
 		for {
 			var again <-chan time.Time
 			if err := c.compact(ctx); err != nil && ctx.Err() == nil {
 				logger.Warn("the old rows stay in the database file until it can be written anew; it is tried again", "err", err)
-				again = time.After(compactAgain)
+				again = time.After(pause)
+				pause = min(2*pause, compactAgain)
+			} else {
+				pause = time.Second
 			}
 			select {
 			case <-ctx.Done():
@@ -91,6 +98,15 @@ func (c *compactor) kick() {
 func (c *compactor) close() {
 	c.stop()
 	c.wg.Wait()
+}
+
+// waiting reports whether the file still holds old rows.
+func (c *compactor) waiting(ctx context.Context) (bool, error) {
+	var n int
+	if err := c.db.QueryRowContext(ctx, `SELECT count(*) FROM vault_rekeys WHERE compacted = 0`).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading the state of the database file: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (c *compactor) compact(ctx context.Context) error {

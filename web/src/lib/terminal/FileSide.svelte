@@ -35,7 +35,7 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { crumbs, downloadHref, formatSize, formatTime, sftpChmod, type Row } from './files';
   import { isFile, opens, type Side, type SortKey } from './file-side.svelte';
-  import { credentialCodes, hostKeyCodes } from './session.svelte';
+  import { credentialCodes, hostKeyButton, hostKeyCodes } from './session.svelte';
 
   interface Props {
     side: Side;
@@ -478,7 +478,7 @@
       <div class="failed">
         <p class="small" role="alert">{errorText(failure)}</p>
         {#if onShowHostKey && failure.code && hostKeyCodes.includes(failure.code)}
-          <Button onclick={onShowHostKey}>Show host key</Button>
+          <Button onclick={onShowHostKey}>{hostKeyButton(failure.code)}</Button>
         {:else if onShowHostKey && failure.code && credentialCodes.includes(failure.code)}
           {#if onChangeLogin}
             <Button variant="primary" onclick={() => onChangeLogin(failure.code === 'auth_failed')}>

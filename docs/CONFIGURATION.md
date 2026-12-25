@@ -209,7 +209,7 @@ Terminal session recording (T8.D3) is off in every workspace until a workspace a
 
 ## Server tools
 
-A **host page** holds everything about one host in the full window: Overview, Terminal, Files, Docker, Services, Logs, Cron, Updates, Security check and BMC. Open it from the host's menu (**Open host page**), its details, the **Tools** menu, the toolbar of its terminal, or the command palette. Several can be open at once. Terminals and files opened there are ordinary tabs of the window: they stay connected when you change the section, the host or go back to **All hosts**. The smaller **Server tools** pane beside a terminal is still there. A double click on a host opens its terminal, as before.
+A **host page** holds everything about one host in the full window: Overview, Terminal, Files, Docker, Services, Logs, Cron, Updates, Security check and BMC. Open it from the host's menu (**Open host page**), its details, the **Tools** menu, the toolbar of its terminal, or the command palette. Several can be open at once, and the **+** after the last one opens another. Terminals and files opened there are ordinary tabs of the window: they stay connected when you change the section, the host or go back to **All hosts**. The smaller **Server tools** pane beside a terminal is still there. A double click on a host opens its terminal, as before.
 
 - **Off until a workspace admin turns it on** in **Workspace settings**, for viewing only or also for changes. Admins and operators may use it, folder members on the hosts they may connect to; viewers may not, because logs and cron jobs can hold secrets. What you may not do is shown, switched off, with the reason.
 - **It uses the host's saved login.** If the login is root, or `sudo` works without a password for every command, everything works at once. Otherwise see [Sudo](#sudo). Lumarack finds out with `sudo -n true`; for a user without any sudo rights this leaves a line in the host's log.
@@ -220,6 +220,7 @@ A **host page** holds everything about one host in the full window: Overview, Te
 - **Cron:** your login's own jobs, each with a sentence that says when it runs, the next five times in the server's time zone, and warnings about common mistakes. A job can have a name, which is kept in the crontab as a line `# Name: …` above it. **Last run** comes from the journal. Cron records that a job started, but on most systems not how it ended; Lumarack then says so. (On Debian and Ubuntu, `EXTRA_OPTS="-L 5"` in `/etc/default/cron` makes cron record failures.) You see the old and the new line before saving. If the crontab was changed elsewhere meanwhile, nothing is written. The content before the last change is kept on the host in `~/.lumarack-crontab.previous`, so you can also bring it back without Lumarack: `crontab ~/.lumarack-crontab.previous`. The system's jobs in `/etc/crontab` and `/etc/cron.d` are shown only.
 - **On prod hosts** every change asks you to type the host's name. Each change is in the audit log twice, before and after it runs; opened logs are recorded by name, never with their content.
 
+- **Side by side:** two hosts next to each other in the same section, for example Services or Logs; a change of the section changes both. Each keeps its own sudo, its own dialogs and its own confirmations, and every question names its host. Terminal and Files can open one tab with a pane for each host. It needs a window at least 1090 pixels wide; a narrower one shows one of them.
 - **Tables** sort by a column when you click its name; a second click turns the order around.
 - **Power** (at the top of the page, also under a narrow window's menu) restarts the server or shuts it down. It is always there; if you may not use it, it says why. Both need root and the usual confirmation. Before a shutdown Lumarack warns you when it knows no BMC for the host, because then nobody can switch the server on again from here.
 
@@ -263,15 +264,21 @@ The section **Security check** asks one server 16 common questions, when you cli
 - It is a list of common mistakes, not a proof that a server is safe. A firewall in front of the server and paid extended support are not visible to it.
 - **Save as CSV** and **Print** keep the result; Lumarack itself does not store it. That someone ran the check is in the audit log.
 
-## Overview
+## Finding hosts
 
-**Overview** in the main menu shows every host you may see in one table: its state, what is wrong, when it was last checked, and the hardware state from its BMC. Filter by state, name and environment, or sort by a column.
+The field above the host tree, the command palette (Ctrl+K) and every place that asks for hosts (Run command, runbooks, schedules, alerts, sudo, side by side) search in the same way: by a part of the **name**, of any **address** or host name, of a **tag** or of a **folder**. Several words must all match, such as `berlin web`. Upper and lower case do not matter. You find only hosts you may see.
+
+Where several hosts can be chosen, the list is there at once, 100 hosts at a time. Down and Up move, Enter takes the marked host, and **Select all shown** takes what is listed.
+
+## Host status
+
+**Host status** in the top bar (called Overview in 0.17) shows every host you may see in one table: its state, what is wrong, when it was last checked, and the hardware state from its BMC. Filter by state, name and environment, or sort by a column.
 
 States: **Problems**, **Could not be checked**, **Not sure** (the last answer is old, there is none yet, or something bad was seen only once), **OK**, and **Not checked** for hosts that nobody chose for [alerts](#alerts). Opening the page asks no host anything: it shows what the alerts found.
 
 ## Alerts
 
-Lumarack can look at hosts by itself and send a message when something is wrong. A workspace admin sets it up under **Alerts** in the user menu.
+Lumarack can look at hosts by itself and send a message when something is wrong. A workspace admin sets it up under **More**, **Alerts**.
 
 - **Off until you turn it on, and only on the hosts and folders you choose.** A chosen folder counts for hosts that are added to it later.
 - **Every 5 minutes** Lumarack logs in with the host's saved login and runs one of two fixed checks that only read and never use sudo. (If the saved login is root, they read as root.) The host's own log shows each login.
@@ -302,14 +309,15 @@ A webhook gets a `POST` with a JSON body. Use the **test** button to see its for
 
 ## Schedules
 
-**Schedules** in the main menu runs a command or a runbook at a set time, for example every night at 4.
+**More**, **Schedules** runs a command or a runbook at a set time, for example every night at 4, or **once** at a date and time.
 
 - **An admin allows the hosts first**, one by one, at the bottom of the page. Nothing is scheduled anywhere else.
 - **Preview first:** open **Run command** or a runbook, preview it, and choose **Schedule…**. What you confirmed is what runs: the same command on the same hosts and addresses. If anything of that changes, the runbook included, the schedule stops until someone looks at it and confirms again.
 - **It runs with your rights and stops when you lose them.** Nobody else can change what it does; admins can pause or delete it.
 - **It has no sudo password.** Commands that need root work only where the login is root or `sudo` asks for no password.
 - Times use the time zone you choose. The dialog says the time in words and shows the next runs. At most every 15 minutes.
-- **Missed times are not made up**, for example while Lumarack was closed or the vault sealed. The page says that a time was missed. A run never starts while the one before still runs.
+- **Once:** choose **Once** with a date, a time and a time zone. The past is refused, and so is a time that the change of the clock leaves out. Afterwards the schedule is **Done**: it stays in the list with its result until you delete it, and a new time turns it on again.
+- **Missed times are not made up**, for example while Lumarack was closed or the vault sealed; up to 3 minutes late still counts as on time. The page says that a time was missed. One that was to run once is then **Missed**, with **Run now** and **New time**. A run never starts while the one before still runs.
 - Results are kept like those of Run command. Channels of the [alerts](#channels) can get a message when a run fails.
 - At most 100 schedules for each workspace and 25 for each user.
 

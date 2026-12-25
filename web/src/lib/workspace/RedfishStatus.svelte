@@ -15,6 +15,7 @@
   import { untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import Badge from '../components/Badge.svelte';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import { getEndpointStatus, power, type Condition, type EndpointStatus, type Reading, type ResetType, type System } from '../redfish/api';
   import { resetLabel, resetSent } from '../redfish/power';
@@ -78,9 +79,15 @@
   /** Set when the panel goes away; a late 202 then starts no follow-up. */
   let destroyed = false;
 
+  // Off the screen a question ends: what it said may be old when it comes back.
+  $effect(() => {
+    if (!visible) untrack(() => (asking = null));
+  });
+
   async function ask(system: System, type: ResetType) {
+    const mine = question();
     await beforeAsk?.();
-    if (!destroyed) asking = { system, type };
+    if (!destroyed && visible && mine()) asking = { system, type };
   }
 
   function clearTimers() {
@@ -262,7 +269,7 @@
           {/if}
           {#if canPower(workspace.role)}
             {#key s.id}
-              <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} {beforeAsk} />
+              <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} {beforeAsk} {visible} />
             {/key}
           {/if}
           {@render conditions(`s${i}`, s.conditions)}

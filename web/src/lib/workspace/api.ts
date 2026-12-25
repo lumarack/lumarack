@@ -722,18 +722,14 @@ export async function subtreeHosts(api: Api, ws: string, folder: string): Promis
   return mapped(await api.send('POST', `${base(ws)}/hosts/filter?limit=${fleetLimit}`, body, isHostPage), toPage);
 }
 
-/** Hosts a palette search answers at most. */
-export const searchLimit = 20;
-
-/** The first hosts of the workspace whose name contains text, through the filter engine. */
-export async function searchHosts(api: Api, ws: string, text: string): Promise<ApiResult<HostPage>> {
-  const body = { filter: { field: 'name', op: 'contains', value: text } };
-  const path = `${base(ws)}/hosts/filter?limit=${searchLimit}`;
-  // The server honours the limit; the slice keeps the palette bounded anyway.
-  return mapped(await api.send('POST', path, body, isHostPage), (d) => {
-    const p = toPage(d);
-    return { ...p, hosts: p.hosts.slice(0, searchLimit) };
-  });
+/** A page of the hosts that match a filter of the server's filter engine, or of all hosts for null. */
+export async function filterHosts(api: Api, ws: string, filter: object | null, cursor: string | null, limit: number): Promise<ApiResult<HostPage>> {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (cursor) q.set('cursor', cursor);
+  const res = filter
+    ? await api.send('POST', `${base(ws)}/hosts/filter?${q}`, { filter }, isHostPage)
+    : await api.send('GET', `${base(ws)}/hosts?${q}`, undefined, isHostPage);
+  return mapped(res, toPage);
 }
 
 /** An SSH host key as the server describes it: never the key itself. */

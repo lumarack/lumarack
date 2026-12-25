@@ -217,6 +217,7 @@ export class ToolsConnection {
       api: this.#api,
       target: this.target,
       hostName: this.#place.hostName,
+      environment: this.#place.environment,
       overview: this.overview,
       prod: this.prod,
       root: this.root,

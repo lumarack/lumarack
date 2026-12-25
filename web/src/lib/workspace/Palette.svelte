@@ -10,6 +10,7 @@
   import FolderSearch from '@lucide/svelte/icons/folder-search';
   import { onDestroy, onMount, untrack, type Component } from 'svelte';
   import { getApi } from '../api';
+  import { addressOf } from '../hosts/find';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Folder, Host, SmartFolder } from './api';
   import HostIcon from './HostIcon.svelte';
@@ -57,7 +58,9 @@
   /**
    * The query for which Enter was pressed while its hosts were still being
    * searched: its first host runs when they arrive, unless the query changed
-   * or another key came first. A deferred Enter never runs an action.
+   * or another key came first, or its name does not hold the text (it was
+   * found by a tag, folder or address nobody has seen). A deferred Enter never
+   * runs an action.
    */
   let enterFor: string | null = null;
 
@@ -70,7 +73,7 @@
     const out: Group[] = [
       {
         title: 'Hosts',
-        options: hosts.map((h) => ({ id: `host:${h.id}`, label: h.name, detail: where(h.folderId), env: h.environment, host: h, run: () => onHost(h) })),
+        options: hosts.map((h) => ({ id: `host:${h.id}`, label: h.name, detail: [addressOf(h, q), where(h.folderId)].filter(Boolean).join(' · '), env: h.environment, host: h, run: () => onHost(h) })),
       },
       {
         title: 'Folders',
@@ -100,7 +103,7 @@
 
   const status = $derived.by(() => {
     const s = search.state;
-    if (text.trim() && !q) return 'Host names cannot contain this text.';
+    if (text.trim() && !q) return 'No name or address holds this text.';
     if (s.phase === 'searching') return 'Searching hosts…';
     if (s.phase === 'failed') return `Hosts could not be searched. ${s.error}`;
     if (s.phase === 'ready' && s.more) return `Showing the first ${s.hosts.length} hosts. Type more to narrow the search.`;
@@ -122,7 +125,7 @@
     if (s.phase === 'searching' || enterFor === null) return;
     const wanted = enterFor;
     enterFor = null;
-    if (s.phase === 'ready' && s.hosts.length > 0 && wanted === untrack(() => q)) untrack(() => options[0]).run();
+    if (s.phase === 'ready' && s.hosts.length > 0 && wanted === untrack(() => q) && s.hosts[0].name.toLocaleLowerCase().includes(wanted.toLocaleLowerCase())) untrack(() => options[0]).run();
   });
 
   $effect(() => {

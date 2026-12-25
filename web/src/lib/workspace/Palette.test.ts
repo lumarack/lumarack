@@ -102,7 +102,7 @@ describe('command palette', () => {
     await type('db');
     expect(await screen.findByRole('option', { name: /db-03/ })).toBeInTheDocument();
     expect(server.bodyOf('POST', `${ws}/hosts/filter?limit=20`)).toEqual({
-      filter: { field: 'name', op: 'contains', value: 'db' },
+      filter: { all: [{ field: 'text', op: 'contains', value: 'db' }] },
     });
     expect(server.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
 
@@ -267,7 +267,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     await type('db‮');
-    expect(await screen.findByText('Host names cannot contain this text.')).toBeInTheDocument();
+    expect(await screen.findByText('No name or address holds this text.')).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, debounceMs + 50));
     expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
   });
@@ -309,7 +309,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     const labels = options().map((o) => o.textContent?.trim());
-    expect(labels).toEqual(['Open the overview of all hosts', 'Open credential profiles', 'Export workspace Client A…', 'Switch to dark theme', 'Switch to workspace Client B (viewer)']);
+    expect(labels).toEqual(['Open the host status of all hosts', 'Open credential profiles', 'Open recordings', 'Export workspace Client A…', 'Switch to dark theme', 'Switch to workspace Client B (viewer)']);
   });
 
   it('opens the new host dialog from its action', async () => {

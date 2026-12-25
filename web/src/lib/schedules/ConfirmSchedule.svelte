@@ -51,7 +51,7 @@
     {#if action === 'delete'}
       <p class="lr-dialog__body">It does not run again, and a run under way ends.</p>
     {:else if action === 'run'}
-      <p class="lr-dialog__body">What was confirmed runs once, now, on {count}.</p>
+      <p class="lr-dialog__body">What was confirmed runs once, now, on {count}.{schedule.once && schedule.state === 'active' ? ' It still runs at its time, too.' : ''}</p>
     {:else}
       <p class="lr-dialog__body">It runs again at its times, on {count}.</p>
     {/if}

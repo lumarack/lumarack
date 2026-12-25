@@ -80,11 +80,11 @@ func TestCompactor(t *testing.T) {
 	}
 	wait := func(epoch int) {
 		t.Helper()
-		for range 200 {
+		// This test's own look can be what the cleaning has to wait for.
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 			if done(epoch) {
 				return
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
 		t.Fatalf("data key %d: the file was not cleaned", epoch)
 	}

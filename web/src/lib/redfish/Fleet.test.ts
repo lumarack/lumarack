@@ -90,7 +90,7 @@ describe('Fleet', () => {
     expect(names()).toEqual(['fail-01', 'crit-01', 'warn-01', 'stale-01', 'off-01', 'on-01', 'nobmc-01']);
     expect(header('Status')).toHaveAttribute('aria-sort', 'descending');
     expect(header('Host')).not.toHaveAttribute('aria-sort');
-    expect(screen.getByRole('heading', { name: 'Fleet status: Frankfurt' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Hardware status: Frankfurt' })).toBeInTheDocument();
     expect(screen.getByText('7 hosts')).toBeInTheDocument();
 
     expect(within(rowOf('on-01')).getByText('2 BMCs')).toBeInTheDocument();
@@ -107,7 +107,7 @@ describe('Fleet', () => {
   ])('reads %s from its own route', async (_, source, route, title) => {
     await start({ [route]: hosts }, source);
     expect(await screen.findAllByRole('row')).toHaveLength(8);
-    expect(screen.getByRole('heading', { name: `Fleet status: ${title}` })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: `Hardware status: ${title}` })).toBeInTheDocument();
   });
 
   it('says when only the first 1,000 hosts are shown', async () => {

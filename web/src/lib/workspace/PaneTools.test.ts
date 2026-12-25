@@ -96,16 +96,16 @@ describe('row menu', () => {
     expect((await names('Actions for db-01')).slice(0, 2)).toEqual(['Show open terminal', 'Open new terminal']);
   });
 
-  it('lists a folder’s actions, and only Fleet status for Unfiled', async () => {
+  it('lists a folder’s actions, and only Hardware status for Unfiled', async () => {
     await ready({ runFleet: true });
-    expect(await names('Actions for Frankfurt')).toEqual(['New host here', 'New folder here', 'Fleet status', 'Run command…', 'Rename…', 'Move to…', 'Delete…']);
-    expect(await names('Actions for Unfiled')).toEqual(['Fleet status']);
+    expect(await names('Actions for Frankfurt')).toEqual(['New host here', 'New folder here', 'Hardware status', 'Run command…', 'Rename…', 'Move to…', 'Delete…']);
+    expect(await names('Actions for Unfiled')).toEqual(['Hardware status']);
   });
 
-  it('gives a viewer only the favourites toggle on a host and only Fleet status on a folder', async () => {
+  it('gives a viewer only the favourites toggle on a host and only Hardware status on a folder', async () => {
     await ready({ role: 'viewer' });
     expect(await names('Actions for db-01')).toEqual(['Add to favourites']);
-    expect(await names('Actions for Frankfurt')).toEqual(['Fleet status']);
+    expect(await names('Actions for Frankfurt')).toEqual(['Hardware status']);
   });
 
   it('opens by right click, Shift+F10 and the context menu key', async () => {
@@ -197,7 +197,7 @@ describe('find a host', () => {
     expect(within(button).getByText('Unfiled')).toBeInTheDocument();
     expect(screen.getByText('1 match.')).toBeInTheDocument();
     expect(screen.queryByRole('tree')).toBeNull();
-    expect(server.bodyOf('POST', `${ws}/hosts/filter?limit=20`)).toEqual({ filter: { field: 'name', op: 'contains', value: 'db' } });
+    expect(server.bodyOf('POST', `${ws}/hosts/filter?limit=20`)).toEqual({ filter: { all: [{ field: 'text', op: 'contains', value: 'db' }] } });
     await press(field(), 'ArrowDown');
     expect(document.activeElement).toBe(button);
     await key('ArrowUp');

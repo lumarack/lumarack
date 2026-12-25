@@ -64,7 +64,8 @@
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import type { MacroRecorder } from '../macros/recorder.svelte';
   import { getHighlightRules } from './highlight-rules.svelte';
-  import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
+  import { dialogShown } from '../components/question';
+  import { credentialCodes, hostKeyButton, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
@@ -415,8 +416,10 @@
     const asked = session;
     if (asked?.phase !== 'connected') return;
     const clip = await readClipboard(api, webview, `Press ${terminalPasteKeys()} to paste.`);
-    // Only into the session it was asked for: a reconnect is another shell.
-    if (session !== asked) return;
+    // Only into the session it was asked for: a reconnect is another shell. And
+    // not when the user went on in another pane or tab meanwhile.
+    const now = document.activeElement?.closest('section.pane');
+    if (session !== asked || !visible || dialogShown() || (now && now !== screen?.closest('section.pane'))) return;
     if ('problem' in clip) {
       notice = clip.problem;
       return;
@@ -685,7 +688,8 @@
     const take = focused || !onClose;
     void tick().then(() => {
       term?.fit();
-      if (take) term?.focus();
+      // Never behind a dialog: what is typed there is not for a shell.
+      if (take && !dialogShown()) term?.focus();
     });
   });
 </script>
@@ -904,7 +908,7 @@
     <div class="ended">
       <p class="small" role="alert">{ended.message}</p>
       {#if !plain && hostKeyCodes.includes(ended.code)}
-        <Button onclick={onShowHostKey}>Show host key</Button>
+        <Button onclick={onShowHostKey}>{hostKeyButton(ended.code)}</Button>
       {:else if !plain && credentialCodes.includes(ended.code)}
         {#if changeLogin?.can(tab.workspace)}
           <Button

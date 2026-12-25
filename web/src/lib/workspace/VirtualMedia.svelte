@@ -15,6 +15,7 @@
 <script lang="ts">
   import Disc from '@lucide/svelte/icons/disc-3';
   import { getApi } from '../api';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import {
     bootMedia,
@@ -45,9 +46,14 @@
     address?: string;
     /** Before an action asks: brings the host's environment up to date. */
     beforeAsk?: () => Promise<void>;
+    /** The page is on screen; off it a question ends. */
+    visible?: boolean;
   }
 
-  let { workspace, hostId, endpointId, systemId, hostName, environment = null, address = '', beforeAsk }: Props = $props();
+  let { workspace, hostId, endpointId, systemId, hostName, environment = null, address = '', beforeAsk, visible = true }: Props = $props();
+  $effect(() => {
+    if (!visible) asking = null;
+  });
 
   const api = getApi();
   const uid = $props.id();
@@ -108,8 +114,16 @@
     if (!library) void readLibrary();
   }
 
-  async function insert(slot: MediaSlot) {
+  async function ask(what: { kind: 'eject'; slot: MediaSlot } | { kind: 'boot' }) {
+    const mine = question();
     await beforeAsk?.();
+    if (!destroyed && visible && mine()) asking = what;
+  }
+
+  async function insert(slot: MediaSlot) {
+    const mine = question();
+    await beforeAsk?.();
+    if (destroyed || !visible || !mine()) return;
     // The image list may have changed since the section opened.
     void readLibrary();
     asking = { kind: 'insert', slot };
@@ -156,7 +170,7 @@
             <span class="small muted">{s.mediaTypes.join(', ')}</span>
             <span class="small value">{mountedText(s)}</span>
             {#if s.inserted}
-              <Button onclick={async () => (await beforeAsk?.(), (asking = { kind: 'eject', slot: s }))} aria-label="Eject {s.id}">Eject</Button>
+              <Button onclick={() => void ask({ kind: 'eject', slot: s })} aria-label="Eject {s.id}">Eject</Button>
             {:else}
               <Button onclick={() => insert(s)} aria-label="Insert into {s.id}">Insert…</Button>
             {/if}
@@ -164,7 +178,7 @@
         {/each}
       </ul>
       {#if bootable.length > 0}
-        <span><Button onclick={async () => (await beforeAsk?.(), (asking = { kind: 'boot' }))}>Boot from it once…</Button></span>
+        <span><Button onclick={() => void ask({ kind: 'boot' })}>Boot from it once…</Button></span>
       {/if}
     {/if}
   {/if}

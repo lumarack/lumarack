@@ -7,7 +7,7 @@
   import type { Snippet } from 'svelte';
   import Button from '../components/Button.svelte';
   import { getChangeLogin } from '../credentials/change-login';
-  import { credentialCodes, hostKeyCodes } from '../terminal/session.svelte';
+  import { credentialCodes, hostKeyButton, hostKeyCodes } from '../terminal/session.svelte';
   import type { ToolsConnection, ToolsPlace } from './connection.svelte';
   import type { LogPick, ToolsContext } from './context';
 
@@ -47,7 +47,7 @@
   <p class="lr-field__error" role="alert">{failure.message}</p>
   <div class="st-bar">
     {#if hostKeyCodes.includes(failure.code)}
-      <Button onclick={onShowHost}>Show host key</Button>
+      <Button onclick={onShowHost}>{hostKeyButton(failure.code)}</Button>
     {:else if credentialCodes.includes(failure.code)}
       {#if changeLogin?.can(place.workspace)}
         {@const code = failure.code}

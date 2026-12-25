@@ -201,7 +201,7 @@ func parseUpdates(text string, now time.Time) (Updates, bool) {
 	out.Restart, out.RestartFor = parseRestart(kv)
 	out.Listed = listed(kv["listed"], now)
 	out.CanInstall, out.Broken = kv["units"] == "yes", kv["broken"] != ""
-	out.Run = parseRun(values(sec[1]), sec[2])
+	out.Run = parseRun(values(sec[1]), sec[2], kv["atwork"] == "yes")
 	return out, true
 }
 
@@ -227,8 +227,9 @@ func listed(v string, now time.Time) time.Time {
 }
 
 // parseRun reads the unit, or once it is gone apt's own history, which knows
-// Lumarack's runs by an option in their command.
-func parseRun(unit map[string]string, history string) UpdateRun {
+// Lumarack's runs by an option in their command. A run without an end is under
+// way while a package manager works, and was cut off otherwise.
+func parseRun(unit map[string]string, history string, atWork bool) UpdateRun {
 	run := UpdateRun{Exit: -1, Started: short(unit["ExecMainStartTimestamp"])}
 	if strings.HasPrefix(unit["Description"], "Lumarack: ") && unit["LoadState"] == "loaded" {
 		run.Kind = "install"
@@ -262,7 +263,10 @@ func parseRun(unit map[string]string, history string) UpdateRun {
 				run.Packages += strings.Count(kv[k], "), ") + 1
 			}
 		}
-		if run.Error != "" || run.Ended == "" {
+		switch {
+		case run.Error == "" && run.Ended == "" && atWork:
+			run.State = "running"
+		case run.Error != "" || run.Ended == "":
 			run.State = "failed"
 		}
 		return run

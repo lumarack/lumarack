@@ -185,6 +185,7 @@ var conditionValues = map[string]func(string) bool{
 	"name eq":           validFilterName,
 	"name contains":     validFilterName,
 	"name prefix":       validFilterName,
+	"text contains":     validFilterName,
 	"tag has":           org.ValidTag,
 	"tag has_key":       func(k string) bool { return !strings.Contains(k, ":") && org.ValidTag(k+":x") },
 	"environment eq":    func(e string) bool { return slices.Contains(org.Environments, e) },
@@ -236,6 +237,17 @@ var conditionSQL = map[string]string{
 	"name eq":       `h.name = %[1]s COLLATE NOCASE`,
 	"name contains": `h.name LIKE %[1]s ESCAPE '\'`,
 	"name prefix":   `h.name LIKE %[1]s ESCAPE '\'`,
+	// What a person types to find a host: its name, the address of any way to
+	// reach it, its own and inherited tags, and its folder's path. All of it is
+	// what a member who may list the host sees of it: the tree gives a
+	// folder-scoped member the names of the folders above theirs (T81).
+	"text contains": `h.name LIKE %[1]s ESCAPE '\'
+		OR EXISTS (SELECT 1 FROM endpoints e WHERE e.host_id = h.id AND e.address LIKE %[1]s ESCAPE '\')
+		OR EXISTS (SELECT 1 FROM remote_endpoints r WHERE r.workspace_id = ?1 AND r.host_id = h.id AND r.address LIKE %[1]s ESCAPE '\')
+		OR EXISTS (SELECT 1 FROM telnet_endpoints n WHERE n.workspace_id = ?1 AND n.host_id = h.id AND n.address LIKE %[1]s ESCAPE '\')
+		OR coalesce(t.path LIKE %[1]s ESCAPE '\', 0)
+		OR ` + ownTagSQL + `g.key || ':' || g.value LIKE %[1]s ESCAPE '\')
+		OR ` + defaultTagSQL + `j.value LIKE %[1]s ESCAPE '\')`,
 	"tag has": `(` + ownTagSQL + `g.key || ':' || g.value = %[1]s) OR ` +
 		defaultTagSQL + `j.value = %[1]s))`,
 	"tag has_key": `(` + ownTagSQL + `g.key = %[1]s) OR ` +

@@ -80,7 +80,8 @@ func (s *Service) ResetPassphrase(ctx context.Context, a Actor, recoveryKey, nex
 }
 
 // CreateRecoveryKey makes a recovery key, in place of an earlier one, and
-// returns it once. The caller clears it.
+// returns it once. The caller clears it. Where the one before was never shown,
+// that stays noted until RecoveryKeyShown: this answer can get lost, too.
 func (s *Service) CreateRecoveryKey(ctx context.Context, a Actor, passphrase []byte) (vault.RecoveryKey, error) {
 	return s.vault.CreateRecoveryKey(ctx, passphrase, func(replaced bool) vault.TxHook {
 		return s.record(a, ActionRecoveryCreate, map[string]any{"replaced": replaced})
@@ -89,7 +90,7 @@ func (s *Service) CreateRecoveryKey(ctx context.Context, a Actor, passphrase []b
 
 // RevokeRecoveryKey removes the recovery key.
 func (s *Service) RevokeRecoveryKey(ctx context.Context, a Actor, passphrase []byte) error {
-	return s.vault.RemoveRecoveryKey(ctx, passphrase, s.record(a, ActionRecoveryRevoke, map[string]any{}))
+	return s.vault.RemoveRecoveryKey(ctx, passphrase, also(s.record(a, ActionRecoveryRevoke, map[string]any{}), seen))
 }
 
 // ActionRekey is a new data key.
@@ -108,6 +109,10 @@ type Rekeying struct {
 	// After has what is left of the old rows removed from the database file. It
 	// does not wait for that.
 	After func(ctx context.Context)
+	// Cleaning reports whether that is still to be done; nil means no.
+	Cleaning func(ctx context.Context) (bool, error)
+	// DB keeps whether a new recovery key was shown.
+	DB *sql.DB
 }
 
 // Enable lets Rekey work.
@@ -177,8 +182,12 @@ func (s *Service) newDataKey(ctx context.Context, a Actor, passphrase []byte, dr
 		var err error
 		out.RekeyResult, out.RecoveryKey, err = s.vault.Rekey(ctx, vault.RekeyOptions{Passphrase: passphrase, Key: key, DropKey: dropKey, Owners: s.rekey.Owners,
 			Record: func(r vault.RekeyResult) vault.TxHook {
-				return s.record(a, ActionRekey, map[string]any{"secrets": r.Secrets, "unreadable": r.Unreadable, "key_slot": r.KeySlot, "dropped_key_slot": r.DroppedKey,
+				rec := s.record(a, ActionRekey, map[string]any{"secrets": r.Secrets, "unreadable": r.Unreadable, "key_slot": r.KeySlot, "dropped_key_slot": r.DroppedKey,
 					"new_recovery_key": r.New, "number": r.Epoch})
+				if !r.New {
+					return also(rec, seen)
+				}
+				return also(rec, func(ctx context.Context, tx *sql.Tx) error { return mark(ctx, tx, true) })
 			}})
 		return err
 	})
@@ -189,4 +198,54 @@ func (s *Service) newDataKey(ctx context.Context, a Actor, passphrase []byte, dr
 		s.rekey.After(ctx)
 	}
 	return out, nil
+}
+
+// Cleaning reports whether the database file still holds rows from before the
+// last new data key. Lumarack tries to write it anew until that worked.
+func (s *Service) Cleaning(ctx context.Context) (bool, error) {
+	if s.rekey.Cleaning == nil {
+		return false, nil
+	}
+	return s.rekey.Cleaning(ctx)
+}
+
+// also runs two hooks of one transaction.
+func also(a, b vault.TxHook) vault.TxHook {
+	return func(ctx context.Context, tx *sql.Tx) error { return errors.Join(a(ctx, tx), b(ctx, tx)) }
+}
+
+// mark keeps whether the recovery key of the last new data key is still to be
+// shown. It holds nothing of the key.
+func mark(ctx context.Context, q *sql.Tx, unseen bool) error {
+	if _, err := q.ExecContext(ctx, `UPDATE vault_rekeys SET recovery_unseen = ? WHERE id = 1`, unseen); err != nil {
+		return fmt.Errorf("recording the recovery key's state: %w", err)
+	}
+	return nil
+}
+
+func seen(ctx context.Context, tx *sql.Tx) error { return mark(ctx, tx, false) }
+
+// RecoveryKeyShown records that a page shows the recovery key that came with
+// data key number.
+func (s *Service) RecoveryKeyShown(ctx context.Context, number int) error {
+	if s.rekey.DB == nil {
+		return nil
+	}
+	if _, err := s.rekey.DB.ExecContext(ctx, `UPDATE vault_rekeys SET recovery_unseen = 0 WHERE id = 1 AND epoch = ?`, number); err != nil {
+		return fmt.Errorf("recording the recovery key's state: %w", err)
+	}
+	return nil
+}
+
+// RecoveryKeyUnseen returns the number of the data key whose recovery key was
+// never shown, or 0: the old one no longer works then, and nobody has the new one.
+func (s *Service) RecoveryKeyUnseen(ctx context.Context) (int, error) {
+	if s.rekey.DB == nil {
+		return 0, nil
+	}
+	var n int
+	if err := s.rekey.DB.QueryRowContext(ctx, `SELECT coalesce(max(epoch), 0) FROM vault_rekeys WHERE recovery_unseen = 1`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("reading the recovery key's state: %w", err)
+	}
+	return n, nil
 }

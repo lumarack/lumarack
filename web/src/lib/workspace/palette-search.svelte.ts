@@ -3,33 +3,15 @@
 // browser from the loaded tree, and the actions the screen offers.
 import type { Component } from 'svelte';
 import { errorText, type Api } from '../api';
-import { searchHosts, type Folder, type Host, type SmartFolder } from './api';
+import { cleanQuery, debounceMs, findHosts, maxQuery, maxQueryBytes } from '../hosts/find';
+import type { Folder, Host, SmartFolder } from './api';
 
-/** The longest query sent or matched; host names are at most 128 bytes. */
-export const maxQuery = 64;
-/** The longest query in UTF-8 bytes, as the server bounds a name. */
-export const maxQueryBytes = 128;
 /** Folders, smart folders and actions listed at most, each. */
 export const maxLocal = 20;
-/** Quiet time after a keystroke before the host search is sent. */
-export const debounceMs = 200;
+export { cleanQuery, debounceMs, maxQuery, maxQueryBytes };
 
-/**
- * The query as it is searched: trimmed and cut to maxQuery characters and
- * to the server's 128 bytes of UTF-8, or '' when it holds characters a host
- * name cannot (control, format or separator characters), which the server
- * would refuse.
- */
-export function cleanQuery(text: string): string {
-  const enc = new TextEncoder();
-  let cut = '';
-  for (const ch of [...text.trim()].slice(0, maxQuery)) {
-    if (enc.encode(cut + ch).length > maxQueryBytes) break;
-    cut += ch;
-  }
-  const q = cut.trim();
-  return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(q) ? '' : q;
-}
+/** Hosts a search answers at most. */
+export const searchLimit = 20;
 
 const has = (name: string, q: string) => name.toLocaleLowerCase().includes(q.toLocaleLowerCase());
 
@@ -58,7 +40,7 @@ export type HostState =
   | { phase: 'failed'; error: string };
 
 /**
- * Searches host names as the query changes: one request per pause in
+ * Searches hosts by name, address, tag and folder as the query changes: one request per pause in
  * typing, and only the answer to the latest query is kept.
  */
 export class HostSearch {
@@ -84,10 +66,10 @@ export class HostSearch {
     }
     this.state = { phase: 'searching' };
     this.#timer = setTimeout(async () => {
-      const res = await searchHosts(this.#api, this.#ws, q);
+      const res = await findHosts(this.#api, this.#ws, q, null, searchLimit);
       if (seq !== this.#seq) return;
       this.state = res.ok
-        ? { phase: 'ready', hosts: res.data.hosts, more: res.data.next !== null }
+        ? { phase: 'ready', hosts: res.data.hosts.slice(0, searchLimit), more: res.data.next !== null }
         : { phase: 'failed', error: errorText(res) };
     }, debounceMs);
   }

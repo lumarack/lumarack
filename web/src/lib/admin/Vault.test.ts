@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { admin, fakeServer, type Reply } from '../fake-server.test-util';
@@ -171,7 +171,7 @@ describe('the recovery key', () => {
 
 describe('a new data key', () => {
   const path = '/api/vault/data-key';
-  const done = { secrets: 12, unreadable: 0, backup: 'lumarack-x.db', droppedKey: false, recoveryKey: secret };
+  const done = { secrets: 12, unreadable: 0, backup: 'lumarack-x.db', droppedKey: false, recoveryKey: secret, number: 3 };
   const dialog = () => within(screen.getByRole('dialog'));
   const fill = async () => {
     await fireEvent.input(dialog().getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
@@ -189,6 +189,69 @@ describe('a new data key', () => {
     await screen.findByText(/12 stored secrets were encrypted again/);
     expect(server.bodyOf('POST', path)).toEqual({ passphrase: 'the-old-passphrase', dropKey: false });
     expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
+  });
+
+  it('waits for an answer that takes long, and for one that was lost on the way', async () => {
+    const { server } = await start({
+      [`GET ${keyPath}`]: { status: 200, body: { exists: true, cleaning: true } },
+      [`POST ${path}`]: { status: 202, body: { running: true } },
+      [`POST ${path}/result`]: [{ status: 502, body: {} }, { status: 200, body: done }],
+    });
+    expect(await screen.findByText(/still holds what the old data key encrypted/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await screen.findByText(/12 stored secrets were encrypted again/, {}, { timeout: 5000 });
+    expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
+    expect(server.calls.filter((c) => c.path === path)).toHaveLength(1);
+  });
+
+  it('shows a recovery key that still waits, or says that the old one is dead', async () => {
+    const unseen = { status: 200, body: { exists: true, unseen: true } };
+    const told = await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 200, body: done }, [`POST ${path}/shown`]: { status: 204 } });
+    expect(await screen.findByRole('dialog')).toHaveTextContent('AB00');
+    await waitFor(() => expect(told.server.bodyOf('POST', `${path}/shown`)).toEqual({ number: 3 }));
+    cleanup();
+    vi.unstubAllGlobals();
+    await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 404, body: { error: 'x', code: 'no_result' } } });
+    expect(await screen.findByText(/Your old recovery key does not work any more/)).toBeInTheDocument();
+  });
+
+  it('says that the replacement of a key nobody saw is on screen', async () => {
+    const { server } = await start({
+      [`GET ${keyPath}`]: { status: 200, body: { exists: true, unseen: true, number: 3 } },
+      [`POST ${path}/result`]: { status: 404, body: { error: 'x', code: 'no_result' } },
+      [`POST ${keyPath}`]: { status: 200, body: { secret } },
+      [`POST ${path}/shown`]: { status: 204 },
+    });
+    await screen.findByText(/Your old recovery key does not work any more/);
+    const card = within(screen.getByRole('form', { name: 'Recovery key' }));
+    await fireEvent.input(card.getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
+    await fireEvent.click(card.getByRole('button', { name: 'Replace recovery key' }));
+    expect(await screen.findByRole('dialog', { name: 'Your recovery key' })).toHaveTextContent('AB00');
+    await waitFor(() => expect(server.bodyOf('POST', `${path}/shown`)).toEqual({ number: 3 }));
+    expect(screen.queryByText(/Your old recovery key does not work any more/)).toBeNull();
+  });
+
+  it('leaves the answer to the dialog that waits for it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const waits = { status: 202, body: { running: true } };
+    const { server } = await start({
+      [`GET ${keyPath}`]: [{ status: 200, body: { exists: true, cleaning: true } }, { status: 200, body: { exists: true, cleaning: true, unseen: true, number: 3 } }],
+      [`POST ${path}`]: waits,
+      [`POST ${path}/result`]: waits,
+    });
+    await screen.findByText(/still holds what the old data key encrypted/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await vi.advanceTimersByTimeAsync(16_000);
+    const asked = server.calls.filter((c) => c.path === `${path}/result`).length;
+    expect(server.calls.filter((c) => c.path === keyPath)).toHaveLength(2);
+    expect(asked).toBeLessThanOrEqual(16); // once a second by the dialog, never by the page
+    expect(screen.queryByText(/Your old recovery key does not work any more/)).toBeNull();
+    cleanup();
+    vi.useRealTimers();
   });
 
   it('offers to go on without a key file that cannot be read', async () => {

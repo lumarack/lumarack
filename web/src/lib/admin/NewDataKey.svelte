@@ -11,7 +11,12 @@
   import Input from '../components/Input.svelte';
   import { newDataKey } from './vault-api';
 
-  let { onRecoveryKey }: { onRecoveryKey: (key: string) => void } = $props();
+  /** busy: a new data key is being made, and its answer belongs to this dialog. */
+  let {
+    onRecoveryKey,
+    onDone,
+    busy = $bindable(false),
+  }: { onRecoveryKey: (key: string, number: number) => void; onDone?: () => void; busy?: boolean } = $props();
   const api = getApi();
 
   let open = $state(false);
@@ -20,7 +25,6 @@
   /** The key file or keychain key cannot be read: the user may give it up. */
   let keyMissing = $state(false);
   let dropKey = $state(false);
-  let busy = $state(false);
   let error = $state('');
   let notice = $state('');
   let alive = true;
@@ -38,7 +42,7 @@
     error = '';
     const sent = passphrase;
     passphrase = '';
-    const res = await newDataKey(api, sent, dropKey);
+    const res = await newDataKey(api, sent, dropKey, () => alive);
     busy = false;
     if (!alive) return;
     if (!res.ok) {
@@ -58,7 +62,8 @@
       `Done: ${r.secrets} stored secrets were encrypted again. The backup from before is ${r.backup}. It still opens with the old passphrase, key file and recovery key, so delete it once everything works.` +
       (r.unreadable ? ` ${r.unreadable} secrets could not be read before either and stay unreadable.` : '') +
       (r.droppedKey ? ' The key file or keychain does not open the vault any more.' : '');
-    if (r.recoveryKey) onRecoveryKey(r.recoveryKey);
+    if (r.recoveryKey) onRecoveryKey(r.recoveryKey, r.number);
+    onDone?.();
   }
 
   onDestroy(() => {
@@ -94,7 +99,7 @@
         <label class="body"><input type="checkbox" bind:checked={dropKey} /> Go on without it: the key file or keychain then does not open the vault any more</label>
       {/if}
       {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
-      {#if busy}<p class="small" role="status">This can take a minute. Do not close Lumarack.</p>{/if}
+      {#if busy}<p class="small" role="status">This can take some minutes. Leave this page open: the new recovery key is shown here.</p>{/if}
       <div class="lr-dialog__actions">
         <Button onclick={() => (open = false)} disabled={busy}>Cancel</Button>
         <Button type="submit" variant="primary" disabled={busy || !understood || !passphrase}>Make a new data key</Button>

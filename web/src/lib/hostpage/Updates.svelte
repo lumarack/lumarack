@@ -14,6 +14,7 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onDestroy, onMount } from 'svelte';
   import type { ApiResult } from '../api';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import SortHeader from '../components/SortHeader.svelte';
@@ -108,6 +109,7 @@
     notice = error = '';
     conflicts = [];
     const packages = chosen;
+    const mine = question();
     const [plan, prod] = await Promise.all([planUpdates(ctx.api, ctx.target, full ? [] : choices(packages)), ctx.prod()]);
     planning = false;
     if (!plan.ok) {
@@ -118,6 +120,7 @@
       conflicts = plan.data.conflicts;
       return;
     }
+    if (!mine()) return;
     removals = false;
     ask = { kind: 'install', plan: plan.data, chosen: packages, prod };
   }
@@ -136,7 +139,9 @@
   }
   async function begin(kind: 'refresh' | 'restart') {
     notice = '';
-    ask = { kind, prod: await ctx.prod() };
+    const mine = question();
+    const prod = await ctx.prod();
+    if (mine()) ask = { kind, prod };
   }
 
   /** The host's order until a header is chosen; it changes what is shown, not what is asked for. */

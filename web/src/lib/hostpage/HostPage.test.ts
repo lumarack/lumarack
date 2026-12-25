@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Reply } from '../fake-server.test-util';
 import { FakeSocket, stubSockets } from '../terminal/fake-socket.test-util';
-import { hostRow, openUnfiled, press, settle, start, ws } from '../workspace/connect.test-util';
+import { hostRow, listed, openUnfiled, press, settle, specs, start, ws } from '../workspace/connect.test-util';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn(), replaceState: vi.fn(), goto: vi.fn() }));
 vi.mock('../terminal/xterm', () => ({
@@ -496,5 +496,194 @@ describe('sorting', () => {
       await fireEvent.change(select, { target: { value } });
       expect(names()).toEqual(want);
     }
+  });
+});
+
+describe('two hosts side by side', () => {
+  const other = `${ws}/hosts/h3/endpoints/e3/tools`;
+  const both = `GET ${ws}/hosts?limit=100`;
+  const main = () => screen.getByRole('main');
+  const media = (wide: object) => (q: string) => (q.includes('68rem') ? wide : { matches: false, addEventListener: () => {}, removeEventListener: () => {} });
+  beforeEach(() => vi.stubGlobal('matchMedia', media({ matches: true })));
+  const region = (host: string) => within(screen.getByRole('region', { name: `Services of ${host}` }));
+
+  async function openBoth(more: Record<string, Reply | Reply[]> = {}) {
+    const second = Object.fromEntries(Object.entries(routes()).map(([k, v]) => [k.replace(base, other), v]));
+    const made = await openPage({ ...second, [both]: ok({ hosts: specs.filter((s) => s.id === 'h1' || s.id === 'h3').map(listed), next: null }), ...more });
+    await go('Services');
+    await fireEvent.click(screen.getByRole('button', { name: 'Side by side…' }));
+    await fireEvent.click(await dialog().findByRole('option', { name: /both-01/ }));
+    await screen.findByRole('heading', { name: 'both-01', level: 1 });
+    await region('both-01').findByRole('button', { name: 'web.service' });
+    return made;
+  }
+
+  it('shows the same section of both, each with its own name, and changes it for both', async () => {
+    await openBoth();
+    expect(main().classList.contains('side')).toBe(true);
+    expect(screen.getByRole('heading', { name: 'db-01', level: 1 })).toBeTruthy();
+    const sections = within(screen.getByRole('navigation', { name: 'Sections of db-01 and both-01' }));
+    await fireEvent.click(sections.getByRole('button', { name: /^Cron/ }));
+    expect(await screen.findByRole('region', { name: 'Cron of db-01' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Cron of both-01' })).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show one host' }));
+    expect(main().classList.contains('side')).toBe(false);
+    expect(screen.queryByRole('heading', { name: 'both-01', level: 1 })).toBeNull();
+    // Both stay open.
+    expect(within(screen.getByRole('navigation', { name: 'Open host pages' })).getByRole('button', { name: /^both-01/ })).toBeTruthy();
+  });
+
+  it('sends a password and a change to its own host only, and names it in the question', async () => {
+    const { server } = await openBoth({
+      [`POST ${other}`]: [ok(overview()), ok(overview({ seconds: 300 }))],
+      [`POST ${other}/services/change`]: { status: 204 },
+      [`POST ${base}/services/change`]: { status: 204 },
+    });
+    await fireEvent.click(region('both-01').getByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    const facts = screen.getByRole('dialog').querySelector('dl')!;
+    expect(facts.textContent).toContain('both-01');
+    expect(facts.textContent).toContain('lab');
+    expect(facts.textContent).not.toContain('db-01');
+    await type(dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement, password);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart service' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const changed = server.calls.filter((c) => c.path.endsWith('/services/change')).map((c) => c.path);
+    expect(changed).toEqual([`${other}/services/change`]);
+    expect(server.calls.filter((c) => String(c.init.body ?? '').includes(password)).map((c) => c.path)).toEqual([`${other}/sudo`]);
+    // Sudo is on for one of them.
+    await waitFor(() => expect(screen.getAllByText('Sudo on')).toHaveLength(1));
+    expect(screen.getByText('Sudo on').closest('header')!.textContent).toContain('both-01');
+  });
+
+  it('drops the question of a slow host when the other one was asked meanwhile', async () => {
+    let answer = () => {};
+    const slow = new Promise<void>((done) => (answer = done));
+    const { server } = await openBoth({ [`POST ${base}/services/status`]: { ...ok(status), after: slow }, [`POST ${other}/services/change`]: { status: 204 } });
+    await fireEvent.click(region('db-01').getByRole('button', { name: 'Restart web.service' }));
+    await fireEvent.click(region('both-01').getByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    const field = dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement;
+    field.focus();
+    answer();
+    await settle();
+    // One question, that of the last click, and it keeps the keys.
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(document.activeElement).toBe(field);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Cancel' }));
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(server.calls.some((c) => c.path.endsWith('/services/change'))).toBe(false);
+  });
+
+  it('changes nothing when the window gets narrow while sudo is being asked', async () => {
+    let tell: () => void = () => {};
+    const wide = { matches: true, addEventListener: (_: string, f: () => void) => (tell = f), removeEventListener: () => {} };
+    vi.stubGlobal('matchMedia', media(wide));
+    let answer = () => {};
+    const slow = new Promise<void>((done) => (answer = done));
+    const { server } = await openBoth({ [`POST ${other}/sudo`]: { ...ok({ seconds: 300 }), after: slow }, [`POST ${other}/restart`]: { status: 204 } });
+    const head = within(screen.getByRole('heading', { name: 'both-01', level: 1 }).closest('header')!);
+    await fireEvent.click(head.getByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Restart…' }));
+    await screen.findByRole('dialog');
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await type(dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement, password);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart server' }));
+    wide.matches = false;
+    tell();
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    answer();
+    await settle();
+    expect(server.calls.some((c) => c.path.endsWith('/restart'))).toBe(false);
+  });
+
+  it('ends the restart question for good when the connection fails under it', async () => {
+    await openBoth({ [`POST ${other}`]: [ok(overview()), no(502, 'unreachable', 'The host did not answer.'), ok(overview())] });
+    const head = () => within(screen.getByRole('heading', { name: 'both-01', level: 1 }).closest('header')!);
+    await fireEvent.click(head().getByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Restart…' }));
+    await screen.findByRole('dialog');
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await type(dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement, password);
+    // Sudo is accepted, then the host does not answer.
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart server' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await fireEvent.click(region('both-01').getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(head().getByText('Connected')).toBeTruthy());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opens a terminal as prod where the environment cannot be read', async () => {
+    const gone = no(500, '', 'x');
+    const made = await openBoth();
+    const real = window.fetch;
+    vi.stubGlobal('fetch', async (path: string, init: RequestInit) => (path === `${ws}/hosts/h3/settings` ? new Response('{}', { status: gone.status }) : real(path, init)));
+    expect(made).toBeTruthy();
+    await fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections of db-01 and both-01' })).getByRole('button', { name: /^Terminal/ }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(screen.getByRole('region', { name: 'Terminal on both-01' }).textContent).toContain('prod');
+    expect(screen.getByRole('region', { name: 'Terminal on db-01' }).textContent).toContain('lab');
+  });
+
+  it('forgets the sudo of both on the way out', async () => {
+    const { server } = await openBoth({ [`POST ${base}`]: ok(overview({ seconds: 200 })), [`POST ${other}`]: ok(overview({ seconds: 200 })) });
+    await waitFor(() => expect(screen.getAllByText('Sudo on')).toHaveLength(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'All hosts' }));
+    await settle();
+    for (const at of [base, other]) expect(server.bodyOf('POST', `${at}/sudo/off`)).toEqual({ left: true });
+  });
+
+  it('opens one terminal tab with a pane for each, and closing a host leaves the other', async () => {
+    await openBoth();
+    const sections = within(screen.getByRole('navigation', { name: 'Sections of db-01 and both-01' }));
+    await fireEvent.click(sections.getByRole('button', { name: /^Terminal/ }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(screen.getByRole('list', { name: 'Terminals' }).querySelectorAll('li')).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close host page of both-01' }));
+    await settle();
+    expect(main().classList.contains('side')).toBe(false);
+    // The tab holds the other host, too: this page does not show it, and it stays connected.
+    expect(screen.getByText('No terminal open')).toBeTruthy();
+    expect(FakeSocket.all.every((s) => s.closedWith === undefined)).toBe(true);
+  });
+
+  it('shows one host in a narrow window and says why', async () => {
+    let tell: () => void = () => {};
+    const wide = { matches: true, addEventListener: (_: string, f: () => void) => (tell = f), removeEventListener: () => {} };
+    vi.stubGlobal('matchMedia', media(wide));
+    await openBoth();
+    wide.matches = false;
+    tell();
+    await settle();
+    expect(main().classList.contains('side')).toBe(false);
+    expect(screen.getByText('Too narrow for two hosts')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'both-01', level: 1 })).toBeNull();
+    wide.matches = true;
+    tell();
+    expect(await screen.findByRole('heading', { name: 'both-01', level: 1 })).toBeTruthy();
+  });
+});
+
+describe('a host page without open terminals', () => {
+  it('shows one message with its button, and no bars of the tabs of other hosts', async () => {
+    const { server } = await openPage({ [`GET ${ws}/hosts?limit=100`]: ok({ hosts: specs.slice(0, 3).map(listed), next: null }) });
+    expect(server).toBeTruthy();
+    await go('Terminal');
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    await fireEvent.click(screen.getByRole('button', { name: 'Open another host' }));
+    await fireEvent.click(await dialog().findByRole('option', { name: /both-01/ }));
+    await screen.findByRole('heading', { name: 'both-01', level: 1 });
+    const sections = within(screen.getByRole('navigation', { name: 'Sections of both-01' }));
+    await fireEvent.click(sections.getByRole('button', { name: /^Terminal/ }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Close terminal on both-01' }));
+    await screen.findByText('No terminal open');
+    expect(document.querySelector<HTMLElement>('.tabs-area')!.hidden).toBe(true);
+    expect(screen.queryByRole('button', { name: 'New terminal' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open terminal' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(3));
+    expect(document.querySelector<HTMLElement>('.tabs-area')!.hidden).toBe(false);
   });
 });

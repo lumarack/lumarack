@@ -530,7 +530,7 @@ func TestSessionEndsRun(t *testing.T) {
 
 func TestExplain(t *testing.T) {
 	t.Parallel()
-	words, next, err := Explain("30 2 * * *", "Europe/Berlin", time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC))
+	words, next, err := Explain(Timing{Cron: "30 2 * * *", Zone: "Europe/Berlin"}, time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC))
 	if err != nil || words == "" || len(next) != 5 {
 		t.Fatalf("%q, %v, %v", words, next, err)
 	}

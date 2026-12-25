@@ -55,7 +55,11 @@ const (
 	maxDue       = 100
 	auditTimeout = 5 * time.Second
 	timeFormat   = "2006-01-02T15:04:05Z"
-	envProd      = "prod"
+	// onceFormat is the date and time of a schedule that runs once, in its
+	// own zone, and maxAhead how far away that may be.
+	onceFormat = "2006-01-02T15:04"
+	maxAhead   = 2 * 366 * 24 * time.Hour
+	envProd    = "prod"
 )
 
 // State is a schedule's.
@@ -80,6 +84,7 @@ const (
 	Failed     = "error"
 	NoTime     = "no_time"  // its time does not come any more
 	IsRestored = "restored" // the database came from a backup
+	Done       = "done"     // it was to run once, and its time was taken
 )
 
 // Errors.
@@ -87,6 +92,7 @@ var (
 	ErrNotFound   = errors.New("schedule not found")
 	ErrInvalid    = errors.New("the schedule is not valid")
 	ErrTime       = errors.New("the time is not valid, or never comes")
+	ErrPast       = errors.New("the time is over")
 	ErrTooOften   = errors.New("a schedule runs at most every 15 minutes")
 	ErrTooMany    = errors.New("the maximum number of schedules is reached")
 	ErrNotAllowed = errors.New("an admin has not allowed schedules on every host")
@@ -186,14 +192,18 @@ type Schedule struct {
 	Revision                            int
 	Prod, Destructive                   bool
 	Cron, Words, Zone                   string
-	Notify                              bool
-	State                               State
-	Reason                              string
-	Next                                time.Time
-	Hosts                               []Host
-	LastRunID                           string
-	Last                                *Entry
-	Mine                                bool
+	// Once is the date and time of one that runs a single time, in Zone; Cron
+	// is empty then. After it the schedule is Paused with a Reason: Done, or
+	// why it did not run.
+	Once      string
+	Notify    bool
+	State     State
+	Reason    string
+	Next      time.Time
+	Hosts     []Host
+	LastRunID string
+	Last      *Entry
+	Mine      bool
 
 	secret, manifest string
 	concurrency      int
@@ -229,7 +239,36 @@ type spec struct {
 // Timing is when a schedule runs and whether a failure is told.
 type Timing struct {
 	Name, Cron, Zone string
-	Notify           bool
+	// Once is a date and time in Zone, such as 2026-12-30T04:00, instead of Cron.
+	Once   string
+	Notify bool
+}
+
+// once returns the moment of t.Once. A time that the change of the clock
+// leaves out is refused, and of one that comes twice the first is meant.
+func (t Timing) once(now time.Time, loc *time.Location) (time.Time, error) {
+	at, err := time.ParseInLocation(onceFormat, t.Once, loc)
+	if err != nil || at.Format(onceFormat) != t.Once {
+		return time.Time{}, ErrTime
+	}
+	for _, back := range []time.Duration{time.Hour, 30 * time.Minute} {
+		if first := at.Add(-back); first.Format(onceFormat) == t.Once {
+			at = first
+			break
+		}
+	}
+	switch {
+	case !at.After(now):
+		return time.Time{}, ErrPast
+	case at.Sub(now) > maxAhead:
+		return time.Time{}, ErrTime
+	}
+	return at, nil
+}
+
+func onceWords(once string) string {
+	day, at, _ := strings.Cut(once, "T")
+	return "Once, on " + day + " at " + at
 }
 
 // check validates t and returns its next run after now.
@@ -245,6 +284,13 @@ func (t Timing) check(now time.Time) (cron.Schedule, *time.Location, time.Time, 
 	loc, err := time.LoadLocation(t.Zone)
 	if err != nil {
 		return cron.Schedule{}, nil, none, ErrTime
+	}
+	if t.Once != "" {
+		if t.Cron != "" {
+			return cron.Schedule{}, nil, none, ErrTime
+		}
+		at, err := t.once(now, loc)
+		return cron.Schedule{}, loc, at, err
 	}
 	c, err := cron.ParseSchedule(t.Cron)
 	if err != nil || c.Reboot {
@@ -265,11 +311,16 @@ func (t Timing) check(now time.Time) (cron.Schedule, *time.Location, time.Time, 
 	return c, loc, first[0].At, nil
 }
 
-// Explain says in words when t runs, and the next times.
-func Explain(cronText, zone string, now time.Time) (string, []time.Time, error) {
-	c, loc, _, err := Timing{Name: "x", Cron: cronText, Zone: zone}.check(now)
+// Explain says in words when t runs, and the next times. Its name does not
+// matter.
+func Explain(t Timing, now time.Time) (string, []time.Time, error) {
+	t.Name = "x"
+	c, loc, first, err := t.check(now)
 	if err != nil {
 		return "", nil, err
+	}
+	if t.Once != "" {
+		return onceWords(t.Once), []time.Time{first.In(loc)}, nil
 	}
 	var next []time.Time
 	for _, r := range c.Next(now, loc, 5) {
@@ -303,16 +354,18 @@ func (s *Service) mayRun(ctx context.Context, actorID, ws string) error {
 }
 
 const columns = `s.id, s.workspace_id, s.owner_id, coalesce(u.username, ''), s.name, s.kind, s.spec_secret, s.runbook_id, s.runbook_name, s.revision,
-	s.manifest, s.concurrency, s.timeout_ms, s.prod, s.destructive, s.cron, s.zone, s.notify, s.state, s.reason, coalesce(s.next_at, ''), s.last_run_id, s.updated_at`
+	s.manifest, s.concurrency, s.timeout_ms, s.prod, s.destructive, s.cron, s.once, s.zone, s.notify, s.state, s.reason, coalesce(s.next_at, ''), s.last_run_id, s.updated_at`
 
 func scan(row interface{ Scan(...any) error }) (Schedule, error) {
 	var x Schedule
 	var ms int64
 	err := row.Scan(&x.ID, &x.WorkspaceID, &x.OwnerID, &x.OwnerName, &x.Name, &x.Kind, &x.secret, &x.RunbookID, &x.RunbookName, &x.Revision,
-		&x.manifest, &x.concurrency, &ms, &x.Prod, &x.Destructive, &x.Cron, &x.Zone, &x.Notify, &x.State, &x.Reason, &x.next, &x.LastRunID, &x.updated)
+		&x.manifest, &x.concurrency, &ms, &x.Prod, &x.Destructive, &x.Cron, &x.Once, &x.Zone, &x.Notify, &x.State, &x.Reason, &x.next, &x.LastRunID, &x.updated)
 	x.timeout = time.Duration(ms) * time.Millisecond
 	x.Next = when(x.next)
-	if c, perr := cron.ParseSchedule(x.Cron); perr == nil {
+	if x.Once != "" {
+		x.Words = onceWords(x.Once)
+	} else if c, perr := cron.ParseSchedule(x.Cron); perr == nil {
 		x.Words = c.Words()
 	}
 	return x, err
@@ -505,7 +558,7 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 		if old.State == Stopped && old.Reason == Changed {
 			return fail(ErrConfirmAgain)
 		}
-		if old.State == Stopped && old.Destructive && !cf.Destructive {
+		if old.offByItself() && old.Destructive && !cf.Destructive {
 			return fail(fleet.ErrConfirmDestruct) // it turns it on again
 		}
 	}
@@ -516,7 +569,7 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 			return fail(err)
 		}
 	}
-	x := Schedule{ID: scheduleID, WorkspaceID: ws, OwnerID: c.UserID, Name: t.Name, Cron: t.Cron, Zone: t.Zone, Notify: t.Notify, State: Active, Next: next}
+	x := Schedule{ID: scheduleID, WorkspaceID: ws, OwnerID: c.UserID, Name: t.Name, Cron: t.Cron, Once: t.Once, Zone: t.Zone, Notify: t.Notify, State: Active, Next: next}
 	if x.ID == "" {
 		x.ID = id.New()
 		ev.Target = "schedule:" + x.ID
@@ -528,7 +581,7 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 			if old, err = s.get(ctx, tx, c.UserID, ws, scheduleID); err != nil {
 				return err
 			}
-			if !old.Mine || old.Prod && !seen.Prod {
+			if !old.Mine || old.Prod && !seen.Prod || previewID == "" && old.offByItself() && !seen.offByItself() {
 				return ErrState
 			}
 		}
@@ -545,7 +598,16 @@ func (s *Service) Save(ctx context.Context, c fleet.Caller, ws, scheduleID, prev
 	return out, err
 }
 
+// offByItself reports whether no person turned x off: Lumarack stopped it, or it
+// ran once. A new time turns such a one on again.
+func (x Schedule) offByItself() bool {
+	return x.State == Stopped || x.State == Paused && x.Reason != ""
+}
+
 func (s *Service) describe(ev audit.Event, x Schedule, hosts int) {
+	if x.Once != "" {
+		ev.Details["once"] = x.Once
+	}
 	ev.Details["name"], ev.Details["cron"], ev.Details["zone"], ev.Details["notify"] = x.Name, x.Cron, x.Zone, x.Notify
 	ev.Details["hosts"], ev.Details["prod"], ev.Details["next"] = hosts, x.Prod, x.Next.UTC().Format(timeFormat)
 }
@@ -560,12 +622,12 @@ func (s *Service) retime(ctx context.Context, tx *sql.Tx, old, x Schedule, ev au
 	}
 	x.Prod = old.Prod
 	state, next := Active, any(x.Next.UTC().Format(timeFormat))
-	if old.State == Paused {
+	if old.State == Paused && !old.offByItself() {
 		state, next = Paused, nil // changing the time does not turn it on
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE run_schedules SET name = ?, cron = ?, zone = ?, notify = ?, state = ?, reason = '', next_at = ?, updated_at = ?
+	res, err := tx.ExecContext(ctx, `UPDATE run_schedules SET name = ?, cron = ?, once = ?, zone = ?, notify = ?, state = ?, reason = '', next_at = ?, updated_at = ?
 		WHERE id = ? AND workspace_id = ? AND owner_id = ? AND NOT (state = 'stopped' AND reason = 'changed')`,
-		x.Name, x.Cron, x.Zone, x.Notify, string(state), next, s.now(), x.ID, x.WorkspaceID, x.OwnerID)
+		x.Name, x.Cron, x.Once, x.Zone, x.Notify, string(state), next, s.now(), x.ID, x.WorkspaceID, x.OwnerID)
 	if err != nil {
 		return fmt.Errorf("changing a schedule: %w", err)
 	}
@@ -615,13 +677,13 @@ func (s *Service) put(ctx context.Context, tx *sql.Tx, old, x Schedule, f fleet.
 		return fmt.Errorf("storing what a schedule runs: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO run_schedules (id, workspace_id, owner_id, name, kind, spec_secret, runbook_id, runbook_name, revision, manifest,
-		concurrency, timeout_ms, prod, destructive, cron, zone, notify, state, next_at, created_at, updated_at)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 'active', ?18, ?19, ?19)
+		concurrency, timeout_ms, prod, destructive, cron, zone, notify, state, next_at, created_at, updated_at, once)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 'active', ?18, ?19, ?19, ?20)
 		ON CONFLICT (id) DO UPDATE SET name = ?4, kind = ?5, spec_secret = ?6, runbook_id = ?7, runbook_name = ?8, revision = ?9, manifest = ?10,
 		concurrency = ?11, timeout_ms = ?12, prod = ?13, destructive = ?14, cron = ?15, zone = ?16, notify = ?17, state = 'active', reason = '',
-		next_at = ?18, updated_at = ?19`,
+		next_at = ?18, updated_at = ?19, once = ?20`,
 		x.ID, x.WorkspaceID, x.OwnerID, x.Name, x.Kind, secret, x.RunbookID, x.RunbookName, x.Revision, x.manifest, f.Options.Concurrency,
-		f.Options.Timeout.Milliseconds(), x.Prod, x.Destructive, x.Cron, x.Zone, x.Notify, x.Next.UTC().Format(timeFormat), s.now()); err != nil {
+		f.Options.Timeout.Milliseconds(), x.Prod, x.Destructive, x.Cron, x.Zone, x.Notify, x.Next.UTC().Format(timeFormat), s.now(), x.Once); err != nil {
 		return fmt.Errorf("saving a schedule: %w", err)
 	}
 	if old.secret != "" {
@@ -705,7 +767,7 @@ func (s *Service) Resume(ctx context.Context, c fleet.Caller, ws, scheduleID str
 			if names, err := s.notAllowed(ctx, tx, ws, hosts); err != nil || len(names) > 0 {
 				return errors.Join(err, refusedHosts(names))
 			}
-			_, _, next, err := Timing{Name: x.Name, Cron: x.Cron, Zone: x.Zone}.check(s.cfg.Now())
+			_, _, next, err := Timing{Name: x.Name, Cron: x.Cron, Once: x.Once, Zone: x.Zone}.check(s.cfg.Now())
 			if err != nil {
 				return err
 			}
@@ -835,7 +897,7 @@ func (s *Service) refused(ctx context.Context, ev audit.Event, cause error) erro
 	for _, c := range []struct {
 		err  error
 		word string
-	}{{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "permission_denied"}, {ErrNotFound, "not_found"}, {ErrInvalid, "invalid"}, {ErrTime, "invalid_time"},
+	}{{rbac.ErrForbidden, "permission_denied"}, {rbac.ErrNotMember, "permission_denied"}, {ErrNotFound, "not_found"}, {ErrInvalid, "invalid"}, {ErrTime, "invalid_time"}, {ErrPast, "past"},
 		{ErrTooOften, "too_often"}, {ErrTooMany, "too_many"}, {ErrNotAllowed, NotAllowed}, {ErrProd, "confirm_environment"}, {ErrState, "state"}, {ErrConfirmAgain, Changed},
 		{ErrRunning, StillRuns}, {fleet.ErrPreviewNotFound, "preview_unknown"}, {fleet.ErrConfirmProd, "confirm_environment"}, {fleet.ErrConfirmDestruct, "confirm_destructive"},
 		{fleet.ErrFrozenChanged, Changed}, {fleet.ErrRunning, NoRoom}, {vault.ErrSealed, Sealed}} {

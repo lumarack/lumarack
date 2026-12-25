@@ -1,6 +1,7 @@
 package servertools
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"regexp"
@@ -15,6 +16,43 @@ import (
 // The security check of one host (R0.17, T210): a few questions with an answer
 // each, asked by a user, nothing repaired. It is no audit of a host: it knows
 // only what it asks, and a host can lie.
+
+// noAuthenticate finds what turns off sudo's question for a password; the script
+// sends every line about it.
+var noAuthenticate = regexp.MustCompile(`!\s*authenticate\b`)
+
+// letsIn finds a rule of iptables or nftables that accepts, or goes on in a chain
+// that is not read here. Unless it is narrow, it may let everything in.
+var letsIn = regexp.MustCompile(`(-[jg] \S+|\b(accept|jump \S+|goto \S+)|\bvmap .*\b(accept|jump|goto)\b.*)$`)
+
+// harmless are targets after which a packet is refused, or goes on as before.
+var harmless = regexp.MustCompile(`-j (DROP|REJECT|LOG|NFLOG|RETURN|MARK|CONNMARK|SET)$`)
+
+// narrow finds what a rule is limited to: a port, a sender, an interface, a
+// protocol without ports, or connections that are there already.
+var narrow = regexp.MustCompile(`(^| )(-s|-d|-i|--dports?|--sports?|--ports|--match-set|-p (icmp|ipv6-icmp|igmp|esp|ah|vrrp|gre)|[sd]addr|[sd]port|iif|iifname|icmp|icmpv6|ipv6-icmp|igmp|esp|ah|vrrp|gre)[ ,]`)
+
+// old finds a rule for connections that are there already.
+var old = regexp.MustCompile(`--(ct)?state |\bct state `)
+var anew = regexp.MustCompile(`(?i)\b(new|untracked)\b`)
+
+// quoted is the text of a comment or a log; it says nothing about the rule.
+var quoted = regexp.MustCompile(`( -m comment)? (--comment|comment|--log-prefix|prefix) ("[^"]*"|\S+)`)
+
+// options come after a target of iptables and are no part of its name.
+var options = regexp.MustCompile(`( -j \S+) --.*$`)
+
+// wide reports whether a rule may let in what nobody named.
+func wide(rule string) bool {
+	rule = options.ReplaceAllString(quoted.ReplaceAllString(rule, ""), "$1")
+	if !letsIn.MatchString(rule) || harmless.MatchString(rule) {
+		return false
+	}
+	if strings.Contains(rule, "!") { // "not from there" is nearly everybody
+		return true
+	}
+	return !narrow.MatchString(rule) && (!old.MatchString(rule) || anew.MatchString(rule))
+}
 
 // SecurityState is how one question was answered.
 type SecurityState string
@@ -239,6 +277,8 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 
 	rules, closed := inputFilter(sec[8], sec[9])
 	switch {
+	case kv["ufw"] == "yes" && strings.EqualFold(kv["ufwinput"], "ACCEPT"):
+		add(CheckFirewall, SecurityUnknown, "", "open_default")
 	case kv["ufw"] == "yes":
 		add(CheckFirewall, SecurityOK, "ufw", "")
 	case kv["firewalld"] == "active":
@@ -287,10 +327,22 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 	} else {
 		yes(CheckUID0, second)
 	}
-	known(CheckNoPasswd, sec[7], func(l []string) {
+	// Judged whole: only what is shown is shortened. A line that the script had
+	// to cut may say it, too.
+	sudoers := ""
+	for l := range strings.Lines(sec[7]) {
+		if !strings.HasPrefix(strings.TrimSpace(l), "Defaults") || noAuthenticate.MatchString(l) || len(l) >= 2000 {
+			sudoers += l
+		}
+	}
+	known(CheckNoPasswd, sudoers, func(l []string) {
 		for i := range l {
 			if f := strings.Fields(l[i]); len(f) > 0 {
 				l[i] = f[0]
+				// "Defaults !authenticate" asks nobody, "Defaults:ops !authenticate" not ops.
+				if of, ok := strings.CutPrefix(f[0], "Defaults"); ok {
+					l[i] = cmp.Or(strings.TrimLeft(of, ":@>"), "everybody")
+				}
 			}
 		}
 		yes(CheckNoPasswd, slices.Compact(l))
@@ -326,13 +378,13 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 }
 
 // catchAll is a last rule that refuses whatever no rule before it allowed.
-var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( [^"]*("[^"]*")?)? )?(drop|reject( with .*)?)( comment ".*")?$`)
+var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( (prefix "[^"]*"|level \w+|flags (all|skuid|ether|ip options|tcp [a-z,]+)|group \d+|snaplen \d+|queue-threshold \d+))* )?(drop|reject( with .*)?)( comment ".*")?$`)
 
 // inputFilter reads "nft list ruleset" and "iptables -S INPUT". closed names
 // what refuses incoming IPv4 connections unless a rule allows them; rules says
 // that there are any rules for them, which can also be a ban list.
 func inputFilter(nft, iptables string) (rules bool, closed string) {
-	family, input, policy, last := "", false, false, ""
+	family, input, policy, all, last := "", false, false, false, ""
 	for l := range strings.Lines(nft) {
 		l = strings.TrimSpace(l)
 		f := strings.Fields(l)
@@ -340,30 +392,35 @@ func inputFilter(nft, iptables string) (rules bool, closed string) {
 		case len(f) >= 3 && f[0] == "table" && f[len(f)-1] == "{":
 			family = f[1]
 		case len(f) >= 3 && f[0] == "chain" && f[len(f)-1] == "{":
-			input, policy, last = false, false, ""
+			input, policy, all, last = false, false, false, ""
 		case strings.HasPrefix(l, "type ") && strings.Contains(l, "hook input"):
 			input = strings.HasPrefix(l, "type filter ") && (family == "ip" || family == "inet")
 			policy = strings.Contains(l, "policy drop")
 		case l == "}":
-			if input && (policy || catchAll.MatchString(last)) {
+			if input && !all && (policy || catchAll.MatchString(last)) {
 				closed = "nftables"
 			}
 			rules, input = rules || input && (policy || last != ""), false
 		case l != "":
 			last = l
+			all = all || wide(l)
 		}
 	}
-	last = ""
+	last, all = "", false
 	for l := range strings.Lines(iptables) {
 		switch l = strings.TrimSpace(l); {
 		case l == "-P INPUT DROP":
 			rules, closed = true, "iptables"
 		case strings.HasPrefix(l, "-A INPUT "):
 			rules, last = true, l
+			all = all || wide(l)
 		}
 	}
 	if last == "-A INPUT -j DROP" || last == "-A INPUT -j REJECT" || strings.HasPrefix(last, "-A INPUT -j REJECT --reject-with ") {
 		closed = "iptables"
+	}
+	if all && closed == "iptables" {
+		closed = "" // what comes after a rule that takes everything may close nothing
 	}
 	return rules, closed
 }

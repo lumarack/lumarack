@@ -250,10 +250,10 @@
     <EmptyState icon={pages.alerts.icon} text="No workspace yet"><NoWorkspace ask /></EmptyState>
   {:else if current && !admin}
     <p class="small">
-      Only workspace admins set up alerts. The <a href={link(pages.overview.href)}>Overview</a> shows what the checks found.
+      Only workspace admins set up alerts. <a href={link(pages.overview.href)}>{pages.overview.label}</a> shows what the checks found.
     </p>
   {:else if current}
-    <p class="small"><a href={link(pages.overview.href)}>See all hosts on the Overview</a></p>
+    <p class="small"><a href={link(pages.overview.href)}>See the state of all hosts</a></p>
     <section class="box" aria-labelledby="alerts-what">
       <h2 class="heading-2" id="alerts-what">What this does</h2>
       <ul class="small">
@@ -294,7 +294,11 @@
 
       <section aria-labelledby="alerts-hosts">
         <h2 class="heading-2" id="alerts-hosts">Hosts and folders</h2>
-        <p class="small">{s.hosts === 1 ? '1 host is checked' : `${s.hosts.toLocaleString('en-US')} hosts are checked`}. At most 1,000 hosts per workspace.</p>
+        {#if s.enabled || s.targets.length === 0}
+          <p class="small">{s.hosts === 1 ? '1 host is checked' : `${s.hosts.toLocaleString('en-US')} hosts are checked`}. At most 1,000 hosts per workspace.</p>
+        {:else}
+          <p class="body strong" role="status">Alerts are off, so nothing is checked. Tick “Alerts are on” below and save.</p>
+        {/if}
         {#if s.limit}
           <p class="lr-field__error" role="alert">More than 1,000 hosts are chosen. Only the first 1,000 are checked.</p>
         {/if}

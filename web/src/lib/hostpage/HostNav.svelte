@@ -3,13 +3,14 @@
   import type { HostPage, Section } from './host-pages.svelte';
   import { sections } from './HostPageBody.svelte';
 
-  let { page, hasBmc, onGo }: { page: HostPage; hasBmc: boolean | null; onGo: (s: Section) => void } = $props();
+  /** side: two hosts share these sections, so a note about one of them would mislead. */
+  let { page, side = false, onGo }: { page: HostPage; side?: boolean; onGo: (s: Section) => void } = $props();
 </script>
 
-<nav class="nav" aria-label="Sections of {page.hostName}">
+<nav class="nav" aria-label="Sections of {page.hostName}{side && page.beside ? ` and ${page.beside.hostName}` : ''}">
   {#each sections as s (s.id)}
     {@const Icon = s.icon}
-    {@const note = page.notes[s.id] ?? (s.id === 'bmc' && hasBmc === false ? 'none' : '')}
+    {@const note = side ? '' : (page.notes[s.id] ?? '')}
     <button type="button" aria-current={page.section === s.id ? 'page' : undefined} onclick={() => onGo(s.id)}>
       <Icon size={20} aria-hidden="true" />
       <span class="label-text">{s.label}</span>

@@ -31,6 +31,7 @@
   import Button from '../components/Button.svelte';
   import type { MenuItem } from '../components/Menu.svelte';
   import MenuButton from '../components/MenuButton.svelte';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import CircleUser from '@lucide/svelte/icons/circle-user';
   import { unseenCount } from '../discovery/api';
   import { listServers } from '../team/api';
@@ -494,8 +495,6 @@
   function accountItems(): MenuItem[] {
     const s = session;
     if (!s) return [];
-    const w = new URL(location.href).searchParams.get('w');
-    const link = (href: string) => (w ? `${href}?${new URLSearchParams({ w })}` : href);
     const out: MenuItem[] = [];
     // A server's own account settings are changed in its web app.
     if (!desktop && !teamId) {
@@ -509,7 +508,6 @@
     const settingsPage = pages.workspaceSettings;
     out.push({ id: 'workspace-settings', label: settingsPage.label, icon: settingsPage.icon, href: link(settingsPage.href) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members') });
-    if (canManageMembers) out.push({ id: 'alerts', label: pages.alerts.label, icon: pages.alerts.icon, href: link('/alerts') });
     if (hasWorkspace) out.push({ id: 'reports', label: pages.reports.label, icon: pages.reports.icon, href: link('/reports') });
     // A team window reads the server's log one workspace at a time.
     if (canManageMembers || (s.user.instanceAdmin && !teamId)) {
@@ -521,21 +519,39 @@
     }
     if (out.length > own) out[own] = { ...out[own], separator: true };
     out.push({ id: 'about', label: 'About', icon: Info, run: () => (aboutOpen = true), separator: true });
-    return out.map((i) => (i.href?.split('?')[0] === path ? { ...i, current: true } : i));
+    return marked(out);
   }
 
-  /** The sections of the top bar; a page opened from a menu joins them while it is on screen. */
+  /** A page's address with the open workspace (?w=, an ID only). */
+  function link(href: string): string {
+    const w = new URL(location.href).searchParams.get('w');
+    return w ? `${href}?${new URLSearchParams({ w })}` : href;
+  }
+
+  const marked = (items: MenuItem[]) => items.map((i) => (i.href?.split('?')[0] === path ? { ...i, current: true } : i));
+
+  type Page = (typeof pages)[keyof typeof pages];
+
+  /** The pages used every day stand in the bar; a page opened from a menu joins them while it is on screen (R0.18). */
   const sections = $derived.by(() => {
-    const out: (typeof pages)[keyof typeof pages][] = [
-      pages.hosts,
-      ...(hasWorkspace ? [pages.overview] : []),
-      pages.credentials,
-      ...(canDiscover ? [pages.discovery, pages.runs, pages.schedules] : []),
-      pages.recordings,
-    ];
+    const out: Page[] = [pages.hosts, ...(hasWorkspace ? [pages.overview] : []), ...(canDiscover ? [pages.runs] : [])];
+    // New devices call for a look.
+    if (unseen > 0 && canDiscover) out.push(pages.discovery);
     const here = Object.values(pages).find((p) => p.href === path);
     return here && !out.includes(here) ? [...out, here] : out;
   });
+
+  /** The other pages of a workspace, in groups: what runs by itself, what is set up, what is looked up. */
+  function moreItems(): MenuItem[] {
+    const item = (id: string, p: Page, separator = false): MenuItem => ({ id, label: p.label, icon: p.icon, href: link(p.href), separator });
+    return marked([
+      ...(canDiscover ? [item('schedules', pages.schedules), item('runbooks', pages.runbooks)] : []),
+      ...(canManageMembers ? [item('alerts', pages.alerts)] : []),
+      item('credentials', pages.credentials, canDiscover),
+      ...(canDiscover ? [item('discovery', pages.discovery)] : []),
+      item('recordings', pages.recordings, true),
+    ]);
+  }
 
   /** Keeps the open workspace (?w=, an ID only) when following a top-bar link. */
   function keepWorkspace(event: Event) {
@@ -566,6 +582,7 @@
               />{/if}{#if href === '/discovery' && unseen > 0}{' '}<Badge status="warn" label="{Math.min(unseen, 999)}{unseen > 999 ? '+' : ''} new" />{/if}</a
           >
         {/each}
+        <MenuButton label="More" variant="ghost" items={moreItems}>{#snippet icon()}<Ellipsis />{/snippet}</MenuButton>
       </nav>
     {/if}
     <div class="account">
@@ -751,7 +768,6 @@
     max-width: 55%;
   }
 
-  /* A narrow window, or a large scale: icons, with the word of the page on screen. */
   /* Room for every link on one line on a common laptop. */
   @media (max-width: 90rem) {
     .sections {
@@ -784,7 +800,8 @@
     }
   }
 
-  @media (max-width: 60rem) {
+  /* A narrow window, or a large scale: icons, with the word of the page on screen. */
+  @media (max-width: 52rem) {
     .topbar {
       gap: var(--space-2);
       padding: var(--space-1) var(--space-2);

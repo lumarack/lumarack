@@ -171,6 +171,8 @@
   });
 
   const hint = (k: SettingKey) => (inheritedError ? 'Inherited values could not be read.' : inheritedText(k, inherited, hostName));
+  /** What leaving a choice empty means: there is something to inherit, or not. */
+  const emptyWord = (k: SettingKey) => (inherited && inherited[k].value === null ? 'Not set' : 'Inherit');
   const profilesOf = (kind: 'ssh' | 'bmc') => (profiles ?? []).filter((p) => p.kind === kind);
   /** The profile a non-admin's host will use, by name. */
   function inheritedProfile(k: 'ssh_credential_profile' | 'bmc_credential_profile'): string {
@@ -380,7 +382,7 @@
             <label class="lr-field__label" for="{uid}-{key}">{label}</label>
             {#if isAdmin}
               <select id="{uid}-{key}" class="lr-input" bind:value={form[bind]} onchange={() => loginChosen(kind)} aria-describedby="{uid}-{key}-help">
-                <option value="">{profiles ? 'Inherit' : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
+                <option value="">{profiles ? emptyWord(key) : profilesError ? 'Profiles could not be read' : 'Loading profiles…'}</option>
                 <option value={newLogin}>{kind === 'ssh' ? 'Enter a user name and password or key…' : 'Enter a user name and password…'}</option>
                 {#each list as x (x.id)}<option value={x.id}>{profileText(x)}</option>{/each}
               </select>
@@ -546,7 +548,7 @@
         <div class="lr-field">
           <label class="lr-field__label" for="{uid}-env">Environment</label>
           <select id="{uid}-env" class="lr-input" bind:value={form.environment} aria-describedby="{uid}-env-help">
-            <option value="">Inherit</option>
+            <option value="">{emptyWord('environment')}</option>
             <option value="prod">prod</option>
             <option value="staging">staging</option>
             <option value="lab">lab</option>

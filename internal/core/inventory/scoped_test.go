@@ -107,6 +107,9 @@ func TestScopedListings(t *testing.T) {
 		{"under other workspace", cond("folder", "under", otherFolder), ""},
 		{"not under granted", `{"not":` + cond("folder", "under", a1) + `}`, "a1"},
 		{"name", cond("name", "prefix", "b"), ""},
+		{"text of a hidden host", cond("text", "contains", "b1"), ""},
+		{"text of a hidden folder", cond("text", "contains", "C"), ""},
+		{"text of a folder above", cond("text", "contains", "R / A"), "a1,a11"},
 	} {
 		f, err := ParseFilter([]byte(tc.filter))
 		if err != nil {

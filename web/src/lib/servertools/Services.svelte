@@ -3,6 +3,7 @@
   import Lock from '@lucide/svelte/icons/lock';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onMount, untrack } from 'svelte';
+  import { question } from '../components/question';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import SortHeader from '../components/SortHeader.svelte';
@@ -105,11 +106,12 @@
   /** From the list: the status says whether the connection may depend on it. */
   async function askRow(s: Service, action: string) {
     if (rowAsked) return;
+    const mine = question();
     rowAsked = true;
     notice = '';
     const res = await serviceStatus(ctx.api, ctx.target, s.name);
     rowAsked = false;
-    if (res.ok) await ask(res.data, action);
+    if (res.ok) await ask(res.data, action, mine);
     else notice = failureText(res);
   }
 
@@ -119,9 +121,10 @@
     logs = true;
   }
 
-  async function ask(s: ServiceStatus, action: string) {
+  async function ask(s: ServiceStatus, action: string, mine = question()) {
     notice = '';
-    change = { status: s, action, prod: await ctx.prod() };
+    const prod = await ctx.prod();
+    if (mine()) change = { status: s, action, prod };
   }
 
   function done(outcome: Outcome) {

@@ -1,5 +1,5 @@
 <!--
-  Find a host by name, above the tree. While the field holds a query, the
+  Find a host by name, address, tag or folder, above the tree. While the field holds a query, the
   server's matches replace the tree (which stays as it was underneath). A
   click or Space on a match selects it; Enter or a double click also opens it,
   and so does a single click where the user's settings say so, as in the tree.
@@ -8,6 +8,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
   import { getApi } from '../api';
+  import { addressOf } from '../hosts/find';
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import type { Host } from './api';
   import HostIcon from './HostIcon.svelte';
@@ -47,7 +48,7 @@
     if (s.phase === 'failed') return s.error;
     if (s.phase !== 'ready') return '';
     if (s.hosts.length === 0) return 'No hosts match.';
-    return s.more ? `The first ${s.hosts.length} matches; type more of the name.` : `${s.hosts.length} ${s.hosts.length === 1 ? 'match' : 'matches'}.`;
+    return s.more ? `The first ${s.hosts.length} matches; type more.` : `${s.hosts.length} ${s.hosts.length === 1 ? 'match' : 'matches'}.`;
   });
 
   const rows = () => [...(list?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
@@ -97,7 +98,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="finder" onkeydown={keydown} onkeyup={keyup}>
   <label class="lr-visually-hidden" for="{uid}-find">Find a host</label>
-  <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Find a host" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
+  <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Find by name, address, tag…" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
   <p class="small status" role="status">{query ? status : ''}</p>
   {#if query}
     <ul bind:this={list} class="results" aria-label="Matching hosts">
@@ -107,6 +108,7 @@
             <HostIcon icon={h.icon} detected={h.detectedIcon} />
             <span class="mono-small name">{h.name}</span>
             <EnvironmentTag environment={h.environment} />
+            <span class="mono-small path">{addressOf(h, query)}</span>
             <span class="small path">{h.folderId ? model.pathOf(h.folderId).join(' / ') : 'Unfiled'}</span>
           </button>
         </li>

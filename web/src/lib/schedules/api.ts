@@ -35,6 +35,8 @@ export interface Schedule {
   prod: boolean;
   destructive: boolean;
   cron: string;
+  /** The date and time in its zone of one that runs a single time, such as 2026-12-30T04:00; else ''. */
+  once: string;
   words: string;
   zone: string;
   notify: boolean;
@@ -54,6 +56,8 @@ export interface Timing {
   previewId: string;
   name: string;
   cron: string;
+  /** Instead of cron. */
+  once: string;
   zone: string;
   notify: boolean;
   confirm: Confirm;
@@ -99,6 +103,7 @@ export function scheduleOf(v: unknown): Schedule | null {
     prod: v.prod === true,
     destructive: v.destructive === true,
     cron: textOf(v.cron, 200),
+    once: isStr(v.once) && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(v.once) ? v.once : '',
     words: textOf(v.words, 300),
     zone: textOf(v.zone, 64),
     notify: v.notify === true,
@@ -126,13 +131,13 @@ export const getSchedule = (api: Api, w: string, id: string) =>
     return schedule && history ? { schedule, history } : null;
   });
 
-export const explain = (api: Api, w: string, cron: string, zone: string) =>
+export const explain = (api: Api, w: string, time: { cron: string; once: string }, zone: string) =>
   read(
     api,
     `${ws(w)}/schedules/explain`,
     (d) => (isObj(d) && isStr(d.words) && Array.isArray(d.next) && d.next.length <= 10 && d.next.every(isTime) ? { words: textOf(d.words, 300), next: d.next as string[] } : null),
     'POST',
-    { cron, zone },
+    { ...time, zone },
   );
 
 /** The names of hosts a refusal named, for host_not_allowed. */
