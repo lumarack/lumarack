@@ -46,7 +46,10 @@ const (
 		`x() { a="$1"; b="$2"; shift 2; XDG_STATE_HOME="$b" XDG_CACHE_HOME="$b" timeout 20 dnf -q -C --setopt=cachedir="$a" --setopt=logdir="$b" "$@" 2>/dev/null </dev/null; }; ` +
 		// Without one advisory at all the repositories do not say which updates are for security.
 		`if o=$(q --security); then if [ -n "$o" ] || [ -n "$(q --all | head -n 1)" ]; then echo known; printf "%s\n" "$o" | head -c 700000; fi; fi; rm -rf "$T"; fi;; ` +
-		`zypper) if o=$(timeout 20 zypper -n --no-refresh -x list-patches --category security 2>/dev/null </dev/null); then echo known; printf "%s\n" "$o" | grep -E "^ *<update " | head -c 700000; fi;; esac; ` +
+		`zypper) case "$(sed -n "s/^ID=//p" /etc/os-release 2>/dev/null)" in ` +
+		// The rolling releases have no patches, so none waiting says nothing.
+		`*tumbleweed*|*slowroll*) ;; *) if o=$(timeout 20 zypper -n --no-refresh -x list-patches --category security 2>/dev/null </dev/null); then ` +
+		`echo known; printf "%s\n" "$o" | grep -E "^ *<update " | head -c 700000; fi;; esac;; esac; ` +
 		`echo; echo "@@LRT:cron@@"; if [ "$c" = yes ]; then journalctl --no-pager -q -o cat --since -24h _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service ` +
 		`2>/dev/null </dev/null | grep -c "failed with exit status"; fi; end 0'`
 )

@@ -716,7 +716,7 @@ func judgeState(c servertools.CheckState, rules Rules, r *row, found map[Kind]Fi
 	var full []string
 	for _, d := range c.Disks {
 		if d.Percent >= rules[Disk].Level {
-			full = append(full, plain("disk", d.Mount)+" is "+strconv.Itoa(d.Percent)+" % full")
+			full = append(full, "disk "+plain(d.Mount)+" is "+strconv.Itoa(d.Percent)+" % full")
 		}
 	}
 	switch {
@@ -749,13 +749,13 @@ func judgeState(c servertools.CheckState, rules Rules, r *row, found map[Kind]Fi
 	}
 	switch {
 	case !c.FailedKnown:
-		found[Services] = Finding{State: Unknown, Detail: "the host has no systemd"}
+		found[Services] = Finding{State: Unknown, Detail: "the host or this login does not show its services"}
 	case len(c.Failed) > 0:
 		names := make([]string, 0, len(c.Failed))
 		for _, n := range c.Failed {
-			names = append(names, plain("service", strings.TrimSuffix(n, ".service")))
+			names = append(names, plain(strings.TrimSuffix(n, ".service")))
 		}
-		found[Services] = Finding{State: Bad, Detail: "failed: " + some(names)}
+		found[Services] = Finding{State: Bad, Detail: "failed services: " + some(names)}
 	default:
 		found[Services] = Finding{State: OK}
 	}
@@ -808,14 +808,14 @@ var plainName = regexp.MustCompile(`^[A-Za-z0-9/@._:+=,~\\-]+$`)
 
 // plain is a name from a host for a message. The host chooses it, so one that
 // could be read as a sentence or a link is not repeated (T204).
-func plain(what, name string) string {
+func plain(name string) string {
 	if !plainName.MatchString(name) || strings.Contains(name, "//") || strings.Contains(strings.ToLower(name), "www.") {
-		return "a " + what + " with an unusual name"
+		return "(an unusual name)"
 	}
 	if len(name) > 80 {
 		name = name[:77] + "…"
 	}
-	return what + " " + name
+	return name
 }
 
 // clip bounds a finding's words, as the table does.

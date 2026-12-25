@@ -394,7 +394,7 @@
 
   .detail ul {
     margin: 0;
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
     max-height: 12rem;
     overflow: auto;
   }

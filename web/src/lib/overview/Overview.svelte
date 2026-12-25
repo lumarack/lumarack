@@ -454,7 +454,7 @@
 
   ul {
     margin: var(--space-1) 0 var(--space-2);
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
   }
 
   .strong {

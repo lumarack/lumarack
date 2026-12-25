@@ -595,14 +595,14 @@ func TestNoRoom(t *testing.T) {
 // very long one does not stop its checks (T204, T206).
 func TestHostileNames(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]string{"/var/lib": "disk /var/lib", "/ - sign in at https://evil.example": "a disk with an unusual name",
-		"//evil.example/x": "a disk with an unusual name", "/www.evil.example": "a disk with an unusual name", "/a\nb": "a disk with an unusual name"} {
-		if got := plain("disk", name); got != want {
+	for name, want := range map[string]string{"/var/lib": "/var/lib", "/ - sign in at https://evil.example": "(an unusual name)",
+		"//evil.example/x": "(an unusual name)", "/www.evil.example": "(an unusual name)", "/a\nb": "(an unusual name)"} {
+		if got := plain(name); got != want {
 			t.Errorf("%q: %q", name, got)
 		}
 	}
 	long := "/" + strings.Repeat("a", 300)
-	if s := clip(some([]string{long, long, long})); len([]rune(s)) != 390 || len(plain("disk", long)) > 90 {
+	if s := clip(some([]string{long, long, long})); len([]rune(s)) != 390 || len(plain(long)) > 90 {
 		t.Errorf("%d", len([]rune(s)))
 	}
 	// Whatever keeps a result from being recorded, the host waits its time.

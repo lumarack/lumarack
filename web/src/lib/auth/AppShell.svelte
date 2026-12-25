@@ -752,6 +752,38 @@
   }
 
   /* A narrow window, or a large scale: icons, with the word of the page on screen. */
+  /* Room for every link on one line on a common laptop. */
+  @media (max-width: 90rem) {
+    .sections {
+      gap: 0;
+    }
+
+    .sections :global(.lr-navlink) {
+      padding-inline: var(--space-2);
+      gap: var(--space-1);
+    }
+
+    .account > :global(.lr-btn:last-child .word) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+
+  /* A phone's width: the links get a line of their own. */
+  @media (max-width: 40rem) {
+    .topbar {
+      flex-wrap: wrap;
+    }
+
+    .sections {
+      flex: 1 0 100%;
+      order: 1;
+    }
+  }
+
   @media (max-width: 60rem) {
     .topbar {
       gap: var(--space-2);

@@ -370,7 +370,7 @@
   .batches {
     align-self: stretch;
     margin: 0;
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);

@@ -87,7 +87,7 @@ func (h *alertHandlers) fail(w http.ResponseWriter, err error) {
 		{notify.ErrNameTaken, http.StatusConflict, "name_taken", "Another channel has this name."},
 		{notify.ErrTooMany, http.StatusConflict, "too_many", "This workspace has the maximum number of channels."},
 		{notify.ErrNeedsKey, http.StatusConflict, "needs_secret", "The server or its settings changed. Enter the password or the address again."},
-		{notify.ErrLimited, http.StatusTooManyRequests, "limited", "That were many tests. Wait a minute."},
+		{notify.ErrLimited, http.StatusTooManyRequests, "limited", "Too many tests in a short time. Wait a minute."},
 		{netguard.ErrPrivate, http.StatusConflict, "internal_address", "This is an address inside your own network. If that is right, tick that the server is internal."},
 		{netguard.ErrDenied, http.StatusConflict, "denied_address", "This address is not allowed: it is Lumarack itself, or one that no message goes to."},
 		{vault.ErrSealed, http.StatusServiceUnavailable, "sealed", "The vault is sealed."},

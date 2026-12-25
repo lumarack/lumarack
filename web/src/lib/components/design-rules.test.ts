@@ -41,4 +41,13 @@ describe('design rules for screens', () => {
     expect(source).not.toMatch(/\{@html/);
     expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+
+  it('uses only spaces that the design has', () => {
+    const tokens = readFileSync(join(process.cwd(), '..', 'design', 'tokens.css'), 'utf8');
+    const known = new Set([...tokens.matchAll(/(--space-\d+):/g)].map((m) => m[1]));
+    const wrong = screens.flatMap((file) =>
+      [...readFileSync(join(process.cwd(), 'src', 'lib', file), 'utf8').matchAll(/var\((--space-\d+)\)/g)].filter((m) => !known.has(m[1])).map((m) => `${file}: ${m[1]}`),
+    );
+    expect(wrong).toEqual([]);
+  });
 });

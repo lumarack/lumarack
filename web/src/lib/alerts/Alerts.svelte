@@ -452,7 +452,7 @@
 
   .box ul {
     margin: 0;
-    padding-left: var(--space-5);
+    padding-left: var(--space-4);
   }
 
   .cards {
