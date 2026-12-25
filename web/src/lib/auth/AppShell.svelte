@@ -509,6 +509,7 @@
     const settingsPage = pages.workspaceSettings;
     out.push({ id: 'workspace-settings', label: settingsPage.label, icon: settingsPage.icon, href: link(settingsPage.href) });
     if (canManageMembers && !desktop) out.push({ id: 'members', label: pages.members.label, icon: pages.members.icon, href: link('/members') });
+    if (canManageMembers) out.push({ id: 'alerts', label: pages.alerts.label, icon: pages.alerts.icon, href: link('/alerts') });
     if (hasWorkspace) out.push({ id: 'reports', label: pages.reports.label, icon: pages.reports.icon, href: link('/reports') });
     // A team window reads the server's log one workspace at a time.
     if (canManageMembers || (s.user.instanceAdmin && !teamId)) {
@@ -525,7 +526,13 @@
 
   /** The sections of the top bar; a page opened from a menu joins them while it is on screen. */
   const sections = $derived.by(() => {
-    const out: (typeof pages)[keyof typeof pages][] = [pages.hosts, pages.credentials, ...(canDiscover ? [pages.discovery, pages.runs] : []), pages.recordings];
+    const out: (typeof pages)[keyof typeof pages][] = [
+      pages.hosts,
+      ...(hasWorkspace ? [pages.overview] : []),
+      pages.credentials,
+      ...(canDiscover ? [pages.discovery, pages.runs, pages.schedules] : []),
+      pages.recordings,
+    ];
     const here = Object.values(pages).find((p) => p.href === path);
     return here && !out.includes(here) ? [...out, here] : out;
   });

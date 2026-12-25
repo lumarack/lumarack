@@ -201,6 +201,6 @@ describe('a new data key', () => {
     await fireEvent.click(await screen.findByRole('checkbox', { name: /Go on without it/ }));
     await fill();
     await screen.findByText(/does not open the vault any more/);
-    expect(server.writes().at(-1)?.body).toEqual({ passphrase: 'the-old-passphrase', dropKey: true });
+    expect(server.bodyOf('POST', path)).toEqual({ passphrase: 'the-old-passphrase', dropKey: true });
   });
 });

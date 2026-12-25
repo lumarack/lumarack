@@ -1,0 +1,66 @@
+<!--
+  Asks before a schedule runs now, is turned on again or is deleted (R0.17).
+  With a prod host the user types "prod" before it runs; the server checks
+  it again.
+-->
+<script lang="ts">
+  import Button from '../components/Button.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import EnvironmentTag from '../components/EnvironmentTag.svelte';
+  import Input from '../components/Input.svelte';
+  import type { Confirm, Schedule } from './api';
+
+  export type Action = 'run' | 'resume' | 'delete';
+
+  interface Props {
+    action: Action;
+    schedule: Schedule;
+    /** Does it; answers an error to show, or null. */
+    send: (confirm: Confirm) => Promise<string | null>;
+    onClose: () => void;
+  }
+
+  let { action, schedule, send, onClose }: Props = $props();
+
+  let typed = $state('');
+  let pending = $state(false);
+  let error = $state('');
+
+  const count = $derived(schedule.hosts.length === 1 ? '1 host' : `${schedule.hosts.length} hosts`);
+  const prod = $derived(schedule.prod && action !== 'delete');
+  const titles = $derived({ run: `Run ${schedule.name} now?`, resume: `Resume ${schedule.name}?`, delete: `Delete ${schedule.name}?` });
+  const verbs = $derived({ run: `Run now on ${count}`, resume: 'Resume schedule', delete: 'Delete schedule' });
+
+  async function go(event: SubmitEvent) {
+    event.preventDefault();
+    if (pending || (prod && typed !== 'prod')) return;
+    pending = true;
+    error = '';
+    const err = await send({ environment: prod ? typed : '', destructive: schedule.destructive });
+    pending = false;
+    if (err) error = err;
+  }
+</script>
+
+<Dialog title={titles[action]} onClose={() => !pending && onClose()}>
+  <form class="lr-dialog__form" onsubmit={go}>
+    {#if action === 'delete'}
+      <p class="lr-dialog__body">It does not run again, and a run under way ends.</p>
+    {:else if action === 'run'}
+      <p class="lr-dialog__body">What was confirmed runs once, now, on {count}.</p>
+    {:else}
+      <p class="lr-dialog__body">It runs again at its times, on {count}.</p>
+    {/if}
+    {#if prod}
+      <p class="lr-dialog__body">A host is in <EnvironmentTag environment="prod" />.</p>
+      <Input label="Type prod to confirm" help="Type prod exactly." mono autocomplete="off" spellcheck={false} bind:value={typed} />
+    {/if}
+    {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+    <div class="lr-dialog__actions">
+      <Button onclick={onClose} disabled={pending}>Cancel</Button>
+      <Button type="submit" variant={action === 'delete' || prod ? 'danger' : 'primary'} disabled={pending || (prod && typed !== 'prod')}>
+        {verbs[action]}
+      </Button>
+    </div>
+  </form>
+</Dialog>

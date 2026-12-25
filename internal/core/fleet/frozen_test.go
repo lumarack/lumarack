@@ -3,10 +3,11 @@ package fleet
 import (
 	"context"
 	"errors"
-	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"io"
 	"sync"
 	"testing"
+
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"

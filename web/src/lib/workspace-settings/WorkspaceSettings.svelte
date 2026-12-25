@@ -177,6 +177,13 @@
   {:else if workspaces.length === 0}
     <EmptyState icon={pages.workspaceSettings.icon} text="No workspace yet"><NoWorkspace ask /></EmptyState>
   {:else}
+    {#if current && (admin || current.runFleet)}
+      <nav class="small" aria-label="Alerts and schedules">
+        {#if admin && !current.limited}<a href="{pages.alerts.href}?{new URLSearchParams({ w: current.id })}">Alerts and channels</a>{/if}
+        {#if current.runFleet}<a href="{pages.schedules.href}?{new URLSearchParams({ w: current.id })}">Schedules</a>{/if}
+      </nav>
+    {/if}
+
     <section class="card" id="recording" tabindex="-1" aria-labelledby="recording-title">
       <h2 class="heading-2" id="recording-title">Recording policy</h2>
       {#if policyError}
@@ -272,6 +279,13 @@
 
   .workspace-settings p {
     margin: 0;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    flex: none;
   }
 
   .card {

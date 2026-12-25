@@ -410,11 +410,11 @@ export class Api {
     return { ok: true, status: res.status, data: res.data };
   }
 
-  /** A POST whose refusal carries more than its message, kept in body. */
-  async sendExplained(path: string, body: unknown): Promise<ApiResult<unknown> & { body?: unknown }> {
+  /** A write whose refusal carries more than its message, kept in body. */
+  async sendExplained(path: string, body: unknown, method: 'POST' | 'PUT' = 'POST'): Promise<ApiResult<unknown> & { body?: unknown }> {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('sendExplained: not an API path');
     let seen: unknown;
-    const res = await this.#request<unknown>('POST', path, body, true, true, (data) => (seen = data));
+    const res = await this.#request<unknown>(method, path, body, true, true, (data) => (seen = data));
     return { ...res, body: seen };
   }
 
