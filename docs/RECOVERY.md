@@ -95,6 +95,8 @@ Restore works offline and never replaces a database. `--data-dir` is required an
 
 Then start the server with `--data-dir` set to the new directory (it migrates an older backup to the current schema, taking a pre-migration backup first) and unseal it. `lumarack audit verify` passes and shows `backup.restore`. An audit anchor published by the old server after the backup was taken reports truncation on the restored server. That is expected: the `backup.restore` event records the head the backup ended at. A backup whose own audit chain was already broken is restored as it is, with a warning, and the event records `backup_chain: broken`. Whoever knows an export passphrase can make a backup that restores, so restore only backups from a source you trust.
 
+After such a restore no schedule runs and no alert check is made until somebody turns them on again: the first server may still do both. Owners resume their schedules, and a workspace admin takes over the alerts. If you copy the plain database file to a second server instead, pause them yourself, or both servers run them.
+
 ## The vault's recovery key
 
 The recovery key is optional. An instance admin creates it under **Administration**, **Vault**, with the vault unsealed and the current passphrase. It looks like `LRK1-7K2M-…`, 14 groups of four letters and digits, and is shown **once**: print it, or save it and move the file away from this computer.

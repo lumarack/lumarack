@@ -696,7 +696,13 @@ func (s *Service) look(ctx context.Context, ws string, st Settings, hostID, ep s
 	judgeState(state, st.Rules, r, found)
 
 	now := s.cfg.Now()
-	if now.Sub(r.slowAt) < slowEvery && !unsettled(r.results) {
+	every := slowEvery
+	for k := range slowKinds {
+		if r.results[k].Problem != "" {
+			every = slowAgain // whoever solved it should not wait half a day for the word
+		}
+	}
+	if now.Sub(r.slowAt) < every && !unsettled(r.results) {
 		return "", false, nil
 	}
 	if now.Sub(when(r.cpu.SlowTried)) >= slowAgain {

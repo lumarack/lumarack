@@ -468,6 +468,12 @@ func TestSlow(t *testing.T) {
 	if n != 2 {
 		t.Errorf("%d slow checks in 35 minutes", n)
 	}
+	// Solved: the hourly look finds it, and a second one at once confirms it.
+	h.slow = strings.Replace(h.slow, "Inst a [1] (2 Debian-Security:12/stable-security [amd64])", "", 1)
+	e.rounds(9)
+	if !strings.Contains(e.said(), "resolved a 1 security update is waiting") {
+		t.Errorf("said %q", e.said())
+	}
 }
 
 // TestRefusedLogin: a refused login is not tried again on its host, and after
