@@ -97,7 +97,7 @@ export const questions: Record<string, Question> = {
     good: 'sudo always asks.',
     bad: 'These become root without a password:',
     means: 'Whoever takes over one of these accounts is root at once. Cloud images set this up on purpose, for logins with a key only.',
-    fix: 'Take NOPASSWD out of the rule with "sudo visudo", or allow it only for single commands. Make sure that the account has a password first.',
+    fix: 'Take NOPASSWD or "!authenticate" out with "sudo visudo", or allow it only for single commands. Make sure that the account has a password first.',
   },
   writable_files: {
     title: 'Files that everybody may change',

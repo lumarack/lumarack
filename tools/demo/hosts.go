@@ -140,7 +140,13 @@ func (w *world) serve(c net.Conn, h *fakeHost) {
 	}
 }
 
-func (h *fakeHost) session(user string, ch ssh.Channel, reqs <-chan *ssh.Request, password string) {
+// channel is the server's end of a session.
+type channel interface {
+	io.ReadWriteCloser
+	SendRequest(name string, wantReply bool, payload []byte) (bool, error)
+}
+
+func (h *fakeHost) session(user string, ch channel, reqs <-chan *ssh.Request, password string) {
 	for r := range reqs {
 		switch r.Type {
 		case "pty-req", "window-change", "env":
@@ -183,13 +189,13 @@ func reply(r *ssh.Request, ok bool) {
 	}
 }
 
-func exit(ch ssh.Channel, code uint32) {
+func exit(ch channel, code uint32) {
 	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
 	_ = ch.Close()
 }
 
 // shell echoes and knows a handful of commands.
-func (h *fakeHost) shell(user string, ch ssh.Channel) {
+func (h *fakeHost) shell(user string, ch channel) {
 	prompt := "\x1b[1;32m" + user + "@" + h.name + "\x1b[0m:\x1b[1;34m~\x1b[0m$ "
 	_, _ = io.WriteString(ch, "Welcome to Ubuntu 24.04.3 LTS (GNU/Linux 6.8.0-90-generic x86_64)\r\n\r\n"+prompt)
 	var line []byte

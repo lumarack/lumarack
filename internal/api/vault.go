@@ -79,6 +79,7 @@ type vaultHandlers struct {
 	byIP     *backoff     // wrong passphrases per client IP
 	all      *backoff     // wrong passphrases from all clients
 	inFlight chan struct{}
+	rekeys   rekeyJobs // the new data key being made
 }
 
 // newVaultHandlers shares inFlight with login and setup, which also run

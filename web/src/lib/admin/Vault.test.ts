@@ -191,6 +191,21 @@ describe('a new data key', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
   });
 
+  it('waits for an answer that takes long, and for one that was lost on the way', async () => {
+    const { server } = await start({
+      [`GET ${keyPath}`]: { status: 200, body: { exists: true, cleaning: true } },
+      [`POST ${path}`]: { status: 202, body: { running: true } },
+      [`POST ${path}/result`]: [{ status: 502, body: {} }, { status: 200, body: done }],
+    });
+    expect(await screen.findByText(/still holds what the old data key encrypted/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await screen.findByText(/12 stored secrets were encrypted again/, {}, { timeout: 5000 });
+    expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
+    expect(server.calls.filter((c) => c.path === path)).toHaveLength(1);
+  });
+
   it('offers to go on without a key file that cannot be read', async () => {
     const { server } = await start({
       [`POST ${path}`]: [{ status: 409, body: { error: 'It cannot read the key now.', code: 'key_needed' } }, { status: 200, body: { ...done, droppedKey: true, recoveryKey: '' } }],

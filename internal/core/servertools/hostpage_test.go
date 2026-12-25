@@ -98,6 +98,15 @@ func TestUpdates(t *testing.T) {
 		t.Errorf("failed: %+v, %v", u.Run, err)
 	}
 
+	// Without D-Bus systemd says nothing of the unit: an entry without an end is
+	// under way only while apt works.
+	open := "\nStart-Date: 2026-12-02  10:00:00\nCommandline: /usr/bin/apt-get -q -y -o Lumarack::Update=1 -o x install\nUpgrade: a:amd64 (1, 2)\n"
+	for atWork, want := range map[bool]string{true: "running", false: "failed"} {
+		if run := parseRun(nil, open, atWork); run.State != want {
+			t.Errorf("no end in the history, apt at work %v: %+v", atWork, run)
+		}
+	}
+
 	plan := strings.TrimSuffix(planText[strings.Index(planText, "Inst"):], "\n")
 	e.ssh.answers[sshx.ToolUpdatePlan] = sshx.ToolResult{Output: []byte(strings.TrimSuffix(framed(plan), "\n"))}
 	want := []Choice{{"libc6", "2.39-0ubuntu8.7"}}

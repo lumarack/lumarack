@@ -299,6 +299,8 @@ type Server struct {
 	handler http.Handler
 	// confirmed are the sessions whose user just proved again who they are.
 	confirmed *confirmations
+	// dropRekey forgets the answer of a new data key that nobody fetched.
+	dropRekey func()
 	// tickets are the desktop's socket tickets (T8.D2).
 	tickets *socketTickets
 	// forwards are the desktop's running port forwards (T8.D2).
@@ -468,6 +470,7 @@ func (s *Server) routes() http.Handler {
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
 	vh.keys = s.cfg.VaultKeys
 	vh.register(rt)
+	s.dropRekey = vh.rekeys.drop
 	tf := newTOTPHandlers(s.cfg.TwoFactor, s.cfg.TOTPPolicy, s.cfg.TOTPEnrolment, ah, vh, s.cfg.RBAC, s.logger, s.cfg.Now)
 	ah.secondFactor = tf.challenge
 	tf.register(rt)
@@ -688,6 +691,7 @@ func (s *Server) routes() http.Handler {
 // dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
 	s.confirmed.drop(ref)
+	s.dropRekey()
 	s.closeTools(ref)
 	if s.tickets != nil {
 		s.tickets.clear()

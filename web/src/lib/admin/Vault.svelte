@@ -56,6 +56,9 @@
 
   /** Whether a recovery key exists; null until known. */
   let exists = $state<boolean | null>(null);
+  /** The database file still waits to be cleaned of old rows. */
+  let cleaning = $state(false);
+  let lookAgain: ReturnType<typeof setTimeout> | undefined;
   let proof = $state('');
   let keyError = $state('');
   let keyNotice = $state('');
@@ -66,8 +69,12 @@
   async function load() {
     const res = await recoveryStatus(api);
     if (!alive) return;
-    if (res.ok) exists = res.data.exists;
-    else keyError = why(res);
+    if (res.ok) {
+      exists = res.data.exists;
+      cleaning = res.data.cleaning === true;
+      clearTimeout(lookAgain);
+      if (cleaning) lookAgain = setTimeout(() => void load(), 15_000);
+    } else keyError = why(res);
   }
 
   async function create(event: SubmitEvent) {
@@ -105,6 +112,7 @@
 
   onDestroy(() => {
     alive = false;
+    clearTimeout(lookAgain);
     current = key = first = again = proof = shown = '';
   });
 
@@ -195,7 +203,13 @@
   {#if keyError}<p class="lr-field__error" role="alert">{keyError}</p>{/if}
   {#if keyNotice}<p class="body" role="status">{keyNotice}</p>{/if}
 
-  <NewDataKey onRecoveryKey={(key) => (shown = key)} />
+  <NewDataKey onRecoveryKey={(key) => (shown = key)} onDone={() => void load()} />
+  {#if cleaning}
+    <p class="body" role="status">
+      The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again every 10 minutes, also after a
+      restart. If this stays, check the free space on the disk.
+    </p>
+  {/if}
 </section>
 
 {#if shown}

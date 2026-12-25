@@ -1,6 +1,7 @@
 package servertools
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"regexp"
@@ -15,6 +16,10 @@ import (
 // The security check of one host (R0.17, T210): a few questions with an answer
 // each, asked by a user, nothing repaired. It is no audit of a host: it knows
 // only what it asks, and a host can lie.
+
+// noAuthenticate finds what turns off sudo's question for a password; the script
+// sends every line about it.
+var noAuthenticate = regexp.MustCompile(`!\s*authenticate\b`)
 
 // SecurityState is how one question was answered.
 type SecurityState string
@@ -288,9 +293,14 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		yes(CheckUID0, second)
 	}
 	known(CheckNoPasswd, sec[7], func(l []string) {
+		l = slices.DeleteFunc(l, func(x string) bool { return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x) })
 		for i := range l {
 			if f := strings.Fields(l[i]); len(f) > 0 {
 				l[i] = f[0]
+				// "Defaults !authenticate" asks nobody, "Defaults:ops !authenticate" not ops.
+				if of, ok := strings.CutPrefix(f[0], "Defaults"); ok {
+					l[i] = cmp.Or(strings.TrimLeft(of, ":@>"), "everybody")
+				}
 			}
 		}
 		yes(CheckNoPasswd, slices.Compact(l))

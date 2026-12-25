@@ -19,6 +19,9 @@ import (
 // success is audited with the change.
 type VaultKeys interface {
 	HasRecoveryKey(ctx context.Context) (bool, error)
+	// Cleaning reports whether the database file still holds rows from before
+	// the last new data key.
+	Cleaning(ctx context.Context) (bool, error)
 	ConfirmPassphrase(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
 	PrepareUnseal(ctx context.Context, recoveryKey []byte) (*vault.PendingUnseal, error)
 	ChangePassphrase(ctx context.Context, a vaultkeys.Actor, current, next []byte) error
@@ -46,7 +49,8 @@ func (h *vaultHandlers) registerKeys(rt *router) {
 	rt.handle("GET /api/vault/recovery-key", manage, h.recoveryStatus)
 	rt.handle("POST /api/vault/recovery-key", manage, h.createRecovery)
 	rt.handle("POST /api/vault/recovery-key/revoke", manage, h.revokeRecovery)
-	rt.handle("POST /api/vault/data-key", manage, h.rekey)
+	rt.handle("POST /api/vault/data-key", manage, h.startRekey)
+	rt.handle("POST /api/vault/data-key/result", manage, h.rekeyResult)
 }
 
 // vaultSecretsBody is a request that carries unseal secrets. It formats and
@@ -185,7 +189,12 @@ func (h *vaultHandlers) recoveryStatus(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "reading the recovery key's status", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists})
+	cleaning, err := h.keys.Cleaning(r.Context())
+	if err != nil {
+		h.internalError(w, "reading the state of the database file", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists, "cleaning": cleaning})
 }
 
 // createRecovery makes a recovery key and answers it, this once.
@@ -244,16 +253,11 @@ func (b rekeyBody) MarshalJSON() ([]byte, error) { return json.Marshal(b.String(
 
 // rekey gives the vault a new data key and answers what that covered, with the
 // new recovery key, this once (T212).
-func (h *vaultHandlers) rekey(w http.ResponseWriter, r *http.Request) {
-	var body rekeyBody
-	if !decodeJSON(w, r, &body) {
-		return
-	}
+func (h *vaultHandlers) rekey(w http.ResponseWriter, r *http.Request, body rekeyBody) {
 	var out vaultkeys.Rekeyed
 	ok := h.prove(w, r, vaultkeys.ActionRekey, func(ctx context.Context, a vaultkeys.Actor) error {
 		var err error
-		// Whoever closes the page does not cut it short.
-		out, err = h.keys.Rekey(context.WithoutCancel(ctx), a, []byte(body.Passphrase), body.DropKey)
+		out, err = h.keys.Rekey(ctx, a, []byte(body.Passphrase), body.DropKey)
 		return err
 	})
 	if !ok {

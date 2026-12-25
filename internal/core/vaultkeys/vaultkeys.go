@@ -108,6 +108,8 @@ type Rekeying struct {
 	// After has what is left of the old rows removed from the database file. It
 	// does not wait for that.
 	After func(ctx context.Context)
+	// Cleaning reports whether that is still to be done; nil means no.
+	Cleaning func(ctx context.Context) (bool, error)
 }
 
 // Enable lets Rekey work.
@@ -189,4 +191,13 @@ func (s *Service) newDataKey(ctx context.Context, a Actor, passphrase []byte, dr
 		s.rekey.After(ctx)
 	}
 	return out, nil
+}
+
+// Cleaning reports whether the database file still holds rows from before the
+// last new data key. Lumarack tries to write it anew until that worked.
+func (s *Service) Cleaning(ctx context.Context) (bool, error) {
+	if s.rekey.Cleaning == nil {
+		return false, nil
+	}
+	return s.rekey.Cleaning(ctx)
 }

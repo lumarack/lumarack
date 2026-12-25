@@ -43,7 +43,8 @@ func VaultKeys(v *vault.Service, log *audit.Log, db *store.DB, backups *importex
 			return e.Name, err
 		},
 		// Beside the answer, which holds the new recovery key and must not wait.
-		After: func(context.Context) { c.kick() }})
+		After:    func(context.Context) { c.kick() },
+		Cleaning: c.waiting})
 	return s, c.close
 }
 
@@ -91,6 +92,15 @@ func (c *compactor) kick() {
 func (c *compactor) close() {
 	c.stop()
 	c.wg.Wait()
+}
+
+// waiting reports whether the file still holds old rows.
+func (c *compactor) waiting(ctx context.Context) (bool, error) {
+	var n int
+	if err := c.db.QueryRowContext(ctx, `SELECT count(*) FROM vault_rekeys WHERE compacted = 0`).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading the state of the database file: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (c *compactor) compact(ctx context.Context) error {

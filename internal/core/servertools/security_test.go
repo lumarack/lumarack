@@ -39,6 +39,7 @@ func TestSecurity(t *testing.T) {
 		"@@LRT:empty@@\nknown\n", "@@LRT:empty@@\n", "known\nops ALL=(ALL) NOPASSWD: ALL\n", "", "-P INPUT DROP", "-P INPUT ACCEPT").Replace(securityText)
 	want(plain, map[string]string{CheckRootLogin: "unknown:root", CheckPassword: "unknown:root", CheckEmptySSH: "unknown:root", CheckFirewall: "unknown:root",
 		CheckNoPassword: "unknown:root", CheckNoPasswd: "unknown:root"})
+	want(strings.Replace(securityText, "ops ALL=(ALL) NOPASSWD: ALL", "Defaults !authenticate\nDefaults:%wheel env_reset, !authenticate\nDefaults:bob authenticate", 1), map[string]string{CheckNoPasswd: "problem:everybody, %wheel"})
 	old := strings.NewReplacer("id=ubuntu\nversion=24.04", "id=debian\nversion=11", "aslr=2", "aslr=0", "sync=yes", "sync=", "known\nLISTEN", "LISTEN", "-P INPUT DROP", "-P INPUT ACCEPT").Replace(securityText)
 	want(old, map[string]string{CheckOldSystem: "problem:Ubuntu 24.04 LTS, 2026-08-31", CheckMemory: "problem", CheckTime: "unknown:missing", CheckPorts: "unknown:missing", CheckFirewall: "problem"})
 	want(strings.Replace(securityText, "id=ubuntu", "id=somethingelse", 1), map[string]string{CheckOldSystem: "unknown:Ubuntu 24.04 LTSunsupported", CheckAutoUpdates: "unknown:unsupported"})
