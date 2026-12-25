@@ -6,13 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/inventory"

@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/fleet"
@@ -61,7 +63,7 @@ func (f *fakeRuns) StartFrozen(ctx context.Context, c fleet.Caller, _ string, x 
 		return "", f.err
 	}
 	f.started, f.callers = append(f.started, x), append(f.callers, c)
-	id := "run-" + string(rune('a'+len(f.started)-1))
+	id := "run-" + strconv.Itoa(len(f.started))
 	_, err := f.db.ExecContext(ctx, `INSERT INTO secrets (id, ciphertext, nonce, created_at) VALUES (?1, x'00', zeroblob(12), '2026-01-01T00:00:00Z')`, "cmd-"+id)
 	if err == nil {
 		_, err = f.db.ExecContext(ctx, `INSERT INTO fleet_runs (id, workspace_id, user_id, username, command_secret, command_sha256, command_bytes, targets_sha256, host_count,
@@ -270,9 +272,9 @@ func TestRuns(t *testing.T) {
 	if len(e.runs.started) != 1 || e.runs.started[0].Command != "secret-tool --token abc" || e.runs.started[0].Hosts[0].Address != "10.0.0.1" || e.runs.callers[0].UserID != "ann" {
 		t.Fatalf("started %+v", e.runs.started)
 	}
-	e.over("run-a", 1)
+	e.over("run-1", 1)
 	y, log := e.get(x.ID)
-	if len(log) != 1 || log[0].Result != "failed" || log[0].RunID != "run-a" || !y.Next.Equal(time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)) {
+	if len(log) != 1 || log[0].Result != "failed" || log[0].RunID != "run-1" || !y.Next.Equal(time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)) {
 		t.Errorf("%+v, %+v", y, log)
 	}
 	if len(e.out.said) != 1 || e.out.said[0] != `"backup" failed` {
@@ -295,8 +297,8 @@ func TestRuns(t *testing.T) {
 	if _, err := e.s.RunNow(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); !errors.Is(err, ErrRunning) {
 		t.Errorf("run now beside it: %v", err)
 	}
-	e.over("run-b", 0)
-	if n, err := e.s.RunNow(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); err != nil || n != "run-c" {
+	e.over("run-2", 0)
+	if n, err := e.s.RunNow(t.Context(), ann, e.ws, x.ID, fleet.Confirm{}); err != nil || n != "run-3" {
 		t.Errorf("run now: %q, %v", n, err)
 	}
 }
@@ -317,7 +319,7 @@ func TestWaits(t *testing.T) {
 	if len(e.runs.started) != 1 {
 		t.Fatal("it did not run once there was room")
 	}
-	e.over("run-a", 0)
+	e.over("run-1", 0)
 	e.runs.err = fleet.ErrRunning
 	e.now = e.now.Add(24 * time.Hour)
 	e.at(2, 0)

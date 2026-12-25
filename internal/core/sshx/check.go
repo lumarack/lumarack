@@ -80,7 +80,7 @@ type CheckPlan struct {
 	Path string
 }
 
-// ErrCheckKey: a key on the way is not the confirmed one. The background
+// ErrCheckKey means that a key on the way is not the confirmed one. The background
 // accepts none, and does not even keep it for an admin to look at.
 var ErrCheckKey = errors.New("the host's key is not the confirmed one")
 

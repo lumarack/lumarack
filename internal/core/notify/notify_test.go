@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/netguard"
@@ -123,7 +124,7 @@ func (e *env) enqueue(t *testing.T, fn func(tx *sql.Tx) error) {
 	}
 }
 
-const secretPath = "https://hooks.example/services/T0/very-secret"
+const secretPath = "https://hooks.example/services/T0/very-secret" // #nosec G101 -- made up
 
 // hook is a webhook server that keeps what it was sent.
 func hook(t *testing.T, e *env, answer func(w http.ResponseWriter)) *[]string {

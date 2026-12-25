@@ -33,7 +33,7 @@ const (
 	howTyped  = "typed_with_host"
 )
 
-// ErrNothing: none of the named addresses waits for a confirmation.
+// ErrNothing means that none of the named addresses waits for a confirmation.
 var ErrNothing = errors.New("none of these addresses waits for a confirmation")
 
 // Inventory reads hosts in their workspace (T12).

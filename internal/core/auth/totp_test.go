@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lumarack/lumarack/internal/core/vault/vaulttest"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/vault"

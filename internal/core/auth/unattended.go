@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// ErrInactive: the account may not act now, also not through something that
+// ErrInactive means that the account may not act now, also not through something that
 // runs without it.
 var ErrInactive = errors.New("the account is disabled, must change its password, or was not used for a long time")
 

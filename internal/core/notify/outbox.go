@@ -188,7 +188,7 @@ func (s *Service) deliver(ctx context.Context, d due) error {
 		return s.giveUp(ctx, d, c, ids, len(items))
 	}
 	next := now.Add(pauses[min(attempts, len(pauses)-1)])
-	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE notify_outbox SET attempts = ?, not_before = ? WHERE id IN (`+marks(len(ids))+`)`,
+	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE notify_outbox SET attempts = ?, not_before = ? WHERE id IN (`+marks(len(ids))+`)`, // #nosec G202 -- placeholders only
 		append([]any{attempts + 1, next.Format(time.RFC3339)}, anys(ids)...)...); err != nil {
 		return fmt.Errorf("counting a try: %w", err)
 	}
@@ -215,7 +215,7 @@ func (s *Service) forget(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if _, err := s.cfg.DB.ExecContext(ctx, `DELETE FROM notify_outbox WHERE id IN (`+marks(len(ids))+`)`, anys(ids)...); err != nil {
+	if _, err := s.cfg.DB.ExecContext(ctx, `DELETE FROM notify_outbox WHERE id IN (`+marks(len(ids))+`)`, anys(ids)...); err != nil { // #nosec G202 -- placeholders only
 		return fmt.Errorf("removing sent messages: %w", err)
 	}
 	return nil

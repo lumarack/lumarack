@@ -121,7 +121,7 @@ type Rekeyed struct {
 	RecoveryKey vault.RecoveryKey
 }
 
-// ErrNoRekey: this build has nothing to make a new data key with.
+// ErrNoRekey means that this build has nothing to make a new data key with.
 var ErrNoRekey = errors.New("a new data key cannot be made here")
 
 // Rekey gives the vault a new data key, after a backup. The passphrase is

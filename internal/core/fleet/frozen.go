@@ -31,7 +31,7 @@ type FrozenRunbook struct {
 	Params                   map[string]string
 }
 
-// ErrFrozenChanged: what would run now is not what was confirmed.
+// ErrFrozenChanged means that what would run now is not what was confirmed.
 var ErrFrozenChanged = errors.New("the hosts, their addresses or the runbook are not those that were confirmed")
 
 // Freeze uses up the preview named previewID as Start would, with the same

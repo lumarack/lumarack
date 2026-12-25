@@ -28,7 +28,7 @@ const (
 // ACL applies). The mode is checked on the open descriptor, so the file
 // cannot be swapped between the check and the read.
 func readFile(path string, limit int64, private bool) ([]byte, error) {
-	f, err := os.Open(path) // #nosec G304 -- the operator configures the path
+	f, err := os.Open(path) // #nosec G304 G703 -- the operator configures the path
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
