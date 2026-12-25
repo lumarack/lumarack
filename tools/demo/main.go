@@ -1,10 +1,14 @@
 // Command demo fills an empty Lumarack with invented hosts, for the pictures of
 // the README (docs/SCREENSHOTS.md) and for measuring.
 //
+//	go run ./tools/demo build -o bin/lumarack-demo
+//	go run ./tools/demo hosts -password demo-pw
 //	go run ./tools/demo seed -token <setup token> -save demo.json
 //
-// It talks only to a server on this computer, sets up a new one, and refuses
-// one that is in use. Every name is made up and every address is one of the
+// The server of demo build is Lumarack with another dialler: every SSH
+// connection goes to demo hosts, whatever its address, and nothing else is ever
+// contacted. The seed talks only to a server on this computer and refuses one
+// that is in use. Every name is made up and every address is one of the
 // ranges kept for documentation (RFC 5737).
 package main
 
@@ -34,17 +38,31 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("use: demo seed [flags]")
+		return errors.New("use: demo build|hosts|seed [flags]")
 	}
 	fs := flag.NewFlagSet("demo "+args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "build":
+		hosts := fs.String("hosts", "127.0.0.1:2222", "where demo hosts will listen")
+		out := fs.String("o", "bin/lumarack-demo", "the server to write")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return build(context.Background(), *hosts, *out)
+	case "hosts":
+		listen := fs.String("listen", "127.0.0.1:2222", "loopback address, as given to demo build")
+		password := fs.String("password", "", "what every host takes as login and for sudo")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return serveHosts(context.Background(), *listen, *password)
 	case "seed":
 		o := seedOptions{}
 		fs.StringVar(&o.url, "url", "http://127.0.0.1:8443", "address of the new server, on this computer")
 		fs.StringVar(&o.token, "token", "", "setup token from the server's output")
 		fs.StringVar(&o.save, "save", "demo.json", "file for the new admin's login")
 		fs.IntVar(&o.hosts, "hosts", 0, "add this many more hosts, for measuring")
-		fs.StringVar(&o.ssh, "ssh", "", "user:password that the hosts take, to confirm their keys and turn on checks")
+		fs.StringVar(&o.ssh, "ssh", "", "user:password that the invented hosts take, to confirm their keys")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -162,15 +180,16 @@ var (
 	}
 )
 
-// keys is how many host keys are fetched: Lumarack takes 10 a minute.
-const keys = 10
-
 func secret() string { return "demo-" + rand.Text() }
 
 func seed(ctx context.Context, o seedOptions) error {
 	base, err := local(o.url)
 	if err != nil {
 		return err
+	}
+	user, password, ok := strings.Cut(o.ssh, ":")
+	if !ok {
+		return errors.New("give -ssh user:password, as the invented hosts take it")
 	}
 	c := &client{base: base}
 	l := login{URL: base, Username: "demo", Password: secret()}
@@ -235,74 +254,87 @@ func seed(ctx context.Context, o seedOptions) error {
 		env := []string{"prod", "prod", "staging", "lab"}[i%4]
 		all = append(all, host{fmt.Sprintf("node-%04d", i+1), rack, env, i%60 + 1, 0, []string{"role:" + []string{"web", "db", "worker"}[i%3], fmt.Sprintf("batch:%d", i/100)}})
 	}
-	user, password, live := strings.Cut(o.ssh, ":")
-	profile := ""
-	if live {
-		var p id
-		if err := c.call(ctx, "POST", at+"/credential-profiles", map[string]string{"name": "Linux admin", "kind": "ssh", "secretType": "password", "username": user, "secret": password}, &p); err != nil {
-			return err
-		}
-		profile = p.ID
+	var profile id
+	if err := c.call(ctx, "POST", at+"/credential-profiles", map[string]string{"name": "Linux admin", "kind": "ssh", "secretType": "password", "username": user, "secret": password}, &profile); err != nil {
+		return err
 	}
 	if err := c.call(ctx, "PUT", at+"/server-tools-policy", map[string]string{"mode": "change"}, nil); err != nil {
 		return err
 	}
 	start := time.Now()
 	for i, h := range all {
-		eps := []endpoint{}
-		if h.ssh > 0 {
-			eps = append(eps, endpoint{Kind: "ssh", Address: fmt.Sprintf("192.0.2.%d", h.ssh), Port: 22})
-		}
+		eps := []endpoint{{Kind: "ssh", Address: fmt.Sprintf("192.0.2.%d", h.ssh), Port: 22}}
 		if h.bmc > 0 {
 			eps = append(eps, endpoint{Kind: "bmc", Address: fmt.Sprintf("198.51.100.%d", h.bmc), Port: 443})
 		}
-		settings := map[string]any{"environment": h.env}
-		if profile != "" {
-			settings["ssh_credential_profile"] = profile
-		}
-		in := map[string]any{"name": h.name, "folderId": ids[h.folder], "endpoints": eps, "settings": settings}
+		in := map[string]any{"name": h.name, "folderId": ids[h.folder], "endpoints": eps,
+			"settings": map[string]any{"environment": h.env, "ssh_credential_profile": profile.ID}}
 		if h.tags != nil {
 			in["tags"] = h.tags
 		}
-		var made struct {
-			id
-			Endpoints []endpoint `json:"endpoints"`
-		}
-		if err := c.call(ctx, "POST", at+"/hosts", in, &made); err != nil {
-			return fmt.Errorf("adding %s: %w", h.name, err)
-		}
-		if live && i < keys {
-			for _, e := range made.Endpoints {
-				if e.Kind != "ssh" {
-					continue
-				}
-				if err := trust(ctx, c, at, made.ID, e.ID); err != nil {
-					return fmt.Errorf("the key of %s: %w", h.name, err)
-				}
-			}
+		// Many hosts are for measuring: a few of them with keys are enough.
+		if _, err := add(ctx, c, at, in, i < len(example) && (o.hosts == 0 || i < 9)); err != nil {
+			return err
 		}
 	}
-	if live {
-		// The saved login may go to these addresses.
-		var waiting struct {
-			Addresses []json.RawMessage `json:"addresses"`
-		}
-		if err := c.call(ctx, "GET", at+"/login-addresses", nil, &waiting); err != nil {
-			return err
-		}
-		if err := c.call(ctx, "POST", at+"/login-addresses/confirm", map[string]any{"addresses": waiting.Addresses, "proof": map[string]string{"password": l.Password}}, nil); err != nil {
-			return err
-		}
+	if err := allowLogins(ctx, c, at, l.Password); err != nil {
+		return err
 	}
 	fmt.Printf("%d hosts in %s. The login is in %s.\n", len(all), time.Since(start).Round(time.Millisecond), o.save)
 	return nil
 }
 
+// add makes a host and, with key, confirms the key of its SSH endpoint.
+func add(ctx context.Context, c *client, at string, in map[string]any, key bool) (string, error) {
+	var made struct {
+		id
+		Endpoints []endpoint `json:"endpoints"`
+	}
+	if err := c.call(ctx, "POST", at+"/hosts", in, &made); err != nil {
+		return "", fmt.Errorf("adding %s: %w", in["name"], err)
+	}
+	for _, e := range made.Endpoints {
+		if key && e.Kind == "ssh" {
+			if err := trust(ctx, c, at, made.ID, e.ID); err != nil {
+				return "", fmt.Errorf("the key of %s: %w", in["name"], err)
+			}
+		}
+	}
+	return made.ID, nil
+}
+
+// allowLogins confirms that the saved login may go to the addresses made so far.
+func allowLogins(ctx context.Context, c *client, at, password string) error {
+	for {
+		var waiting struct {
+			Addresses []json.RawMessage `json:"addresses"`
+			More      bool              `json:"more"`
+		}
+		if err := c.call(ctx, "GET", at+"/login-addresses", nil, &waiting); err != nil || len(waiting.Addresses) == 0 {
+			return err
+		}
+		if err := c.call(ctx, "POST", at+"/login-addresses/confirm", map[string]any{"addresses": waiting.Addresses, "proof": map[string]string{"password": password}}, nil); err != nil {
+			return err
+		}
+		if !waiting.More {
+			return nil
+		}
+	}
+}
+
 // trust fetches a host's key and confirms it.
 func trust(ctx context.Context, c *client, at, hostID, endpointID string) error {
 	path := at + "/hosts/" + hostID + "/endpoints/" + endpointID + "/host-key"
-	if err := c.call(ctx, "POST", path+"/scan", nil, nil); err != nil {
-		return err
+	// Lumarack fetches 10 keys a minute.
+	for {
+		err := c.call(ctx, "POST", path+"/scan", nil, nil)
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "429") {
+			return err
+		}
+		time.Sleep(5 * time.Second)
 	}
 	var k struct {
 		Pending *struct {
