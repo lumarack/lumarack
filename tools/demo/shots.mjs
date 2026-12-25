@@ -8,7 +8,7 @@ const [, , login = 'bin/demo.json', out = 'docs/images', only = ''] = process.ar
 const at = JSON.parse(readFileSync(login, 'utf8'));
 mkdirSync(out, { recursive: true });
 
-const page = await launch();
+const page = await launch(1.25);
 const settle = (ms = 700) => sleep(ms);
 
 async function pick(name) {
@@ -48,6 +48,8 @@ async function host(name) {
     await page.click('button', 'Open host page');
   }
   await page.until(`document.querySelector('header h1')?.textContent === ${JSON.stringify(name)}`);
+  // Taken again too soon, the server may say that too many hosts are open.
+  await page.until(`document.querySelector('header.host')?.textContent.includes('Connected')`);
   await settle(1500);
 }
 
@@ -69,19 +71,21 @@ async function take(name, theme) {
 }
 
 try {
-  await page.size(1280, 800, 1.25);
+  await page.size(1280, 800);
   await page.theme('dark');
   await page.signIn(at);
   await page.until('!!document.querySelector("[role=tree] [role=treeitem]")');
 
+  // Taken before with the same data: what was open then is offered again.
+  await settle(1500);
+  if (await page.run(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Dismiss')`)) await page.click('button', 'Dismiss');
   // The tree, open down to a rack.
   for (const name of ['Berlin', 'Rack 1']) await page.click('[role=treeitem]', name);
-  await terminal('web-01');
+  await terminal('db-01');
   await line('uptime');
+  await terminal('web-01');
   await line('systemctl status nginx');
   await line('df -h');
-  await terminal('db-01');
-  await line('tail /var/log/postgresql/postgresql-16-main.log');
   await clear();
   // Room for the terminals: the details of the host are folded away.
   await page.click('button', 'Hide the detail pane');
@@ -95,9 +99,7 @@ try {
   await section('Cron');
   await take('cron-light', 'light');
   await host('mail-01');
-  await section('Updates');
-  await take('updates-dark', 'dark');
-  await page.size(1440, 860, 1.25);
+  await page.size(1680, 940);
   await section('Services');
   await page.click('button', 'Side by side');
   await page.until('!!document.querySelector("[role=dialog] [role=option]")');
@@ -106,7 +108,7 @@ try {
   await page.key('Enter');
   await settle(2000);
   await take('side-by-side-dark', 'dark');
-  await page.size(1280, 800, 1.25);
+  await page.size(1280, 800);
   await page.open(`${at.url}/overview?w=${at.workspace}`);
   await page.until('document.querySelectorAll("tbody tr").length > 5');
   await settle(1000);

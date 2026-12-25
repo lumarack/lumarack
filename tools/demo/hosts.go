@@ -268,6 +268,19 @@ func (h *fakeHost) log() string {
 
 func (h *fakeHost) disk() int { return 38 + h.n*7%55 }
 
+// sinceNight is how long ago the invented hosts' 02:30 was.
+func sinceNight() time.Duration {
+	now := time.Now()
+	if berlin, err := time.LoadLocation("Europe/Berlin"); err == nil {
+		now = now.In(berlin)
+	}
+	at := time.Date(now.Year(), now.Month(), now.Day(), 2, 30, 1, 0, now.Location())
+	if at.After(now) {
+		at = at.AddDate(0, 0, -1)
+	}
+	return now.Sub(at)
+}
+
 const demoCrontab = "# Name: Nightly database dump\n30 2 * * * /usr/local/bin/backup-db --target /srv/backup\n" +
 	"# Name: Renew certificates\n15 4 * * 1 /usr/bin/certbot renew --quiet\n" +
 	"# Name: Clean old sessions\n*/30 * * * * find /var/tmp/sessions -mmin +120 -delete\n"
@@ -500,7 +513,7 @@ func (h *fakeHost) script(user, cmd string, in *bufio.Reader, password string) s
 			return string(b) + "\n"
 		}
 		return end(line(20*24*time.Hour, "boot")+"@@LRT:runs@@\n"+line(12*time.Minute, "(deploy) CMD (find /var/tmp/sessions -mmin +120 -delete)")+
-			line(6*time.Hour, "(deploy) CMD (/usr/local/bin/backup-db --target /srv/backup)"), 0)
+			line(sinceNight(), "(deploy) CMD (/usr/local/bin/backup-db --target /srv/backup)"), 0)
 	case has("history@@"):
 		plan := h.plan()
 		return end(framed(plan)+"known=yes\n"+restart+fmt.Sprintf("listed=%d\nbroken=\nunits=yes\n@@LRT:unit@@\nLoadState=not-found\nActiveState=inactive\nDescription=lumarack-update.service\n@@LRT:history@@\n", h.updated.Unix()), 0)

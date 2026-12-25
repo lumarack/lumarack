@@ -20,11 +20,12 @@ const keys = { Enter: [13, '\r'], Escape: [27], Tab: [9], ArrowDown: [40], Arrow
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-export async function launch() {
+/** scale is the browser's own: a terminal draws wrongly with one that is only emulated. */
+export async function launch(scale = 1) {
   const exe = known.find((p) => p && existsSync(p));
   if (!exe) throw new Error('No Chrome, Chromium or Edge found. Set BROWSER to one.');
   const profile = mkdtempSync(join(tmpdir(), 'lumarack-demo-'));
-  const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', '--lang=en-US', '--accept-lang=en-US', '--force-color-profile=srgb', '--window-size=1440,900', 'about:blank'], {
+  const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', '--lang=en-US', '--accept-lang=en-US', '--force-color-profile=srgb', '--window-size=1440,900', `--force-device-scale-factor=${scale}`, 'about:blank'], {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   const address = await new Promise((done, failed) => {
@@ -98,7 +99,7 @@ async function connect(url) {
       }
       throw new Error(`Waited in vain for: ${expression}`);
     },
-    size: (width, height, scale = 1) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false }),
+    size: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false }),
     theme: (value) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }),
     async open(address) {
       await send('Page.navigate', { url: address });
