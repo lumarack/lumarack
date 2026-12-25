@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
@@ -102,6 +102,27 @@ describe('the schedule dialog', () => {
     expect(d.server.bodyOf('POST', `${base}/schedule-hosts`)).toEqual({ hosts: ['h1'], allow: true });
   });
 
+  it('sends a date and time for one that runs once, and keeps the preview when the time is over', async () => {
+    const past = { status: 400, body: { error: 'This time is over. Give a later one.', code: 'past' } };
+    const d = await dialog({
+      [`GET ${base}/schedule-hosts`]: { status: 200, body: { hosts: [{ id: 'h1', name: 'db-01' }] } },
+      [`POST ${base}/schedules`]: [past, { status: 200, body: schedule({ state: 'active', reason: '', cron: '', once: '2027-01-02T04:30' }) }],
+    });
+    await fill();
+    await fireEvent.change(screen.getByLabelText('When'), { target: { value: 'once' } });
+    await fireEvent.input(screen.getByLabelText('Date'), { target: { value: '2027-01-02' } });
+    await fireEvent.input(screen.getByLabelText('Time'), { target: { value: '04:30' } });
+    expect(screen.getByText(/shown as missed/)).toBeInTheDocument();
+    await waitFor(() => expect(d.server.bodyOf('POST', `${base}/schedules/explain`)).toMatchObject({ cron: '', once: '2027-01-02T04:30' }));
+    await waitFor(() => expect(create()).toBeEnabled());
+    await fireEvent.click(create());
+    expect(await screen.findByText('This time is over. Give a later one.')).toBeInTheDocument();
+    expect(d.used).not.toHaveBeenCalled();
+    await fireEvent.click(create());
+    await waitFor(() => expect(d.saved).toHaveBeenCalled());
+    expect(d.server.bodyOf('POST', `${base}/schedules`)).toMatchObject({ cron: '', once: '2027-01-02T04:30' });
+  });
+
   it('says after a refusal to preview again', async () => {
     const d = await dialog({
       [`GET ${base}/schedule-hosts`]: { status: 403, body: { error: 'no' } },
@@ -139,6 +160,20 @@ describe('schedules page', () => {
     expect(screen.getByRole('button', { name: 'Preview again' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument();
     expect(screen.queryByText('Hosts where schedules may run')).not.toBeInTheDocument();
+  });
+
+  it('shows a missed one with a new time and run now, and one that ran as done', async () => {
+    const once = { cron: '', once: '2026-12-25T04:00', words: 'Once, on 2026-12-25 at 04:00', state: 'paused' };
+    await page('operator', { ...once, reason: 'missed' });
+    expect(screen.getAllByText('Missed')).not.toHaveLength(0);
+    expect(screen.getAllByText(/It did not run, because Lumarack was closed/)).not.toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New time' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument();
+    cleanup();
+    await page('operator', { ...once, reason: 'done' });
+    expect(screen.getAllByText('Done')).not.toHaveLength(0);
+    expect(screen.getByText(/It ran once and does not run again by itself/)).toBeInTheDocument();
   });
 
   it('asks to type prod before a prod schedule is resumed', async () => {

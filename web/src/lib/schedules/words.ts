@@ -1,8 +1,17 @@
 // The server's words about schedules in plain words (R0.17).
 import { utc } from '../audit/api';
+import type { Status } from '../types';
 import type { Entry, Schedule } from './api';
 
-export const stateNames: Record<Schedule['state'], string> = { active: 'On', paused: 'Paused', stopped: 'Stopped' };
+/** One that ran, or was to run, a single time and is over (R0.18). */
+export const isOver = (s: Schedule) => s.state === 'paused' && s.reason !== '';
+
+/** The state as a word and a colour. */
+export function stateOf(s: Schedule): { label: string; status: Status } {
+  if (!isOver(s)) return { active: { label: 'On', status: 'ok' }, paused: { label: 'Paused', status: 'unknown' }, stopped: { label: 'Stopped', status: 'crit' } }[s.state] as { label: string; status: Status };
+  if (s.reason === 'done') return { label: 'Done', status: 'unknown' };
+  return { label: s.reason === 'missed' ? 'Missed' : 'Did not run', status: 'warn' };
+}
 
 const reasons: Record<string, string> = {
   owner_lost: 'the person it belongs to may not run it any more',

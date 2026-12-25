@@ -197,7 +197,7 @@ describe('find a host', () => {
     expect(within(button).getByText('Unfiled')).toBeInTheDocument();
     expect(screen.getByText('1 match.')).toBeInTheDocument();
     expect(screen.queryByRole('tree')).toBeNull();
-    expect(server.bodyOf('POST', `${ws}/hosts/filter?limit=20`)).toEqual({ filter: { field: 'name', op: 'contains', value: 'db' } });
+    expect(server.bodyOf('POST', `${ws}/hosts/filter?limit=20`)).toEqual({ filter: { all: [{ field: 'text', op: 'contains', value: 'db' }] } });
     await press(field(), 'ArrowDown');
     expect(document.activeElement).toBe(button);
     await key('ArrowUp');

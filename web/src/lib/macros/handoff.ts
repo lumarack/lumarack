@@ -42,7 +42,7 @@ export function takeRunbookDraft(workspace: string): string | null {
 /** A schedule that stopped because something changed, to be previewed and confirmed again (R0.17). */
 export interface Again {
   workspace: string;
-  schedule: { id: string; name: string; cron: string; zone: string; notify: boolean; prod: boolean };
+  schedule: { id: string; name: string; cron: string; once: string; zone: string; notify: boolean; prod: boolean };
   command: string;
   runbookId: string;
   params: Record<string, string>;

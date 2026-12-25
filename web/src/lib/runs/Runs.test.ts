@@ -46,6 +46,7 @@ function routes(extra: Record<string, Reply | Reply[]> = {}, runFleet = true) {
   return fakeServer({
     'GET /api/session': { status: 200, body: operator },
     'GET /api/workspaces': workspaces(runFleet),
+    'GET /api/workspaces/w1/hosts?limit=100': { status: 200, body: { hosts: [], next: null } },
     'GET /api/workspaces/w1/folders': { status: 200, body: { folders: [] } },
     'GET /api/workspaces/w1/smart-folders': { status: 200, body: { smartFolders: [] } },
     'GET /api/workspaces/w1/hosts/h1': {

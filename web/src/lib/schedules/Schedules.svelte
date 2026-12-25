@@ -16,7 +16,6 @@
   import { pages } from '../pages';
   import { escapeControls } from '../runs/text';
   import TotpNotice from '../totp/Notice.svelte';
-  import type { Status } from '../types';
   import { listWorkspaces, type Workspace } from '../workspace/api';
   import AllowedHosts from './AllowedHosts.svelte';
   import {
@@ -32,10 +31,9 @@
   } from './api';
   import ConfirmSchedule, { type Action } from './ConfirmSchedule.svelte';
   import ScheduleDialog from './ScheduleDialog.svelte';
-  import { inZone, reasonWords, resultText, stateNames } from './words';
+  import { inZone, isOver, reasonWords, resultText, stateOf } from './words';
 
   const api = getApi();
-  const badges: Record<Schedule['state'], Status> = { active: 'ok', paused: 'unknown', stopped: 'crit' };
 
   let phase = $state<'loading' | 'failed' | 'ready'>('loading');
   let startError = $state('');
@@ -174,7 +172,7 @@
     const hostIds = s.hosts.map((h) => h.id);
     handOffAgain({
       workspace: current.id,
-      schedule: { id: s.id, name: s.name, cron: s.cron, zone: s.zone, notify: s.notify, prod: s.prod },
+      schedule: { id: s.id, name: s.name, cron: s.cron, once: s.once, zone: s.zone, notify: s.notify, prod: s.prod },
       command: s.command,
       runbookId: s.runbookId,
       params: { ...s.params },
@@ -196,12 +194,13 @@
 </script>
 
 {#snippet state(s: Schedule)}
-  <Badge status={badges[s.state]} label={stateNames[s.state]} />
-  {#if s.state === 'stopped'}<div class="small strong">Stopped, because {reasonWords(s.reason)}.</div>{/if}
+  <Badge {...stateOf(s)} />
+  {#if s.state === 'stopped'}<div class="small strong">Stopped, because {reasonWords(s.reason)}.</div>
+  {:else if isOver(s) && s.reason !== 'done'}<div class="small strong">It did not run, because {reasonWords(s.reason)}.</div>{/if}
 {/snippet}
 
 <main class="schedules lr-page">
-  <PageHeader title={pages.schedules.label} icon={pages.schedules.icon} description="Commands and runbooks that run at a set time.">
+  <PageHeader title={pages.schedules.label} icon={pages.schedules.icon} description="Commands and runbooks that run at a set time, again and again or once.">
     {#if workspaces.length > 0}
       <div class="lr-field">
         <label class="lr-field__label" for="schedules-workspace">Workspace</label>
@@ -281,14 +280,15 @@
         <p class="small">
           {show(what(s))}. {s.words || s.cron} ({s.zone}).
           {s.state === 'active' ? `Next run ${inZone(s.next, s.zone)}.` : ''}
+          {s.once && s.reason === 'done' ? 'It ran once and does not run again by itself.' : ''}
           Runs with the rights of <span class="mono-small">{s.owner}</span>.
           {s.notify ? 'The alert channels are told when a run fails.' : ''}
         </p>
         <div class="actions">
           {#if s.mine && s.state !== 'stopped'}<Button variant="primary" onclick={() => (asking = { action: 'run', schedule: s })}>Run now</Button>{/if}
           {#if s.state === 'active'}<Button onclick={() => pause(s)}>Pause</Button>{/if}
-          {#if s.mine && s.state !== 'active' && s.reason !== 'changed'}<Button onclick={() => resume(s)}>Resume</Button>{/if}
-          {#if s.mine && s.reason !== 'changed'}<Button onclick={() => (editing = s)}>Edit</Button>{/if}
+          {#if s.mine && s.state !== 'active' && s.reason !== 'changed' && !isOver(s)}<Button onclick={() => resume(s)}>Resume</Button>{/if}
+          {#if s.mine && s.reason !== 'changed'}<Button onclick={() => (editing = s)}>{isOver(s) ? 'New time' : 'Edit'}</Button>{/if}
           {#if s.mine && s.reason === 'changed'}<Button variant="primary" onclick={() => previewAgain(s)}>Preview again</Button>{/if}
           <Button variant="danger" onclick={() => (asking = { action: 'delete', schedule: s })}>Delete</Button>
           <Button variant="ghost" onclick={() => ((opened = null), (openId = ''))}>Close</Button>

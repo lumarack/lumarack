@@ -29,7 +29,7 @@
     /** The command or steps, shown with a preview. */
     command?: string;
     /** The schedule to change; null makes one. */
-    replace?: { id: string; name: string; cron: string; zone: string; notify: boolean; prod: boolean; destructive?: boolean; state?: string } | null;
+    replace?: { id: string; name: string; cron: string; once: string; zone: string; notify: boolean; prod: boolean; destructive?: boolean; state?: string; reason?: string } | null;
     admin: boolean;
     /** The preview is used up, saved or not. */
     onUsed?: () => void;
@@ -43,16 +43,18 @@
   const uid = $props.id();
   const zones: string[] = (Intl as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
 
-  type Every = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'cron';
+  type Every = 'once' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'cron';
 
   // The dialog belongs to what it was opened with.
   // svelte-ignore state_referenced_locally
   const run = preview;
   // svelte-ignore state_referenced_locally
   const old = replace;
-  const form = old ? formOf(old.cron) : defaultForm();
+  const form = old && !old.once ? formOf(old.cron) : defaultForm();
   const workdays = (d: number[]) => d.join(',') === '1,2,3,4,5';
-  const first: Every = !form
+  const first: Every = old?.once
+    ? 'once'
+    : !form
     ? 'cron'
     : form.every === 'daily' || form.every === 'monthly'
       ? form.every
@@ -66,10 +68,17 @@
 
   let name = $state(old?.name ?? '');
   let every = $state<Every>(first);
-  let at = $state(form ? `${two(form.hour)}:${two(form.minute)}` : '04:00');
+  /** Tomorrow on this computer's calendar. */
+  const tomorrow = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  };
+  let date = $state(old?.once ? old.once.slice(0, 10) : tomorrow());
+  let at = $state(old?.once ? old.once.slice(11) : form ? `${two(form.hour)}:${two(form.minute)}` : '04:00');
   let weekday = $state(String(form?.days[0] ?? 1));
   let day = $state(String(form?.day ?? 1));
-  let line = $state(old?.cron ?? '0 4 * * *');
+  let line = $state(old?.cron || '0 4 * * *');
   let zone = $state(old?.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'));
   let tell = $state(old?.notify ?? true);
   let typed = $state('');
@@ -85,10 +94,17 @@
   let allowing = $state(false);
 
   const prod = !!run?.prod || !!old?.prod;
-  // Without a preview only where saving turns a stopped one on again.
-  const destructive = run ? run.destructive : !!old?.destructive && old.state === 'stopped';
+  // Without a preview only where saving turns one on again that Lumarack turned off.
+  const destructive = run ? run.destructive : !!old?.destructive && (old.state === 'stopped' || (old.state === 'paused' && !!old.reason));
+
+  const once = $derived.by(() => {
+    if (every !== 'once' || !/^\d{4}-\d\d-\d\d$/.test(date)) return '';
+    const m = /^\d\d:\d\d/.exec(at);
+    return m ? `${date}T${m[0]}` : '';
+  });
 
   const cron = $derived.by(() => {
+    if (every === 'once') return '';
     if (every === 'cron') return line.trim();
     const m = /^(\d\d):(\d\d)/.exec(at);
     if (!m) return '';
@@ -102,18 +118,18 @@
   const missing = $derived(run && allowed ? run.hosts.filter((h) => !allowed!.has(h.hostId)) : []);
   const notAllowed = $derived(missing.length ? missing.map((h) => h.hostName) : refused);
   const ready = $derived(
-    !used && name.trim() !== '' && cron !== '' && !timeError && missing.length === 0 && (!prod || typed === 'prod') && (!destructive || destroys),
+    !used && name.trim() !== '' && (cron !== '' || once !== '') && !timeError && missing.length === 0 && (!prod || typed === 'prod') && (!destructive || destroys),
   );
 
   let asked = 0;
   $effect(() => {
-    const [c, z] = [cron, zone.trim()];
+    const [time, z] = [{ cron, once }, zone.trim()];
     const n = ++asked;
     explained = null;
     timeError = '';
-    if (!c || !z) return;
+    if (!(time.cron || time.once) || !z) return;
     const timer = setTimeout(async () => {
-      const res = await explain(api, workspace, c, z);
+      const res = await explain(api, workspace, time, z);
       if (n !== asked) return;
       if (res.ok) explained = res.data;
       else timeError = errorText(res);
@@ -155,6 +171,7 @@
       previewId: run?.previewId ?? '',
       name: name.trim(),
       cron,
+      once,
       zone: zone.trim(),
       notify: tell,
       confirm: { environment: prod ? typed : '', destructive: destructive && destroys },
@@ -168,7 +185,7 @@
     error = res.code === 'host_not_allowed' ? 'A workspace admin must allow schedules on these hosts first.' : errorText(res);
     refused = res.hosts;
     // The server checks the time and the name before it uses the preview up.
-    if (run && !['invalid', 'invalid_time', 'too_often'].includes(res.code ?? '')) {
+    if (run && !['invalid', 'invalid_time', 'past', 'too_often'].includes(res.code ?? '')) {
       used = true;
       onUsed?.();
     }
@@ -182,7 +199,7 @@
     <ul class="lr-dialog__body rules">
       <li>The schedule runs with your rights and stops when you lose them.</li>
       <li>It runs exactly this command on exactly these hosts. If the hosts, their addresses, keys or logins, or the runbook change, it stops until you confirm it again.</li>
-      <li>Missed times are not made up. It runs at most every 15 minutes.</li>
+      <li>{every === 'once' ? 'If Lumarack is closed or locked at that time, it does not run later by itself: it is shown as missed.' : 'Missed times are not made up. It runs at most every 15 minutes.'}</li>
       <li>It has no sudo password.</li>
     </ul>
     {#if run}
@@ -196,6 +213,7 @@
       <div class="lr-field">
         <label class="lr-field__label" for="{uid}-every">When</label>
         <select id="{uid}-every" class="lr-input" bind:value={every}>
+          <option value="once">Once</option>
           <option value="daily">Every day</option>
           <option value="weekdays">On weekdays</option>
           <option value="weekly">Weekly</option>
@@ -203,7 +221,12 @@
           <option value="cron">A cron line</option>
         </select>
       </div>
-      {#if every === 'weekly'}
+      {#if every === 'once'}
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-date">Date</label>
+          <input id="{uid}-date" class="lr-input" type="date" required bind:value={date} />
+        </div>
+      {:else if every === 'weekly'}
         <div class="lr-field">
           <label class="lr-field__label" for="{uid}-weekday">Day of the week</label>
           <select id="{uid}-weekday" class="lr-input" bind:value={weekday}>
@@ -233,10 +256,12 @@
     {#if timeError}<p class="lr-field__error" role="alert">{timeError}</p>{/if}
     {#if explained}
       <div class="small" role="status">
-        <p>{explained.words}. The next times:</p>
+        <p>{explained.words}{every === 'once' ? ', in the time of ' + zone.trim() + '.' : '. The next times:'}</p>
+        {#if every !== 'once'}
         <ul>
           {#each explained.next as t (t)}<li class="mono-small">{t.slice(0, 16).replace('T', ' ')}</li>{/each}
         </ul>
+        {/if}
       </div>
     {/if}
     <label class="choice small"><input type="checkbox" bind:checked={tell} /> Tell the alert channels when a run fails</label>
