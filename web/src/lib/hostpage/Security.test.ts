@@ -27,7 +27,7 @@ it('shows problems first, says why something is not known, and prints text', asy
   const ctx = { api, target: { workspace: 'w', hostId: 'h', endpointId: 'e' }, root: { state: 'ask', reason: '' }, askSudo } as unknown as ToolsContext;
   render(Security, { ctx, page });
   expect(screen.getAllByRole('listitem').map((l) => l.textContent?.trim().split(' ')[0])).toEqual(['Problem', 'Could', 'Passed']);
-  expect(screen.getByText('=cmd|<b>x</b>')).toBeTruthy();
+  expect(screen.getByText('These are root under another name: =cmd|<b>x</b>')).toBeTruthy();
   expect(screen.getByText('Only root can read this. Turn on sudo and check again.')).toBeTruthy();
   expect(screen.getByText(questions.second_root.fix, { exact: false })).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Turn on sudo' }));
@@ -45,11 +45,14 @@ it('writes a CSV that a spreadsheet does not run', () => {
   const text = csv('-db"01', report);
   expect(text.split('\r\n')).toHaveLength(5);
   expect(text).toContain(`"'-db""01"`);
-  expect(text).toContain(`"'=cmd|<b>x</b>"`);
+  expect(text).toContain(`"These are root under another name: =cmd|<b>x</b>"`);
 });
 
 it('has words for every answer', () => {
   expect(Object.keys(questions)).toHaveLength(16);
   expect(found({ id: 'old_system', state: 'problem', detail: 'Debian GNU/Linux 11, x, 2026-08-31', why: '' })).toBe('Debian GNU/Linux 11, x: support ended on 2026-08-31.');
+  expect(found({ id: 'ssh_root_login', state: 'problem', detail: 'permitrootlogin yes', why: '' })).toBe('root can log in with a password. (permitrootlogin yes)');
+  expect(csv('=x', report)).toContain(`"'=x"`);
+  for (const q of Object.values(questions)) expect([q.title, q.means, q.fix].every(Boolean)).toBe(true);
   expect(found({ id: 'security_updates', state: 'unknown', detail: '', why: 'old_list' })).toMatch(/older than a week/);
 });

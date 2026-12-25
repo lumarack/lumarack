@@ -616,8 +616,14 @@ func (s *Service) check(ctx context.Context, ws string, st Settings, h host, hw 
 			}
 			return err
 		}
-	} else if len(found) == 0 {
-		reason = "nothing_to_check"
+	} else {
+		// Its SSH address is gone: what was wrong there is no news any more.
+		if err := s.onlyHardware(ctx, ws, h.id); err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			reason = "nothing_to_check"
+		}
 	}
 	if ctx.Err() != nil && s.base != nil && s.base.Err() != nil {
 		return nil // shutting down says nothing about the host
@@ -627,6 +633,21 @@ func (s *Service) check(ctx context.Context, ws string, st Settings, h host, hw 
 		env = *view.Environment.Value
 	}
 	return s.record(context.WithoutCancel(ctx), ws, st, h, env, r, found, reason, slow)
+}
+
+// onlyHardware forgets what was found over SSH on a host that has none now.
+func (s *Service) onlyHardware(ctx context.Context, ws, hostID string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_problems SET ended_at = ?, end_reason = 'not_checked' WHERE workspace_id = ? AND host_id = ? AND kind <> ? AND ended_at IS NULL`,
+			s.now(), ws, hostID, string(Hardware)); err != nil {
+			return fmt.Errorf("ending problems: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_hosts SET results = CASE WHEN json_extract(results, '$.hardware') IS NULL THEN '{}'
+			ELSE json_object('hardware', json_extract(results, '$.hardware')) END WHERE workspace_id = ? AND host_id = ?`, ws, hostID); err != nil {
+			return fmt.Errorf("ending problems: %w", err)
+		}
+		return nil
+	})
 }
 
 // look logs in and reads. reason says why the host could not be checked, or
@@ -883,6 +904,9 @@ func whyNot(err error) string {
 type login struct {
 	inUse int
 	okAt  time.Time
+	// refused counts here, too: a refusal that the database could not take must
+	// not be forgotten.
+	refused int
 }
 
 var errStopped = errors.New("the login was refused on several hosts")
@@ -917,12 +941,15 @@ func (s *Service) tryTake(ctx context.Context, ws, name string) (bool, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("reading refused logins: %w", err)
 	}
+	if l := s.logins[ws+"\x00"+name]; l != nil {
+		refused = max(refused, l.refused)
+	}
 	if refused >= maxRefused {
 		return false, errStopped
 	}
 	now := s.cfg.Now()
 	for k, l := range s.logins {
-		if l.inUse == 0 && now.Sub(l.okAt) > loginFresh {
+		if l.inUse == 0 && l.refused == 0 && now.Sub(l.okAt) > loginFresh {
 			delete(s.logins, k)
 		}
 	}
@@ -950,8 +977,20 @@ func (s *Service) give(ctx context.Context, ws, name string, accepted, refused b
 		return
 	}
 	l.okAt = time.Time{}
+	l.refused++
 	if err := s.refusal(context.WithoutCancel(ctx), ws, name); err != nil {
 		s.cfg.Logger.Error("recording a refused login", "err", err)
+	}
+}
+
+// allowAgain forgets the refusals of logins, as an admin asked.
+func (s *Service) allowAgain(ws string, names []string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	for _, n := range names {
+		if l := s.logins[ws+"\x00"+n]; l != nil {
+			l.refused = 0
+		}
 	}
 }
 
@@ -1117,8 +1156,21 @@ func (s *Service) merge(ctx context.Context, tx *sql.Tx, ws string, st Settings,
 		}
 		return f, s.cfg.Outbox.EnqueueTx(ctx, tx, ws, notify.Item{Event: notify.EventProblem, Host: h.name, Env: env, What: f.Detail, At: now}, p, s.quiet(st, now))
 	case f.State == Bad && f.Problem != "" && f.Detail != old.Detail:
+		var was string
+		if err := tx.QueryRowContext(ctx, `SELECT detail FROM alert_problems WHERE id = ?`, f.Problem).Scan(&was); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return f, fmt.Errorf("reading a problem: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE alert_problems SET detail = ? WHERE id = ?`, f.Detail, f.Problem); err != nil {
 			return f, fmt.Errorf("updating a problem: %w", err)
+		}
+		// Another reason why a host cannot be looked at can be worse than the one
+		// that was told, or the first that is.
+		if silent := uncheckedWords["login_stopped"]; k == Unchecked && was != f.Detail && f.Detail != silent &&
+			(was == silent || f.Detail == uncheckedWords["host_key_changed"] || f.Detail == uncheckedWords["login_refused"]) {
+			if err := s.cfg.Audit.AppendTx(ctx, tx, problemEvent(ws, h.id, k, "start", f.Detail)); err != nil {
+				return f, err
+			}
+			return f, s.cfg.Outbox.EnqueueTx(ctx, tx, ws, notify.Item{Event: notify.EventProblem, Host: h.name, Env: env, What: f.Detail, At: now}, f.Problem, s.quiet(st, now))
 		}
 	case f.State == OK && f.Problem != "" && f.Row >= inARow:
 		var detail string

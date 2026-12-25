@@ -172,8 +172,10 @@ type Config struct {
 type Service struct {
 	cfg Config
 
-	mu      sync.Mutex
-	tests   map[string][]time.Time
+	mu    sync.Mutex
+	tests map[string][]time.Time
+	// fullAt is when a channel was last said to take no more.
+	fullAt  map[string]time.Time
 	started bool
 	stop    context.CancelFunc
 	wg      sync.WaitGroup
@@ -199,7 +201,7 @@ func New(cfg Config) *Service {
 	if cfg.Guard.Timeout <= 0 {
 		cfg.Guard.Timeout = 10 * time.Second
 	}
-	return &Service{cfg: cfg, tests: map[string][]time.Time{}}
+	return &Service{cfg: cfg, tests: map[string][]time.Time{}, fullAt: map[string]time.Time{}}
 }
 
 const columns = `id, name, kind, enabled, config, coalesce(secret_id, ''), coalesce(last_ok_at, ''), last_error, coalesce(last_error_at, '')`

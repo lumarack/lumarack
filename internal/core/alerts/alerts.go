@@ -598,6 +598,7 @@ func (s *Service) Retry(ctx context.Context, actorID, ws, hostID string) error {
 	if err != nil {
 		return s.refused(ctx, ev, err)
 	}
+	s.allowAgain(ws, names)
 	return nil
 }
 

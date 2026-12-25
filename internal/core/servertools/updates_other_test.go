@@ -45,7 +45,7 @@ func TestDnfUpdates(t *testing.T) {
 	ctx := t.Context()
 	e.ssh.answers[sshx.ToolDnfUpdates] = sshx.ToolResult{Output: []byte("listed=1700000000\nknown=yes\n" + state +
 		"vim-minimal|2:9.2.390-1.fc42|x86_64|updates\nexpat|2.5.0-9.el9|x86_64|baseos\nbad;id|1-1|x86_64|x\n" +
-		"@@LRT:security@@\nknown\nName Type Severity Package Issued\nFEDORA-1 security Moderate vim-minimal-2:9.2.390-1.fc42.x86_64 2026-05-07\n" +
+		"@@LRT:security@@\nknown\nName Type Severity Package Issued\nFEDORA-1 security Moderate vim-minimal-2:9.2.300-1.fc42.x86_64 2026-05-07\n" +
 		"@@LRT:installed@@\nvim-minimal|x86_64|2:9.2.280-1.fc42\n")}
 	u, err := e.s.Updates(ctx, e.who, false)
 	if err != nil {

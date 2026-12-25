@@ -342,6 +342,18 @@ func TestOutbox(t *testing.T) {
 	if e.count(t, `SELECT count(*) FROM notify_outbox`) != 0 || e.count(t, `SELECT count(*) FROM audit_events WHERE action = ?`, ActionFailed) != 1 {
 		t.Error("a message given up is not recorded or still waits")
 	}
+	// The end of a problem does not overtake its beginning, which failed once.
+	put("h", time.Time{})
+	e.now = e.now.Add(time.Minute)
+	e.s.Flush(ctx)
+	end("h")
+	status = http.StatusOK
+	e.now = e.now.Add(30 * time.Second)
+	e.s.Flush(ctx)
+	if last := (*got)[len(*got)-1]; strings.Index(last, `"problem"`) < 0 || strings.Index(last, `"problem"`) > strings.Index(last, `"resolved"`) {
+		t.Errorf("got %s", last)
+	}
+	status = http.StatusInternalServerError
 	// One queued late has its own tries, and an end is told where the
 	// beginning was.
 	put("f", time.Time{})

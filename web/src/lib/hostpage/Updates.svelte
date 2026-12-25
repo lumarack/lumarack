@@ -377,6 +377,10 @@
     margin: 0;
   }
 
+  h2.grow {
+    flex-basis: 12rem;
+  }
+
   .run,
   .plan {
     display: flex;

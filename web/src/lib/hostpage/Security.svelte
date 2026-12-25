@@ -147,6 +147,10 @@
     margin: 0;
   }
 
+  h2.grow {
+    flex-basis: 12rem;
+  }
+
   .intro {
     max-width: 48rem;
   }

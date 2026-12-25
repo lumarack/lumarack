@@ -18,7 +18,7 @@ const toolSecurity = toolOpen +
 	`grep -qisE "^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|on|1)" /etc/dnf/automatic.conf /etc/dnf/dnf5-plugins/automatic.conf </dev/null && a=enabled; }; k autodnf "$a"; ` +
 	`echo "@@LRT:ports@@"; if o=$(ss -Hltn 2>/dev/null </dev/null) && [ "$(printf "%s\n" "$o" | wc -l)" -le 500 ]; then echo known; printf "%s\n" "$o"; fi; ` +
 	`echo "@@LRT:uid0@@"; cut -d: -f1,3 /etc/passwd 2>/dev/null | grep -E ":0*0$" | head -n 50; ` +
-	`echo "@@LRT:writable@@"; command -v find >/dev/null && echo known; find /etc /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /usr/lib/systemd -xdev "(" -type f -o -type d ")" -perm -0002 -not -perm -1000 -print 2>/dev/null </dev/null | head -n 30; ` +
+	`echo "@@LRT:writable@@"; find /etc -maxdepth 0 -xdev -perm -0002 -not -perm -1000 -print >/dev/null 2>&1 </dev/null && echo known; find /etc /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /usr/lib/systemd -xdev "(" -type f -o -type d ")" -perm -0002 -not -perm -1000 -print 2>/dev/null </dev/null | head -n 30; ` +
 	`echo "@@LRT:root@@"; R /bin/sh -c "id -u; echo @@LRT:sshconf@@; \$(command -v sshd || echo /usr/sbin/sshd) -T 2>/dev/null | ` +
 	`grep -iE \"^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords) \"; ` +
 	// A Match block can say otherwise for some; which, sshd does not list.

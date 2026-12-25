@@ -18,7 +18,7 @@ const (
 		// Under one lock as root, since two starts can come at once: a unit that
 		// is at work is never stopped, only one that is over makes room.
 		`go() { d="$1"; shift; R /bin/sh -c "command -v flock >/dev/null || exit 42; exec 9</root; flock -n 9 || exit 45; ` +
-		`case \"\$(systemctl show -p SubState -- \"\$1\" 2>/dev/null)\" in SubState=exited|SubState=failed|SubState=dead|\"\") ;; *) exit 45;; esac; ` +
+		`case \"\$(systemctl show -p SubState -- \"\$1\" 2>/dev/null)\" in SubState=exited|SubState=failed|SubState=dead) ;; *) exit 45;; esac; ` +
 		`systemctl --no-ask-password stop \"\$1\" >/dev/null 2>&1; systemctl --no-ask-password reset-failed \"\$1\" >/dev/null 2>&1; u=\"\$1\"; d=\"\$2\"; shift 2; ` +
 		`systemd-run --quiet --no-ask-password --unit=\"\$u\" --description=\"\$d\" --remain-after-exit -p KillMode=process -p TimeoutStopSec=900 ` +
 		`-p \"SuccessExitStatus=102 103\" --setenv=LC_ALL=C.UTF-8 -- \"\$@\" 9>&- || exit 49" sh "$U" "$d" "$@" >/dev/null 2>&1; r=$?; [ "$r" -eq 0 ] && end 0; gone; ` +

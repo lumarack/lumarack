@@ -139,12 +139,17 @@ func parseDnfList(list, security, installed string) []Package {
 			old[f[0]+"."+f[1]] = f[2]
 		}
 	}
+	// By name and architecture: a later update can hold a fix that an advisory
+	// names for an earlier one, which the list does not show any more.
 	sec := map[string]bool{}
 	for line := range strings.Lines(security) {
 		for _, w := range strings.Fields(line) {
-			if strings.Count(w, "-") >= 2 {
-				sec[w] = true
+			arch := strings.LastIndexByte(w, '.')
+			if strings.Count(w, "-") < 2 || arch < 0 {
+				continue
 			}
+			name := w[:strings.LastIndexByte(w, '-')]
+			sec[name[:strings.LastIndexByte(name, '-')]+w[arch:]] = true
 		}
 	}
 	out := []Package{}
@@ -158,7 +163,7 @@ func parseDnfList(list, security, installed string) []Package {
 			continue
 		}
 		out = append(out, Package{Name: c.Name, Old: short(old[c.Name]), New: c.Version, Origin: short(f[3]),
-			Security: sec[dnfArg(c)] || sec[f[0]+"-0:"+f[1]+"."+f[2]]})
+			Security: sec[c.Name]})
 	}
 	return out
 }

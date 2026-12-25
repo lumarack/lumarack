@@ -651,6 +651,51 @@ func TestSlowFails(t *testing.T) {
 	}
 }
 
+// TestWorseReason: a changed host key is told also on a host that could not be
+// checked before, and a host without an SSH address keeps no old problem.
+func TestWorseReason(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	h := e.host("a", "")
+	e.on("a")
+	e.rounds(1)
+	h.err = sshx.ErrExecTimeout
+	e.rounds(2)
+	h.err = sshx.ErrCheckKey
+	e.rounds(3)
+	if len(e.out.items) != 2 || !strings.Contains(e.out.items[1].What, "host key is not the confirmed one") {
+		t.Fatalf("said %q", e.said())
+	}
+	if _, err := e.db.ExecContext(t.Context(), `DELETE FROM endpoints`); err != nil {
+		t.Fatal(err)
+	}
+	e.rounds(2)
+	if r := e.row("a"); len(r.Problems) != 0 || len(e.out.items) != 2 {
+		t.Errorf("without an address: %+v, said %q", r.Problems, e.said())
+	}
+}
+
+// TestRefusalNotStored: a refusal counts even if the database could not take it.
+func TestRefusalNotStored(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var names []string
+	for i := range 6 {
+		n := fmt.Sprintf("h%d", i)
+		h := e.host(n, "")
+		h.refuse, h.login = true, "shared"
+		names = append(names, n)
+	}
+	e.on(names...)
+	if _, err := e.db.ExecContext(t.Context(), `CREATE TRIGGER no BEFORE INSERT ON alert_logins BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	e.rounds(3)
+	if n := len(e.ssh.runs); n != maxRefused {
+		t.Errorf("%d tries", n)
+	}
+}
+
 // TestToldLater: a reason that came within the hour of silence is in the audit
 // log afterwards, and a refused login at once (G4).
 func TestToldLater(t *testing.T) {

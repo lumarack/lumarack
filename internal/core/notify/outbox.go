@@ -55,6 +55,42 @@ func (s *Service) enqueue(ctx context.Context, tx *sql.Tx, ws string, item Item,
 		ws, string(raw), pair, now.UTC().Format(time.RFC3339), notBefore.UTC().Format(time.RFC3339), maxWaiting, string(not)); err != nil {
 		return fmt.Errorf("queueing a message: %w", err)
 	}
+	return s.full(ctx, tx, ws, now)
+}
+
+// full records, once an hour, that a channel takes no more messages.
+func (s *Service) full(ctx context.Context, tx *sql.Tx, ws string, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT channel_id FROM notify_outbox WHERE workspace_id = ? GROUP BY channel_id HAVING count(*) >= ?`, ws, maxWaiting)
+	if err != nil {
+		return fmt.Errorf("counting messages: %w", err)
+	}
+	var list []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("counting messages: %w", err)
+		}
+		list = append(list, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("counting messages: %w", err)
+	}
+	for _, c := range list {
+		s.mu.Lock()
+		told := now.Sub(s.fullAt[c]) < time.Hour
+		if !told {
+			s.fullAt[c] = now
+		}
+		s.mu.Unlock()
+		if told {
+			continue
+		}
+		if err := s.cfg.Audit.AppendTx(ctx, tx, audit.Event{WorkspaceID: ws, Target: "channel:" + c, Action: ActionFailed, Result: "failure",
+			Details: map[string]any{"error": "full", "messages": maxWaiting}}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -78,7 +114,16 @@ func (s *Service) EnqueueEndTx(ctx context.Context, tx *sql.Tx, ws string, item 
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return fmt.Errorf("dropping a message: %w", err)
 	}
-	return s.enqueue(ctx, tx, ws, item, "", notBefore, unsent)
+	if err := s.enqueue(ctx, tx, ws, item, "", notBefore, unsent); err != nil {
+		return err
+	}
+	// A beginning that failed and waits for its next try leaves with the end:
+	// told after it, the problem would look open.
+	if _, err := tx.ExecContext(ctx, `UPDATE notify_outbox SET not_before = ?1 WHERE workspace_id = ?2 AND pair = ?3 AND not_before > ?1`,
+		s.cfg.Now().UTC().Format(time.RFC3339), ws, pair); err != nil {
+		return fmt.Errorf("queueing a message: %w", err)
+	}
+	return nil
 }
 
 // Start sends what waits until Close.

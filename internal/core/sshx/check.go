@@ -51,7 +51,7 @@ const (
 		`*tumbleweed*|*slowroll*) ;; *) if o=$(timeout 20 zypper -n --no-refresh -x list-patches --category security 2>/dev/null </dev/null); then ` +
 		`echo known; printf "%s\n" "$o" | grep -E "^ *<update " | head -c 700000; fi;; esac;; esac; ` +
 		`echo; echo "@@LRT:cron@@"; if [ "$c" = yes ]; then journalctl --no-pager -q -o cat --since -24h _SYSTEMD_UNIT=cron.service _SYSTEMD_UNIT=crond.service ` +
-		`2>/dev/null </dev/null | grep -c "failed with exit status"; fi; end 0'`
+		`2>/dev/null </dev/null | awk "/failed with exit status/ { n++ } END { if (NR) print n + 0 }"; fi; end 0'`
 )
 
 // CheckOp is one of the background checks.
