@@ -238,7 +238,7 @@ func (s *Service) RecoveryKeyShown(ctx context.Context) error {
 	return mark(ctx, s.rekey.DB, false)
 }
 
-// RecoveryKeyUnseen: see RecoveryKeyShown.
+// RecoveryKeyUnseen reports whether a new recovery key was never given out.
 func (s *Service) RecoveryKeyUnseen(ctx context.Context) (bool, error) {
 	if s.rekey.DB == nil {
 		return false, nil

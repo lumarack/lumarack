@@ -213,7 +213,7 @@ func seed(ctx context.Context, o seedOptions) error {
 		return err
 	}
 	l.Workspace = ws.ID
-	data, err := json.Marshal(l)
+	data, err := json.Marshal(l) //nolint:gosec // the login of a throwaway server, for the scripts beside this file
 	if err != nil {
 		return err
 	}

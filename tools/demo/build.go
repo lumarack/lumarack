@@ -70,7 +70,7 @@ func build(ctx context.Context, hosts, out string) error {
 		}
 		src = append(bytes.Replace(src, []byte(f.was), []byte("demoDialer{}"), 1), f.add...)
 		at := filepath.Join(dir, fmt.Sprintf("%d.go", i))
-		if err := os.WriteFile(at, src, 0o600); err != nil {
+		if err := os.WriteFile(at, src, 0o600); err != nil { //nolint:gosec // a developer's tool, in a folder it just made
 			return err
 		}
 		full, err := filepath.Abs(f.path)
