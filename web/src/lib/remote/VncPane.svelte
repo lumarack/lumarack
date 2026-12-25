@@ -23,7 +23,7 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { getShell } from '../shell';
   import type { Edge, Pane } from '../terminal/tabs.svelte';
-  import { credentialCodes, hostKeyCodes, vncPasswordCodes } from '../terminal/session.svelte';
+  import { credentialCodes, hostKeyButton, hostKeyCodes, vncPasswordCodes } from '../terminal/session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Environment } from '../types';
   import { getHost, resolvedSettings } from '../workspace/api';
@@ -354,7 +354,7 @@
     <div class="ended">
       <p class="small" role="alert">{session.ended.message}</p>
       {#if hostKeyCodes.includes(session.ended.code)}
-        <Button onclick={onShowHostKey}>Show host key</Button>
+        <Button onclick={onShowHostKey}>{hostKeyButton(session.ended.code)}</Button>
       {:else if credentialCodes.includes(session.ended.code)}
         <Button onclick={onShowHostKey}>Show host settings</Button>
       {/if}

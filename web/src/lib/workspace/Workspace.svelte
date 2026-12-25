@@ -41,7 +41,6 @@
   import Lock from '@lucide/svelte/icons/lock';
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import PanelBottom from '@lucide/svelte/icons/panel-bottom';
-  import NoWorkspace from '../components/NoWorkspace.svelte';
   import { goto, pushState, replaceState } from '$app/navigation';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
@@ -56,6 +55,7 @@
   import Input from '../components/Input.svelte';
   import Menu, { type MenuItem } from '../components/Menu.svelte';
   import MenuButton from '../components/MenuButton.svelte';
+  import FirstWorkspace from './FirstWorkspace.svelte';
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
   import { getShell, storeCollapsed, otherScheme, storedCollapsed, themeSwitchLabel, toggleTheme, type PaneSide } from '../shell';
@@ -1518,6 +1518,8 @@
     if (current?.id === ws.id && model) await restore(model);
     else await open(ws, true);
     showDetail();
+    // The refused connection may just have brought the key: the panel reads it again.
+    visit++;
     focusEndpoint = t.endpointId;
   }
 
@@ -1961,8 +1963,26 @@
     return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   });
 
+  /** Raised when the tree was read again. */
+  let treeReads = $state(0);
+  /** The open workspace holds no host at all, so the middle says how to add one (R0.18). */
+  let noHosts = $state(false);
+  $effect(() => {
+    const m = model;
+    void treeReads;
+    const look = !!m && editable && m.folders.length === 0;
+    untrack(() => {
+      noHosts = false;
+      if (!m || !look) return;
+      void listHosts(api, m.workspace, { unfiled: true }, null, 1).then((res) => {
+        if (model === m) noHosts = res.ok && res.data.hosts.length === 0;
+      });
+    });
+  });
+
   async function refresh(m: TreeModel) {
     const err = await m.reload();
+    treeReads++;
     if (model === m) treeError = err;
   }
 
@@ -2565,7 +2585,7 @@
       <Button onclick={start}>Try again</Button>
     {:else if workspaces.length === 0}
       <h2 class="pane-title label">Organization</h2>
-      <p class="empty small"><NoWorkspace ask /></p>
+      <p class="empty small">No workspace yet.</p>
     {:else}
       <!-- With one workspace there is nothing to pick. -->
       {#if workspaces.length > 1 || current?.limited}
@@ -2725,6 +2745,21 @@
     {:else if !hostPage}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
+        {#if phase === 'ready' && workspaces.length === 0}
+          <FirstWorkspace onCreated={() => void start()} />
+        {:else if noHosts}
+          <EmptyState icon={pages.hosts.icon} text="Add your first host" heading>
+            A server with SSH, a management card (BMC), or both. You can also import hosts from a file, ~/.ssh/config, PuTTY or MobaXterm, or let Lumarack look for
+            devices in your network.
+            {#snippet action()}
+              <div class="first">
+                <Button variant="primary" onclick={() => begin({ mode: 'new-host', parent: null })}>{#snippet icon()}<Plus />{/snippet}New host</Button>
+                <Button onclick={() => (transfer = 'import')}>Import hosts…</Button>
+                <Button onclick={() => current && void goto(`${pages.discovery.href}?${new URLSearchParams({ w: current.id })}`)}>Discover devices</Button>
+              </div>
+            {/snippet}
+          </EmptyState>
+        {:else}
         <EmptyState icon={pages.hosts.icon} text="No host open" heading>
           {#if !canConnect}
             Select a host in the tree to see its details.
@@ -2734,6 +2769,7 @@
             Double-click a host in the tree, or press Enter on it, to open its terminal or BMC panel.
           {/if}
         </EmptyState>
+        {/if}
         {#if desktop && canConnect && model}
           <div class="empty-local">
             <MenuButton label="New tab" items={newTabItems}>{#snippet icon()}<Plus />{/snippet}</MenuButton>
@@ -2769,11 +2805,15 @@
               <li>Add an endpoint below to reach the host.</li>
             {/if}
             {#if c.endpoints.some((e) => e.kind === 'ssh')}
-              <li>An admin confirms each SSH endpoint's host key below before anyone connects.</li>
-              <li>Then open a terminal from the SSH endpoint.</li>
+              {#if current.role === 'admin' && !current.limited}
+                <li>Choose “Fetch key” below and confirm the host key. Until then nobody can connect.</li>
+              {:else}
+                <li>A workspace admin confirms the host key below. Until then nobody can connect.</li>
+              {/if}
+              <li>Then open a terminal, or the host page.</li>
             {/if}
             {#if c.endpoints.some((e) => e.kind === 'bmc' || e.kind === 'https')}
-              <li>An admin confirms each BMC or HTTPS certificate below before any credential is sent.</li>
+              <li>{current.role === 'admin' && !current.limited ? 'Fetch and confirm' : 'A workspace admin confirms'} the certificate of the BMC below. Until then no login is sent to it.</li>
             {/if}
           </ul>
           <Button variant="ghost" onclick={() => (created = null)}>Dismiss</Button>
@@ -3064,6 +3104,14 @@
 {/if}
 
 <style>
+  .first {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+
   .empty-local {
     display: flex;
     justify-content: center;

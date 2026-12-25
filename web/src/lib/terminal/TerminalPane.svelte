@@ -64,7 +64,7 @@
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import type { MacroRecorder } from '../macros/recorder.svelte';
   import { getHighlightRules } from './highlight-rules.svelte';
-  import { credentialCodes, hostKeyCodes, TerminalSession } from './session.svelte';
+  import { credentialCodes, hostKeyButton, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
@@ -904,7 +904,7 @@
     <div class="ended">
       <p class="small" role="alert">{ended.message}</p>
       {#if !plain && hostKeyCodes.includes(ended.code)}
-        <Button onclick={onShowHostKey}>Show host key</Button>
+        <Button onclick={onShowHostKey}>{hostKeyButton(ended.code)}</Button>
       {:else if !plain && credentialCodes.includes(ended.code)}
         {#if changeLogin?.can(tab.workspace)}
           <Button

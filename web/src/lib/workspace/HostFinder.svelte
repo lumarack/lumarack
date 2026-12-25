@@ -98,7 +98,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="finder" onkeydown={keydown} onkeyup={keyup}>
   <label class="lr-visually-hidden" for="{uid}-find">Find a host</label>
-  <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Name, address, tag or folder" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
+  <input bind:this={field} id="{uid}-find" class="lr-input" type="search" placeholder="Find by name, address, tag…" autocomplete="off" spellcheck="false" maxlength={maxQuery} bind:value={text} />
   <p class="small status" role="status">{query ? status : ''}</p>
   {#if query}
     <ul bind:this={list} class="results" aria-label="Matching hosts">

@@ -31,7 +31,9 @@ export interface Ended {
 }
 
 /** Codes whose message points at the host key section of the detail panel. */
-export const hostKeyCodes = ['host_key_unconfirmed', 'host_key_changed', 'host_key_type'];
+export const hostKeyCodes = ['host_key_unconfirmed', 'host_key_changed', 'host_key_type', 'new_address'];
+/** The button that leads there. */
+export const hostKeyButton = (code: string) => (code === 'new_address' ? 'Confirm address…' : 'Show host key');
 /** Codes of a missing or refused credential, which the host's settings name. */
 export const credentialCodes = ['no_credential', 'auth_failed'];
 /** The same of a jump host in front of the host, whose own login is not at fault. */
