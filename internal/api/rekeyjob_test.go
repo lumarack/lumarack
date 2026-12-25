@@ -10,11 +10,9 @@ import (
 	"time"
 )
 
-var shown int // TestRekeyJob alone
-
 func give(j *rekeyJobs, job *rekeyJob, session string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	j.give(context.Background(), rec, job, session, func() { shown++ })
+	j.give(context.Background(), rec, job, session)
 	return rec
 }
 
@@ -50,9 +48,6 @@ func TestRekeyJob(t *testing.T) {
 	if strings.Contains(string(held), "SECRET") {
 		t.Error("the answer stays in memory after it was given")
 	}
-	if shown != 1 {
-		t.Errorf("shown %d times", shown)
-	}
 	if rec := give(j, job, "s1"); rec.Code != http.StatusNotFound {
 		t.Errorf("a second time: %d", rec.Code)
 	}
@@ -79,11 +74,19 @@ func TestRekeyJob(t *testing.T) {
 
 	// A request that is gone takes nothing, an answer that waits is not pushed
 	// out by the next one, and signing out forgets it.
-	job = j.start("s1", func(w http.ResponseWriter) { writeJSON(w, http.StatusOK, "SECRET") })
+	job = j.start("s1", func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusOK, "SECRET")
+		w.(*heldAnswer).keep = true
+	})
 	<-job.done
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	j.give(gone, httptest.NewRecorder(), job, "s1", func() { t.Error("given to a request that is gone") })
+	if rec := httptest.NewRecorder(); true {
+		j.give(gone, rec, job, "s1")
+		if rec.Body.Len() != 0 {
+			t.Error("given to a request that is gone")
+		}
+	}
 	if j.start("s2", func(http.ResponseWriter) {}) != nil {
 		t.Error("an answer that waits was pushed out")
 	}
@@ -94,6 +97,12 @@ func TestRekeyJob(t *testing.T) {
 	j.dropSession("s1")
 	if j.job != nil || strings.Contains(job.answer.body.String(), "SECRET") {
 		t.Error("it stays after its session ended")
+	}
+
+	// An answer without a recovery key does not hold up the next one.
+	<-j.start("s1", func(w http.ResponseWriter) { writeError(w, http.StatusForbidden, "wrong") }).done
+	if j.start("s2", func(http.ResponseWriter) {}) == nil {
+		t.Error("a refusal nobody fetched is in the way")
 	}
 
 	// A panic is one bad answer, without its text.

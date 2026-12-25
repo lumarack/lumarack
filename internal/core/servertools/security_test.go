@@ -40,6 +40,8 @@ func TestSecurity(t *testing.T) {
 	want(plain, map[string]string{CheckRootLogin: "unknown:root", CheckPassword: "unknown:root", CheckEmptySSH: "unknown:root", CheckFirewall: "unknown:root",
 		CheckNoPassword: "unknown:root", CheckNoPasswd: "unknown:root"})
 	want(strings.Replace(securityText, "ops ALL=(ALL) NOPASSWD: ALL", "Defaults !authenticate\nDefaults:%wheel env_reset, !authenticate\nDefaults:bob authenticate", 1), map[string]string{CheckNoPasswd: "problem:everybody, %wheel"})
+	want(strings.Replace(securityText, "ops ALL=(ALL) NOPASSWD: ALL", "Defaults env_keep += \""+strings.Repeat("LONG_NAME ", 60)+"\", !authenticate", 1), map[string]string{CheckNoPasswd: "problem:everybody"})
+	want(strings.Replace(securityText, "ops ALL=(ALL) NOPASSWD: ALL", "Defaults authenticate", 1), map[string]string{CheckNoPasswd: "ok"})
 	old := strings.NewReplacer("id=ubuntu\nversion=24.04", "id=debian\nversion=11", "aslr=2", "aslr=0", "sync=yes", "sync=", "known\nLISTEN", "LISTEN", "-P INPUT DROP", "-P INPUT ACCEPT").Replace(securityText)
 	want(old, map[string]string{CheckOldSystem: "problem:Ubuntu 24.04 LTS, 2026-08-31", CheckMemory: "problem", CheckTime: "unknown:missing", CheckPorts: "unknown:missing", CheckFirewall: "problem"})
 	want(strings.Replace(securityText, "id=ubuntu", "id=somethingelse", 1), map[string]string{CheckOldSystem: "unknown:Ubuntu 24.04 LTSunsupported", CheckAutoUpdates: "unknown:unsupported"})
@@ -61,6 +63,9 @@ func TestSecurity(t *testing.T) {
 		"iptables, a last":  {"", "-P INPUT ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n", true, "iptables"},
 		"iptables, open":    {"", "-P INPUT DROP\n-A INPUT -j ACCEPT\n-A INPUT -j DROP\n", true, ""},
 		"nftables, open":    {fmt.Sprintf(chain, "inet", "drop", "\t\tcounter packets 9 bytes 720 accept\n\t\tdrop\n"), "", true, ""},
+		"iptables, a word":  {"", "-P INPUT DROP\n-A INPUT -m comment --comment \"for now\" -j ACCEPT\n", true, ""},
+		"nftables, a word":  {fmt.Sprintf(chain, "inet", "drop", "\t\taccept comment \"x\"\n"), "", true, ""},
+		"a log, one drop":   {fmt.Sprintf(chain, "inet", "accept", "\t\tlog group 0 ip saddr 1.2.3.4 drop\n"), "", true, ""},
 		"iptables, a guard": {"", "-P INPUT ACCEPT\n-A INPUT -s 10.0.0.1/32 -j DROP\n", true, ""},
 	} {
 		if rules, closed := inputFilter(tc.nft, tc.ipt); rules != tc.rules || closed != tc.closed {

@@ -117,13 +117,13 @@
   async function ask(what: { kind: 'eject'; slot: MediaSlot } | { kind: 'boot' }) {
     const mine = question();
     await beforeAsk?.();
-    if (!destroyed && mine()) asking = what;
+    if (!destroyed && visible && mine()) asking = what;
   }
 
   async function insert(slot: MediaSlot) {
     const mine = question();
     await beforeAsk?.();
-    if (destroyed || !mine()) return;
+    if (destroyed || !visible || !mine()) return;
     // The image list may have changed since the section opened.
     void readLibrary();
     asking = { kind: 'insert', slot };

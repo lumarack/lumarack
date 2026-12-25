@@ -645,6 +645,12 @@
     lastPanel = { id: t.endpoint.id, at: Date.now() };
     const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
     if (res.ok === true) noteRecent(t.ws, t.hostId);
+    // Another question came up meanwhile: this one only leaves a line.
+    if (res.ok !== true && dialogShown()) {
+      lastPanel = { id: '', at: 0 };
+      notice = { text: `The BMC panel of ${t.hostName} did not open. Try again.` };
+      return;
+    }
     if (res.ok === 'blocked') panel = { target: t, phase: 'blocked', url: res.url };
     else if (!res.ok) {
       lastPanel = { id: '', at: 0 };

@@ -68,7 +68,7 @@
     message = '';
     const mine = question();
     await beforeAsk?.();
-    if (mine()) open = true;
+    if (visible && mine()) open = true;
   }
 
   function close() {

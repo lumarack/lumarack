@@ -11,7 +11,7 @@
   import Input from '../components/Input.svelte';
   import { newDataKey } from './vault-api';
 
-  let { onRecoveryKey, onDone }: { onRecoveryKey: (key: string) => void; onDone?: () => void } = $props();
+  let { onRecoveryKey, onDone }: { onRecoveryKey: (key: string, number: number) => void; onDone?: () => void } = $props();
   const api = getApi();
 
   let open = $state(false);
@@ -58,7 +58,7 @@
       `Done: ${r.secrets} stored secrets were encrypted again. The backup from before is ${r.backup}. It still opens with the old passphrase, key file and recovery key, so delete it once everything works.` +
       (r.unreadable ? ` ${r.unreadable} secrets could not be read before either and stay unreadable.` : '') +
       (r.droppedKey ? ' The key file or keychain does not open the vault any more.' : '');
-    if (r.recoveryKey) onRecoveryKey(r.recoveryKey);
+    if (r.recoveryKey) onRecoveryKey(r.recoveryKey, r.number);
     onDone?.();
   }
 

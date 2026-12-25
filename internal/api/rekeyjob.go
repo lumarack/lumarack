@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime/debug"
@@ -40,6 +41,8 @@ type heldAnswer struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
+	// keep: it holds a recovery key that exists nowhere else.
+	keep bool
 }
 
 func (a *heldAnswer) Header() http.Header { return a.header }
@@ -90,13 +93,21 @@ func (j *rekeyJobs) dropSession(session string) {
 	}
 }
 
-// start runs do beside the request, unless one is under way or the answer of
-// the last one still waits: it may hold a recovery key that nobody has yet.
+// start runs do beside the request, unless one is under way or a recovery key of
+// the last one still waits. Any other answer nobody fetched gives way.
 func (j *rekeyJobs) start(session string, do func(http.ResponseWriter)) *rekeyJob {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.job != nil {
-		return nil
+		select {
+		case <-j.job.done:
+			if j.job.answer.keep {
+				return nil
+			}
+			j.forget(j.job)
+		default:
+			return nil
+		}
 	}
 	job := &rekeyJob{session: session, done: make(chan struct{}), answer: heldAnswer{header: http.Header{}}}
 	j.job = job
@@ -122,7 +133,7 @@ func (j *rekeyJobs) start(session string, do func(http.ResponseWriter)) *rekeyJo
 
 // give waits a little for job and answers what became of it, once, or 202
 // while it is under way.
-func (j *rekeyJobs) give(ctx context.Context, w http.ResponseWriter, job *rekeyJob, session string, shown func()) {
+func (j *rekeyJobs) give(ctx context.Context, w http.ResponseWriter, job *rekeyJob, session string) {
 	wait := j.wait
 	if wait == 0 {
 		wait = rekeyWait
@@ -151,10 +162,7 @@ func (j *rekeyJobs) give(ctx context.Context, w http.ResponseWriter, job *rekeyJ
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(max(job.answer.status, http.StatusOK))
-	_, err := w.Write(job.answer.body.Bytes())
-	if job.answer.status == http.StatusOK && err == nil {
-		shown()
-	}
+	_, _ = w.Write(job.answer.body.Bytes())
 	j.forget(job)
 }
 
@@ -179,7 +187,7 @@ func (h *vaultHandlers) startRekey(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "rekey_running", "A new data key is being made, or its answer was not fetched yet. Try again in 10 minutes.")
 		return
 	}
-	h.rekeys.give(r.Context(), w, job, live.key, h.recoveryShown(r))
+	h.rekeys.give(r.Context(), w, job, live.key)
 }
 
 // recoverRekey does what net/http does for a request that panics: one bad
@@ -199,12 +207,25 @@ func (h *vaultHandlers) recoverRekey(r *http.Request, w http.ResponseWriter) {
 	writeError(w, http.StatusInternalServerError, "Something went wrong on the server. Check the server log.")
 }
 
-func (h *vaultHandlers) recoveryShown(r *http.Request) func() {
-	return func() {
-		if err := h.keys.RecoveryKeyShown(context.WithoutCancel(r.Context())); err != nil {
-			h.logger.Error("recording that the new recovery key was shown", "err", err)
-		}
+// recoveryShown is the page saying that it shows the new recovery key: an answer
+// that was sent may still have reached nobody. The number is the data key's, so
+// that a late word says nothing about a newer one.
+func (h *vaultHandlers) recoveryShown(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Number int `json:"number"`
 	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if h.keys == nil {
+		h.internalError(w, "recording that the recovery key was shown", errors.New("no vault key service configured"))
+		return
+	}
+	if err := h.keys.RecoveryKeyShown(r.Context(), body.Number); err != nil {
+		h.internalError(w, "recording that the recovery key was shown", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // rekeyResult answers the session that asked for a new data key how it went.
@@ -218,5 +239,5 @@ func (h *vaultHandlers) rekeyResult(w http.ResponseWriter, r *http.Request) {
 		writeRekeyGone(w)
 		return
 	}
-	h.rekeys.give(r.Context(), w, job, live.key, h.recoveryShown(r))
+	h.rekeys.give(r.Context(), w, job, live.key)
 }

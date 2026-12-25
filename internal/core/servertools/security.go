@@ -21,8 +21,9 @@ import (
 // sends every line about it.
 var noAuthenticate = regexp.MustCompile(`!\s*authenticate\b`)
 
-// takesAll is a rule of nftables that lets everything in.
-var takesAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?accept$`)
+// acceptAll and takesAll are rules of iptables and nftables that let everything in.
+var acceptAll = regexp.MustCompile(`^-A INPUT( -m comment --comment ("[^"]*"|\S+))? -j ACCEPT$`)
+var takesAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?accept( comment ".*")?$`)
 
 // SecurityState is how one question was answered.
 type SecurityState string
@@ -295,10 +296,15 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 	} else {
 		yes(CheckUID0, second)
 	}
-	known(CheckNoPasswd, sec[7], func(l []string) {
-		l = slices.DeleteFunc(l, func(x string) bool {
-			return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x) && len(x) < 2000 // one that was cut may say it
-		})
+	// Judged whole: only what is shown is shortened. A line that the script had
+	// to cut may say it, too.
+	sudoers := ""
+	for l := range strings.Lines(sec[7]) {
+		if !strings.HasPrefix(strings.TrimSpace(l), "Defaults") || noAuthenticate.MatchString(l) || len(l) >= 2000 {
+			sudoers += l
+		}
+	}
+	known(CheckNoPasswd, sudoers, func(l []string) {
 		for i := range l {
 			if f := strings.Fields(l[i]); len(f) > 0 {
 				l[i] = f[0]
@@ -341,7 +347,7 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 }
 
 // catchAll is a last rule that refuses whatever no rule before it allowed.
-var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( [^"]*("[^"]*")?)? )?(drop|reject( with .*)?)( comment ".*")?$`)
+var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( (prefix "[^"]*"|level \w+|flags (all|skuid|ether|ip options|tcp [a-z,]+)|group \d+|snaplen \d+|queue-threshold \d+))* )?(drop|reject( with .*)?)( comment ".*")?$`)
 
 // inputFilter reads "nft list ruleset" and "iptables -S INPUT". closed names
 // what refuses incoming IPv4 connections unless a rule allows them; rules says
@@ -376,7 +382,7 @@ func inputFilter(nft, iptables string) (rules bool, closed string) {
 			rules, closed = true, "iptables"
 		case strings.HasPrefix(l, "-A INPUT "):
 			rules, last = true, l
-			all = all || l == "-A INPUT -j ACCEPT"
+			all = all || acceptAll.MatchString(l)
 		}
 	}
 	if last == "-A INPUT -j DROP" || last == "-A INPUT -j REJECT" || strings.HasPrefix(last, "-A INPUT -j REJECT --reject-with ") {

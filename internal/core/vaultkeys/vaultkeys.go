@@ -213,13 +213,9 @@ func also(a, b vault.TxHook) vault.TxHook {
 	return func(ctx context.Context, tx *sql.Tx) error { return errors.Join(a(ctx, tx), b(ctx, tx)) }
 }
 
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
 // mark keeps whether the recovery key of the last new data key is still to be
 // shown. It holds nothing of the key.
-func mark(ctx context.Context, q execer, unseen bool) error {
+func mark(ctx context.Context, q *sql.Tx, unseen bool) error {
 	if _, err := q.ExecContext(ctx, `UPDATE vault_rekeys SET recovery_unseen = ? WHERE id = 1`, unseen); err != nil {
 		return fmt.Errorf("recording the recovery key's state: %w", err)
 	}
@@ -228,17 +224,20 @@ func mark(ctx context.Context, q execer, unseen bool) error {
 
 func seen(ctx context.Context, tx *sql.Tx) error { return mark(ctx, tx, false) }
 
-// RecoveryKeyShown records that the new recovery key of a new data key was given
-// out, and RecoveryKeyUnseen says that one was not: the old one no longer works
-// then, and nobody has the new one.
-func (s *Service) RecoveryKeyShown(ctx context.Context) error {
+// RecoveryKeyShown records that a page shows the recovery key that came with
+// data key number.
+func (s *Service) RecoveryKeyShown(ctx context.Context, number int) error {
 	if s.rekey.DB == nil {
 		return nil
 	}
-	return mark(ctx, s.rekey.DB, false)
+	if _, err := s.rekey.DB.ExecContext(ctx, `UPDATE vault_rekeys SET recovery_unseen = 0 WHERE id = 1 AND epoch = ?`, number); err != nil {
+		return fmt.Errorf("recording the recovery key's state: %w", err)
+	}
+	return nil
 }
 
-// RecoveryKeyUnseen reports whether a new recovery key was never given out.
+// RecoveryKeyUnseen reports whether a new recovery key was never shown: the old
+// one no longer works then, and nobody has the new one.
 func (s *Service) RecoveryKeyUnseen(ctx context.Context) (bool, error) {
 	if s.rekey.DB == nil {
 		return false, nil

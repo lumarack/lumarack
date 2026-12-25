@@ -53,7 +53,17 @@
   .tools-body :global(.st-table th),
   .tools-body :global(.st-table td) {
     vertical-align: top;
+    overflow-wrap: break-word;
+  }
+
+  /* Names, commands and paths may break anywhere, so that they do not push the table wide. */
+  .tools-body :global(.st-table tbody th),
+  .tools-body :global(.st-table .mono-small) {
     overflow-wrap: anywhere;
+  }
+
+  .tools-body :global(.st-table tbody th) {
+    min-width: 8rem;
   }
 
   .tools-body :global(.st-table td) {
@@ -75,6 +85,16 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1);
+  }
+
+  /* As a cell it stays one, so that its line is the row's. */
+  .tools-body :global(td.st-actions) {
+    display: table-cell;
+    white-space: nowrap;
+  }
+
+  .tools-body :global(td.st-actions > * + *) {
+    margin-left: var(--space-1);
   }
 
   .tools-body :global(.st-link) {
@@ -270,6 +290,29 @@
     }
 
     .tools-body :global(.st-table .st-actions) {
+      display: flex;
+      flex-wrap: wrap;
+    }
+  }
+
+  /* A table with many words needs more room to stay one. */
+  @container st (max-width: 52rem) {
+    .tools-body :global(.st-table--wide thead) {
+      display: none;
+    }
+
+    .tools-body :global(.st-table--wide tr),
+    .tools-body :global(.st-table--wide th),
+    .tools-body :global(.st-table--wide td) {
+      display: block;
+    }
+
+    .tools-body :global(.st-table--wide td:not(:empty)[data-label]::before) {
+      content: attr(data-label) ': ';
+      color: var(--ink-200);
+    }
+
+    .tools-body :global(.st-table--wide .st-actions) {
       display: flex;
       flex-wrap: wrap;
     }

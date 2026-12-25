@@ -55,6 +55,18 @@ func TestNewDataKey(t *testing.T) {
 	if newKey == oldKey {
 		t.Error("the recovery key stayed")
 	}
+	unseen := func(want string) {
+		t.Helper()
+		if rec := call(t, h, http.MethodGet, "/api/vault/recovery-key", "", nil); !strings.Contains(rec.Body.String(), `"unseen":`+want) {
+			t.Errorf("the recovery key's state: %s, want unseen %s", rec.Body, want)
+		}
+	}
+	// Until a page says that it shows it, and not by a word about another one.
+	unseen("true")
+	call(t, h, http.MethodPost, "/api/vault/data-key/shown", `{"number":7}`, csrf)
+	unseen("true")
+	call(t, h, http.MethodPost, "/api/vault/data-key/shown", `{"number":1}`, csrf)
+	unseen("false")
 	reveal := func(h http.Handler, csrf http.Header) {
 		t.Helper()
 		if rec := call(t, h, http.MethodPost, profiles+"/"+p+"/reveal", `{"passphrase":"`+pass+`"}`, csrf); !strings.Contains(rec.Body.String(), "stored-Secret-7") {

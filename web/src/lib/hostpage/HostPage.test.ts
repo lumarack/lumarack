@@ -599,6 +599,22 @@ describe('two hosts side by side', () => {
     expect(server.calls.some((c) => c.path.endsWith('/restart'))).toBe(false);
   });
 
+  it('ends the restart question for good when the connection fails under it', async () => {
+    await openBoth({ [`POST ${other}`]: [ok(overview()), no(502, 'unreachable', 'The host did not answer.'), ok(overview())] });
+    const head = () => within(screen.getByRole('heading', { name: 'both-01', level: 1 }).closest('header')!);
+    await fireEvent.click(head().getByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Restart…' }));
+    await screen.findByRole('dialog');
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await type(dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement, password);
+    // Sudo is accepted, then the host does not answer.
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart server' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await fireEvent.click(region('both-01').getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(head().getByText('Connected')).toBeTruthy());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('opens a terminal as prod where the environment cannot be read', async () => {
     const gone = no(500, '', 'x');
     const made = await openBoth();

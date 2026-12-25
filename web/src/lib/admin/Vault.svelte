@@ -5,14 +5,14 @@
   a typing error stays, to be corrected), and when the page goes.
 -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { errorText, getApi, type ApiError } from '../api';
   import { newPassphraseError, passphraseHelp } from '../auth/passphrase';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import RecoveryKeyDialog from './RecoveryKeyDialog.svelte';
   import NewDataKey from './NewDataKey.svelte';
-  import { changePassphrase, createRecoveryKey, recoveryStatus, revokeRecoveryKey, waitingDataKey } from './vault-api';
+  import { changePassphrase, createRecoveryKey, recoveryShown, recoveryStatus, revokeRecoveryKey, waitingDataKey } from './vault-api';
 
   const api = getApi();
   let alive = true;
@@ -68,20 +68,28 @@
   /** A new recovery key, on screen once. */
   let shown = $state('');
 
+  /** The key of a new data key is on screen from here on, and the server hears so. */
+  function show(key: string, number: number) {
+    shown = key;
+    unseen = false;
+    void tick().then(() => {
+      if (alive && shown === key) void recoveryShown(api, number);
+    });
+  }
+
   async function load() {
     const res = await recoveryStatus(api);
     if (!alive) return;
     if (res.ok) {
       exists = res.data.exists;
       cleaning = res.data.cleaning === true;
-      unseen = res.data.unseen === true;
+      unseen = res.data.unseen === true && !shown;
       if (unseen && !shown) {
         // Its answer may still wait for this sign-in.
         const late = await waitingDataKey(api);
         if (!alive) return;
         if (late?.recoveryKey) {
-          shown = late.recoveryKey;
-          unseen = false;
+          show(late.recoveryKey, late.number);
         }
       }
       clearTimeout(lookAgain);
@@ -222,7 +230,7 @@
   {#if keyError}<p class="lr-field__error" role="alert">{keyError}</p>{/if}
   {#if keyNotice}<p class="body" role="status">{keyNotice}</p>{/if}
 
-  <NewDataKey onRecoveryKey={(key) => (shown = key)} onDone={() => void load()} />
+  <NewDataKey onRecoveryKey={show} onDone={() => void load()} />
   {#if cleaning}
     <p class="body" role="status">
       The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again by itself, also after a

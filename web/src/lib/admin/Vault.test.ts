@@ -171,7 +171,7 @@ describe('the recovery key', () => {
 
 describe('a new data key', () => {
   const path = '/api/vault/data-key';
-  const done = { secrets: 12, unreadable: 0, backup: 'lumarack-x.db', droppedKey: false, recoveryKey: secret };
+  const done = { secrets: 12, unreadable: 0, backup: 'lumarack-x.db', droppedKey: false, recoveryKey: secret, number: 3 };
   const dialog = () => within(screen.getByRole('dialog'));
   const fill = async () => {
     await fireEvent.input(dialog().getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
@@ -208,8 +208,9 @@ describe('a new data key', () => {
 
   it('shows a recovery key that still waits, or says that the old one is dead', async () => {
     const unseen = { status: 200, body: { exists: true, unseen: true } };
-    await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 200, body: done } });
+    const told = await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 200, body: done }, [`POST ${path}/shown`]: { status: 204 } });
     expect(await screen.findByRole('dialog')).toHaveTextContent('AB00');
+    await waitFor(() => expect(told.server.bodyOf('POST', `${path}/shown`)).toEqual({ number: 3 }));
     cleanup();
     vi.unstubAllGlobals();
     await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 404, body: { error: 'x', code: 'no_result' } } });

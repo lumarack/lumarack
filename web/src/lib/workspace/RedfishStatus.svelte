@@ -87,7 +87,7 @@
   async function ask(system: System, type: ResetType) {
     const mine = question();
     await beforeAsk?.();
-    if (!destroyed && mine()) asking = { system, type };
+    if (!destroyed && visible && mine()) asking = { system, type };
   }
 
   function clearTimers() {

@@ -417,7 +417,7 @@
     if (asked?.phase !== 'connected') return;
     const clip = await readClipboard(api, webview, `Press ${terminalPasteKeys()} to paste.`);
     // Only into the session it was asked for: a reconnect is another shell.
-    if (session !== asked) return;
+    if (session !== asked || dialogShown()) return;
     if ('problem' in clip) {
       notice = clip.problem;
       return;

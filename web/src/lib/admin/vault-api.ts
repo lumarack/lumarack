@@ -34,12 +34,14 @@ export interface Rekeyed {
   backup: string;
   droppedKey: boolean;
   recoveryKey: string;
+  /** The data key's number, for recoveryShown. */
+  number: number;
 }
 const isRekeyed = (d: unknown): d is Rekeyed => {
   if (!d || typeof d !== 'object') return false;
   const v = d as Record<string, unknown>;
   return (
-    Number.isInteger(v.secrets) && Number.isInteger(v.unreadable) && typeof v.backup === 'string' && typeof v.droppedKey === 'boolean' &&
+    Number.isInteger(v.secrets) && Number.isInteger(v.unreadable) && Number.isInteger(v.number) && typeof v.backup === 'string' && typeof v.droppedKey === 'boolean' &&
     typeof v.recoveryKey === 'string' && (v.recoveryKey === '' || keyForm.test(v.recoveryKey))
   );
 };
@@ -76,4 +78,14 @@ export async function newDataKey(api: Api, passphrase: string, dropKey: boolean,
 export async function waitingDataKey(api: Api): Promise<Rekeyed | null> {
   const res = await api.send('POST', '/api/vault/data-key/result', {}, isRekeyed);
   return res.ok ? res.data : null;
+}
+
+/** Tells the server that the recovery key is on screen; until then it says that nobody has it. */
+export async function recoveryShown(api: Api, number: number, pause = 2000) {
+  for (let i = 0; i < 5; i++) {
+    const res = await api.send('POST', '/api/vault/data-key/shown', { number });
+    if (res.ok || (res.status >= 400 && res.status < 500)) return;
+    // The database may be busy with its cleaning.
+    await new Promise((done) => setTimeout(done, pause * (i + 1)));
+  }
 }

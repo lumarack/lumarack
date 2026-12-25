@@ -38,6 +38,10 @@
   const timer = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => clearInterval(timer));
 
+  $effect(() => {
+    if (!ctx) asking = false;
+  });
+
   async function off() {
     error = '';
     if (await tools.turnOffSudo()) said = 'The sudo password was forgotten.';

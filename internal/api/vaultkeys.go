@@ -22,9 +22,9 @@ type VaultKeys interface {
 	// Cleaning reports whether the database file still holds rows from before
 	// the last new data key.
 	Cleaning(ctx context.Context) (bool, error)
-	// RecoveryKeyShown notes that the answer with a new data key's recovery key
-	// was given out; RecoveryKeyUnseen reports that one never was.
-	RecoveryKeyShown(ctx context.Context) error
+	// RecoveryKeyShown notes that a page shows the recovery key of data key
+	// number; RecoveryKeyUnseen reports that none did.
+	RecoveryKeyShown(ctx context.Context, number int) error
 	RecoveryKeyUnseen(ctx context.Context) (bool, error)
 	ConfirmPassphrase(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
 	PrepareUnseal(ctx context.Context, recoveryKey []byte) (*vault.PendingUnseal, error)
@@ -55,6 +55,7 @@ func (h *vaultHandlers) registerKeys(rt *router) {
 	rt.handle("POST /api/vault/recovery-key/revoke", manage, h.revokeRecovery)
 	rt.handle("POST /api/vault/data-key", manage, h.startRekey)
 	rt.handle("POST /api/vault/data-key/result", manage, h.rekeyResult)
+	rt.handle("POST /api/vault/data-key/shown", manage, h.recoveryShown)
 }
 
 // vaultSecretsBody is a request that carries unseal secrets. It formats and
@@ -275,5 +276,8 @@ func (h *vaultHandlers) rekey(w http.ResponseWriter, r *http.Request, body rekey
 	defer out.RecoveryKey.Clear()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"secrets": out.Secrets, "unreadable": out.Unreadable, "backup": out.Backup, "droppedKey": out.DroppedKey,
-		"recoveryKey": string(out.RecoveryKey.Text())})
+		"recoveryKey": string(out.RecoveryKey.Text()), "number": out.Epoch})
+	if a, held := w.(*heldAnswer); held {
+		a.keep = out.New
+	}
 }

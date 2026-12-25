@@ -176,7 +176,7 @@
       {@const strange = tab.lines.filter((l) => l.kind === 'unknown')}
       {#if jobs.length}
         <div class="st-cq">
-          <table class="lr-hosttable st-table">
+          <table class="lr-hosttable st-table st-table--wide">
             <thead>
               <tr><th scope="col">Job</th><th scope="col">When</th><th scope="col">Next run</th><th scope="col">Last run</th><th scope="col"><span class="lr-visually-hidden">Actions</span></th></tr>
             </thead>

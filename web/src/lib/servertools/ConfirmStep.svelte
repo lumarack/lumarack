@@ -56,6 +56,7 @@
   let gone = false;
   onDestroy(() => {
     gone = true;
+    pending = false; // nothing here can end it any more
     password = typed = '';
   });
 

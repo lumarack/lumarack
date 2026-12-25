@@ -558,7 +558,9 @@ func (s *Service) recoverOnce(ctx context.Context) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM run_schedules s LEFT JOIN users u ON u.id = s.owner_id
 			WHERE s.once <> '' AND s.state = 'paused' AND s.reason = ? AND EXISTS (SELECT 1 FROM run_schedule_log l WHERE l.result = 'running' AND l.run_id = ''
-			AND l.id = (SELECT max(id) FROM run_schedule_log WHERE schedule_id = s.id))`, Done)
+			AND l.id = (SELECT max(id) FROM run_schedule_log WHERE schedule_id = s.id)
+			-- A run that began right before the end has its own row, only its name was not noted yet.
+			AND NOT EXISTS (SELECT 1 FROM fleet_runs r WHERE r.schedule_id = s.id AND substr(r.started_at, 1, 19) >= substr(l.at, 1, 19)))`, Done)
 		if err != nil {
 			return fmt.Errorf("repairing schedules: %w", err)
 		}

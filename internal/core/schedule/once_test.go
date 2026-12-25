@@ -122,6 +122,28 @@ func TestOnceStops(t *testing.T) {
 	}
 }
 
+// TestOnceCutOff: a run that had begun when the program ended did run (T216).
+func TestOnceCutOff(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	x := e.make(tonight)
+	e.now = x.Next
+	read, _ := e.get(x.ID)
+	if _, err := e.s.claim(t.Context(), read, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, why, err := e.s.launch(t.Context(), read, false); why != "" || err != nil {
+		t.Fatal(why, err)
+	}
+	e.exec(`UPDATE fleet_runs SET started_at = '2026-12-25T02:00:00.500000000Z', status = 'cancelled'`)
+	if err := e.s.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if y, _ := e.get(x.ID); y.Reason != Done || len(e.out.said) != 0 {
+		t.Errorf("%+v, said %q", y, e.out.said)
+	}
+}
+
 // TestOnceDestructive: a new time for one that ran turns it on, so it asks.
 func TestOnceDestructive(t *testing.T) {
 	t.Parallel()
