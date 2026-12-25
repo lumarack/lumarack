@@ -107,6 +107,7 @@ var filterTemplates = []string{
 	`{"field":"name","op":"eq","value":"%[1]s"}`,
 	`{"field":"name","op":"contains","value":"%[1]s"}`,
 	`{"field":"name","op":"prefix","value":"%[1]s"}`,
+	`{"field":"text","op":"contains","value":"%[1]s"}`,
 	`{"field":"tag","op":"has","value":"k:%[1]s"}`,
 	`{"field":"folder","op":"under","value":"%[1]s"}`,
 	`{"not":{"any":[{"field":"name","op":"eq","value":"%[1]s"},{"field":"tag","op":"has","value":"k:%[1]s"}]}}`,
@@ -200,6 +201,8 @@ func newFilterEnv(t *testing.T) filterEnv {
 	add(e.a, "", "loose", "bmc", "idrac", nil, ptr("prod"))
 	add(e.a, "", "bare", "ssh", "", nil, nil)
 	add(e.a, "", `odd%_\name`, "", "", nil, nil)
+	e.exec(t, `INSERT INTO remote_endpoints (id, workspace_id, host_id, kind, address, port) SELECT 'r1', workspace_id, id, 'vnc', '192.0.2.7', 5900 FROM hosts WHERE name = 'loose'`)
+	e.exec(t, `INSERT INTO telnet_endpoints (id, workspace_id, host_id, address, created_at) SELECT 't1', workspace_id, id, 'switch.example.com', '' FROM hosts WHERE name LIKE 'odd%'`)
 	add(e.b, e.otherFolder, "db-01", "bmc", "idrac", []string{"role:db"}, nil)
 	add(e.b, "", "b-prod", "bmc", "idrac", nil, ptr("prod"))
 	return e
@@ -252,6 +255,17 @@ func TestFilterHosts(t *testing.T) {
 		{cond("endpoint", "has_kind", "ssh"), []string{"bare"}},
 		{cond("driver", "eq", "ilo"), []string{"web-01"}},
 		{`{"any":[` + cond("driver", "eq", "ilo") + `,` + cond("name", "eq", "bare") + `]}`, []string{"bare", "web-01"}},
+		// What a person types: name, address, tag or folder, in any case.
+		{cond("text", "contains", "WEB"), []string{"web-01"}},
+		{cond("text", "contains", "10.0.0.9"), []string{"bare", "db-01", "db-02", "lab-01", "loose", "web-01"}},
+		{cond("text", "contains", "10_0"), []string{}},
+		{cond("text", "contains", "192.0.2.7"), []string{"loose"}},
+		{cond("text", "contains", "switch.example"), []string{`odd%_\name`}},
+		{cond("text", "contains", "role:"), []string{"db-01", "web-01"}},
+		{cond("text", "contains", "site:fra"), []string{"db-01", "db-02", "web-01"}},
+		{cond("text", "contains", "frankfurt / dc"), []string{"db-01", "db-02", "web-01"}},
+		{cond("text", "contains", "%"), []string{`odd%_\name`}},
+		{`{"all":[` + cond("text", "contains", "dc1") + `,` + cond("text", "contains", "db") + `]}`, []string{"db-01", "db-02"}},
 		// Another workspace's folder matches nothing.
 		{cond("folder", "under", e.otherFolder), []string{}},
 	}
@@ -287,6 +301,12 @@ func TestFilterHostsWorkspaceScoped(t *testing.T) {
 		t.Fatalf("B: %q", got)
 	}
 	// A's folder from B, and B-only tags from A, match nothing.
+	if got := e.match(t, e.b, cond("text", "contains", "dc1")); len(got) != 0 {
+		t.Fatalf("A's folder name from B: %q", got)
+	}
+	if got := e.match(t, e.b, cond("text", "contains", "10.0.0.9")); !slices.Equal(got, []string{"b-prod", "db-01"}) {
+		t.Fatalf("an address in both, from B: %q", got)
+	}
 	if got := e.match(t, e.b, cond("folder", "under", e.frankfurt)); len(got) != 0 {
 		t.Fatalf("A's folder from B: %q", got)
 	}
