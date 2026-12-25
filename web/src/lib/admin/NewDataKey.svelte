@@ -38,7 +38,7 @@
     error = '';
     const sent = passphrase;
     passphrase = '';
-    const res = await newDataKey(api, sent, dropKey);
+    const res = await newDataKey(api, sent, dropKey, () => alive);
     busy = false;
     if (!alive) return;
     if (!res.ok) {

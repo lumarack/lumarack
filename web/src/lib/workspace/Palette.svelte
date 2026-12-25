@@ -58,7 +58,9 @@
   /**
    * The query for which Enter was pressed while its hosts were still being
    * searched: its first host runs when they arrive, unless the query changed
-   * or another key came first. A deferred Enter never runs an action.
+   * or another key came first, or its name does not hold the text (it was
+   * found by a tag, folder or address nobody has seen). A deferred Enter never
+   * runs an action.
    */
   let enterFor: string | null = null;
 
@@ -123,7 +125,7 @@
     if (s.phase === 'searching' || enterFor === null) return;
     const wanted = enterFor;
     enterFor = null;
-    if (s.phase === 'ready' && s.hosts.length > 0 && wanted === untrack(() => q)) untrack(() => options[0]).run();
+    if (s.phase === 'ready' && s.hosts.length > 0 && wanted === untrack(() => q) && s.hosts[0].name.toLocaleLowerCase().includes(wanted.toLocaleLowerCase())) untrack(() => options[0]).run();
   });
 
   $effect(() => {

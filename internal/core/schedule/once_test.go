@@ -117,7 +117,7 @@ func TestOnceStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.Tick(t.Context())
-	if y, log := e.get(x.ID); len(e.runs.started) != 0 || y.State != Paused || log[0].Result != "cancelled" {
+	if y, log := e.get(x.ID); len(e.runs.started) != 0 || y.State != Paused || y.Reason != Failed || log[0].Result != "cancelled" || len(e.out.said) != 1 {
 		t.Errorf("after a crash: %+v, %+v", y, log)
 	}
 }

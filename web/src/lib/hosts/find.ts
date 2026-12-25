@@ -9,8 +9,6 @@ import { filterHosts, type Folder, type Host, type HostPage } from '../workspace
 /** The longest query sent or matched, in characters and in UTF-8 bytes, as the server bounds a name. */
 export const maxQuery = 64;
 export const maxQueryBytes = 128;
-/** More words than anybody types; the server takes 32 conditions. */
-const maxWords = 10;
 /** Quiet time after a keystroke before a search is sent. */
 export const debounceMs = 200;
 
@@ -32,7 +30,7 @@ export function cleanQuery(text: string): string {
 
 /** A page of the hosts that match every word of text, or of all hosts for ''. */
 export function findHosts(api: Api, workspace: string, text: string, cursor: string | null, limit: number): Promise<ApiResult<HostPage>> {
-  const words = cleanQuery(text).split(/\s+/).filter(Boolean).slice(0, maxWords);
+  const words = cleanQuery(text).split(/\s+/).filter(Boolean);
   const all = words.map((value) => ({ field: 'text', op: 'contains', value }));
   return filterHosts(api, workspace, all.length ? { all } : null, cursor, limit);
 }

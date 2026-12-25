@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { admin, fakeServer, type Reply } from '../fake-server.test-util';
@@ -204,6 +204,16 @@ describe('a new data key', () => {
     await screen.findByText(/12 stored secrets were encrypted again/, {}, { timeout: 5000 });
     expect(screen.getByRole('dialog')).toHaveTextContent('AB00');
     expect(server.calls.filter((c) => c.path === path)).toHaveLength(1);
+  });
+
+  it('shows a recovery key that still waits, or says that the old one is dead', async () => {
+    const unseen = { status: 200, body: { exists: true, unseen: true } };
+    await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 200, body: done } });
+    expect(await screen.findByRole('dialog')).toHaveTextContent('AB00');
+    cleanup();
+    vi.unstubAllGlobals();
+    await start({ [`GET ${keyPath}`]: unseen, [`POST ${path}/result`]: { status: 404, body: { error: 'x', code: 'no_result' } } });
+    expect(await screen.findByText(/Your old recovery key does not work any more/)).toBeInTheDocument();
   });
 
   it('offers to go on without a key file that cannot be read', async () => {

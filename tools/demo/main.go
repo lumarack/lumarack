@@ -3,11 +3,11 @@
 //
 //	go run ./tools/demo build -o bin/lumarack-demo
 //	go run ./tools/demo hosts -password demo-pw
-//	go run ./tools/demo seed -token <setup token> -save demo.json
+//	go run ./tools/demo seed -token <setup token> -save bin/demo.json
 //
 // The server of demo build is Lumarack with another dialler: every SSH
-// connection goes to demo hosts, whatever its address, and nothing else is ever
-// contacted. The seed talks only to a server on this computer and refuses one
+// and BMC connection goes to demo hosts or nowhere. Other functions, such as
+// discovery or webhooks, are not changed: do not set them up in it. The seed talks only to a server on this computer and refuses one
 // that is in use. Every name is made up and every address is one of the
 // ranges kept for documentation (RFC 5737).
 package main
@@ -60,7 +60,7 @@ func run(args []string) error {
 		o := seedOptions{}
 		fs.StringVar(&o.url, "url", "http://127.0.0.1:8443", "address of the new server, on this computer")
 		fs.StringVar(&o.token, "token", "", "setup token from the server's output")
-		fs.StringVar(&o.save, "save", "demo.json", "file for the new admin's login")
+		fs.StringVar(&o.save, "save", "bin/demo.json", "file for the new admin's login")
 		fs.IntVar(&o.hosts, "hosts", 0, "add this many more hosts, for measuring")
 		fs.StringVar(&o.ssh, "ssh", "", "user:password that the invented hosts take, to confirm their keys")
 		if err := fs.Parse(args[1:]); err != nil {

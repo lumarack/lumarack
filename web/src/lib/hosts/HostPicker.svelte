@@ -55,6 +55,10 @@
   const q = $derived(cleanQuery(text));
   const ids = $derived(new Set(chosen.map((c) => c.id)));
   const list = $derived(hosts ?? []);
+  /** Text that no name holds: nothing is searched for it, and nothing may be taken. */
+  const invalid = $derived(text.trim() !== '' && !q);
+  /** The list is the answer to what stands in the field. */
+  const fresh = $derived(!loading && !error && !invalid && shownFor === q);
   const free = $derived(onPick ? [] : list.filter((h) => !ids.has(h.id) && !unfit(h)));
   const full = $derived(!onPick && chosen.length >= max);
 
@@ -100,7 +104,7 @@
   const where = (h: Host) => (h.folderId ? (paths.get(h.folderId) ?? '') : 'Unfiled');
 
   function take(h: Host | undefined) {
-    if (!h || unfit(h)) return;
+    if (!h || invalid || unfit(h)) return;
     if (onPick) onPick(h);
     else if (ids.has(h.id)) remove(h.id);
     else if (!full) chosen = [...chosen, pickedOf(h)];
@@ -119,14 +123,15 @@
     else if (event.key === 'ArrowUp' && n) active = Math.max(active - 1, 0);
     else if (event.key === 'Enter') {
       // Never the form around it, and never a host of the search before.
-      if (!loading && shownFor === q && !event.repeat) take(list[active]);
+      if (fresh && !event.repeat) take(list[active]);
     } else return;
     event.preventDefault();
     if (event.key !== 'Enter') document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' });
   }
 
   const status = $derived.by(() => {
-    if (text.trim() && !q) return 'No name or address holds this text.';
+    if (invalid) return 'No name or address holds this text.';
+    if (error) return 'The search failed. The list is from before.';
     if (loading && shownFor !== q) return 'Searching…';
     if (!hosts) return 'Loading the hosts…';
     if (list.length === 0) return q ? 'No host matches. Try a part of its name, address, tag or folder.' : 'This workspace has no hosts yet.';
@@ -173,13 +178,13 @@
   </div>
   <div class="row">
     <span class="small muted" role="status">{status}</span>
-    {#if free.length > 0 && !loading}
+    {#if free.length > 0 && fresh}
       <Button variant="ghost" disabled={full} onclick={takeAll}>Select all shown ({free.length})</Button>
     {/if}
   </div>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
   {#if list.length}
-    <ul id="{uid}-list" class="list" role="listbox" aria-label="Hosts" aria-multiselectable={!onPick} class:old={loading && shownFor !== q}>
+    <ul id="{uid}-list" class="list" role="listbox" aria-label="Hosts" aria-multiselectable={!onPick} class:old={!fresh}>
       {#each list as h, i (h.id)}
         {@const why = unfit(h)}
         {@const on = ids.has(h.id)}

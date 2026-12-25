@@ -542,11 +542,54 @@ func (s *Service) Ended(ctx context.Context, e fleet.Ended) {
 // Recover notes the runs that a crash or shutdown cut off, whose end nobody
 // told. Call it once, after the run engine has marked them.
 func (s *Service) Recover(ctx context.Context) error {
+	if err := s.recoverOnce(ctx); err != nil {
+		return err
+	}
 	if _, err := s.cfg.DB.ExecContext(ctx, `UPDATE run_schedule_log SET result = 'cancelled' WHERE result = 'running'
 		AND run_id NOT IN (SELECT id FROM fleet_runs WHERE status = 'running')`); err != nil {
 		return fmt.Errorf("repairing the schedules' history: %w", err)
 	}
 	return nil
+}
+
+// recoverOnce finds those whose only time was taken when the program ended, before
+// anything started: they did not run, and must not say that they did (T216).
+func (s *Service) recoverOnce(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM run_schedules s LEFT JOIN users u ON u.id = s.owner_id
+			WHERE s.once <> '' AND s.state = 'paused' AND s.reason = ? AND EXISTS (SELECT 1 FROM run_schedule_log l WHERE l.result = 'running' AND l.run_id = ''
+			AND l.id = (SELECT max(id) FROM run_schedule_log WHERE schedule_id = s.id))`, Done)
+		if err != nil {
+			return fmt.Errorf("repairing schedules: %w", err)
+		}
+		var cut []Schedule
+		for rows.Next() {
+			x, err := scan(rows)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("repairing schedules: %w", err)
+			}
+			cut = append(cut, x)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("repairing schedules: %w", err)
+		}
+		for _, x := range cut {
+			if _, err := tx.ExecContext(ctx, `UPDATE run_schedules SET reason = ? WHERE id = ?`, Failed, x.ID); err != nil {
+				return fmt.Errorf("repairing schedules: %w", err)
+			}
+			ev := s.event(ActionSkip, "", x.WorkspaceID, x.ID)
+			ev.Result = "failure"
+			ev.Details["name"], ev.Details["owner"], ev.Details["reason"], ev.Details["once"] = x.Name, x.OwnerID, Failed, x.Once
+			if err := s.cfg.Audit.AppendTx(ctx, tx, ev); err != nil {
+				return err
+			}
+			if err := s.tell(ctx, tx, x, s.cfg.Now(), "did not run, because "+words[Failed]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Restored stops every schedule of a database that came from a backup: the

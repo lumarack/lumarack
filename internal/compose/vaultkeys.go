@@ -44,7 +44,7 @@ func VaultKeys(v *vault.Service, log *audit.Log, db *store.DB, backups *importex
 		},
 		// Beside the answer, which holds the new recovery key and must not wait.
 		After:    func(context.Context) { c.kick() },
-		Cleaning: c.waiting})
+		Cleaning: c.waiting, DB: db.DB})
 	return s, c.close
 }
 
@@ -59,17 +59,23 @@ type compactor struct {
 	wg     sync.WaitGroup
 }
 
+// compactAgain is the longest pause between two tries. The first come soon: most
+// often somebody just read the old pages at that moment.
 const compactAgain = 10 * time.Minute
 
 func newCompactor(db *store.DB, logger *slog.Logger) *compactor {
 	ctx, stop := context.WithCancel(context.Background())
 	c := &compactor{db: db, logger: logger, wake: make(chan struct{}, 1), stop: stop}
 	c.wg.Go(func() {
+		pause := time.Second
 		for {
 			var again <-chan time.Time
 			if err := c.compact(ctx); err != nil && ctx.Err() == nil {
 				logger.Warn("the old rows stay in the database file until it can be written anew; it is tried again", "err", err)
-				again = time.After(compactAgain)
+				again = time.After(pause)
+				pause = min(2*pause, compactAgain)
+			} else {
+				pause = time.Second
 			}
 			select {
 			case <-ctx.Done():

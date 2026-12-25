@@ -16,7 +16,8 @@
   import type { HostPage } from './host-pages.svelte';
   import PowerMenu from './PowerMenu.svelte';
 
-  let { page, asking = $bindable(false) }: { page: HostPage; asking?: boolean } = $props();
+  /** visible: the page is on screen, not covered by another one. */
+  let { page, visible = true, asking = $bindable(false) }: { page: HostPage; visible?: boolean; asking?: boolean } = $props();
   const api = getApi();
 
   const tools = $derived(page.tools);
@@ -54,7 +55,7 @@
   }
 
   const user = $derived(o?.user ? `${o.user}@` : '');
-  const ctx = $derived(tools.context());
+  const ctx = $derived(tools.context({ onScreen: visible }));
 </script>
 
 <header class="host edge-{page.environment ?? 'none'}">

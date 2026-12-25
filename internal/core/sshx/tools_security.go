@@ -24,6 +24,6 @@ const toolSecurity = toolOpen +
 	// A Match block can say otherwise for some; which, sshd does not list.
 	`grep -rqhisE \"^[[:space:]]*match[[:space:]]\" /etc/ssh/sshd_config /etc/ssh/sshd_config.d /usr/etc/ssh/sshd_config /usr/etc/ssh/sshd_config.d && echo match yes; ` +
 	`echo @@LRT:empty@@; if [ -r /etc/shadow ]; then echo known; grep -E \"^[^:]+::\" /etc/shadow | cut -d: -f1 | head -n 50; fi; ` +
-	`echo @@LRT:nopasswd@@; if [ -r /etc/sudoers ]; then echo known; grep -rhsE \"^[^#]*NOPASSWD|^[[:space:]]*Defaults[^#]*authenticate\" /etc/sudoers /etc/sudoers.d | cut -c 1-200 | head -n 30; fi; ` +
+	`echo @@LRT:nopasswd@@; if [ -r /etc/sudoers ]; then echo known; grep -rhsE \"^[^#]*NOPASSWD|^[[:space:]]*Defaults[^#]*authenticate\" /etc/sudoers /etc/sudoers.d | cut -c 1-2000 | head -n 30; fi; ` +
 	`echo @@LRT:nft@@; command -v nft >/dev/null && echo known && nft list ruleset 2>/dev/null | head -c 400000; ` +
 	`echo; echo @@LRT:iptables@@; command -v iptables >/dev/null && echo known && iptables -S INPUT 2>/dev/null | head -c 100000; echo; echo done" 2>/dev/null; end 0` + toolClose

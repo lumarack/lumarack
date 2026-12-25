@@ -22,6 +22,10 @@ type VaultKeys interface {
 	// Cleaning reports whether the database file still holds rows from before
 	// the last new data key.
 	Cleaning(ctx context.Context) (bool, error)
+	// RecoveryKeyShown notes that the answer with a new data key's recovery key
+	// was given out; RecoveryKeyUnseen reports that one never was.
+	RecoveryKeyShown(ctx context.Context) error
+	RecoveryKeyUnseen(ctx context.Context) (bool, error)
 	ConfirmPassphrase(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
 	PrepareUnseal(ctx context.Context, recoveryKey []byte) (*vault.PendingUnseal, error)
 	ChangePassphrase(ctx context.Context, a vaultkeys.Actor, current, next []byte) error
@@ -194,7 +198,12 @@ func (h *vaultHandlers) recoveryStatus(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "reading the state of the database file", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists, "cleaning": cleaning})
+	unseen, err := h.keys.RecoveryKeyUnseen(r.Context())
+	if err != nil {
+		h.internalError(w, "reading the recovery key's status", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists, "cleaning": cleaning, "unseen": exists && unseen})
 }
 
 // createRecovery makes a recovery key and answers it, this once.

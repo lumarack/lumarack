@@ -107,6 +107,21 @@ describe('the host picker', () => {
     expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: 'h3' }));
   });
 
+  it('takes nothing from an old list after a failed search, nor for a text no name holds', async () => {
+    const onPick = vi.fn();
+    await open({ onPick }, { [`POST ${base}/hosts/filter?limit=100`]: { status: 500, body: { error: 'The server failed.' } } });
+    await fireEvent.input(field(), { target: { value: 'x' } });
+    expect(await screen.findByText('The search failed. The list is from before.')).toBeInTheDocument();
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await fireEvent.input(field(), { target: { value: 'a\u202e' } });
+    expect(screen.getByText('No name or address holds this text.')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 300));
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await fireEvent.click(screen.getAllByRole('option')[0]);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Select all shown/ })).not.toBeInTheDocument();
+  });
+
   it('says why a host cannot be taken', async () => {
     const onPick = vi.fn();
     await open({ onPick, unfit: (h: Host) => (h.id === 'h1' ? 'Already open' : '') });

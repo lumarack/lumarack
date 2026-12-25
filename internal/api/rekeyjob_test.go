@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,9 +10,11 @@ import (
 	"time"
 )
 
+var shown int // TestRekeyJob alone
+
 func give(j *rekeyJobs, job *rekeyJob, session string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	j.give(context.Background(), rec, job, session)
+	j.give(context.Background(), rec, job, session, func() { shown++ })
 	return rec
 }
 
@@ -47,6 +50,9 @@ func TestRekeyJob(t *testing.T) {
 	if strings.Contains(string(held), "SECRET") {
 		t.Error("the answer stays in memory after it was given")
 	}
+	if shown != 1 {
+		t.Errorf("shown %d times", shown)
+	}
 	if rec := give(j, job, "s1"); rec.Code != http.StatusNotFound {
 		t.Errorf("a second time: %d", rec.Code)
 	}
@@ -71,8 +77,34 @@ func TestRekeyJob(t *testing.T) {
 		}
 	}
 
-	job = j.start("s1", func(http.ResponseWriter) { panic("secret text") })
-	if rec := give(j, job, "s1"); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "secret text") {
-		t.Errorf("after a panic: %d %s", rec.Code, rec.Body)
+	// A request that is gone takes nothing, an answer that waits is not pushed
+	// out by the next one, and signing out forgets it.
+	job = j.start("s1", func(w http.ResponseWriter) { writeJSON(w, http.StatusOK, "SECRET") })
+	<-job.done
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	j.give(gone, httptest.NewRecorder(), job, "s1", func() { t.Error("given to a request that is gone") })
+	if j.start("s2", func(http.ResponseWriter) {}) != nil {
+		t.Error("an answer that waits was pushed out")
+	}
+	j.dropSession("s2")
+	if j.job == nil {
+		t.Error("another session's end took it")
+	}
+	j.dropSession("s1")
+	if j.job != nil || strings.Contains(job.answer.body.String(), "SECRET") {
+		t.Error("it stays after its session ended")
+	}
+
+	// A panic is one bad answer, without its text.
+	h := newVaultHandlers(nil, nil, slog.New(slog.DiscardHandler), nil, time.Now)
+	h.audit = &auditRecorder{}
+	a := &heldAnswer{header: http.Header{}}
+	func() {
+		defer h.recoverRekey(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil), a)
+		panic("secret text")
+	}()
+	if a.status != http.StatusInternalServerError || strings.Contains(a.body.String(), "secret text") {
+		t.Errorf("after a panic: %d %s", a.status, a.body.String())
 	}
 }

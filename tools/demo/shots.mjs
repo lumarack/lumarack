@@ -1,10 +1,10 @@
 // Takes the pictures of the README from a demo server (docs/SCREENSHOTS.md):
 //
-//   node tools/demo/shots.mjs demo.json docs/images [name]
+//   node tools/demo/shots.mjs bin/demo.json docs/images [name]
 import { mkdirSync, readFileSync } from 'node:fs';
 import { launch, sleep } from './browser.mjs';
 
-const [, , login = 'demo.json', out = 'docs/images', only = ''] = process.argv;
+const [, , login = 'bin/demo.json', out = 'docs/images', only = ''] = process.argv;
 const at = JSON.parse(readFileSync(login, 'utf8'));
 mkdirSync(out, { recursive: true });
 

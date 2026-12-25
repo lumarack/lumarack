@@ -59,6 +59,8 @@ func TestSecurity(t *testing.T) {
 		"fail2ban, nft":     {fmt.Sprintf(chain, "inet", "accept", "\t\ttcp dport 22 ip saddr @addr-set-sshd reject with icmp port-unreachable\n"), "", true, ""},
 		"fail2ban":          {"", "-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n", true, ""},
 		"iptables, a last":  {"", "-P INPUT ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\n", true, "iptables"},
+		"iptables, open":    {"", "-P INPUT DROP\n-A INPUT -j ACCEPT\n-A INPUT -j DROP\n", true, ""},
+		"nftables, open":    {fmt.Sprintf(chain, "inet", "drop", "\t\tcounter packets 9 bytes 720 accept\n\t\tdrop\n"), "", true, ""},
 		"iptables, a guard": {"", "-P INPUT ACCEPT\n-A INPUT -s 10.0.0.1/32 -j DROP\n", true, ""},
 	} {
 		if rules, closed := inputFilter(tc.nft, tc.ipt); rules != tc.rules || closed != tc.closed {

@@ -55,6 +55,7 @@
   import Input from '../components/Input.svelte';
   import Menu, { type MenuItem } from '../components/Menu.svelte';
   import MenuButton from '../components/MenuButton.svelte';
+  import { dialogShown, question } from '../components/question';
   import FirstWorkspace from './FirstWorkspace.svelte';
   import HostFinder from './HostFinder.svelte';
   import PaneSeparator from './PaneSeparator.svelte';
@@ -290,7 +291,7 @@
   }
 
   /** Whether a dialog is on screen; one on a page behind this one does not count. */
-  const dialogOpen = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some((d) => d.checkVisibility?.() ?? true);
+  const dialogOpen = dialogShown;
 
   /** Leaves the fleet view; focus goes to the active tab, if any. */
   async function backToTabs() {
@@ -430,11 +431,12 @@
     const key = `${pages.map((p) => p.id).join('+')}:${kind}`;
     wanted = key;
     // Each environment as it is now, as for any other open: a host may have become prod.
-    await Promise.all(pages.map((p) => p.tools.prod()));
+    const prod = await Promise.all(pages.map((p) => p.tools.prod()));
     if (destroyed || !active || wanted !== key || dialogOpen() || !pages.every((p) => shownPages.includes(p)) || !canConnect) return;
     tabs.openGrid(
-      pages.map(({ workspace, hostId, hostName, environment, endpointId, endpoint }) => ({
-        target: { workspace, hostId, hostName, environment, endpointId, endpoint },
+      // One that could not be read counts as prod.
+      pages.map(({ workspace, hostId, hostName, environment, endpointId, endpoint }, i) => ({
+        target: { workspace, hostId, hostName, environment: prod[i] ? 'prod' : environment, endpointId, endpoint },
         kind: kind === 'sftp' ? 'sftp' : 'terminal',
       })),
       2,
@@ -444,8 +446,9 @@
 
   /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
   async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
+    const mine = question();
     const prod = await page.tools.prod();
-    if (shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
   }
 
   function goSection(page: HostPage, section: Section) {
@@ -504,10 +507,10 @@
   }
 
   /** Shows a host beside the page on show. The page that was there stays in its place. */
-  async function openBeside(h: { id: string; name: string }) {
+  async function openBeside(h: { id: string; name: string }, page?: HostPage) {
     const left = hostPages.page;
     if (!left) return;
-    const open = hostPages.list.find((p) => p !== left && p.workspace === left.workspace && p.hostId === h.id);
+    const open = page && hostPages.list.includes(page) ? page : hostPages.list.find((p) => p !== left && p.workspace === left.workspace && p.hostId === h.id);
     if (open) {
       hostPages.setBeside(left, open);
       return;
@@ -518,11 +521,11 @@
     hostPages.setBeside(left, hostPages.open(target));
   }
 
-  function hostChosen(h: { id: string; name: string }) {
+  function hostChosen(h: { id: string; name: string }, page?: HostPage) {
     const beside = choosingHost === 'beside';
     choosingHost = null;
     // The dialog is gone first: a page opened behind one would be dropped.
-    void tick().then(() => (beside ? openBeside(h) : openHostPage(h)));
+    void tick().then(() => (beside ? openBeside(h, page) : openHostPage(h)));
   }
 
   // Pages that come to the front: their workspace is the open one, and what
@@ -1665,6 +1668,7 @@
       // Coming back from another page is resume's work.
       if (!active || location.pathname !== '/') return;
       // Back leaves a host page for the workspace.
+      choosingHost = null;
       if (hostPages.page) hostPages.leave();
       const w = new URL(location.href).searchParams.get('w');
       const ws = workspaces.find((x) => x.id === w);
@@ -1703,6 +1707,7 @@
     }
     current = ws;
     selectGen++;
+    choosingHost = null;
     selected = null;
     treeError = '';
     edit = null;
@@ -1757,6 +1762,7 @@
     // Another page of Lumarack: the host page is left, and stays open for the way back.
     hostPages.forgetSudo();
     askingSudo = null;
+    choosingHost = null;
     paletteOpen = false;
     menu = null;
     edit = null;
@@ -2124,6 +2130,22 @@
   let macros = $state<MacroStore | null>(null);
   let macroPanel = $state(false);
   let sendingMacro = $state<Macro | null>(null);
+  // What was read and confirmed in its dialog was for the terminal in front
+  // then: with another one in front, after the window got narrow for example,
+  // the dialog closes (T214).
+  let macroPane: { id: number | undefined } | null = null;
+  $effect(() => {
+    const open = !!sendingMacro;
+    const id = focusedPane?.id;
+    untrack(() => {
+      if (!open) macroPane = null;
+      else if (!macroPane) macroPane = { id };
+      else if (macroPane.id !== id) {
+        sendingMacro = null;
+        tabs.notice = 'Another terminal is in front now, so the macro was not sent.';
+      }
+    });
+  });
 
   /** The workspace whose users may ask the assistant (R0.12), while it is on. */
   let assistantIn = $state('');
@@ -2553,7 +2575,7 @@
     </div>
     {#each shownPages as p, i (p.id)}
       <div class="hp page-title" class:right={i > 0}>
-        <HostHeader page={p} bind:asking={() => askingSudo === p.id, (on) => (askingSudo = on ? p.id : null)} />
+        <HostHeader page={p} visible={active} bind:asking={() => askingSudo === p.id, (on) => (askingSudo = on ? p.id : null)} />
       </div>
     {/each}
     <div class="hp page-nav"><HostNav {page} {side} onGo={(s) => goSection(page, s)} /></div>
@@ -2946,6 +2968,7 @@
 
 {#if panel}
   {@const p = panel}
+  {#key p.target}
   <PanelDialog
     hostName={p.target.hostName}
     address={addr(p.target.endpoint)}
@@ -2957,6 +2980,7 @@
     onConfirm={() => void launchPanel(p.target)}
     onClose={() => (panel = null)}
   />
+  {/key}
 {/if}
 
 {#if rdp && current?.id === rdp.ws}

@@ -9,7 +9,8 @@ export const changePassphrase = (api: Api, proof: Proof, newPassphrase: string) 
   api.send<undefined>('POST', '/api/vault/passphrase', { ...proof, newPassphrase });
 
 /** cleaning: the database file still holds rows from before the last new data key. */
-const isStatus = (d: unknown): d is { exists: boolean; cleaning?: boolean } =>
+/** unseen: a new data key made a recovery key that nobody was shown. */
+const isStatus = (d: unknown): d is { exists: boolean; cleaning?: boolean; unseen?: boolean } =>
   !!d && typeof d === 'object' && 'exists' in d && typeof d.exists === 'boolean';
 
 export const recoveryStatus = (api: Api) => api.send('GET', '/api/vault/recovery-key', undefined, isStatus);
@@ -53,19 +54,26 @@ const maxLost = 10;
  * (R0.17). It can take longer than a request may, so the answer, with the new
  * recovery key, is fetched once it is there; only this session gets it, once.
  */
-export async function newDataKey(api: Api, passphrase: string, dropKey: boolean, pause = 1000): Promise<ApiResult<Rekeyed>> {
+export async function newDataKey(api: Api, passphrase: string, dropKey: boolean, alive: () => boolean = () => true, pause = 1000): Promise<ApiResult<Rekeyed>> {
   const known = (d: unknown): d is Rekeyed | { running: true } => isRekeyed(d) || isRunning(d);
   let res = await api.send('POST', '/api/vault/data-key', { passphrase, dropKey }, known);
   // An answer that was lost on the way may still wait on the server.
   let lost = res.ok || (res.status >= 400 && res.status < 500) ? 0 : 1;
   const first = res;
-  while (lost > 0 || (res.ok && 'running' in res.data)) {
+  // Nobody looks any more: the answer waits on the server and is not taken.
+  while (alive() && (lost > 0 || (res.ok && 'running' in res.data))) {
     await new Promise((done) => setTimeout(done, pause));
     res = await api.send('POST', '/api/vault/data-key/result', {}, known);
     if (res.ok) lost = 0;
     else if (res.status === 404) return first.ok ? { ok: false, kind: 'error', status: 0, message: 'The answer of the server was lost.' } : first;
-    else if (res.status >= 400 && res.status < 500) break;
+    else if (res.status >= 400 && res.status < 500) return 'code' in res && res.code ? res : { ok: false, kind: 'error', status: 0, message: res.message };
     else if (++lost > maxLost) break;
   }
   return res as ApiResult<Rekeyed>;
+}
+
+/** The answer of a new data key that still waits for this session, or null. */
+export async function waitingDataKey(api: Api): Promise<Rekeyed | null> {
+  const res = await api.send('POST', '/api/vault/data-key/result', {}, isRekeyed);
+  return res.ok ? res.data : null;
 }

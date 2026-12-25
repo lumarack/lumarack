@@ -64,6 +64,7 @@
   import { defaultFontSize, maxFontSize, minFontSize } from '../workspace/detail';
   import type { MacroRecorder } from '../macros/recorder.svelte';
   import { getHighlightRules } from './highlight-rules.svelte';
+  import { dialogShown } from '../components/question';
   import { credentialCodes, hostKeyButton, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
@@ -685,7 +686,8 @@
     const take = focused || !onClose;
     void tick().then(() => {
       term?.fit();
-      if (take) term?.focus();
+      // Never behind a dialog: what is typed there is not for a shell.
+      if (take && !dialogShown()) term?.focus();
     });
   });
 </script>

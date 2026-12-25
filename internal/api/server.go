@@ -301,6 +301,8 @@ type Server struct {
 	confirmed *confirmations
 	// dropRekey forgets the answer of a new data key that nobody fetched.
 	dropRekey func()
+	// endRekey does so for one session, at its logout.
+	endRekey func(session string)
 	// tickets are the desktop's socket tickets (T8.D2).
 	tickets *socketTickets
 	// forwards are the desktop's running port forwards (T8.D2).
@@ -456,6 +458,7 @@ func (s *Server) routes() http.Handler {
 			go s.cfg.ServerTools.EndSession(ref)
 		}
 		s.confirmed.drop(ref)
+		s.endRekey(ref)
 		s.terminals.closeSession(ref)
 		s.endAssistant(ref)
 		wait := s.jobs.EndSession(ref)
@@ -470,7 +473,7 @@ func (s *Server) routes() http.Handler {
 	vh := newVaultHandlers(s.cfg.Vault, s.cfg.Audit, s.logger, ah.inFlight, s.cfg.Now)
 	vh.keys = s.cfg.VaultKeys
 	vh.register(rt)
-	s.dropRekey = vh.rekeys.drop
+	s.dropRekey, s.endRekey = vh.rekeys.drop, vh.rekeys.dropSession
 	tf := newTOTPHandlers(s.cfg.TwoFactor, s.cfg.TOTPPolicy, s.cfg.TOTPEnrolment, ah, vh, s.cfg.RBAC, s.logger, s.cfg.Now)
 	ah.secondFactor = tf.challenge
 	tf.register(rt)

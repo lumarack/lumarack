@@ -12,7 +12,7 @@
   import Input from '../components/Input.svelte';
   import RecoveryKeyDialog from './RecoveryKeyDialog.svelte';
   import NewDataKey from './NewDataKey.svelte';
-  import { changePassphrase, createRecoveryKey, recoveryStatus, revokeRecoveryKey } from './vault-api';
+  import { changePassphrase, createRecoveryKey, recoveryStatus, revokeRecoveryKey, waitingDataKey } from './vault-api';
 
   const api = getApi();
   let alive = true;
@@ -58,6 +58,8 @@
   let exists = $state<boolean | null>(null);
   /** The database file still waits to be cleaned of old rows. */
   let cleaning = $state(false);
+  /** The old recovery key is dead, and nobody was shown the new one. */
+  let unseen = $state(false);
   let lookAgain: ReturnType<typeof setTimeout> | undefined;
   let proof = $state('');
   let keyError = $state('');
@@ -72,6 +74,16 @@
     if (res.ok) {
       exists = res.data.exists;
       cleaning = res.data.cleaning === true;
+      unseen = res.data.unseen === true;
+      if (unseen && !shown) {
+        // Its answer may still wait for this sign-in.
+        const late = await waitingDataKey(api);
+        if (!alive) return;
+        if (late?.recoveryKey) {
+          shown = late.recoveryKey;
+          unseen = false;
+        }
+      }
       clearTimeout(lookAgain);
       if (cleaning) lookAgain = setTimeout(() => void load(), 15_000);
     } else keyError = why(res);
@@ -89,6 +101,7 @@
     keyBusy = false;
     if (res.ok) {
       exists = true;
+      unseen = false;
       shown = res.data;
     } else keyError = why(res);
   }
@@ -106,6 +119,7 @@
     keyBusy = false;
     if (res.ok) {
       exists = false;
+      unseen = false;
       keyNotice = 'The recovery key was revoked.';
     } else keyError = why(res);
   }
@@ -184,6 +198,11 @@
       There is no recovery key yet.
     {/if}
   </p>
+  {#if unseen}
+    <p class="lr-field__error" role="alert">
+      Your old recovery key does not work any more: a new data key replaced it, and the new one was never shown. Replace it here to get one that works.
+    </p>
+  {/if}
   {#if exists !== null}
     <form class="lr-formrow" onsubmit={create} aria-label="Recovery key">
       <Input
@@ -206,7 +225,7 @@
   <NewDataKey onRecoveryKey={(key) => (shown = key)} onDone={() => void load()} />
   {#if cleaning}
     <p class="body" role="status">
-      The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again every 10 minutes, also after a
+      The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again by itself, also after a
       restart. If this stays, check the free space on the disk.
     </p>
   {/if}

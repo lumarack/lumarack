@@ -13,6 +13,11 @@
   const stack: { panel: () => HTMLElement | undefined }[] = [];
   /** The topmost dialog that is on screen: one on a hidden page waits. */
   const topmost = () => stack.findLast((d) => !d.panel()?.closest('[hidden]') && (d.panel()?.checkVisibility?.() ?? true));
+  /** The one that has the keys is also the one on top, wherever it stands in the page. */
+  const lift = () => {
+    const top = topmost();
+    for (const d of stack) d.panel()?.closest('.lr-backdrop')?.toggleAttribute('data-top', d === top);
+  };
 </script>
 
 <script lang="ts">
@@ -158,6 +163,7 @@
   onMount(() => {
     const before = document.activeElement as HTMLElement | null;
     stack.push(token);
+    lift();
     const observer = new MutationObserver(keepFocus);
     observer.observe(panel!, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden'] });
     document.addEventListener('keydown', keydown);
@@ -172,6 +178,7 @@
       document.removeEventListener('keydown', keydown);
       const i = stack.indexOf(token);
       if (i >= 0) stack.splice(i, 1);
+      lift();
       if (before?.isConnected) before.focus();
     };
   });

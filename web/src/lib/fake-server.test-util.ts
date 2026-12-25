@@ -8,6 +8,8 @@ export interface Reply {
   /** A raw text body instead of JSON. */
   text?: string;
   headers?: Record<string, string>;
+  /** The answer comes only once this is over. */
+  after?: Promise<unknown>;
 }
 
 export interface Call {
@@ -26,6 +28,7 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>) {
     const entry = routes[`${method} ${path}`] ?? (`${method} ${path}` === 'GET /api/desktop' ? { status: 404 } : undefined);
     if (!entry) throw new TypeError(`unexpected request ${method} ${path}`);
     const reply = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]) : entry;
+    await reply.after;
     const headers = new Headers(reply.headers);
     if (reply.body !== undefined) headers.set('Content-Type', 'application/json');
     const body = reply.text !== undefined ? reply.text : reply.body === undefined ? null : JSON.stringify(reply.body);

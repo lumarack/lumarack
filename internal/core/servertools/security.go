@@ -21,6 +21,9 @@ import (
 // sends every line about it.
 var noAuthenticate = regexp.MustCompile(`!\s*authenticate\b`)
 
+// takesAll is a rule of nftables that lets everything in.
+var takesAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?accept$`)
+
 // SecurityState is how one question was answered.
 type SecurityState string
 
@@ -294,7 +297,7 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 	}
 	known(CheckNoPasswd, sec[7], func(l []string) {
 		l = slices.DeleteFunc(l, func(x string) bool {
-			return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x)
+			return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x) && len(x) < 2000 // one that was cut may say it
 		})
 		for i := range l {
 			if f := strings.Fields(l[i]); len(f) > 0 {
@@ -344,7 +347,7 @@ var catchAll = regexp.MustCompile(`^(counter( packets \d+ bytes \d+)? )?(log( [^
 // what refuses incoming IPv4 connections unless a rule allows them; rules says
 // that there are any rules for them, which can also be a ban list.
 func inputFilter(nft, iptables string) (rules bool, closed string) {
-	family, input, policy, last := "", false, false, ""
+	family, input, policy, all, last := "", false, false, false, ""
 	for l := range strings.Lines(nft) {
 		l = strings.TrimSpace(l)
 		f := strings.Fields(l)
@@ -352,30 +355,35 @@ func inputFilter(nft, iptables string) (rules bool, closed string) {
 		case len(f) >= 3 && f[0] == "table" && f[len(f)-1] == "{":
 			family = f[1]
 		case len(f) >= 3 && f[0] == "chain" && f[len(f)-1] == "{":
-			input, policy, last = false, false, ""
+			input, policy, all, last = false, false, false, ""
 		case strings.HasPrefix(l, "type ") && strings.Contains(l, "hook input"):
 			input = strings.HasPrefix(l, "type filter ") && (family == "ip" || family == "inet")
 			policy = strings.Contains(l, "policy drop")
 		case l == "}":
-			if input && (policy || catchAll.MatchString(last)) {
+			if input && !all && (policy || catchAll.MatchString(last)) {
 				closed = "nftables"
 			}
 			rules, input = rules || input && (policy || last != ""), false
 		case l != "":
 			last = l
+			all = all || takesAll.MatchString(l)
 		}
 	}
-	last = ""
+	last, all = "", false
 	for l := range strings.Lines(iptables) {
 		switch l = strings.TrimSpace(l); {
 		case l == "-P INPUT DROP":
 			rules, closed = true, "iptables"
 		case strings.HasPrefix(l, "-A INPUT "):
 			rules, last = true, l
+			all = all || l == "-A INPUT -j ACCEPT"
 		}
 	}
 	if last == "-A INPUT -j DROP" || last == "-A INPUT -j REJECT" || strings.HasPrefix(last, "-A INPUT -j REJECT --reject-with ") {
 		closed = "iptables"
+	}
+	if all && closed == "iptables" {
+		closed = "" // what comes after a rule that takes everything closes nothing
 	}
 	return rules, closed
 }

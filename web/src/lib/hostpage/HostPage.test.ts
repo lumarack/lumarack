@@ -556,6 +556,61 @@ describe('two hosts side by side', () => {
     expect(screen.getByText('Sudo on').closest('header')!.textContent).toContain('both-01');
   });
 
+  it('drops the question of a slow host when the other one was asked meanwhile', async () => {
+    let answer = () => {};
+    const slow = new Promise<void>((done) => (answer = done));
+    const { server } = await openBoth({ [`POST ${base}/services/status`]: { ...ok(status), after: slow }, [`POST ${other}/services/change`]: { status: 204 } });
+    await fireEvent.click(region('db-01').getByRole('button', { name: 'Restart web.service' }));
+    await fireEvent.click(region('both-01').getByRole('button', { name: 'Restart web.service' }));
+    await screen.findByRole('dialog');
+    const field = dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement;
+    field.focus();
+    answer();
+    await settle();
+    // One question, that of the last click, and it keeps the keys.
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(document.activeElement).toBe(field);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Cancel' }));
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(server.calls.some((c) => c.path.endsWith('/services/change'))).toBe(false);
+  });
+
+  it('changes nothing when the window gets narrow while sudo is being asked', async () => {
+    let tell: () => void = () => {};
+    const wide = { matches: true, addEventListener: (_: string, f: () => void) => (tell = f), removeEventListener: () => {} };
+    vi.stubGlobal('matchMedia', media(wide));
+    let answer = () => {};
+    const slow = new Promise<void>((done) => (answer = done));
+    const { server } = await openBoth({ [`POST ${other}/sudo`]: { ...ok({ seconds: 300 }), after: slow }, [`POST ${other}/restart`]: { status: 204 } });
+    const head = within(screen.getByRole('heading', { name: 'both-01', level: 1 }).closest('header')!);
+    await fireEvent.click(head.getByRole('button', { name: 'Power' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Restart…' }));
+    await screen.findByRole('dialog');
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await type(dialog().getByLabelText('Sudo password of ops on both-01') as HTMLInputElement, password);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Restart server' }));
+    wide.matches = false;
+    tell();
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    answer();
+    await settle();
+    expect(server.calls.some((c) => c.path.endsWith('/restart'))).toBe(false);
+  });
+
+  it('opens a terminal as prod where the environment cannot be read', async () => {
+    const gone = no(500, '', 'x');
+    const made = await openBoth();
+    const real = window.fetch;
+    vi.stubGlobal('fetch', async (path: string, init: RequestInit) => (path === `${ws}/hosts/h3/settings` ? new Response('{}', { status: gone.status }) : real(path, init)));
+    expect(made).toBeTruthy();
+    await fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections of db-01 and both-01' })).getByRole('button', { name: /^Terminal/ }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    expect(screen.getByRole('region', { name: 'Terminal on both-01' }).textContent).toContain('prod');
+    expect(screen.getByRole('region', { name: 'Terminal on db-01' }).textContent).toContain('lab');
+  });
+
   it('forgets the sudo of both on the way out', async () => {
     const { server } = await openBoth({ [`POST ${base}`]: ok(overview({ seconds: 200 })), [`POST ${other}`]: ok(overview({ seconds: 200 })) });
     await waitFor(() => expect(screen.getAllByText('Sudo on')).toHaveLength(2));
