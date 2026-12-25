@@ -217,6 +217,43 @@ describe('a new data key', () => {
     expect(await screen.findByText(/Your old recovery key does not work any more/)).toBeInTheDocument();
   });
 
+  it('says that the replacement of a key nobody saw is on screen', async () => {
+    const { server } = await start({
+      [`GET ${keyPath}`]: { status: 200, body: { exists: true, unseen: true, number: 3 } },
+      [`POST ${path}/result`]: { status: 404, body: { error: 'x', code: 'no_result' } },
+      [`POST ${keyPath}`]: { status: 200, body: { secret } },
+      [`POST ${path}/shown`]: { status: 204 },
+    });
+    await screen.findByText(/Your old recovery key does not work any more/);
+    const card = within(screen.getByRole('form', { name: 'Recovery key' }));
+    await fireEvent.input(card.getByLabelText('Current passphrase'), { target: { value: 'the-old-passphrase' } });
+    await fireEvent.click(card.getByRole('button', { name: 'Replace recovery key' }));
+    expect(await screen.findByRole('dialog', { name: 'Your recovery key' })).toHaveTextContent('AB00');
+    await waitFor(() => expect(server.bodyOf('POST', `${path}/shown`)).toEqual({ number: 3 }));
+    expect(screen.queryByText(/Your old recovery key does not work any more/)).toBeNull();
+  });
+
+  it('leaves the answer to the dialog that waits for it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const waits = { status: 202, body: { running: true } };
+    const { server } = await start({
+      [`GET ${keyPath}`]: [{ status: 200, body: { exists: true, cleaning: true } }, { status: 200, body: { exists: true, cleaning: true, unseen: true, number: 3 } }],
+      [`POST ${path}`]: waits,
+      [`POST ${path}/result`]: waits,
+    });
+    await screen.findByText(/still holds what the old data key encrypted/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a new data key…' }));
+    await fireEvent.click(dialog().getByRole('checkbox', { name: 'I understand' }));
+    await fill();
+    await vi.advanceTimersByTimeAsync(16_000);
+    const asked = server.calls.filter((c) => c.path === `${path}/result`).length;
+    expect(server.calls.filter((c) => c.path === keyPath)).toHaveLength(2);
+    expect(asked).toBeLessThanOrEqual(16); // once a second by the dialog, never by the page
+    expect(screen.queryByText(/Your old recovery key does not work any more/)).toBeNull();
+    cleanup();
+    vi.useRealTimers();
+  });
+
   it('offers to go on without a key file that cannot be read', async () => {
     const { server } = await start({
       [`POST ${path}`]: [{ status: 409, body: { error: 'It cannot read the key now.', code: 'key_needed' } }, { status: 200, body: { ...done, droppedKey: true, recoveryKey: '' } }],

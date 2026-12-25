@@ -60,6 +60,10 @@
   let cleaning = $state(false);
   /** The old recovery key is dead, and nobody was shown the new one. */
   let unseen = $state(false);
+  /** The data key whose recovery key nobody was shown, or 0. */
+  let waiting = 0;
+  /** A new data key is being made in the dialog below. */
+  let making = $state(false);
   let lookAgain: ReturnType<typeof setTimeout> | undefined;
   let proof = $state('');
   let keyError = $state('');
@@ -83,7 +87,8 @@
     if (res.ok) {
       exists = res.data.exists;
       cleaning = res.data.cleaning === true;
-      unseen = res.data.unseen === true && !shown;
+      unseen = res.data.unseen === true && !shown && !making;
+      waiting = res.data.number ?? 0;
       if (unseen && !shown) {
         // Its answer may still wait for this sign-in.
         const late = await waitingDataKey(api);
@@ -109,8 +114,8 @@
     keyBusy = false;
     if (res.ok) {
       exists = true;
-      unseen = false;
-      shown = res.data;
+      if (waiting) show(res.data, waiting);
+      else shown = res.data;
     } else keyError = why(res);
   }
 
@@ -230,7 +235,7 @@
   {#if keyError}<p class="lr-field__error" role="alert">{keyError}</p>{/if}
   {#if keyNotice}<p class="body" role="status">{keyNotice}</p>{/if}
 
-  <NewDataKey onRecoveryKey={show} onDone={() => void load()} />
+  <NewDataKey bind:busy={making} onRecoveryKey={show} onDone={() => void load()} />
   {#if cleaning}
     <p class="body" role="status">
       The database file still holds what the old data key encrypted, until Lumarack can write the file anew. It tries again by itself, also after a

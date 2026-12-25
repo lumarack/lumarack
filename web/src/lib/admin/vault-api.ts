@@ -9,8 +9,8 @@ export const changePassphrase = (api: Api, proof: Proof, newPassphrase: string) 
   api.send<undefined>('POST', '/api/vault/passphrase', { ...proof, newPassphrase });
 
 /** cleaning: the database file still holds rows from before the last new data key. */
-/** unseen: a new data key made a recovery key that nobody was shown. */
-const isStatus = (d: unknown): d is { exists: boolean; cleaning?: boolean; unseen?: boolean } =>
+/** unseen: a new data key made a recovery key that nobody was shown; number is that data key's. */
+const isStatus = (d: unknown): d is { exists: boolean; cleaning?: boolean; unseen?: boolean; number?: number } =>
   !!d && typeof d === 'object' && 'exists' in d && typeof d.exists === 'boolean';
 
 export const recoveryStatus = (api: Api) => api.send('GET', '/api/vault/recovery-key', undefined, isStatus);

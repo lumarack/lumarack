@@ -25,7 +25,7 @@ type VaultKeys interface {
 	// RecoveryKeyShown notes that a page shows the recovery key of data key
 	// number; RecoveryKeyUnseen reports that none did.
 	RecoveryKeyShown(ctx context.Context, number int) error
-	RecoveryKeyUnseen(ctx context.Context) (bool, error)
+	RecoveryKeyUnseen(ctx context.Context) (int, error)
 	ConfirmPassphrase(ctx context.Context, a vaultkeys.Actor, passphrase []byte) error
 	PrepareUnseal(ctx context.Context, recoveryKey []byte) (*vault.PendingUnseal, error)
 	ChangePassphrase(ctx context.Context, a vaultkeys.Actor, current, next []byte) error
@@ -204,7 +204,7 @@ func (h *vaultHandlers) recoveryStatus(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "reading the recovery key's status", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"exists": exists, "cleaning": cleaning, "unseen": exists && unseen})
+	writeJSON(w, http.StatusOK, map[string]any{"exists": exists, "cleaning": cleaning, "unseen": exists && unseen > 0, "number": unseen})
 }
 
 // createRecovery makes a recovery key and answers it, this once.

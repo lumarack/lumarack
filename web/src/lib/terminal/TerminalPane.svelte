@@ -416,8 +416,10 @@
     const asked = session;
     if (asked?.phase !== 'connected') return;
     const clip = await readClipboard(api, webview, `Press ${terminalPasteKeys()} to paste.`);
-    // Only into the session it was asked for: a reconnect is another shell.
-    if (session !== asked || dialogShown()) return;
+    // Only into the session it was asked for: a reconnect is another shell. And
+    // not when the user went on in another pane or tab meanwhile.
+    const now = document.activeElement?.closest('section.pane');
+    if (session !== asked || !visible || dialogShown() || (now && now !== screen?.closest('section.pane'))) return;
     if ('problem' in clip) {
       notice = clip.problem;
       return;

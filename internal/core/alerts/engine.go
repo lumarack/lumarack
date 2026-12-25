@@ -1022,7 +1022,7 @@ const loginStopped = "A saved login was refused on two hosts. No host is checked
 // record merges what was found into the host's state, opens and ends problems
 // and queues their messages, in one transaction.
 func (s *Service) record(ctx context.Context, ws string, st Settings, h host, env string, r row, found map[Kind]Finding, reason string, slow bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, s.recordFor)
 	defer cancel()
 	now := s.cfg.Now()
 	s.mu.Lock()

@@ -80,10 +80,11 @@ func (s *Service) ResetPassphrase(ctx context.Context, a Actor, recoveryKey, nex
 }
 
 // CreateRecoveryKey makes a recovery key, in place of an earlier one, and
-// returns it once. The caller clears it.
+// returns it once. The caller clears it. Where the one before was never shown,
+// that stays noted until RecoveryKeyShown: this answer can get lost, too.
 func (s *Service) CreateRecoveryKey(ctx context.Context, a Actor, passphrase []byte) (vault.RecoveryKey, error) {
 	return s.vault.CreateRecoveryKey(ctx, passphrase, func(replaced bool) vault.TxHook {
-		return also(s.record(a, ActionRecoveryCreate, map[string]any{"replaced": replaced}), seen)
+		return s.record(a, ActionRecoveryCreate, map[string]any{"replaced": replaced})
 	})
 }
 
@@ -236,15 +237,15 @@ func (s *Service) RecoveryKeyShown(ctx context.Context, number int) error {
 	return nil
 }
 
-// RecoveryKeyUnseen reports whether a new recovery key was never shown: the old
-// one no longer works then, and nobody has the new one.
-func (s *Service) RecoveryKeyUnseen(ctx context.Context) (bool, error) {
+// RecoveryKeyUnseen returns the number of the data key whose recovery key was
+// never shown, or 0: the old one no longer works then, and nobody has the new one.
+func (s *Service) RecoveryKeyUnseen(ctx context.Context) (int, error) {
 	if s.rekey.DB == nil {
-		return false, nil
+		return 0, nil
 	}
 	var n int
-	if err := s.rekey.DB.QueryRowContext(ctx, `SELECT count(*) FROM vault_rekeys WHERE recovery_unseen = 1`).Scan(&n); err != nil {
-		return false, fmt.Errorf("reading the recovery key's state: %w", err)
+	if err := s.rekey.DB.QueryRowContext(ctx, `SELECT coalesce(max(epoch), 0) FROM vault_rekeys WHERE recovery_unseen = 1`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("reading the recovery key's state: %w", err)
 	}
-	return n > 0, nil
+	return n, nil
 }

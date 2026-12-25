@@ -65,6 +65,8 @@ func TestNewDataKey(t *testing.T) {
 	unseen("true")
 	call(t, h, http.MethodPost, "/api/vault/data-key/shown", `{"number":7}`, csrf)
 	unseen("true")
+	newKey = jsonField(t, call(t, h, http.MethodPost, "/api/vault/recovery-key", `{"passphrase":"`+pass+`"}`, csrf), "secret")
+	unseen("true") // the answer with another one can get lost, too
 	call(t, h, http.MethodPost, "/api/vault/data-key/shown", `{"number":1}`, csrf)
 	unseen("false")
 	reveal := func(h http.Handler, csrf http.Header) {

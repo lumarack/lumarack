@@ -11,7 +11,12 @@
   import Input from '../components/Input.svelte';
   import { newDataKey } from './vault-api';
 
-  let { onRecoveryKey, onDone }: { onRecoveryKey: (key: string, number: number) => void; onDone?: () => void } = $props();
+  /** busy: a new data key is being made, and its answer belongs to this dialog. */
+  let {
+    onRecoveryKey,
+    onDone,
+    busy = $bindable(false),
+  }: { onRecoveryKey: (key: string, number: number) => void; onDone?: () => void; busy?: boolean } = $props();
   const api = getApi();
 
   let open = $state(false);
@@ -20,7 +25,6 @@
   /** The key file or keychain key cannot be read: the user may give it up. */
   let keyMissing = $state(false);
   let dropKey = $state(false);
-  let busy = $state(false);
   let error = $state('');
   let notice = $state('');
   let alive = true;

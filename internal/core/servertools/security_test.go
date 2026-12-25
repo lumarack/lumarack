@@ -66,6 +66,17 @@ func TestSecurity(t *testing.T) {
 		"iptables, a word":  {"", "-P INPUT DROP\n-A INPUT -m comment --comment \"for now\" -j ACCEPT\n", true, ""},
 		"nftables, a word":  {fmt.Sprintf(chain, "inet", "drop", "\t\taccept comment \"x\"\n"), "", true, ""},
 		"a log, one drop":   {fmt.Sprintf(chain, "inet", "accept", "\t\tlog group 0 ip saddr 1.2.3.4 drop\n"), "", true, ""},
+		"iptables, all TCP": {"", "-P INPUT DROP\n-A INPUT -p tcp -j ACCEPT\n", true, ""},
+		"iptables, all new": {"", "-P INPUT DROP\n-A INPUT -m conntrack --ctstate NEW -j ACCEPT\n", true, ""},
+		"iptables, a chain": {"", "-P INPUT DROP\n-A INPUT -j mine\n", true, ""},
+		"iptables, not one": {"", "-P INPUT DROP\n-A INPUT ! -s 10.0.0.1/32 -j ACCEPT\n", true, ""},
+		"iptables, a trick": {"", "-P INPUT DROP\n-A INPUT -p tcp -m comment --comment \"for --dport 22 only\" -j ACCEPT\n", true, ""},
+		"iptables, common":  {"", "-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -p icmp -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -m conntrack --ctstate NEW -j ACCEPT\n-A INPUT -j LOG --log-prefix \"in \"\n", true, "iptables"},
+		"nftables, all TCP": {fmt.Sprintf(chain, "inet", "drop", "\t\tmeta l4proto tcp accept\n"), "", true, ""},
+		"nftables, all new": {fmt.Sprintf(chain, "inet", "drop", "\t\tct state new accept\n"), "", true, ""},
+		"nftables, a chain": {fmt.Sprintf(chain, "inet", "drop", "\t\tjump mine\n"), "", true, ""},
+		"nftables, common":  {fmt.Sprintf(chain, "inet", "drop", "\t\tct state vmap { invalid : drop, established : accept, related : accept }\n\t\tct state { established, related } accept\n\t\tiifname \"lo\" accept\n\t\ttcp dport { 22, 443 } ct state new accept\n\t\tmeta l4proto icmp accept\n"), "", true, "nftables"},
+		"nftables, a map":   {fmt.Sprintf(chain, "inet", "drop", "\t\tct state vmap { established : accept, new : accept }\n"), "", true, ""},
 		"iptables, a guard": {"", "-P INPUT ACCEPT\n-A INPUT -s 10.0.0.1/32 -j DROP\n", true, ""},
 	} {
 		if rules, closed := inputFilter(tc.nft, tc.ipt); rules != tc.rules || closed != tc.closed {

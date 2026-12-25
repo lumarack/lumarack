@@ -453,6 +453,7 @@ func (s *Server) routes() http.Handler {
 	rt.origins = s.origins
 	rt.desktop = s.cfg.Desktop != nil
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
+	ah.onRenew = func(ref string) { s.endRekey(ref) }
 	ah.onLogout = func(ref string) {
 		if s.cfg.ServerTools != nil {
 			go s.cfg.ServerTools.EndSession(ref)

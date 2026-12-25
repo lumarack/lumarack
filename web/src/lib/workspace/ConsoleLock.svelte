@@ -58,9 +58,9 @@
     lock = res.ok ? res.data : null;
   }
 
-  // Off the screen the question ends.
+  // Off the screen the question ends, and when there is nothing to release.
   $effect(() => {
-    if (!visible) untrack(() => (open = false));
+    if (!visible || (!lock && !busy)) untrack(() => (open = false));
   });
 
   async function begin() {

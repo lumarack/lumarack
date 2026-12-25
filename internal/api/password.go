@@ -67,6 +67,9 @@ func (h *authHandlers) changePassword(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		// The success event was written with the change.
+		if h.onRenew != nil {
+			h.onRenew(live.key)
+		}
 		h.byIP.refund(ip)
 		h.byPair.reset(ip + "\x00" + uh)
 		h.byUser.refund(userTry)

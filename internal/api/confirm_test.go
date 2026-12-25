@@ -245,7 +245,7 @@ func TestVaultKeyRoutes(t *testing.T) {
 	post := func(cookie, path, body string) *httptest.ResponseRecorder {
 		return h.do(t, req{method: "POST", path: "/api/vault/" + path, cookie: cookie, body: body})
 	}
-	for _, p := range []string{"passphrase", "recovery-key", "recovery-key/revoke"} {
+	for _, p := range []string{"passphrase", "recovery-key", "recovery-key/revoke", "data-key", "data-key/result", "data-key/shown"} {
 		if rec := post(alice, p, `{"passphrase":"`+totpPassphrase+`","newPassphrase":"another passphrase"}`); rec.Code != http.StatusForbidden {
 			t.Errorf("an operator on %s: %d", p, rec.Code)
 		}

@@ -448,7 +448,7 @@
   async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
     const mine = question();
     const prod = await page.tools.prod();
-    if (mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (!destroyed && active && mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
   }
 
   function goSection(page: HostPage, section: Section) {
@@ -645,8 +645,8 @@
     lastPanel = { id: t.endpoint.id, at: Date.now() };
     const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
     if (res.ok === true) noteRecent(t.ws, t.hostId);
-    // Another question came up meanwhile: this one only leaves a line.
-    if (res.ok !== true && dialogShown()) {
+    // Another question came up meanwhile, or the user went on: this one only leaves a line.
+    if (res.ok !== true && (destroyed || !active || dialogShown())) {
       lastPanel = { id: '', at: 0 };
       notice = { text: `The BMC panel of ${t.hostName} did not open. Try again.` };
       return;
