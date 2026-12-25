@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const rekeyPass = "correct horse battery staple"
@@ -232,6 +233,7 @@ func TestRekeyWhileInUse(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	written := map[string]string{}
+	wrote := make(chan struct{}, 1)
 	for i := range 3 {
 		wg.Go(func() {
 			for n := 0; ; n++ {
@@ -258,6 +260,10 @@ func TestRekeyWhileInUse(t *testing.T) {
 				mu.Lock()
 				written[ref] = text
 				mu.Unlock()
+				select {
+				case wrote <- struct{}{}:
+				default:
+				}
 				if b, err := e.s.BoundSecret(ctx, e.db, fixed, []byte("owner")); err != nil || string(b) != "fixed" {
 					t.Errorf("reading beside it: %q, %v", b, err)
 					return
@@ -266,6 +272,12 @@ func TestRekeyWhileInUse(t *testing.T) {
 		})
 	}
 	for range 3 {
+		// Three rekeys can be over before a writer got its first turn.
+		select {
+		case <-wrote:
+		case <-time.After(30 * time.Second):
+			t.Error("nothing was written beside it")
+		}
 		if _, _, err := e.s.Rekey(ctx, RekeyOptions{Passphrase: []byte(rekeyPass), Key: e.key, Owners: []SecretOwner{all}}); err != nil {
 			t.Error(err)
 		}
@@ -275,9 +287,6 @@ func TestRekeyWhileInUse(t *testing.T) {
 	s := e.again()
 	if err := s.UnsealWithKey(ctx, e.key); err != nil {
 		t.Fatal(err)
-	}
-	if len(written) == 0 {
-		t.Fatal("nothing was written beside it")
 	}
 	for ref, text := range written {
 		if e.read(t, s, ref) != text {
