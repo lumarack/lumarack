@@ -181,7 +181,7 @@
   <form class="lr-dialog__form" onsubmit={save} novalidate>
     <ul class="lr-dialog__body rules">
       <li>The schedule runs with your rights and stops when you lose them.</li>
-      <li>It runs exactly this command on exactly these hosts. If hosts, addresses or the runbook change, it stops until you confirm it again.</li>
+      <li>It runs exactly this command on exactly these hosts. If the hosts, their addresses, keys or logins, or the runbook change, it stops until you confirm it again.</li>
       <li>Missed times are not made up. It runs at most every 15 minutes.</li>
       <li>It has no sudo password.</li>
     </ul>

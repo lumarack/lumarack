@@ -94,6 +94,21 @@ describe('TabStrip', () => {
     }
   });
 
+  it('keeps the active tab in sight when a mark makes it wider, until the user moves the row', async () => {
+    render(Harness, { names, active: 2, onPick: vi.fn() });
+    await waitFor(() => expect(scrolled).toHaveBeenLastCalledWith('console'));
+    const mark = () => screen.getByText('console').parentElement!.append(document.createElement('i'));
+    scrolled.mockClear();
+    mark();
+    await waitFor(() => expect(scrolled).toHaveBeenLastCalledWith('console'));
+    await fireEvent.wheel(row());
+    await new Promise((r) => setTimeout(r, 20));
+    scrolled.mockClear();
+    mark();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
   it('marks the tabs short of room, never the active one by its own say', async () => {
     const view = render(Harness, { names, active: 0, onPick: vi.fn() });
     const name = screen.getByText('web-01');

@@ -65,6 +65,9 @@
 
   const reveal = () => row?.querySelector('[aria-current]')?.closest('li')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 
+  /** The active tab stays in sight until the user moves the row. */
+  let follow = true;
+
   /** After the tabs or the width changed: the arrows first, as they take room. */
   async function measure() {
     if (!row) return;
@@ -81,6 +84,7 @@
   // The tab in front is in sight, however it came to the front.
   $effect(() => {
     void active;
+    follow = true;
     untrack(() => void tick().then(measure));
   });
 
@@ -88,9 +92,10 @@
     const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => void measure());
     size?.observe(root!);
     // Opened, closed or moved tabs bring the active one into sight; a new
-    // mark inside a tab leaves the row where the user scrolled it.
+    // mark inside a tab, which can make it wider, leaves the row where the user
+    // scrolled it.
     const changes = new MutationObserver((list) => {
-      if (list.some((r) => r.target === row)) void measure();
+      if (follow || list.some((r) => r.target === row)) void measure();
       else {
         narrow();
         arrows();
@@ -104,6 +109,7 @@
   });
 
   const turn = (by: number) => {
+    follow = false;
     row!.scrollLeft += by * row!.clientWidth * 0.8;
     arrows();
   };
@@ -117,7 +123,7 @@
       </Button>
     </span>
   {/if}
-  <ul aria-label={label} bind:this={row} use:strip onscroll={arrows}>
+  <ul aria-label={label} bind:this={row} use:strip onscroll={arrows} onwheel={() => (follow = false)}>
     {@render children()}
   </ul>
   {#if more.right}
