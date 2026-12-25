@@ -24,7 +24,7 @@ export async function launch() {
   const exe = known.find((p) => p && existsSync(p));
   if (!exe) throw new Error('No Chrome, Chromium or Edge found. Set BROWSER to one.');
   const profile = mkdtempSync(join(tmpdir(), 'lumarack-demo-'));
-  const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', '--force-color-profile=srgb', '--window-size=1440,900', 'about:blank'], {
+  const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--hide-scrollbars', '--lang=en-US', '--accept-lang=en-US', '--force-color-profile=srgb', '--window-size=1440,900', 'about:blank'], {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   const address = await new Promise((done, failed) => {
@@ -138,7 +138,7 @@ async function connect(url) {
       await sleep(40);
     },
     async shot(file, format = 'png') {
-      const { data } = await send('Page.captureScreenshot', format === 'png' ? { format } : { format, quality: 88 });
+      const { data } = await send('Page.captureScreenshot', format === 'png' ? { format } : { format, quality: 82 });
       writeFileSync(file, Buffer.from(data, 'base64'));
     },
     /** Signs in through the page's own form. */

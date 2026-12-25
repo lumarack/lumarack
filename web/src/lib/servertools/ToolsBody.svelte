@@ -67,6 +67,10 @@
     white-space: nowrap;
   }
 
+  .tools-body :global(.st-table strong) {
+    overflow-wrap: normal;
+  }
+
   .tools-body :global(.st-actions) {
     display: flex;
     flex-wrap: wrap;

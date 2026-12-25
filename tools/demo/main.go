@@ -282,6 +282,23 @@ func seed(ctx context.Context, o seedOptions) error {
 	if err := allowLogins(ctx, c, at, l.Password); err != nil {
 		return err
 	}
+	if o.hosts == 0 {
+		// Checks of the hosts in two of the folders, so that there is a state to see.
+		if err := c.call(ctx, "POST", at+"/alerts/targets", map[string]any{"hosts": []string{}, "folders": []string{ids["Berlin"], ids["Vienna"]}, "add": true}, nil); err != nil {
+			return err
+		}
+		var a map[string]any
+		if err := c.call(ctx, "GET", at+"/alerts", nil, &a); err != nil {
+			return err
+		}
+		on := map[string]any{"enabled": true}
+		for _, k := range []string{"rules", "quietFrom", "quietTo", "zone"} {
+			on[k] = a[k]
+		}
+		if err := c.call(ctx, "PUT", at+"/alerts", on, nil); err != nil {
+			return err
+		}
+	}
 	fmt.Printf("%d hosts in %s. The login is in %s.\n", len(all), time.Since(start).Round(time.Millisecond), o.save)
 	return nil
 }
