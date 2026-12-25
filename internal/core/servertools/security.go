@@ -293,7 +293,9 @@ func judgeSecurity(text string, now time.Time) (list []SecurityResult, asRoot, o
 		yes(CheckUID0, second)
 	}
 	known(CheckNoPasswd, sec[7], func(l []string) {
-		l = slices.DeleteFunc(l, func(x string) bool { return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x) })
+		l = slices.DeleteFunc(l, func(x string) bool {
+			return strings.HasPrefix(strings.TrimSpace(x), "Defaults") && !noAuthenticate.MatchString(x)
+		})
 		for i := range l {
 			if f := strings.Fields(l[i]); len(f) > 0 {
 				l[i] = f[0]

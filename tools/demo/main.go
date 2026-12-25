@@ -77,6 +77,8 @@ type login struct {
 	Username  string `json:"username"`
 	Password  string `json:"password"`
 	Workspace string `json:"workspace"`
+	// Passphrase unseals the vault after a restart.
+	Passphrase string `json:"passphrase"`
 }
 
 // client is a session on the server.
@@ -192,8 +194,8 @@ func seed(ctx context.Context, o seedOptions) error {
 		return errors.New("give -ssh user:password, as the invented hosts take it")
 	}
 	c := &client{base: base}
-	l := login{URL: base, Username: "demo", Password: secret()}
-	if err := c.call(ctx, "POST", "/api/setup", map[string]string{"token": o.token, "username": l.Username, "password": l.Password, "vaultPassphrase": secret()}, nil); err != nil {
+	l := login{URL: base, Username: "demo", Password: secret(), Passphrase: secret()}
+	if err := c.call(ctx, "POST", "/api/setup", map[string]string{"token": o.token, "username": l.Username, "password": l.Password, "vaultPassphrase": l.Passphrase}, nil); err != nil {
 		return fmt.Errorf("setting up: %w", err)
 	}
 	var s struct {
