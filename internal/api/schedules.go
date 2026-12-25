@@ -83,8 +83,9 @@ func (h *scheduleHandlers) fail(w http.ResponseWriter, err error) {
 		{schedule.ErrNotAllowed, http.StatusConflict, "host_not_allowed", "A workspace admin must allow schedules on every host first."},
 		{schedule.ErrInvalid, http.StatusBadRequest, "invalid", "Give the schedule a name, and preview what it runs."},
 		{schedule.ErrTime, http.StatusBadRequest, "invalid_time", "This time is not valid, or never comes."},
+		{schedule.ErrPast, http.StatusBadRequest, "past", "This time is over. Give a later one."},
 		{schedule.ErrTooOften, http.StatusBadRequest, "too_often", "A schedule runs at most every 15 minutes."},
-		{schedule.ErrTooMany, http.StatusConflict, "too_many", "There are too many schedules already."},
+		{schedule.ErrTooMany, http.StatusConflict, "too_many", "There are too many schedules already. Delete one that is not needed any more."},
 		{schedule.ErrProd, http.StatusConflict, "confirm_environment", "A host is in prod. Type prod to confirm."},
 		{schedule.ErrState, http.StatusConflict, "state", "The schedule is in that state already."},
 		{schedule.ErrConfirmAgain, http.StatusConflict, "changed", "What the schedule runs changed since it was confirmed. Edit it, preview it and confirm it again."},
@@ -135,6 +136,7 @@ type runScheduleJSON struct {
 	Prod        bool               `json:"prod"`
 	Destructive bool               `json:"destructive"`
 	Cron        string             `json:"cron"`
+	Once        string             `json:"once"`
 	Words       string             `json:"words"`
 	Zone        string             `json:"zone"`
 	Notify      bool               `json:"notify"`
@@ -151,7 +153,7 @@ func toEntry(e schedule.Entry) scheduleEntryJSON {
 
 func toRunSchedule(x schedule.Schedule) runScheduleJSON {
 	j := runScheduleJSON{ID: x.ID, Name: x.Name, Owner: x.OwnerName, Mine: x.Mine, Kind: x.Kind, Command: x.Command, Params: x.Params, RunbookID: x.RunbookID,
-		RunbookName: x.RunbookName, Revision: x.Revision, Prod: x.Prod, Destructive: x.Destructive, Cron: x.Cron, Words: x.Words, Zone: x.Zone,
+		RunbookName: x.RunbookName, Revision: x.Revision, Prod: x.Prod, Destructive: x.Destructive, Cron: x.Cron, Once: x.Once, Words: x.Words, Zone: x.Zone,
 		Notify: x.Notify, State: string(x.State), Reason: x.Reason, Next: stamp(x.Next), Hosts: make([]scheduleHostJSON, 0, len(x.Hosts))}
 	if j.Params == nil {
 		j.Params = map[string]string{}
@@ -202,17 +204,19 @@ func (h *scheduleHandlers) save(w http.ResponseWriter, r *http.Request, ws, id s
 	var in struct {
 		// PreviewID is a preview of Run command or of a runbook; empty keeps
 		// what the schedule runs.
-		PreviewID string              `json:"previewId"`
-		Name      string              `json:"name"`
-		Cron      string              `json:"cron"`
-		Zone      string              `json:"zone"`
-		Notify    bool                `json:"notify"`
-		Confirm   scheduleConfirmJSON `json:"confirm"`
+		PreviewID string `json:"previewId"`
+		Name      string `json:"name"`
+		Cron      string `json:"cron"`
+		// Once is a date and time in the zone, instead of a cron line.
+		Once    string              `json:"once"`
+		Zone    string              `json:"zone"`
+		Notify  bool                `json:"notify"`
+		Confirm scheduleConfirmJSON `json:"confirm"`
 	}
 	if !decodeJSONMax(w, r, &in, 16<<10) {
 		return
 	}
-	x, err := h.s.Save(r.Context(), caller(r), ws, id, in.PreviewID, schedule.Timing{Name: in.Name, Cron: in.Cron, Zone: in.Zone, Notify: in.Notify}, fleet.Confirm(in.Confirm))
+	x, err := h.s.Save(r.Context(), caller(r), ws, id, in.PreviewID, schedule.Timing{Name: in.Name, Cron: in.Cron, Once: in.Once, Zone: in.Zone, Notify: in.Notify}, fleet.Confirm(in.Confirm))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -224,12 +228,13 @@ func (h *scheduleHandlers) save(w http.ResponseWriter, r *http.Request, ws, id s
 func (h *scheduleHandlers) explain(w http.ResponseWriter, r *http.Request, _, _ string) {
 	var in struct {
 		Cron string `json:"cron"`
+		Once string `json:"once"`
 		Zone string `json:"zone"`
 	}
 	if !decodeJSONMax(w, r, &in, 4<<10) {
 		return
 	}
-	words, next, err := schedule.Explain(in.Cron, in.Zone, h.now())
+	words, next, err := schedule.Explain(schedule.Timing{Cron: in.Cron, Once: in.Once, Zone: in.Zone}, h.now())
 	if err != nil {
 		h.fail(w, err)
 		return

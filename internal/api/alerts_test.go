@@ -87,4 +87,8 @@ func TestAlertRoutes(t *testing.T) {
 	if rec = oh.do(t, req{method: "POST", path: base + "/schedules/explain", cookie: oh.root, body: `{"cron":"* * * * *","zone":"UTC"}`}); rec.Code != http.StatusBadRequest {
 		t.Errorf("every minute: %d", rec.Code)
 	}
+	rec = oh.do(t, req{method: "POST", path: base + "/schedules/explain", cookie: oh.root, body: `{"once":"2020-01-01T04:00","zone":"UTC"}`})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"past"`) {
+		t.Errorf("a time that is over: %d %s", rec.Code, rec.Body)
+	}
 }
