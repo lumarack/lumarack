@@ -543,16 +543,24 @@ func TestLoginsOneByOne(t *testing.T) {
 		names = append(names, n)
 	}
 	e.on(names...)
-	e.s.Tick(t.Context()) // finds them
+	e.s.Tick(t.Context())      // finds them
+	e.s.turn = 5 * time.Minute // a slow computer is no reason to come later
 	e.ssh.block = make(chan struct{})
-	time.AfterFunc(100*time.Millisecond, func() {
+	most := func() int {
 		e.ssh.mu.Lock()
 		defer e.ssh.mu.Unlock()
-		if e.ssh.most != 1 {
-			t.Errorf("a login nobody knows to work was on %d hosts at once", e.ssh.most)
+		return e.ssh.most
+	}
+	go func() {
+		for most() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond) // for others to join, wrongly
+		if n := most(); n != 1 {
+			t.Errorf("a login nobody knows to work was on %d hosts at once", n)
 		}
 		close(e.ssh.block)
-	})
+	}()
 	e.s.Tick(t.Context())
 	e.s.Wait()
 	if e.ssh.most > maxRefused {
