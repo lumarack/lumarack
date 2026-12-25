@@ -13,4 +13,7 @@ Everything about one host in the full window (R0.16, `web/src/lib/hostpage/`).
 - **Unknown is a state of its own.** What was not read is listed under "Not checked", never left out.
 - **Sorting:** a column's name is a button with an arrow for the current order (`SortHeader`), and `aria-sort` on the header cell.
 
-The pages **Overview**, **Alerts** and **Schedules** (R0.17) use the same rules: a state is always a word beside its dot, "Could not be checked" and "Not sure" are never shown as OK, times come with their age, and a pause is a notice at the top, not a small mark.
+- **Side by side** (R0.18): two heads and two contents with a 4px line between them, one list of sections on the left. Each head keeps the host's name, environment and coloured edge above its own content, always. A note beside a section ("1 failed") is left out, since it would not say of which host. Below 68rem one host is shown, and the words say so.
+- **Nothing open in Terminal or Files:** the section's name, one message in the middle and its button. No empty bars.
+
+The pages **Host status**, **Alerts** and **Schedules** (R0.17) use the same rules: a state is always a word beside its dot, "Could not be checked" and "Not sure" are never shown as OK, times come with their age, and a pause is a notice at the top, not a small mark.

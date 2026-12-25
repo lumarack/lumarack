@@ -14,61 +14,83 @@
 
 ---
 
-> **Status: release candidate (0.17.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.18.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
-It discovers servers and management controllers on your network, keeps their credentials in an encrypted vault, and opens BMC panels, KVM consoles and terminals in your browser. Where the experimental login works for your card, operators reach the BMC with one click and without ever seeing its password ([what works today](docs/SUPPORT.md)).
+It finds servers and management controllers on your network, keeps their logins in an encrypted vault, and opens terminals, files, BMC panels and KVM consoles in one window. Run it as a **desktop app** for yourself, or as a **server** for your team.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-dark.webp">
+  <img alt="The page of one host: processor, memory, disk and running time as figures, what needs attention, and the busiest processes. The sections Terminal, Files, Docker, Services, Logs, Cron, Updates, Security check and BMC are on the left." src="docs/images/host-light.webp">
+</picture>
+
+| | |
+| --- | --- |
+| ![The host tree on the left and a terminal in the middle, with a tab for each open host.](docs/images/terminals-dark.webp) | ![Two hosts next to each other, prod and staging, both showing their services.](docs/images/side-by-side-dark.webp) |
+| **Terminals** in tabs and split panes, with files, macros and recording | **Two hosts side by side**, here their services |
+| ![Cron jobs with a name, a sentence that says when each one runs, the next run and the last one.](docs/images/cron-light.webp) | ![A table of all hosts with their state, open problems and the time of the last check.](docs/images/host-status-light.webp) |
+| **Cron jobs** explained in plain words | **Host status** from background checks |
+
+The hosts in the pictures are invented ([how they are made](docs/SCREENSHOTS.md)).
 
 ## Why
 
-Most infrastructure teams juggle browser bookmarks for BMC panels, a password manager for their credentials, certificate warnings from old management cards, and a separate SSH client. Enterprise bastion products solve parts of this, but they are heavy to run and rarely understand BMCs.
+Most infrastructure teams juggle browser bookmarks for BMC panels, a password manager, certificate warnings from old management cards, and a separate SSH client. Enterprise bastion products solve parts of this, but they are heavy to run and rarely understand BMCs. Lumarack is built around three ideas:
 
-Lumarack is built around three ideas:
-
-- **The BMC is a first-class citizen.** One-click login to BMC panels and HTML5 KVM consoles (the v1.0 goal), fleet-wide power and health via Redfish, and network discovery.
-- **Organization drives everything.** Workspaces isolate clients, folders carry inherited settings, environments (prod, staging, lab) change how the UI behaves, and tags power filters and fleet operations.
+- **The BMC is a first-class citizen**, next to the shell of the same server.
+- **Organization is a tool, not a list.** Folders pass on their settings, environments (prod, staging, lab) change how the app behaves, and tags drive filters and commands on many hosts.
 - **Small to run.** One binary or one container, embedded SQLite, no external database.
 
-## What it does today
+## What it does
 
-- Encrypted vault (AES-256-GCM envelope encryption, Argon2id) unsealed with a passphrase, or a key file, with an optional recovery key
-- Inventory with workspaces, folders, environments (prod, staging, lab), tags and smart folders
-- Multi-user with per-workspace roles (admin, operator, viewer), folder permissions and a hash-chained audit log of every connection, power action, credential view and change, with a page to search it, fixed reports, and export to a file or syslog
-- Installing an SSH key on a host, tried before the host uses it
-- A page for each host: overview, terminal, files, Docker containers, systemd services, logs, cron jobs explained in plain words, updates with apt, dnf, zypper and pacman, a security check, and BMC; actions as root ask for the sudo password, which is never stored
-- TOTP two-factor login, OpenID Connect single sign-on, and sign-in with LDAP or Active Directory; groups can give roles
-- BMC panels in the browser through an isolating reverse proxy, on per-endpoint host names, with certificates pinned after an admin confirms them
-- Redfish health, temperatures, fans, alerts and power actions across the fleet
-- Network discovery of Redfish, IPMI, vendor web panels and SSH hosts
-- In-browser SSH terminal with tabs and split panes, SFTP, jump hosts, macros, host statistics and session recording; Telnet, off until an admin turns it on
-- Alerts: background checks of the hosts you choose, with messages by email, Slack, Teams or webhook, and an overview of all hosts
-- Run command on many hosts, MultiExec (type into several terminals at once) and YAML runbooks; commands and runbooks at a set time
-- Virtual media over Redfish, and scheduled network scans
-- A desktop app for Windows and Linux, which adds port forwards and a serial console
-- Prometheus metrics
-- Import and export as CSV and JSON, import from `~/.ssh/config`, plain and encrypted backups with an offline restore
+**Connect**
+- SSH terminals with tabs, split panes, jump hosts, macros and recording; SFTP between this computer and servers, or from server to server
+- BMC panels through an isolating proxy, with certificates an admin confirms; Redfish health, power and virtual media
+- VNC, Remote Desktop through your computer's own client, and Telnet (off until an admin turns it on)
 
-**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have not been tried with a real card, and are off until you turn them on for a host. Without them, users log in on the BMC's own page. See [docs/SUPPORT.md](docs/SUPPORT.md) for exactly what works on which card.
+**Look after servers**
+- A page for each Linux host: overview, Docker, services, logs, cron, updates (apt, dnf, zypper, pacman) and a security check. For root it asks for the sudo password and never stores it.
+- Alerts for the hosts you choose, by email, Slack, Teams or webhook, and the state of all hosts on one page
+- One command on many hosts, YAML runbooks, and both at a set time
 
-Much of this has not been tried on real hardware or hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). Not built: a macOS desktop app, and team sync and plugins. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+**Keep order**
+- Encrypted vault with a recovery key; roles, folder permissions, two-factor login, single sign-on, LDAP and Active Directory
+- A hash-chained audit log of every connection, change and look at a password
+- Network discovery; import from `~/.ssh/config`, PuTTY, MobaXterm and CSV; encrypted backups
 
-## Quick start
+**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have not been tried with a real card, and are off until you turn them on for a host. Without them, you log in on the BMC's own page.
+
+**Honest limits:** much of this has not been tried on real hardware or many real hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). There is no macOS app, and there are no plugins. The full plan is in [docs/PLAN.md](docs/PLAN.md).
+
+## Install
+
+### Desktop app: for one person
+
+For Windows 10 and 11, and for Linux with GNOME or KDE. Everything stays on your computer.
+
+1. Download the file for your system from the [releases page](https://github.com/lumarack/lumarack/releases): `…_windows_amd64_setup.exe`, `.deb`, `.rpm` or `.tar.gz`.
+2. Check it as described for [Windows](docs/INSTALL.md#verifying-the-desktop-app) or [Linux](docs/INSTALL.md#verifying-the-desktop-app-linux). The packages are not signed by a publisher Windows or your distribution knows, so Windows warns about an "Unknown publisher".
+3. Install and start it, choose a vault passphrase, and add your first host.
+
+Keep the passphrase safe: without it, or a recovery key made later, nothing can be recovered. The app can also open the window of a team server.
+
+### Server: for a team
 
 You need a Linux host with Docker and the Compose plugin, a DNS name for the app (`lumarack.example.com`), a wildcard DNS record for the BMC proxy (`*.bmc.example.com`), and one certificate covering both.
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.17.0-rc.1     # a release candidate
+sudo git checkout v0.18.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d
 sudo docker exec -it lumarack lumarack admin setup --data-dir /data
 ```
 
-Setup asks for the first admin and the vault's unseal passphrase. Keep that passphrase safe: without it, or a recovery key made later, nothing can be recovered. Then open `https://lumarack.example.com`, log in and unseal the vault. Then create your first workspace under **Administration**.
+Setup asks for the first admin and the vault's passphrase. Then open `https://lumarack.example.com`, sign in, unseal the vault and create your first workspace.
 
-Releases are signed with cosign: check the image's signature and take its digest for `LUMARACK_IMAGE` as shown in [Verifying a release](docs/INSTALL.md#verifying-a-release). [docs/INSTALL.md](docs/INSTALL.md) also covers building from source, getting the certificate (a private CA, ACME DNS-01, or an existing reverse proxy), setup from the shell, unsealing after restarts, upgrades and backups.
+Releases are signed with cosign: check the image and take its digest as shown in [Verifying a release](docs/INSTALL.md#verifying-a-release). [docs/INSTALL.md](docs/INSTALL.md) also covers building from source, certificates, upgrades and backups.
 
 ## Security model in brief
 
@@ -77,8 +99,6 @@ Releases are signed with cosign: check the image's signature and take its digest
 - **BMC panels are isolated from the app.** Each BMC opens on its own host name; its vendor JavaScript cannot reach the app's session or API, and BMC cookies stay on the server.
 - **Credentials only go to verified devices.** BMC certificates and SSH host keys are pinned, and an admin confirms the first one before any credential is sent. Discovery never sends credentials.
 - **Hardened by default.** Loopback-only until TLS or a trusted proxy is configured, exact Host and Origin checks, CSRF tokens, a strict Content-Security-Policy, a non-root read-only container. No telemetry and no outbound connection you did not configure.
-
-The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Hardware support
 
@@ -98,6 +118,7 @@ Nothing has been verified on real hardware yet; that is the v1.0 acceptance test
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting, TLS, reverse proxies, the BMC proxy
 - [docs/RECOVERY.md](docs/RECOVERY.md): setup and password reset from the shell, backups and restore
 - [docs/SUPPORT.md](docs/SUPPORT.md): hardware support today and for v1.0
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): what is protected, from whom, and how
 - [docs/PLAN.md](docs/PLAN.md): architecture and roadmap
 
 ## Built with

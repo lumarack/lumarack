@@ -498,10 +498,29 @@ Lumarack looks at chosen hosts by itself and sends a message when something is w
 - [x] R0.17F Security check of one host
 - [x] R0.17G Fresh proof before a saved password goes to a new address; a new data key for the vault
 
+## Release 0.18: polish
+
+Fixes, simpler screens, measured speed and documentation, no big new feature, as one branch, one PR and one release (`docs/tasks/R0.18-polish.md`, which holds the decisions, the measurements and the progress table). Security threats T214–T216 (`docs/THREAT_MODEL.md` section 6.23).
+
+- [x] R0.18A Feedback on 0.17: empty Terminal and Files, schedules that run once, one host picker with a search by address, tag and folder, a "+" after the open hosts, two hosts side by side
+- [x] R0.18B Open points of 0.17
+- [x] R0.18C Speed with 1,000 hosts, measured
+- [x] R0.18D A shorter top bar, a way in for a new user, contrast in all themes
+- [x] R0.18E README with pictures from a demo server
+
+### What still blocks 1.0
+
+- [ ] A test on a real BMC card: automatic login and KVM on every card in `docs/SUPPORT.md` (T4.4 to T4.7, T9.9c)
+- [ ] The Linux desktop app on a real GNOME desktop with Wayland (T10.4)
+- [ ] The serial console with a real adapter and device (T10.5)
+- [ ] Signed Windows and Linux packages, or a decision to ship 1.0 without
+- [ ] The name secured and the CLA checked by a lawyer (see "Open items")
+
 ## Decisions
 
 - Name: Lumarack.
 - Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates, 0.17 alerts, overview and schedules, 0.18 fixes and polish.
+- 0.18 decisions (maintainer, 2026-12-25): polish only; 1.0 waits for a test on a real BMC card. Ideas for later: temporary access, comparing two servers' packages or files, changing passwords on servers, command suggestions in the terminal, plugins, a macOS app, long-term graphs.
 - 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: changing passwords on servers. (Alerts by mail or webhook and scheduled commands were left out here, too; 0.17 replaces that.)
 - 0.16 decisions (maintainer, 2026-12-24): Lumarack asks for the sudo password every time, never stores it and never takes it from the saved login; a workspace admin allows it host by host. Alerts, scheduled commands, an overview of all hosts and a security check follow in 0.17.
 - 0.17 decisions (maintainer, 2026-12-24): Lumarack may log in to a host by itself with the saved login, only on hosts chosen for it, off by default, with commands that only read and never with sudo; commands and runbooks may run at a set time with their owner's rights, on hosts an admin allowed. Not planned now: sudo in the background or on many hosts, stopping processes, deleting containers, editing the system's cron, automatic installation of updates, long-term graphs, command suggestions, Kubernetes, plugins, changing passwords on servers.

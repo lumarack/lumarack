@@ -39,12 +39,12 @@ The compose files, the reverse-proxy example and the ACME deploy hook come from 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack
 cd /opt/lumarack
-sudo git checkout v0.17.0-rc.1   # the release you verify below
+sudo git checkout v0.18.0-rc.1   # the release you verify below
 sudo cp .env.example .env
 sudo nano .env   # set LUMARACK_IMAGE, LUMARACK_HOST and LUMARACK_BMC_DOMAIN
 ```
 
-`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.17.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
+`LUMARACK_IMAGE` is the release image by version **and digest**, for example `ghcr.io/lumarack/lumarack:0.18.0-rc.1@sha256:…`, with the digest printed when you verify its signature ([Verifying a release](#verifying-a-release)). Compose then runs exactly the bytes you verified, even if the tag were moved later. To build the image from the checkout instead, see [Building from source](#building-from-source).
 
 `.env` holds settings, never secrets: no passphrase, password, key or token belongs in it or in the compose file. The settings are the `LUMARACK_` variables from [CONFIGURATION.md](CONFIGURATION.md).
 
@@ -375,7 +375,7 @@ sudo docker run --rm -it --read-only --user 65532:65532 \
   --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v lumarack-restored:/data \
   -v "$PWD/lumarack.lrbk:/restore/lumarack.lrbk:ro" \
-  ghcr.io/lumarack/lumarack:0.17.0-rc.1@sha256:<verified digest> \
+  ghcr.io/lumarack/lumarack:0.18.0-rc.1@sha256:<verified digest> \
   admin restore --data-dir /data /restore/lumarack.lrbk
 ```
 
@@ -398,14 +398,14 @@ Every release is built by the [release workflow](../.github/workflows/release.ym
 | `checksums.txt.sigstore.json` | the cosign signature bundle for `checksums.txt` |
 | `ghcr.io/lumarack/lumarack:<version>` | the image for `linux/amd64` and `linux/arm64`, running the same binaries, signed, with an SBOM and build provenance attached |
 
-A pre-release such as `0.17.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.17` do not move to it.
+A pre-release such as `0.18.0-rc.1` is marked **Pre-release** on GitHub, and its image has only its exact version tag: `latest` and `0.18` do not move to it.
 
 Install only versions listed as published releases on the [releases page](https://github.com/lumarack/lumarack/releases). The workflow pushes and signs the image before the maintainer reviews and publishes the draft release, so the image of an abandoned draft would still verify.
 
 You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `jq`; the [GitHub CLI](https://cli.github.com/) is optional, for attestations. Set the version and the exact identity every signature must carry; a pattern could also accept a branch or another workflow.
 
 ```sh
-VERSION=0.17.0-rc.1
+VERSION=0.18.0-rc.1
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
 ```
@@ -475,7 +475,7 @@ The Lumarack desktop app runs Lumarack for one person on one Windows 10 or 11 co
 In PowerShell, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later on your `PATH`. `winget install sigstore.cosign` installs cosign under the name `cosign-windows-amd64`: open a new terminal and run `Set-Alias cosign cosign-windows-amd64` first.
 
 ```powershell
-$Version = '0.17.0-rc.1'
+$Version = '0.18.0-rc.1'
 $File = "lumarack-desktop_${Version}_windows_amd64_setup.exe"
 $Identity = "https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$Version"
 $Issuer = 'https://token.actions.githubusercontent.com'
@@ -543,7 +543,7 @@ Only x86-64 is built. There is no AppImage, Flatpak or Snap (they would bundle a
 **The packages are not GPG-signed.** `apt` and `dnf` will say the file is not from a repository, which is true. What ties the file to this project is the release's cosign signature over `checksums.txt`, checked below; do it before you install anything as root. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or later and `sha256sum`:
 
 ```sh
-VERSION=0.17.0-rc.1
+VERSION=0.18.0-rc.1
 FILE="lumarack-desktop_${VERSION}_linux_amd64.deb"   # or .rpm, or .tar.gz
 IDENTITY="https://github.com/lumarack/lumarack/.github/workflows/release.yml@refs/tags/v$VERSION"
 ISSUER="https://token.actions.githubusercontent.com"
