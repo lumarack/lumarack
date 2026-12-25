@@ -481,6 +481,9 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
 			profileID: h.profile.ID, typed: h.typed, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
+		if i == 0 {
+			a.endpoint = h.ep.ID
+		}
 		secretType := h.profile.SecretType
 		if h.typed != nil {
 			secretType = h.typed.SecretType
@@ -544,6 +547,7 @@ type hopAuth struct {
 	used                                       bool
 	err                                        error
 	edKey                                      ed25519.PrivateKey
+	endpoint                                   string // where it is dialled directly
 	turn                                       LoginTurn
 	login                                      string
 	done                                       func(accepted, refused bool)
@@ -579,7 +583,7 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		return c, nil
 	}
 	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH,
-		credential.Address{Host: a.address, Port: a.port, Key: ssh.FingerprintSHA256(a.kc.seen)})
+		credential.Address{Host: a.address, Port: a.port, Key: ssh.FingerprintSHA256(a.kc.seen), Endpoint: a.endpoint})
 	switch {
 	case err == nil:
 		return c, nil

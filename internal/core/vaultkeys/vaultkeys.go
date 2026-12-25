@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -104,8 +105,8 @@ type Rekeying struct {
 	Before func(ctx context.Context, actorID string, fn func(context.Context) error) (string, error)
 	// Owners name every stored secret.
 	Owners []vault.SecretOwner
-	// After removes what is left of the old rows from the database file. It may
-	// take a while and is tried once.
+	// After has what is left of the old rows removed from the database file. It
+	// does not wait for that.
 	After func(ctx context.Context)
 }
 
@@ -128,6 +129,29 @@ var ErrNoRekey = errors.New("a new data key cannot be made here")
 // checked first, so that a wrong one makes no backup. dropKey removes the key
 // slot when its key is not at hand.
 func (s *Service) Rekey(ctx context.Context, a Actor, passphrase []byte, dropKey bool) (Rekeyed, error) {
+	out, err := s.newDataKey(ctx, a, passphrase, dropKey)
+	if err == nil || errors.Is(err, vault.ErrUnsealFailed) { // the caller records a wrong passphrase
+		return out, err
+	}
+	// The backup before it has an event, so this must say how it went on (G4).
+	word := "internal"
+	for _, c := range []struct {
+		err  error
+		word string
+	}{{vault.ErrKeyNeeded, "key_needed"}, {vault.ErrUnclaimed, "unclaimed_secret"}, {vault.ErrSlotChanged, "slot_changed"}, {vault.ErrSealed, "sealed"}, {ErrNoRekey, "not_available"}} {
+		if errors.Is(err, c.err) {
+			word = c.word
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if aerr := s.audit.Append(ctx, audit.Event{UserID: a.UserID, Target: "vault", Action: ActionRekey, Result: "failure", Details: map[string]any{"ip": a.IP, "error": word}}); aerr != nil {
+		err = errors.Join(err, aerr)
+	}
+	return out, err
+}
+
+func (s *Service) newDataKey(ctx context.Context, a Actor, passphrase []byte, dropKey bool) (Rekeyed, error) {
 	var out Rekeyed
 	if s.rekey.Before == nil || len(s.rekey.Owners) == 0 {
 		return out, ErrNoRekey

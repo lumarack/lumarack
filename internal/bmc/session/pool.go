@@ -551,7 +551,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 	sc.Jar = e.jar
 	// The user's own pinned client: the pin is checked in the handshake
 	// before the credential is sent (G7, T29, T44).
-	uc, err := p.cfg.Pins.Client(ctx, s.UserID, k.workspaceID, k.hostID, k.endpointID, tlslegacy.ClientConfig{})
+	uc, err := p.cfg.Pins.Client(ctx, s.UserID, k.workspaceID, k.hostID, k.endpointID, tlslegacy.ClientConfig{Fingerprint: k.fingerprint})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -564,7 +564,7 @@ func (p *Pool) loginSteps(ctx context.Context, s proxy.Session, e *entry) (*driv
 		return nil, nil, "", proxy.ErrBMCLogin
 	}
 	cred, err := p.cfg.Credentials.UseForHost(ctx, s.UserID, k.workspaceID, k.hostID, k.profileID, credential.KindBMC,
-		credential.Address{Host: k.address, Port: k.port, Key: k.fingerprint})
+		credential.Address{Host: k.address, Port: k.port, Key: k.fingerprint, Endpoint: k.endpointID})
 	switch {
 	case errors.Is(err, credential.ErrNewAddress):
 		return nil, nil, "new_address", err

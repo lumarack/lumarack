@@ -204,8 +204,32 @@ func TestTyped(t *testing.T) {
 	if l := names(e.waiting(t)); l != "other/ssh>other.example SHA256:two" {
 		t.Fatalf("waiting: %s", l)
 	}
+	// Looking binds nothing. The same address on another host, or behind a jump
+	// host, is another server.
+	var bound int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM login_addresses WHERE host_key LIKE 'SHA256:%'`).Scan(&bound); err != nil || bound != 0 {
+		t.Errorf("reading the list bound %d keys, %v", bound, err)
+	}
+	twin := e.host(t, "twin", "", &org.Settings{SSHCredentialProfile: &pw}, inventory.NewEndpoint{Kind: "ssh", Address: "new.example"})
+	e.pin(t, twin.Endpoints[0].ID, "SHA256:evil")
+	if l := names(e.waiting(t)); !strings.Contains(l, "twin/ssh>new.example SHA256:evil") {
+		t.Errorf("a typed login goes to another host's server: %s", l)
+	}
+	behind := e.host(t, "behind", "", &org.Settings{SSHCredentialProfile: &pw, JumpHost: &h.Host.ID}, inventory.NewEndpoint{Kind: "ssh", Address: "10.0.0.5"})
+	if err := e.s.Typed(t.Context(), "u", e.ws, behind.Host.ID, pw); err != nil {
+		t.Fatal(err)
+	}
+	e.pin(t, behind.Endpoints[0].ID, "SHA256:behind")
+	if l := names(e.waiting(t)); !strings.Contains(l, "behind/ssh>10.0.0.5 SHA256:behind") {
+		t.Errorf("behind a jump host without a proof: %s", l)
+	}
+	// Used once, the first key takes its place, with an event.
+	if _, err := e.creds.UseForHost(t.Context(), "u", e.ws, h.Host.ID, pw, credential.KindSSH,
+		credential.Address{Host: "new.example", Port: 22, Key: "SHA256:one", Endpoint: h.Endpoints[0].ID}); err != nil {
+		t.Fatal(err)
+	}
 	e.pin(t, h.Endpoints[0].ID, "SHA256:three")
-	if l := e.waiting(t); len(l) != 2 {
-		t.Errorf("a second key passed: %s", names(l))
+	if l := names(e.waiting(t)); !strings.Contains(l, "new/ssh>new.example SHA256:three") {
+		t.Errorf("a second key passed: %s", l)
 	}
 }

@@ -109,8 +109,14 @@ func (s *PinService) Client(ctx context.Context, actorID, workspaceID, hostID, e
 	g := &guard{closeIdle: func() { s.closeIdle(endpointID) }}
 	g.pick = func(ctx context.Context) (context.Context, *http.Transport, error) {
 		ctx = context.WithValue(ctx, actorKey{}, actorID)
-		tr, err := s.current(ctx, actorID, workspaceID, hostID, endpointID, own)
-		return ctx, tr, err
+		st, err := s.shared(ctx, actorID, false, workspaceID, hostID, endpointID, own)
+		if err != nil {
+			return ctx, nil, err
+		}
+		if cfg.Fingerprint != "" && !samePin(st.pin, cfg.Fingerprint) {
+			return ctx, nil, ErrPinRevoked
+		}
+		return ctx, st.tr, nil
 	}
 	return newClient(own, cfg, g), nil
 }

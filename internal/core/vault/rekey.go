@@ -173,7 +173,7 @@ func (s *Service) Rekey(ctx context.Context, o RekeyOptions) (RekeyResult, Recov
 		return fail(err)
 	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO vault_rekeys (id, epoch, at) VALUES (1, 1, ?1)
-		ON CONFLICT (id) DO UPDATE SET epoch = epoch + 1, at = ?1 RETURNING epoch`, s.now().UTC().Format(time.RFC3339)).Scan(&res.Epoch); err != nil {
+		ON CONFLICT (id) DO UPDATE SET epoch = epoch + 1, at = ?1, compacted = 0 RETURNING epoch`, s.now().UTC().Format(time.RFC3339)).Scan(&res.Epoch); err != nil {
 		return fail(fmt.Errorf("counting a new data key: %w", err))
 	}
 	if o.Record != nil {

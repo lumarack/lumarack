@@ -47,7 +47,7 @@
       error =
         res.status === 423
           ? 'Unseal the vault first.'
-          : code || res.status >= 400
+          : code || (res.status >= 400 && res.status < 500)
             ? errorText(res)
             : `${errorText(res)} The change may have been made all the same: look for "The vault got a new data key" in the audit log. If it was made and you had a recovery key, create a new one.`;
       return;

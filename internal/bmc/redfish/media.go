@@ -74,11 +74,11 @@ func (r *Reader) mediaConn(ctx context.Context, actorID string, t rf.Target) (cn
 	if err != nil {
 		return nil, profile, nil, mapErr(err)
 	}
-	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.config())
+	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.bound(ready.Fingerprint))
 	if err != nil {
 		return nil, profile, nil, mapErr(err)
 	}
-	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC, bmcAddress(base, ready.Fingerprint))
+	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC, bmcAddress(base, ready.Fingerprint, t.EndpointID))
 	if err := password(&cred, err); err != nil {
 		c.CloseIdleConnections()
 		return nil, profile, nil, err

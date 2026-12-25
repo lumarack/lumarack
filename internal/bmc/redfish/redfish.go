@@ -134,13 +134,21 @@ func (r *Reader) base(ctx context.Context, t rf.Target) (url.URL, error) {
 	return url.URL{}, rf.ErrNotBMC
 }
 
+// bound is config for a client that carries a password: it goes only to the
+// certificate the password was checked for (T211).
+func (r *Reader) bound(fingerprint string) tlslegacy.ClientConfig {
+	c := r.config()
+	c.Fingerprint = fingerprint
+	return c
+}
+
 func hostPort(addr string, port int) string { return net.JoinHostPort(addr, strconv.Itoa(port)) }
 
 // password checks the credential is a password, clearing it if not.
 // bmcAddress is where a BMC's password goes (T211).
-func bmcAddress(base url.URL, fingerprint string) credential.Address {
+func bmcAddress(base url.URL, fingerprint, endpointID string) credential.Address {
 	port, _ := strconv.Atoi(base.Port())
-	return credential.Address{Host: base.Hostname(), Port: port, Key: fingerprint}
+	return credential.Address{Host: base.Hostname(), Port: port, Key: fingerprint, Endpoint: endpointID}
 }
 
 func password(c *credential.Credential, err error) error {
@@ -179,7 +187,7 @@ func (r *Reader) Collect(ctx context.Context, t rf.Target) (rf.Snapshot, error) 
 		return rf.Snapshot{}, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cred, err := r.creds.UseUnattended(ctx, t.WorkspaceID, profile, credential.KindBMC, bmcAddress(base, t.Fingerprint))
+	cred, err := r.creds.UseUnattended(ctx, t.WorkspaceID, profile, credential.KindBMC, bmcAddress(base, t.Fingerprint, t.EndpointID))
 	if err := password(&cred, err); err != nil {
 		return rf.Snapshot{}, err
 	}
@@ -367,12 +375,12 @@ func (r *Reader) Reset(ctx context.Context, actorID string, t rf.Target, system,
 	if err != nil {
 		return profile, mapErr(err)
 	}
-	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.config())
+	c, err := r.pins.Client(ctx, actorID, t.WorkspaceID, t.HostID, t.EndpointID, r.bound(ready.Fingerprint))
 	if err != nil {
 		return profile, mapErr(err)
 	}
 	defer c.CloseIdleConnections()
-	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC, bmcAddress(base, ready.Fingerprint))
+	cred, err := r.creds.UseForHost(ctx, actorID, t.WorkspaceID, t.HostID, profile, credential.KindBMC, bmcAddress(base, ready.Fingerprint, t.EndpointID))
 	if err := password(&cred, err); err != nil {
 		return profile, err
 	}

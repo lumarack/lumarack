@@ -42,16 +42,16 @@ func TestNewAddress(t *testing.T) {
 		}
 		return err
 	}
-	good := Address{"Web-01.example", 22, "SHA256:good"}
+	good := Address{Host: "Web-01.example", Port: 22, Key: "SHA256:good"}
 	if err := use(p.ID, good); !errors.Is(err, ErrNewAddress) {
 		t.Fatalf("an address nobody confirmed: %v", err)
 	}
 	yes(p.ID, good)
-	if err := use(p.ID, Address{"web-01.EXAMPLE", 22, "SHA256:good"}); err != nil {
+	if err := use(p.ID, Address{Host: "web-01.EXAMPLE", Port: 22, Key: "SHA256:good"}); err != nil {
 		t.Fatalf("confirmed: %v", err)
 	}
-	for name, a := range map[string]Address{"another host": {"evil", 22, "SHA256:good"}, "another port": {"web-01.example", 2222, "SHA256:good"},
-		"another key": {"web-01.example", 22, "SHA256:evil"}, "no key": {"web-01.example", 22, ""}, "the word for any key": {"web-01.example", 22, FirstKey}} {
+	for name, a := range map[string]Address{"another host": {Host: "evil", Port: 22, Key: "SHA256:good"}, "another port": {Host: "web-01.example", Port: 2222, Key: "SHA256:good"},
+		"another key": {Host: "web-01.example", Port: 22, Key: "SHA256:evil"}, "no key": {Host: "web-01.example", Port: 22, Key: ""}, "the word for any key": {Host: "web-01.example", Port: 22, Key: FirstKey("e1"), Endpoint: "e1"}} {
 		if err := use(p.ID, a); !errors.Is(err, ErrNewAddress) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -59,15 +59,25 @@ func TestNewAddress(t *testing.T) {
 	if err := use(other.ID, good); !errors.Is(err, ErrNewAddress) {
 		t.Errorf("another profile: %v", err)
 	}
-	// A login typed with its host takes the first key there, and only that.
-	yes(other.ID, Address{"new", 22, FirstKey})
-	if err := use(other.ID, Address{"new", 22, ""}); !errors.Is(err, ErrNewAddress) {
-		t.Errorf("without any key: %v", err)
+	// A login typed with its host takes the first key of that endpoint, and only
+	// that: not another endpoint's at the same address, nor one behind a jump host.
+	for _, q := range []string{`INSERT INTO hosts (id, workspace_id, name) VALUES ('h1', ?1, 'h1')`,
+		`INSERT INTO endpoints (id, host_id, kind, address, port) SELECT 'e1', 'h1', 'ssh', 'new', 22 WHERE ?1 <> ''`} {
+		if _, err := e.db.ExecContext(ctx, q, ws); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := use(other.ID, Address{"new", 22, "SHA256:first"}); err != nil {
-		t.Errorf("the first key: %v", err)
+	yes(other.ID, Address{Host: "new", Port: 22, Key: FirstKey("e1"), Endpoint: "e1"})
+	for _, tc := range []struct {
+		key, endpoint string
+		want          error
+	}{{"", "e1", ErrNewAddress}, {"SHA256:evil", "", ErrNewAddress}, {"SHA256:evil", "e2", ErrNewAddress}, {"SHA256:first", "e1", nil}, {"SHA256:second", "e1", ErrNewAddress}, {"SHA256:first", "", nil}} {
+		if err := use(other.ID, Address{Host: "new", Port: 22, Key: tc.key, Endpoint: tc.endpoint}); !errors.Is(err, tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		}
 	}
-	if err := use(other.ID, Address{"new", 22, "SHA256:second"}); !errors.Is(err, ErrNewAddress) {
-		t.Errorf("the second key: %v", err)
+	var events int
+	if err := e.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action = ? AND details LIKE '%first_key%'`, ActionConfirmAddress).Scan(&events); err != nil || events != 1 {
+		t.Errorf("%d events, %v", events, err)
 	}
 }

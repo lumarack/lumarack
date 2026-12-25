@@ -384,6 +384,8 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	if cfg.vaultKeyFile != "" {
 		vaultKey = func(context.Context) ([]byte, error) { return readKeyFile(cfg.vaultKeyFile) }
 	}
+	vaultKeys, stopCompacting := compose.VaultKeys(vlt, auditLog, db, backups, vaultKey, logger)
+	defer stopCompacting()
 	return api.NewServer(api.Config{
 		OIDC:           sso,
 		SSOProviders:   issuers,
@@ -397,7 +399,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		UI:             web.UI(),
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		VaultKeys:      compose.VaultKeys(vlt, auditLog, db, backups, vaultKey, logger),
+		VaultKeys:      vaultKeys,
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,

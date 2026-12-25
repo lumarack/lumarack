@@ -22,7 +22,7 @@ import (
 )
 
 // ActionConfirm records one confirmed address.
-const ActionConfirm = "credential.address.confirm"
+const ActionConfirm = credential.ActionConfirmAddress
 
 // MaxConfirm bounds the addresses one request confirms.
 const MaxConfirm = 1000
@@ -72,11 +72,16 @@ type Use struct {
 	// Key is the confirmed key or certificate there; for a VNC server behind
 	// SSH that of the SSH server.
 	Key string
+	// direct: no jump host or tunnel is in between.
+	direct bool
 }
 
 func (u Use) address(ws string) credential.AddressUse {
-	return credential.AddressUse{WorkspaceID: ws, ProfileID: u.ProfileID,
-		Address: credential.Address{Host: u.Address, Port: u.Port, Key: u.Key}}
+	a := credential.Address{Host: u.Address, Port: u.Port, Key: u.Key}
+	if u.direct {
+		a.Endpoint = u.EndpointID
+	}
+	return credential.AddressUse{WorkspaceID: ws, ProfileID: u.ProfileID, Address: a}
 }
 
 // uses are the passwords the named hosts would send now, or those of every
@@ -136,6 +141,7 @@ func (s *Service) uses(ctx context.Context, ws string, hostIDs []string) ([]Use,
 		for _, e := range eps {
 			u := Use{HostID: id, HostName: h.Name, EndpointID: e.ID, Kind: e.Kind, Address: strings.ToLower(e.Address), Port: e.Port, Key: pins[e.ID]}
 			var profile *string
+			u.direct = direct(e, r)
 			switch e.Kind {
 			case "ssh":
 				profile = r.SSHCredentialProfile.Value
@@ -176,6 +182,11 @@ func (s *Service) uses(ctx context.Context, ws string, hostIDs []string) ([]Use,
 		}
 	}
 	return out, nil
+}
+
+// direct reports whether Lumarack itself dials e. A BMC is always dialled so.
+func direct(e inventory.Endpoint, r org.ResolvedSettings) bool {
+	return e.Kind == "bmc" || e.Kind == "ssh" && (r.JumpHost.Value == nil || *r.JumpHost.Value == "")
 }
 
 func (s *Service) hosts(ctx context.Context, ws string) ([]string, error) {
@@ -317,7 +328,8 @@ func (s *Service) record(ctx context.Context, ws string, list []Use, by, how str
 
 // Typed confirms where a login goes that was typed together with a host or for
 // it: whoever typed the password knows it. Where no key is confirmed yet, the
-// first one that is will do.
+// first one that is will do, unless something is in between: a jump host can be
+// changed, and then the same address is another server.
 func (s *Service) Typed(ctx context.Context, actorID, ws, hostID, profileID string) error {
 	_, eps, err := s.Inventory.Host(ctx, ws, hostID)
 	if err != nil {
@@ -336,13 +348,17 @@ func (s *Service) Typed(ctx context.Context, actorID, ws, hostID, profileID stri
 		return err
 	}
 	list = slices.DeleteFunc(list, func(u Use) bool { return u.ProfileID != profileID })
+	_, r, err := s.Inventory.HostSettings(ctx, ws, hostID)
+	if err != nil {
+		return fmt.Errorf("resolving settings: %w", err)
+	}
 	for _, e := range eps {
 		known := slices.ContainsFunc(list, func(u Use) bool { return u.EndpointID == e.ID })
-		if known || e.Kind != string(profiles[i].Kind) || e.Kind == inventory.KindVNC && e.Credential != profileID {
+		if known || e.Kind != string(profiles[i].Kind) || !direct(e, r) {
 			continue
 		}
 		list = append(list, Use{HostID: hostID, EndpointID: e.ID, Kind: e.Kind, ProfileID: profileID,
-			Address: strings.ToLower(e.Address), Port: e.Port, Key: credential.FirstKey})
+			Address: strings.ToLower(e.Address), Port: e.Port, Key: credential.FirstKey(e.ID), direct: true})
 	}
 	if len(list) == 0 {
 		return nil

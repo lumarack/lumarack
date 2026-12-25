@@ -1,11 +1,13 @@
 package compose
 
 import (
+	"log/slog"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumarack/lumarack/internal/store"
 )
@@ -58,4 +60,43 @@ func TestSecretOwners(t *testing.T) {
 			t.Error(err)
 		}
 	}
+}
+
+// TestCompactor: the file is cleaned after a new data key, also when that was
+// before a restart, and closing waits for it.
+func TestCompactor(t *testing.T) {
+	t.Parallel()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	done := func(epoch int) bool {
+		var n int
+		return db.QueryRowContext(t.Context(), `SELECT compacted FROM vault_rekeys WHERE epoch = ?`, epoch).Scan(&n) == nil && n == 1
+	}
+	wait := func(epoch int) {
+		t.Helper()
+		for range 200 {
+			if done(epoch) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("data key %d: the file was not cleaned", epoch)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO vault_rekeys (id, epoch, at) VALUES (1, 1, 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	c := newCompactor(db, slog.New(slog.DiscardHandler)) // left over from before
+	defer c.close()
+	wait(1)
+	if _, err := db.ExecContext(t.Context(), `UPDATE vault_rekeys SET epoch = 2, compacted = 0`); err != nil {
+		t.Fatal(err)
+	}
+	c.kick()
+	wait(2)
 }

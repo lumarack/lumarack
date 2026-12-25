@@ -68,7 +68,7 @@ func (h *loginAddressHandlers) waiting(w http.ResponseWriter, r *http.Request) {
 	more := len(list) > loginaddress.MaxConfirm
 	out := make([]loginAddressJSON, 0, len(list))
 	for _, u := range list[:min(len(list), loginaddress.MaxConfirm)] {
-		out = append(out, loginAddressJSON(u))
+		out = append(out, loginAddressJSON{u.HostID, u.HostName, u.EndpointID, u.Kind, u.ProfileID, u.ProfileName, u.Username, u.Address, u.Port, u.Key})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"addresses": out, "more": more})
 }
@@ -94,7 +94,7 @@ func (h *loginAddressHandlers) yes(w http.ResponseWriter, r *http.Request) {
 	ws, _ := workspaceFrom(r.Context())
 	seen := make([]loginaddress.Use, 0, len(body.Addresses))
 	for _, a := range body.Addresses {
-		seen = append(seen, loginaddress.Use(a))
+		seen = append(seen, loginaddress.Use{HostID: a.HostID, HostName: a.HostName, EndpointID: a.EndpointID, Kind: a.Kind, ProfileID: a.ProfileID, ProfileName: a.ProfileName, Username: a.Username, Address: a.Address, Port: a.Port, Key: a.Key})
 	}
 	n, err := h.s.Confirm(r.Context(), actor(r), ws, seen, by)
 	switch {

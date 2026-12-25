@@ -341,12 +341,14 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	})
 	backups := ie.NewBackups(ie.BackupConfig{Store: compose.Snapshots{DB: db}, Audit: auditLog, Authz: authz,
 		Vault: vlt, AppVersion: opts.Version})
+	vaultKeys, stopCompacting := compose.VaultKeys(vlt, auditLog, db, backups, a.desktop.UnsealKey, logger)
+	a.closers = append(a.closers, stopCompacting)
 	cfg := api.Config{
 		Logger:         logger,
 		UI:             opts.UI,
 		Auth:           users,
 		Vault:          api.VaultService(vlt),
-		VaultKeys:      compose.VaultKeys(vlt, auditLog, db, backups, a.desktop.UnsealKey, logger),
+		VaultKeys:      vaultKeys,
 		RBAC:           authz,
 		Org:            orgs,
 		Inventory:      inv,
