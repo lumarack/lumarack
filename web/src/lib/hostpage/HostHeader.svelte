@@ -113,6 +113,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    align-content: flex-start;
     gap: var(--space-2) var(--space-3);
     padding: var(--space-3) var(--space-6);
     background: var(--bg-100);

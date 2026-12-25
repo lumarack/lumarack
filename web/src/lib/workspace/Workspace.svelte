@@ -109,7 +109,8 @@
   import type { Action } from './palette-search.svelte';
   import Tree from './Tree.svelte';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
-  import { HostPages, isTabSection, type HostPage, type Section } from '../hostpage/host-pages.svelte';
+  import { HostPages, isTabSection, mixed, owned, shows, type HostPage, type HostTarget, type Section } from '../hostpage/host-pages.svelte';
+  import HostChoice from '../hostpage/HostChoice.svelte';
   import HostHeader from '../hostpage/HostHeader.svelte';
   import HostNav from '../hostpage/HostNav.svelte';
   import HostPageBody from '../hostpage/HostPageBody.svelte';
@@ -192,10 +193,15 @@
   /** The open host pages (R0.16); while one is on show, it takes the place of the tree, the tabs and the detail. */
   const hostPages = new HostPages(api);
   const hostPage = $derived(hostPages.page);
+  /** What is on screen of them: one page, or two side by side (R0.18). */
+  const shownPages = $derived(hostPages.shown);
+  const side = $derived(shownPages.length > 1);
   /** The host page shows the window's tabs of its host: its terminals or its files. */
   const pageTabs = $derived(!!hostPage && isTabSection(hostPage.section));
-  /** The dialog that asks for the sudo password is open. */
-  let askingSudo = $state(false);
+  /** The page whose dialog asks for the sudo password: one host at a time. */
+  let askingSudo = $state<number | null>(null);
+  /** The dialog that chooses a host to open, or one to show beside this page. */
+  let choosingHost = $state<'open' | 'beside' | null>(null);
 
   /** The host just created or duplicated, for its next steps; cleared on dismiss. */
   let created = $state<(CreatedHost & { copyOf?: string; skippedProfiles?: boolean; skippedJumpHost?: boolean }) | null>(null);
@@ -385,13 +391,13 @@
    */
   function showTabs(ws?: string, hostId?: string, kind: PaneKind = 'terminal', endpointId?: string) {
     fleet = null;
-    const page = hostPages.page;
-    if (!page) return;
-    if (page.workspace === ws && page.hostId === hostId && kind !== 'tools' && page.reaches(kind, endpointId)) page.section = kind === 'sftp' ? 'files' : 'terminal';
+    if (!hostPages.page) return;
+    const page = shownPages.find((p) => p.workspace === ws && p.hostId === hostId && kind !== 'tools' && p.reaches(kind, endpointId));
+    if (page) page.section = kind === 'sftp' ? 'files' : 'terminal';
     else hostPages.leave();
   }
 
-  const inSection = (t: TerminalTab) => !!hostPage && hostPage.shows(tabs, t, hostPage.section);
+  const inSection = (t: TerminalTab) => !!hostPage && shows(shownPages, tabs, t, hostPage.section);
   const sectionTabs = $derived(pageTabs ? tabs.tabs.filter(inSection) : []);
   // One of the section's own tabs is in front, whichever closed or was in front elsewhere.
   $effect(() => {
@@ -409,24 +415,51 @@
     void connect(h, { kind, endpointId: page.endpointId });
   }
 
+  /** A terminal or files on the page's host, or on both of two side by side: one tab with a pane for each. */
+  function openOnPages(kind: 'ssh' | 'sftp') {
+    const pages = shownPages.filter((p) => p.endpointId);
+    if (pages.length < 2) {
+      if (pages[0]) openOnPage(pages[0], kind);
+      return;
+    }
+    void openBoth(pages, kind);
+  }
+
+  async function openBoth(pages: HostPage[], kind: 'ssh' | 'sftp') {
+    tabs.notice = '';
+    const key = `${pages.map((p) => p.id).join('+')}:${kind}`;
+    wanted = key;
+    // Each environment as it is now, as for any other open: a host may have become prod.
+    await Promise.all(pages.map((p) => p.tools.prod()));
+    if (destroyed || !active || wanted !== key || dialogOpen() || !pages.every((p) => shownPages.includes(p)) || !canConnect) return;
+    tabs.openGrid(
+      pages.map(({ workspace, hostId, hostName, environment, endpointId, endpoint }) => ({
+        target: { workspace, hostId, hostName, environment, endpointId, endpoint },
+        kind: kind === 'sftp' ? 'sftp' : 'terminal',
+      })),
+      2,
+    );
+    tabs.focusAsks++;
+  }
+
   /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
   async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
     const prod = await page.tools.prod();
-    if (hostPages.page === page && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
   }
 
   function goSection(page: HostPage, section: Section) {
     page.section = section;
-    askingSudo = false;
-    if (isTabSection(section) && page.endpointId && !tabs.tabs.some((t) => page.shows(tabs, t, section))) openOnPage(page, section === 'files' ? 'sftp' : 'ssh');
+    askingSudo = null;
+    if (isTabSection(section) && !tabs.tabs.some((t) => shows(shownPages, tabs, t, section))) openOnPages(section === 'files' ? 'sftp' : 'ssh');
     void tick().then(() => {
       if (!isTabSection(section)) document.querySelector<HTMLElement>(`[data-host-page="${page.id}"]`)?.focus({ preventScroll: true });
       else tabs.focusAsks++;
     });
   }
 
-  /** Opens a host's page: on the SSH endpoint named, else its first one. The name, address and environment are read now. */
-  async function openHostPage(h: { id: string; name: string }, endpointId?: string, workspace = current?.id) {
+  /** What a host's page opens on. The name, address and environment are read now; nothing when they cannot be, or the user moved on. */
+  async function pageTarget(h: { id: string; name: string }, endpointId?: string, workspace = current?.id): Promise<HostTarget | undefined> {
     const ws = workspaces.find((w) => w.id === workspace);
     if (!ws || !canEdit(ws.role)) {
       tabs.notice = 'You cannot connect in this workspace.';
@@ -451,38 +484,80 @@
     }
     const ssh = detail.data.endpoints.filter((e) => e.kind === 'ssh');
     const e = ssh.find((x) => x.id === endpointId) ?? ssh[0];
-    fleet = null;
-    hostPages.open({
+    noteRecent(ws.id, h.id);
+    return {
       workspace: ws.id,
       hostId: h.id,
       hostName: detail.data.host.name,
       environment: (settings.data.environment.value as Environment | null) ?? null,
       endpointId: e?.id ?? '',
       endpoint: e ? addr(e) : '',
-    });
-    noteRecent(ws.id, h.id);
+    };
   }
 
-  // A page that comes to the front: its workspace is the open one, and what
+  /** Opens a host's page: on the SSH endpoint named, else its first one. */
+  async function openHostPage(h: { id: string; name: string }, endpointId?: string, workspace = current?.id) {
+    const target = await pageTarget(h, endpointId, workspace);
+    if (!target) return;
+    fleet = null;
+    hostPages.open(target);
+  }
+
+  /** Shows a host beside the page on show. The page that was there stays in its place. */
+  async function openBeside(h: { id: string; name: string }) {
+    const left = hostPages.page;
+    if (!left) return;
+    const open = hostPages.list.find((p) => p !== left && p.workspace === left.workspace && p.hostId === h.id);
+    if (open) {
+      hostPages.setBeside(left, open);
+      return;
+    }
+    const target = await pageTarget(h, undefined, left.workspace);
+    // The page may have been left or closed meanwhile.
+    if (!target || hostPages.page !== left || target.hostId === left.hostId) return;
+    hostPages.setBeside(left, hostPages.open(target));
+  }
+
+  function hostChosen(h: { id: string; name: string }) {
+    const beside = choosingHost === 'beside';
+    choosingHost = null;
+    // The dialog is gone first: a page opened behind one would be dropped.
+    void tick().then(() => (beside ? openBeside(h) : openHostPage(h)));
+  }
+
+  // Pages that come to the front: their workspace is the open one, and what
   // sudo changed is read again.
   $effect(() => {
-    const page = hostPage;
-    if (!page) return;
+    const pages = shownPages;
+    if (!pages.length) return;
     untrack(() => {
-      askingSudo = false;
-      page.tools.back();
-      // The host may have become prod while its page was open.
-      void page.tools.prod();
+      askingSudo = null;
+      const page = hostPages.page!;
+      for (const p of pages) {
+        p.tools.back();
+        // The host may have become prod while its page was open.
+        void p.tools.prod();
+      }
       const ws = workspaces.find((w) => w.id === page.workspace);
       if (ws && current?.id !== ws.id) void open(ws);
       void tick().then(() => document.querySelector<HTMLElement>(`[data-host-page="${page.id}"]`)?.focus({ preventScroll: true }));
     });
   });
 
+  // Two hosts need room for two: with less, one is on show and the other stays open.
+  onMount(() => {
+    const wide = window.matchMedia?.('(min-width: 68rem)');
+    if (!wide) return;
+    const look = () => (hostPages.narrow = !wide.matches);
+    look();
+    wide.addEventListener?.('change', look);
+    return () => wide.removeEventListener?.('change', look);
+  });
+
   /** Leaves the host page for the tree, the tabs and the detail. */
   async function allHosts() {
     hostPages.leave();
-    askingSudo = false;
+    askingSudo = null;
     await tick();
     document.querySelector<HTMLElement>('.lr-tree [tabindex="0"]')?.focus();
   }
@@ -626,7 +701,7 @@
     const tab = tabs.tabOf(p.id);
     if (!tab) return;
     // A tab with panes of other hosts is not on the host's page.
-    if (hostPage && !hostPage.owns(tabs, tab)) showTabs();
+    if (hostPage && !owned(shownPages, tabs, tab)) showTabs();
     else showTabs(p.workspace, p.hostId, p.kind, p.endpointId);
     tabs.active = tab.id;
     tab.focused = p.id;
@@ -698,7 +773,7 @@
       kind === 'panel' ? isPanelKind(e.kind) : kind === 'vnc' || kind === 'rdp' ? e.kind === kind : e.kind === 'ssh',
     );
     const e = wish?.endpointId ? list.find((x) => x.id === wish.endpointId) : list[0];
-    if (hostPage?.hostId === h.id) fleet = null;
+    if (shownPages.some((p) => p.hostId === h.id)) fleet = null;
     else showTabs();
     if (!kind || !e) {
       drop();
@@ -1109,11 +1184,15 @@
    * used first, then open, favourite and recent hosts, then any other host.
    */
   function newTabItems(): MenuItem[] {
-    const page = pageTabs ? hostPage : null;
-    if (page) {
-      return page.section === 'files'
-        ? [{ id: 'files', label: `New files tab on ${page.hostName}`, icon: FolderOpen, run: () => openOnPage(page, 'sftp') }]
-        : [{ id: 'terminal', label: `New terminal on ${page.hostName}`, icon: Terminal, run: () => openOnPage(page, 'ssh') }];
+    if (pageTabs) {
+      const files = hostPage?.section === 'files';
+      const icon = files ? FolderOpen : Terminal;
+      const kind = files ? 'sftp' : 'ssh';
+      const items: MenuItem[] = shownPages
+        .filter((p) => p.endpointId)
+        .map((p) => ({ id: `new:${p.id}`, label: `${files ? 'New files tab' : 'New terminal'} on ${p.hostName}`, environment: p.environment, icon, run: () => openOnPage(p, kind) }));
+      if (items.length > 1) items.push({ id: 'both', label: 'Both in one tab', icon, separator: true, run: () => openOnPages(kind) });
+      return items;
     }
     const out: MenuItem[] = [];
     const ws = current;
@@ -1496,8 +1575,8 @@
   function tabKey(event: KeyboardEvent) {
     event.preventDefault();
     if (event.code === 'KeyT') {
-      if (hostPage?.endpointId) openOnPage(hostPage, 'ssh');
-      else if (!hostPage) terminalFromSelection();
+      if (hostPage) openOnPages('ssh');
+      else terminalFromSelection();
     }
     // The panes are hidden under the fleet view and most of a host page: nothing acts on them unseen.
     else if (fleet || (hostPage && !focusedPane)) return;
@@ -1675,7 +1754,7 @@
   function suspend() {
     // Another page of Lumarack: the host page is left, and stays open for the way back.
     hostPages.forgetSudo();
-    askingSudo = false;
+    askingSudo = null;
     paletteOpen = false;
     menu = null;
     edit = null;
@@ -1715,9 +1794,9 @@
     const res = await listWorkspaces(api);
     if (destroyed || !active) return;
     if (res.ok) workspaces = res.data;
-    if (hostPages.page) {
-      hostPages.page.tools.back();
-      void hostPages.page.tools.prod();
+    for (const p of shownPages) {
+      p.tools.back();
+      void p.tools.prod();
     }
     const q = new URL(location.href).searchParams;
     const ws = workspaces.find((w) => w.id === q.get('w')) ?? workspaces.find((w) => w.id === current?.id) ?? workspaces[0];
@@ -2373,33 +2452,56 @@
 
 {#snippet tabSection(page: HostPage)}
   {@const files = page.section === 'files'}
-  {@const others = page.mixed(tabs)}
+  {@const others = mixed(shownPages, tabs)}
   {@const front = sectionTabs.find((t) => t.id === tabs.active)}
+  {@const reachable = shownPages.filter((p) => p.endpointId)}
+  {@const empty = sectionTabs.length === 0}
   <div class="section-head">
     <h2 class="heading-2">{files ? 'Files' : 'Terminal'}</h2>
-    <Button disabled={!page.endpointId} disabledReason="This host has no SSH address." onclick={() => openOnPage(page, files ? 'sftp' : 'ssh')}>
-      {files ? 'New files tab' : 'New terminal'}
-    </Button>
-    {#if !files}
-      <Button
-        disabled={!front || !focusedPane || !tabs.canSplit(front)}
-        disabledReason={front ? 'A tab holds at most 8 panes.' : 'Open a terminal first.'}
-        onclick={() => focusedPane && void splitPane(focusedPane, 'right')}>Split</Button
-      >
+    {#if !empty}
+      {#if reachable.length > 1}
+        <MenuButton label={files ? 'New files tab' : 'New terminal'} items={newTabItems} />
+      {:else}
+        <Button disabled={!reachable.length} disabledReason="This host has no SSH address." onclick={() => openOnPages(files ? 'sftp' : 'ssh')}>
+          {files ? 'New files tab' : 'New terminal'}
+        </Button>
+      {/if}
+      {#if !files}
+        <Button
+          disabled={!front || !focusedPane || !tabs.canSplit(front)}
+          disabledReason={front ? 'A tab holds at most 8 panes.' : 'Open a terminal first.'}
+          onclick={() => focusedPane && void splitPane(focusedPane, 'right')}>Split</Button
+        >
+      {/if}
+      <p class="small">{files ? 'Files stay open' : 'Terminals stay connected'} while you use the other sections.</p>
     {/if}
-    <p class="small">{files ? 'Files stay open' : 'Terminals stay connected'} while you use the other sections.</p>
     {#each others as t (t.id)}
       <p class="small">
-        Another tab holds this host, too, with panes of other hosts or over another address.
+        Another tab holds {side ? 'one of these hosts' : 'this host'}, too, with panes of other hosts or over another address.
         <Button variant="ghost" onclick={() => (showTabs(), (tabs.active = t.id))}>Show it</Button>
       </p>
     {/each}
   </div>
-  {#if sectionTabs.length === 0}
+  {#if empty}
     <div class="empty-state">
       <EmptyState icon={files ? FolderOpen : Terminal} text={files ? 'No files open' : 'No terminal open'}>
-        {page.endpointId ? `Open ${files ? 'the files' : 'a terminal'} on ${page.hostName} with the button above.` : 'This host has no SSH address in Lumarack.'}
-        {#if tabs.notice}{tabs.notice}{/if}
+        {#if !reachable.length}
+          {side ? 'These hosts have' : 'This host has'} no SSH address in Lumarack.
+        {:else if files}
+          Browse, copy and edit the files of {reachable.map((p) => p.hostName).join(' and ')}.
+        {:else}
+          A shell on {reachable.map((p) => p.hostName).join(' and ')}. It stays connected while you use the other sections.
+        {/if}
+        {#if tabs.notice}<span class="lr-field__error" role="alert">{tabs.notice}</span>{/if}
+        {#snippet action()}
+          {#if reachable.length}
+            <Button variant="primary" onclick={() => openOnPages(files ? 'sftp' : 'ssh')}>
+              {files ? 'Open files' : 'Open terminal'}{reachable.length > 1 ? ' on both' : ''}
+            </Button>
+          {:else}
+            <Button onclick={() => void addEndpoint({ id: page.hostId, name: page.hostName, folderId: hostFolder(page.hostId) } as Host)}>Add SSH address</Button>
+          {/if}
+        {/snippet}
       </EmptyState>
     </div>
   {/if}
@@ -2421,26 +2523,31 @@
 <!-- A drag that ends anywhere ends the host drag, even if the tree row is gone. -->
 <svelte:window onkeydown={globalKey} ondragend={() => (dragHost = null)} ondrop={() => (dragHost = null)} />
 
-<main class="workspace" class:hosting={!!hostPage} class:tree-closed={hidden.tree} class:detail-closed={hidden.detail} bind:this={grid}>
+<main class="workspace" class:hosting={!!hostPage} class:side class:tree-closed={hidden.tree} class:detail-closed={hidden.detail} bind:this={grid}>
   <!-- A host page covers the workspace: the rest stays mounted, unseen. -->
   {#if hostPage}
     {@const page = hostPage}
     <div class="hp page-head">
-      <OpenHosts pages={hostPages} onBack={() => void allHosts()} />
-      {#key page.id}<HostHeader {page} bind:asking={askingSudo} />{/key}
+      <OpenHosts pages={hostPages} onBack={() => void allHosts()} onAdd={() => (choosingHost = 'open')} onBeside={() => (choosingHost = 'beside')} />
     </div>
-    <div class="hp page-nav"><HostNav {page} hasBmc={null} onGo={(s) => goSection(page, s)} /></div>
+    {#each shownPages as p, i (p.id)}
+      <div class="hp page-title" class:right={i > 0}>
+        <HostHeader page={p} bind:asking={() => askingSudo === p.id, (on) => (askingSudo = on ? p.id : null)} />
+      </div>
+    {/each}
+    <div class="hp page-nav"><HostNav {page} {side} onGo={(s) => goSection(page, s)} /></div>
   {/if}
   {#each hostPages.list as p (p.id)}
     {@const ws = workspaces.find((w) => w.id === p.workspace)}
     {#if ws}
       {@const h = { id: p.hostId, name: p.hostName, folderId: hostFolder(p.hostId) } as Host}
-      <div class="page-body" class:hp={p.id === hostPages.current && !pageTabs}>
+      {@const onShow = shownPages.includes(p)}
+      <div class="page-body" class:hp={onShow && !pageTabs} class:right={side && p === shownPages[1]}>
         <HostPageBody
           page={p}
           workspace={ws}
-          visible={active && p.id === hostPages.current}
-          askSudo={() => (askingSudo = true)}
+          visible={active && onShow}
+          askSudo={() => (askingSudo = p.id)}
           onShowHost={() => void showHostKey(p)}
           onAddEndpoint={() => void addEndpoint(h)}
           onOpenPanel={(e) => void panelFromPage(p, h, e)}
@@ -2555,7 +2662,7 @@
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
   <section class="pane tabs" class:hp={pageTabs} class:open={tabs.tabs.length > 0 || pageTabs} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
-    {#if !hostPage && hostPages.list.length}<OpenHosts pages={hostPages} />{/if}
+    {#if !hostPage && hostPages.list.length}<OpenHosts pages={hostPages} onAdd={() => (choosingHost = 'open')} />{/if}
     {#if pageTabs && hostPage}{@render tabSection(hostPage)}{/if}
     {#if notice}
       {@const n = notice}
@@ -2579,6 +2686,8 @@
       </LayoutBar>
     {/if}
     {#if tabs.tabs.length > 0}
+      <!-- On a host page without a tab of its host only the message is there; the other tabs stay connected, unseen. -->
+      <div class="tabs-area" hidden={pageTabs && sectionTabs.length === 0}>
       {#if macroBarStore && settings.macroBarPlacement === 'top'}
         {@render macroBar(macroBarStore)}
       {/if}
@@ -2587,7 +2696,7 @@
         iconOf={(id) => icons.get(id)}
         hosts={canConnect ? paneHosts : undefined}
         {tabs}
-        shown={active && !fleet && (!hostPage || pageTabs)}
+        shown={active && !fleet && (!hostPage || (pageTabs && sectionTabs.length > 0))}
         only={pageTabs ? inSection : undefined}
         onHostPage={canConnect && !hostPage ? (p) => void openHostPage({ id: p.hostId, name: p.hostName }, p.endpointId, p.workspace) : undefined}
         {isShortcut}
@@ -2611,6 +2720,7 @@
       {#if macroBarStore && settings.macroBarPlacement === 'bottom'}
         {@render macroBar(macroBarStore)}
       {/if}
+      </div>
     {:else if !hostPage}
       <div class="empty-state">
         {#if tabs.notice}<p class="body" role="status">{tabs.notice}</p>{/if}
@@ -2948,6 +3058,10 @@
   {/if}
 {/if}
 
+{#if choosingHost && current}
+  <HostChoice workspace={current.id} pages={hostPages} beside={choosingHost === 'beside'} onChosen={hostChosen} onClose={() => (choosingHost = null)} />
+{/if}
+
 <style>
   .empty-local {
     display: flex;
@@ -2986,10 +3100,15 @@
     grid-template-rows: minmax(0, 1fr);
   }
 
-  /* A host page: its head over the whole width, its sections, and one content. */
+  /* A host page: the open hosts and its head over the whole width, its sections, and one content. */
   .hosting {
     grid-template-columns: 13rem minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  /* Two hosts side by side: each has its own head right above its content. */
+  .hosting.side {
+    grid-template-columns: 13rem minmax(0, 1fr) minmax(0, 1fr);
   }
 
   .hosting > :global(:not(.hp)),
@@ -3002,6 +3121,32 @@
     min-width: 0;
   }
 
+  .page-title {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-width: 0;
+  }
+
+  .side > .page-title {
+    grid-column: 2;
+    display: grid;
+  }
+
+  .side > .page-title.right,
+  .side.hosting > .page-body.right {
+    grid-column: 3;
+    border-left: 4px solid var(--border-200);
+  }
+
+  .page-nav {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .side > .page-nav {
+    grid-row: 2 / 4;
+  }
+
   .page-nav,
   .page-body {
     display: grid;
@@ -3012,7 +3157,19 @@
   .hosting > .page-body,
   .hosting > .tabs {
     grid-column: 2;
-    grid-row: 2;
+    grid-row: 3;
+  }
+
+  .side.hosting > .tabs {
+    grid-column: 2 / 4;
+  }
+
+  .tabs-area {
+    display: contents;
+  }
+
+  .tabs-area[hidden] {
+    display: none;
   }
 
   .section-head {
@@ -3035,13 +3192,13 @@
   @media (max-width: 56rem) {
     .hosting {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-rows: auto auto auto minmax(0, 1fr);
     }
 
     .hosting > .page-body,
     .hosting > .tabs {
       grid-column: 1;
-      grid-row: 3;
+      grid-row: 4;
     }
   }
 
@@ -3157,7 +3314,9 @@
   }
 
   .empty-state {
-    /* Centred in the space under the bars. */
+    /* Centred in the space under the bars, whatever the text. */
+    box-sizing: border-box;
+    max-width: 100%;
     margin: auto;
     padding: var(--space-6);
   }

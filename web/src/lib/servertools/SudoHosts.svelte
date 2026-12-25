@@ -5,13 +5,11 @@
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { errorText, getApi } from '../api';
+  import { getApi } from '../api';
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
-  import EnvironmentTag from '../components/EnvironmentTag.svelte';
-  import Input from '../components/Input.svelte';
-  import type { Environment } from '../types';
-  import { fleetLimit, listFolders, listHosts, subtreeHosts, type Host } from '../workspace/api';
+  import type { PickedHost } from '../hosts/find';
+  import HostPicker from '../hosts/HostPicker.svelte';
   import { allowSudo, failureText, listSudoHosts, type SudoHost } from './api';
 
   let { workspace, admin }: { workspace: string; admin: boolean } = $props();
@@ -22,9 +20,7 @@
   let status = $state('');
   let busy = $state('');
   let choosing = $state(false);
-  let hosts = $state.raw<Host[] | null>(null);
-  let complete = $state(true);
-  let query = $state('');
+  let chosen = $state<PickedHost[]>([]);
   let chooseError = $state('');
 
   async function load() {
@@ -50,35 +46,23 @@
     return '';
   }
 
-  async function choose() {
+  function choose() {
+    chosen = [];
+    chooseError = '';
     choosing = true;
-    query = chooseError = '';
-    hosts = null;
-    complete = true;
-    const folders = await listFolders(api, workspace);
-    if (!folders.ok) {
-      chooseError = errorText(folders);
-      return;
-    }
-    const roots = folders.data.filter((f) => f.parentId === null);
-    const pages = await Promise.all([listHosts(api, workspace, { unfiled: true }, null), ...roots.map((f) => subtreeHosts(api, workspace, f.id))]);
-    const out = new Map<string, Host>();
-    for (const page of pages) {
-      if (!page.ok) {
-        complete = false;
-        continue;
-      }
-      if (page.data.next !== null || page.data.hosts.length >= fleetLimit) complete = false;
-      for (const h of page.data.hosts) out.set(h.id, h);
-    }
-    hosts = [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  const shown = $derived.by(() => {
-    const q = query.trim().toLocaleLowerCase();
-    const have = new Set((allowed ?? []).map((h) => h.id));
-    return (hosts ?? []).filter((h) => !have.has(h.id) && (!q || h.name.toLocaleLowerCase().includes(q))).slice(0, 100);
-  });
+  async function allowChosen() {
+    chooseError = '';
+    for (const h of [...chosen]) {
+      chooseError = await set(h.id, h.name, true);
+      if (chooseError) return;
+      chosen = chosen.filter((c) => c.id !== h.id);
+    }
+    choosing = false;
+  }
+
+  const have = $derived(new Set((allowed ?? []).map((h) => h.id)));
 </script>
 
 <div class="sudo">
@@ -106,7 +90,7 @@
           {/each}
         </ul>
       {/if}
-      <div><Button onclick={() => void choose()}>Allow a host…</Button></div>
+      <div><Button onclick={() => void choose()}>Allow hosts…</Button></div>
     {:else if !error}
       <p class="small muted" role="status">Loading…</p>
     {/if}
@@ -115,28 +99,15 @@
 </div>
 
 {#if choosing}
-  <Dialog title="Allow sudo on a host" onClose={() => (choosing = false)} dirty={false}>
+  <Dialog title="Allow sudo on hosts" onClose={() => !busy && (choosing = false)} dirty={chosen.length > 0} wide>
     <div class="lr-dialog__form">
       <p class="lr-dialog__body">Allow it only where the people who may connect are meant to work as root.</p>
-      <Input label="Search hosts" type="search" bind:value={query} maxlength={64} />
+      <HostPicker {workspace} bind:chosen unfit={(h) => (have.has(h.id) ? 'Allowed already' : '')} />
       {#if chooseError}<p class="lr-field__error" role="alert">{chooseError}</p>{/if}
-      {#if !hosts}
-        {#if !chooseError}<p class="small" role="status">Loading hosts…</p>{/if}
-      {:else}
-        {#if !complete}<p class="small">Not every host is listed here. The host's own page can allow it, too.</p>{/if}
-        <ul class="choose" aria-label="Hosts">
-          {#each shown as h (h.id)}
-            <li>
-              <span class="name">{h.name}</span>
-              <EnvironmentTag environment={(h.environment as Environment | null) ?? null} />
-              <Button aria-label="Allow sudo on {h.name}" disabled={busy !== ''} onclick={async () => (chooseError = await set(h.id, h.name, true))}>Allow</Button>
-            </li>
-          {:else}
-            <li class="small">No host matches.</li>
-          {/each}
-        </ul>
-      {/if}
-      <div class="lr-dialog__actions"><Button onclick={() => (choosing = false)}>Done</Button></div>
+      <div class="lr-dialog__actions">
+        <Button onclick={() => (choosing = false)} disabled={busy !== ''}>Cancel</Button>
+        <Button variant="primary" disabled={!chosen.length || busy !== ''} onclick={() => void allowChosen()}>Allow sudo on {chosen.length === 1 ? '1 host' : `${chosen.length} hosts`}</Button>
+      </div>
     </div>
   </Dialog>
 {/if}
@@ -163,11 +134,6 @@
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-
-  .choose {
-    max-height: 20rem;
-    overflow-y: auto;
   }
 
   li {

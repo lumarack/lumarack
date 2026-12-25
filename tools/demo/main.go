@@ -162,6 +162,9 @@ var (
 	}
 )
 
+// keys is how many host keys are fetched: Lumarack takes 10 a minute.
+const keys = 10
+
 func secret() string { return "demo-" + rand.Text() }
 
 func seed(ctx context.Context, o seedOptions) error {
@@ -268,10 +271,27 @@ func seed(ctx context.Context, o seedOptions) error {
 		if err := c.call(ctx, "POST", at+"/hosts", in, &made); err != nil {
 			return fmt.Errorf("adding %s: %w", h.name, err)
 		}
-		if live && (i < len(example) || i < len(example)+200) {
-			if err := trust(ctx, c, at, made.ID, made.Endpoints[0].ID); err != nil {
-				fmt.Fprintf(os.Stderr, "demo: %s: %v\n", h.name, err)
+		if live && i < keys {
+			for _, e := range made.Endpoints {
+				if e.Kind != "ssh" {
+					continue
+				}
+				if err := trust(ctx, c, at, made.ID, e.ID); err != nil {
+					return fmt.Errorf("the key of %s: %w", h.name, err)
+				}
 			}
+		}
+	}
+	if live {
+		// The saved login may go to these addresses.
+		var waiting struct {
+			Addresses []json.RawMessage `json:"addresses"`
+		}
+		if err := c.call(ctx, "GET", at+"/login-addresses", nil, &waiting); err != nil {
+			return err
+		}
+		if err := c.call(ctx, "POST", at+"/login-addresses/confirm", map[string]any{"addresses": waiting.Addresses, "proof": map[string]string{"password": l.Password}}, nil); err != nil {
+			return err
 		}
 	}
 	fmt.Printf("%d hosts in %s. The login is in %s.\n", len(all), time.Since(start).Round(time.Millisecond), o.save)

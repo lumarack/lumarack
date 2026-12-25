@@ -1,6 +1,7 @@
 // What the sections of the server tools share, in the pane beside a terminal
 // and on the host's page.
 import type { Api, ApiResult } from '../api';
+import type { Environment } from '../types';
 import type { JournalSource, Overview, ToolsTarget } from './api';
 
 /** How what needs root can be done now. */
@@ -22,6 +23,8 @@ export interface ToolsContext {
   api: Api;
   target: ToolsTarget;
   hostName: string;
+  /** As last read, to show; whether a change counts as one on prod is prod's to say. */
+  environment: Environment | null;
   overview: Overview;
   /** Whether the host is prod now; unknown counts as prod. */
   prod: () => Promise<boolean>;

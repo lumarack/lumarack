@@ -117,7 +117,7 @@
 <form class="lr-dialog__form" onsubmit={go}>
   <dl class="st-facts">
     <dt>Host</dt>
-    <dd>{hostName} {#if needsProd}<EnvironmentTag environment="prod" />{/if}</dd>
+    <dd>{hostName} <EnvironmentTag environment={needsProd ? 'prod' : ctx.environment} /></dd>
     <dt>What</dt>
     <dd class="mono-small">{object}</dd>
     <dt>Command</dt>
