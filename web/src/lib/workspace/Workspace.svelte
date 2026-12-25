@@ -875,7 +875,7 @@
       add('new-folder', 'New folder here', () => begin({ mode: 'new-folder', parent: own.id }), { icon: FolderPlus });
     }
     const src = fleetSourceOf(r);
-    if (src && !r.folder?.ancestorOnly) add('fleet', 'Fleet status', () => (fleet = src), { separator: out.length > 0, icon: Activity });
+    if (src && !r.folder?.ancestorOnly) add('fleet', 'Hardware status', () => (fleet = src), { separator: out.length > 0, icon: Activity });
     if (canRunFleet && (h || own || r.kind === 'smart')) add('run', 'Run command…', () => runCommand(r), { separator: !src && out.length > 0, icon: SquareTerminal });
     if (editable && (h || own)) {
       add('rename', 'Rename…', () => renameRow(r), { separator: out.length > 0, icon: Pencil });
@@ -2346,13 +2346,14 @@
       if (r && renamable) out.push({ id: 'move', icon: FolderInput, label: `Move ${kindWord(r)} ${r.label} to…`, run: () => startMove(r) });
     }
     const src = selectedFleet;
-    if (src) out.push({ id: 'fleet', icon: Activity, label: `Show fleet status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
+    if (src) out.push({ id: 'fleet', icon: Activity, label: `Show hardware status of ${src.kind === 'unfiled' ? 'Unfiled' : src.name}`, run: () => (fleet = src) });
     const ws = current;
     const goPage = (href: string) => () => goto(`${href}?${new URLSearchParams({ w: ws!.id })}`);
-    if (ws) out.push({ id: 'overview', label: 'Open the overview of all hosts', icon: pages.overview.icon, run: goPage(pages.overview.href) });
+    if (ws) out.push({ id: 'overview', label: 'Open the host status of all hosts', icon: pages.overview.icon, run: goPage(pages.overview.href) });
     if (ws && ws.role === 'admin' && !ws.limited) out.push({ id: 'alerts', label: 'Open alerts', icon: pages.alerts.icon, run: goPage(pages.alerts.href) });
     if (ws && canRunFleet) out.push({ id: 'schedules', label: 'Open schedules', icon: pages.schedules.icon, run: goPage(pages.schedules.href) });
     if (ws) out.push({ id: 'credentials', label: 'Open credential profiles', icon: KeyRound, run: () => goto(`/credentials?${new URLSearchParams({ w: ws.id })}`) });
+    if (ws) out.push({ id: 'recordings', label: 'Open recordings', icon: pages.recordings.icon, run: goPage(pages.recordings.href) });
     if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
     if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', icon: Radar, run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
@@ -2645,7 +2646,7 @@
 
   {#if fleet && current}
     {@const src = fleet}
-    <section class="pane fleet" aria-label="Fleet status">
+    <section class="pane fleet" aria-label="Hardware status">
       {#key `${current.id}:${src.kind}:${src.kind === 'unfiled' ? '' : src.id}`}
         <Fleet
           workspace={current.id}
@@ -2815,7 +2816,7 @@
       <h2 class="display detail-name">{selected.label}</h2>
       {#if selectedFleet}
         {@const src = selectedFleet}
-        <Button onclick={() => (fleet = src)}>{#snippet icon()}<Activity />{/snippet}Fleet status</Button>
+        <Button onclick={() => (fleet = src)}>{#snippet icon()}<Activity />{/snippet}Hardware status</Button>
       {/if}
       {#if canRunFleet && selected.kind === 'smart'}
         {@const r = selected}

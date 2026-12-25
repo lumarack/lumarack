@@ -309,7 +309,7 @@ describe('command palette', () => {
     start();
     await openPalette();
     const labels = options().map((o) => o.textContent?.trim());
-    expect(labels).toEqual(['Open the overview of all hosts', 'Open credential profiles', 'Export workspace Client A…', 'Switch to dark theme', 'Switch to workspace Client B (viewer)']);
+    expect(labels).toEqual(['Open the host status of all hosts', 'Open credential profiles', 'Open recordings', 'Export workspace Client A…', 'Switch to dark theme', 'Switch to workspace Client B (viewer)']);
   });
 
   it('opens the new host dialog from its action', async () => {

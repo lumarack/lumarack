@@ -445,7 +445,7 @@
 {#if host?.host.notes}<p class="body notes">{host.host.notes}</p>{/if}
 {#if row.kind === 'folder'}<p class="small muted">{hostCount}</p>{/if}
 {#if row.kind === 'folder' && onFleet}
-  <div class="actions"><Button onclick={onFleet}>{#snippet icon()}<Activity />{/snippet}Fleet status</Button></div>
+  <div class="actions"><Button onclick={onFleet}>{#snippet icon()}<Activity />{/snippet}Hardware status</Button></div>
 {/if}
 {#if editable}
   <div class="actions">
