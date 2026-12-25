@@ -340,6 +340,7 @@ const (
 	ToolPacmanUpdates ToolOp = "pacman_updates"
 	ToolPacmanPlan    ToolOp = "pacman_plan"
 	ToolPacmanInstall ToolOp = "pacman_install"
+	ToolSecurity      ToolOp = "security"
 	ToolLogFiles      ToolOp = "log_files"
 	ToolLogFile       ToolOp = "log_file" // path, lines, inode, offset, search
 )
@@ -380,6 +381,7 @@ var toolScripts = map[ToolOp]string{
 	ToolPacmanInstall:   toolPacmanInstall,
 	ToolLogFiles:        toolLogFiles,
 	ToolLogFile:         toolLogFile,
+	ToolSecurity:        toolSecurity,
 }
 
 // Changes reports whether op changes the host, which needs
@@ -399,7 +401,7 @@ func (op ToolOp) AsRoot() bool {
 	switch op {
 	case ToolContainers, ToolContainerLogs, ToolContainerChange, ToolUnitChange, ToolJournal, ToolSystemCron, ToolSudoCheck,
 		ToolCronRuns, ToolUpdateRefresh, ToolUpdateInstall, ToolReboot, ToolPoweroff, ToolLogFiles, ToolLogFile,
-		ToolDnfPlan, ToolDnfRefresh, ToolDnfInstall, ToolZypperPlan, ToolZypperRefresh, ToolZypperInstall, ToolPacmanUpdates, ToolPacmanPlan, ToolPacmanInstall:
+		ToolDnfPlan, ToolDnfRefresh, ToolDnfInstall, ToolZypperPlan, ToolZypperRefresh, ToolZypperInstall, ToolPacmanUpdates, ToolSecurity, ToolPacmanPlan, ToolPacmanInstall:
 		return true
 	}
 	return false

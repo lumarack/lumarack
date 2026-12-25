@@ -223,6 +223,19 @@ export interface UpdateRun {
   /** The package manager updated itself first: more is waiting. */
   again?: boolean;
 }
+/** The answer to one question of the security check. */
+export interface SecurityResult {
+  id: string;
+  state: 'ok' | 'problem' | 'unknown';
+  detail: string;
+  why: string;
+}
+export interface SecurityReport {
+  at: string;
+  system: string;
+  asRoot: boolean;
+  results: SecurityResult[];
+}
 export interface Updates {
   supported: boolean;
   manager: string;
@@ -378,6 +391,8 @@ const isUpdates = (d: unknown): d is Updates =>
   bool(d.canInstall) &&
   bool(d.broken) &&
   isRunState(d.run);
+const isSecurityResult = (v: unknown): v is SecurityResult => isObj(v) && strs(v, 'id', 'detail', 'why') && oneOf(v.state, 'ok', 'problem', 'unknown');
+const isSecurity = (d: unknown): d is SecurityReport => isObj(d) && strs(d, 'at', 'system') && bool(d.asRoot) && listOf(d.results, 100, isSecurityResult);
 const isPlan = (d: unknown): d is Plan => isObj(d) && listOf(d.packages, 2000, isPackage) && str(d.hash) && listOf(d.conflicts, 50, str);
 const isSudoHosts = (d: unknown): d is { hosts: SudoHost[] } =>
   isObj(d) && listOf(d.hosts, 10_000, (v): v is SudoHost => isObj(v) && strs(v, 'id', 'name', 'allowedAt'));
@@ -433,6 +448,7 @@ export const readVitals = (api: Api, t: ToolsTarget) => post(api, t, '/vitals', 
 export const listLogFiles = (api: Api, t: ToolsTarget) => post(api, t, '/files', {}, isLogFiles);
 export const readLogFile = (api: Api, t: ToolsTarget, q: { path: string; lines: number; after: string; search: string }) =>
   post(api, t, '/files/read', q, isLog);
+export const checkSecurity = (api: Api, t: ToolsTarget) => post(api, t, '/security', {}, isSecurity);
 /** fresh asks the servers of a rolling system, as root, and leaves its own list alone. */
 export const listUpdates = (api: Api, t: ToolsTarget, fresh = false) => post(api, t, '/updates', { fresh }, isUpdates);
 export interface PackageChoice {

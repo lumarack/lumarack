@@ -195,6 +195,7 @@ var teamForwarded = []string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/vitals",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files/read",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/security",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/plan",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/sudo/off",

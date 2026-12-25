@@ -37,6 +37,7 @@ type ServerTools interface {
 	LogFiles(ctx context.Context, who servertools.Caller) (servertools.LogFiles, error)
 	LogFile(ctx context.Context, who servertools.Caller, q servertools.LogFileQuery) (servertools.Log, error)
 	Updates(ctx context.Context, who servertools.Caller, fresh bool) (servertools.Updates, error)
+	Security(ctx context.Context, who servertools.Caller) (servertools.SecurityReport, error)
 	PlanUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice) (servertools.Plan, error)
 	RefreshUpdates(ctx context.Context, who servertools.Caller, c servertools.Confirm) error
 	InstallUpdates(ctx context.Context, who servertools.Caller, list []servertools.Choice, hash string, removals bool, c servertools.Confirm) error
@@ -92,6 +93,7 @@ func (h *serverToolHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/vitals", view, h.on(h.vitals))
 	rt.handle("POST "+base+"/files", view, h.on(h.logFiles))
 	rt.handle("POST "+base+"/files/read", view, h.on(h.logFile))
+	rt.handle("POST "+base+"/security", view, h.on(h.security))
 	rt.handle("POST "+base+"/updates", view, h.on(h.updates))
 	rt.handle("POST "+base+"/updates/plan", view, h.on(h.planUpdates))
 	rt.handle("POST "+base+"/updates/refresh", change, h.on(h.refreshUpdates))
@@ -828,6 +830,25 @@ func (h *serverToolHandlers) updates(w http.ResponseWriter, r *http.Request, who
 		"new": u.New, "removed": u.Removed, "listed": stamp(u.Listed), "restart": string(u.Restart), "restartFor": u.RestartFor,
 		"canInstall": u.CanInstall, "broken": u.Broken, "run": map[string]any{"state": u.Run.State, "kind": u.Run.Kind, "exit": u.Run.Exit,
 			"started": u.Run.Started, "ended": u.Run.Ended, "error": u.Run.Error, "packages": u.Run.Packages, "again": u.Run.Again}})
+}
+
+func (h *serverToolHandlers) security(w http.ResponseWriter, r *http.Request, who servertools.Caller) {
+	rep, err := h.s.Security(r.Context(), who)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	type result struct {
+		ID     string `json:"id"`
+		State  string `json:"state"`
+		Detail string `json:"detail"`
+		Why    string `json:"why"`
+	}
+	out := make([]result, 0, len(rep.Results))
+	for _, x := range rep.Results {
+		out = append(out, result{x.ID, string(x.State), x.Detail, x.Why})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"at": stamp(rep.At), "system": rep.System, "asRoot": rep.AsRoot, "results": out})
 }
 
 type choiceJSON struct {

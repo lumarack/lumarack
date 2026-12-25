@@ -119,7 +119,7 @@ func TestServerToolRoutes(t *testing.T) {
 	// A viewer, a member of another workspace and a stranger get nowhere.
 	for _, p := range []string{"", "/containers", "/containers/logs", "/containers/change", "/services", "/services/status",
 		"/services/change", "/journal", "/cron", "/cron/check", "/cron/edit", "/cron/undo", "/cron/system", "/vitals", "/files", "/files/read",
-		"/updates", "/updates/plan", "/updates/refresh", "/updates/install", "/restart", "/shut-down", "/sudo", "/sudo/off"} {
+		"/security", "/updates", "/updates/plan", "/updates/refresh", "/updates/install", "/restart", "/shut-down", "/sudo", "/sudo/off"} {
 		for who, cookie := range map[string]string{"viewer": oh.viewer, "other team": oh.otherTeam, "nobody": ""} {
 			if code, body := post(cookie, p, `{}`); code != http.StatusForbidden && code != http.StatusNotFound && code != http.StatusUnauthorized {
 				t.Errorf("%s on %q: %d %s", who, p, code, body)

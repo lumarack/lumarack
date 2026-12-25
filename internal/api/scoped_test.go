@@ -73,6 +73,7 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/vitals":            "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files":             "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/files/read":        "workspace(view_server_tools).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/security":          "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates":           "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/updates/plan":      "workspace(view_server_tools).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/tools/sudo/off":          "workspace(view_server_tools).scoped(host {host})",

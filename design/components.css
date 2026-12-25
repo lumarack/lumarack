@@ -244,7 +244,7 @@
 @media print {
   body:has(> .lr-printsheet) { color-scheme: light; background: Canvas; }
   body:has(> .lr-printsheet) > :not(.lr-printsheet) { display: none !important; }
-  .lr-printsheet { display: block; color: CanvasText; font-family: var(--font-sans); }
+  .lr-printsheet { display: block; color: CanvasText; font-family: var(--font-sans); overflow-wrap: anywhere; }
 }
 
 /* The text of a paste before it is sent (R0.15): bounded, scrolling. */

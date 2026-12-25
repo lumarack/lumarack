@@ -38,7 +38,11 @@ func TestToolScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range slices.Concat(f.Decls, more.Decls) {
+	third, err := parser.ParseFile(token.NewFileSet(), "tools_security.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range slices.Concat(f.Decls, more.Decls, third.Decls) {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
 			for _, s := range g.Specs {
 				for _, n := range s.(*ast.ValueSpec).Names {

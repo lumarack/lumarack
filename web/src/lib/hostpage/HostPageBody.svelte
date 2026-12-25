@@ -12,6 +12,7 @@
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import ScrollText from '@lucide/svelte/icons/scroll-text';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import type { Section } from './host-pages.svelte';
 
@@ -24,6 +25,7 @@
     { id: 'logs', label: 'Logs', icon: ScrollText, ssh: true },
     { id: 'cron', label: 'Cron', icon: Clock, ssh: true },
     { id: 'updates', label: 'Updates', icon: Archive, ssh: true },
+    { id: 'security', label: 'Security check', icon: ShieldCheck, ssh: true },
     { id: 'bmc', label: 'BMC', icon: Cpu, ssh: false },
   ];
 </script>
@@ -42,6 +44,7 @@
   import { isTabSection, type HostPage } from './host-pages.svelte';
   import Logs from './Logs.svelte';
   import Overview from './Overview.svelte';
+  import Security from './Security.svelte';
   import Updates from './Updates.svelte';
 
   interface Props {
@@ -86,6 +89,8 @@
     <Cron {ctx} />
   {:else if section === 'updates'}
     <Updates {ctx} {page} {visible} />
+  {:else if section === 'security'}
+    <Security {ctx} {page} />
   {/if}
 {/snippet}
 

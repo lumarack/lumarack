@@ -257,7 +257,7 @@ describe('a rolling release', () => {
     await go('Updates');
     await screen.findByText('/etc/pam.d/other.pacnew');
     expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Security/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Security \d/ })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Update everything' }));
     expect(sudoField()).toBeTruthy();
     expect(server.calls.some((c) => c.path.endsWith('/updates/plan'))).toBe(false);
