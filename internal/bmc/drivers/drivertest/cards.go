@@ -15,7 +15,9 @@ import (
 )
 
 // Card is a vendor's fake web panel. It answers what the sources named in
-// the drivers' briefs say, and nothing else: no real card was seen.
+// the drivers' briefs say, and for an iDRAC 9 and a Supermicro what cleaned
+// recordings of two real cards show (R0.19). Its pages (pages.go) take the
+// same steps as the cards' own pages; their scripts are written anew.
 type Card struct {
 	user, password string
 	// proto speaks the vendor's protocol; the card's mu is held.
@@ -23,6 +25,7 @@ type Card struct {
 
 	mu       sync.Mutex
 	sessions map[string]string // cookie value to token
+	redfish  map[string]string // a Supermicro's Redfish sessions, ID to token
 	logins   int
 	logouts  int
 	refuse   string
@@ -48,7 +51,15 @@ func (c *Card) Counts() (logins, logouts, open int) {
 }
 
 // Drop forgets every session, as a restarted card does.
-func (c *Card) Drop() { c.mu.Lock(); defer c.mu.Unlock(); clear(c.sessions) }
+func (c *Card) Drop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.sessions)
+	clear(c.redfish)
+}
+
+// RedfishOpen is the number of open Redfish sessions of a Supermicro.
+func (c *Card) RedfishOpen() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.redfish) }
 
 // Seen returns the requests so far.
 func (c *Card) Seen() []CardRequest {
@@ -64,6 +75,9 @@ func (c *Card) Secrets() []string {
 	var out []string
 	for k, v := range c.sessions {
 		out = append(out, k, v)
+	}
+	for _, v := range c.redfish {
+		out = append(out, v)
 	}
 	return out
 }
@@ -138,7 +152,7 @@ func (c *Card) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func newCard(proto func(*Card, http.ResponseWriter, *http.Request, []byte) bool) *Card {
-	return &Card{user: "root", password: Password, proto: proto, sessions: map[string]string{}}
+	return &Card{user: "root", password: Password, proto: proto, sessions: map[string]string{}, redfish: map[string]string{}}
 }
 
 func write(w http.ResponseWriter, status int, contentType, body string) bool {
@@ -164,7 +178,12 @@ func IDRAC9() *Card {
 			w.WriteHeader(http.StatusFound)
 			return true
 		case r.URL.Path == "/restgui/start.html":
-			return write(w, 200, "text/html", "<title>iDRAC9</title>")
+			return write(w, 200, "text/html", idrac9Login)
+		case r.URL.Path == "/restgui/index.html":
+			return write(w, 200, "text/html", idrac9Panel)
+		case r.URL.Path == "/sysmgmt/2015/bmc/info":
+			// It answers without a session, so it proves nothing.
+			return write(w, 200, "application/json", `{"Attributes":{"iDRACName":"idrac-test"}}`)
 		case r.URL.Path == session && r.Method == http.MethodPost:
 			unquote := func(h string) string { return strings.TrimSuffix(strings.TrimPrefix(r.Header.Get(h), `"`), `"`) }
 			switch c.login(unquote("user"), unquote("password")) {
@@ -185,9 +204,16 @@ func IDRAC9() *Card {
 			setCookie(w, cookie, ck)
 			w.Header().Set(token, tk)
 			return write(w, 201, "application/json", `{"authResult":0}`)
+		case strings.HasPrefix(r.URL.Path, "/redfish/v1"):
+			// The same token under another name; the first one is not looked at.
+			if _, ok := c.session(r, cookie, "X-Auth-Token"); !ok {
+				return write(w, 401, "application/json", `{"error":{}}`)
+			}
+			return write(w, 200, "application/json", `{"ok":true}`)
 		case !strings.HasPrefix(r.URL.Path, "/sysmgmt/"):
 			return false
-		case !ok:
+		case !ok, r.URL.Path == session && r.Method == http.MethodGet:
+			// The session resource cannot be read, not even with a session.
 			return write(w, 401, "application/json", `{"authResult":1}`)
 		case r.URL.Path == session && r.Method == http.MethodDelete:
 			delete(c.sessions, id)
@@ -224,9 +250,13 @@ func IDRAC8() *Card {
 		}
 		switch {
 		case r.URL.Path == "/login.html":
-			return packed("<html><title>Integrated Dell Remote Access Controller 8 - Login</title></html>")
+			return packed(idrac8Login)
+		case r.URL.Path == "/":
+			w.Header().Set("Location", "/login.html")
+			w.WriteHeader(http.StatusFound)
+			return true
 		case r.URL.Path == "/index.html":
-			return packed("<html>the panel</html>")
+			return packed(idrac8Panel)
 		case r.URL.Path == "/data/login" && r.Method == http.MethodPost:
 			f := formOf(body)
 			switch c.login(f["user"], f["password"]) {
@@ -282,6 +312,8 @@ func ILO(generation string) *Card {
 				oem = "Hp"
 			}
 			return write(w, 200, "application/json", fmt.Sprintf(`{"Vendor":"HPE","Oem":{%q:{"Manager":[{"ManagerType":%q,"ManagerFirmwareVersion":"2.72"}]}}}`, oem, generation))
+		case r.URL.Path == "/" || r.URL.Path == "/index.html":
+			return write(w, 200, "text/html", iloPage)
 		case r.URL.Path == "/json/login_session" && r.Method == http.MethodPost && in.Method == "login":
 			switch c.login(in.User, in.Password) {
 			case "":
@@ -310,18 +342,53 @@ func ILO(generation string) *Card {
 }
 
 // Supermicro is a fake X11 or X12 board; redfish is its service root, or ""
-// for a board that has it turned off.
+// for a board with older firmware, whose page does not log in to Redfish.
 func Supermicro(redfish string) *Card {
 	return newCard(func(c *Card, w http.ResponseWriter, r *http.Request, body []byte) bool {
 		const cookie = "SID"
-		const loginPage = `<html>ATEN International<form action="/cgi/login.cgi" method="post"></form></html>`
+		const sessions = "/redfish/v1/SessionService/Sessions"
+		loginPage, menu := smcLogin, smcMenu
+		if redfish == "" {
+			loginPage, menu = smcOldLogin, smcOldMenu
+		}
 		id, ok := c.session(r, cookie, "")
+		rid := ""
+		for k, v := range c.redfish {
+			if v == r.Header.Get("X-Auth-Token") {
+				rid = k
+			}
+		}
+		// The board takes two slashes for one.
+		path := strings.ReplaceAll(r.URL.Path, "//", "/")
 		switch {
 		case r.URL.Path == "/redfish/v1/":
 			if redfish == "" {
 				return write(w, 404, "text/html", "")
 			}
 			return write(w, 200, "application/json", redfish)
+		case path == sessions && r.Method == http.MethodPost && c.refuse == "gone":
+			return write(w, 404, "text/html", "")
+		case path == sessions && r.Method == http.MethodPost && redfish != "":
+			var in struct{ UserName, Password string }
+			_ = json.Unmarshal(body, &in)
+			if c.refuse == "password" || in.UserName != c.user || in.Password != c.password {
+				c.logins++
+				return write(w, 401, "application/json", `{"error":{}}`)
+			}
+			rid := randHex()[:8]
+			c.redfish[rid] = randHex()[:32]
+			w.Header().Set("X-Auth-Token", c.redfish[rid])
+			w.Header().Set("Location", sessions+"/"+rid)
+			return write(w, 201, "application/json", `{"Id":"`+rid+`"}`)
+		case strings.HasPrefix(path, "/redfish/v1/") && redfish != "":
+			switch {
+			case rid == "":
+				return write(w, 401, "application/json", `{"error":{}}`)
+			case r.Method == http.MethodDelete && strings.HasPrefix(path, sessions+"/"):
+				delete(c.redfish, strings.TrimPrefix(path, sessions+"/"))
+				return write(w, 204, "application/json", "")
+			}
+			return write(w, 200, "application/json", `{"ok":true}`)
 		case r.URL.Path == "/":
 			return write(w, 200, "text/html", loginPage)
 		case r.URL.Path == "/cgi/login.cgi":
@@ -340,7 +407,10 @@ func Supermicro(redfish string) *Card {
 			}
 			ck, _ := c.open()
 			setCookie(w, cookie, ck)
-			return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=mainmenu"</script>`)
+			if redfish == "" {
+				return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=mainmenu"</script>`)
+			}
+			return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=topmenu"</script>`)
 		case !strings.HasPrefix(r.URL.Path, "/cgi/"):
 			return false
 		case !ok || r.Header.Get("Referer") == "":
@@ -353,7 +423,9 @@ func Supermicro(redfish string) *Card {
 		case r.Method == http.MethodPost && r.Header.Get("CSRF_TOKEN") != c.sessions[id]:
 			return write(w, 200, "text/html", "refused")
 		case strings.EqualFold(r.URL.Query().Get("url_name"), "topmenu"):
-			return write(w, 200, "text/html", `<script>SmcCsrfInsert ("CSRF_TOKEN", "`+c.sessions[id]+`");</script>`)
+			return write(w, 200, "text/html", strings.Replace(menu, "TOKEN_HERE", c.sessions[id], 1))
+		case r.URL.Query().Get("url_name") == "mainmenu":
+			return write(w, 200, "text/html", strings.Replace(menu, "TOKEN_HERE", c.sessions[id], 1))
 		case r.URL.Query().Get("url_name") == "leak":
 			return write(w, 200, "text/html", "before "+id+" after")
 		}

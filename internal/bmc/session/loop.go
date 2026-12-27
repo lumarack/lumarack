@@ -147,7 +147,7 @@ func (p *Pool) keepAlive(ctx context.Context, e *entry) {
 	switch {
 	case err == nil:
 	case errors.Is(err, drivers.ErrSessionGone):
-		p.dropped(ctx, e)
+		p.dropped(ctx, e, sign{path: "keepalive"})
 	case endReason(err) != "":
 		p.end(ctx, e, endReason(err), false)
 	case fails >= maxKeepAliveFails:
@@ -200,7 +200,7 @@ func (p *Pool) endIf(ctx context.Context, e *entry, reason string, logout bool, 
 		delete(p.live, e.key)
 	}
 	delete(p.draining, e)
-	auth, sc, attaches, started := e.auth, e.sc, e.attaches, e.started
+	auth, sc, attaches, started, why := e.auth, e.sc, e.attaches, e.started, e.sign
 	p.mu.Unlock()
 	e.cancel()
 	if !wasLive {
@@ -227,6 +227,9 @@ func (p *Pool) endIf(ctx context.Context, e *entry, reason string, logout bool, 
 	ev.Details["bmc_session"] = e.id
 	ev.Details["reason"] = reason
 	ev.Details["logout"] = result
+	if why.path != "" {
+		ev.Details["path"], ev.Details["status"] = why.path, why.status
+	}
 	ev.Details["attaches"] = attaches
 	ev.Details["duration_ms"] = p.cfg.Now().Sub(started).Milliseconds()
 	p.append(ctx, ev)

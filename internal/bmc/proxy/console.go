@@ -313,6 +313,30 @@ func canonicalPath(r *http.Request) bool {
 	return c == p || c+"/" == p
 }
 
+// foldSlashes makes one slash of several in r's path. A Supermicro's page
+// asks for such paths (R0.19). The card is sent the folded path too, so what
+// the matchers see is what the card gets (T47). An escaped path stays as it
+// is, and canonicalPath refuses it.
+func foldSlashes(r *http.Request) {
+	if r.URL.RawPath != "" || !strings.Contains(r.URL.Path, "//") {
+		return
+	}
+	u := *r.URL
+	u.Path = oneSlash(u.Path)
+	r.URL = &u
+}
+
+// oneSlash is p with every run of slashes made one.
+func oneSlash(p string) string {
+	var b strings.Builder
+	for i := range len(p) {
+		if p[i] != '/' || i == 0 || p[i-1] != '/' {
+			b.WriteByte(p[i])
+		}
+	}
+	return b.String()
+}
+
 // consoleKind classifies r with up's driver; ConsoleNone without one.
 func consoleKind(up Upstream, r *http.Request) drivers.ConsoleKind {
 	if m, ok := up.(ConsoleMatcher); ok {

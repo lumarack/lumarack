@@ -415,7 +415,7 @@ func TestProxyResponseHeaders(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{"Content-Security-Policy": proxyCSP, "X-Frame-Options": "SAMEORIGIN",
-		"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Content-Type": "text/html", "Etag": `"v1"`,
+		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "Content-Type": "text/html", "Etag": `"v1"`,
 		"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"} {
 		if v := h.Get(k); v != want {
 			t.Errorf("%s = %q, want %q", k, v, want)

@@ -1,8 +1,9 @@
 // Package idrac9 logs in to the web panel of a Dell iDRAC9.
 //
-// It was written from published clients and tried with no real card
-// (docs/tasks/T4.4-idrac9.md lists the sources). What no source says is
-// marked "assumed" below and is the first thing to check with a capture.
+// It was written from published clients (docs/tasks/T4.4-idrac9.md lists the
+// sources) and corrected after a cleaned recording of one card with firmware
+// 7.00 (docs/tasks/R0.19-bmc-logins-keys.md). What neither says is marked
+// "assumed" below.
 package idrac9
 
 import (
@@ -19,11 +20,20 @@ import (
 
 const (
 	pathSession = "/sysmgmt/2015/bmc/session"
+	// pathAlive answers 200 with a session only. The panel never reads the
+	// session resource, which answers 401 even to a live session.
+	pathAlive   = "/sysmgmt/2015/server/privileges"
+	pathStart   = "/restgui/start.html"
+	pathPanel   = "/restgui/index.html"
 	pathConsole = "/sysmgmt/2015/server/vconsole"
 	pathViewer  = "/restgui/vconsole/index.html"
-	tokenHeader = "XSRF-TOKEN" // #nosec G101 -- a header name
-	// placeholder is the token the browser gets. The pool replaces it.
-	placeholder = "lumarack"
+	// The card wants one token under two names: the first for /sysmgmt/ and
+	// /capconsole/, the second for /redfish/.
+	tokenHeader   = "XSRF-TOKEN"   // #nosec G101 -- a header name
+	redfishHeader = "X-Auth-Token" // #nosec G101 -- a header name
+	// placeholder is the token the browser gets, in the form of a real one.
+	// The pool replaces it.
+	placeholder = "00000000000000000000000000000000"
 )
 
 // Driver implements drivers.Driver.
@@ -83,6 +93,7 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 	a := &drivers.Auth{Headers: http.Header{}}
 	if token := r.Header.Get(tokenHeader); token != "" {
 		a.Headers.Set(tokenHeader, token)
+		a.Headers.Set(redfishHeader, token)
 	}
 	result, ok := parse(r.Body)
 	if ok && result == 0 && r.Status < 300 {
@@ -108,10 +119,10 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 	return nil, drivers.ErrBMC
 }
 
-// KeepAlive implements drivers.Driver. Assumed: the session resource, read
-// with the session, counts as a use. Without one it is known to answer 401.
+// KeepAlive implements drivers.Driver. Only a 401 says that the session is
+// gone: older firmware may not know the path at all.
 func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
-	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathSession, a.Headers, nil)
+	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathAlive, a.Headers, nil)
 	switch {
 	case err != nil:
 		return err
@@ -150,16 +161,25 @@ func (Driver) Console(r *http.Request) drivers.ConsoleKind {
 
 // Dropped implements drivers.Driver; the pool confirms it with KeepAlive.
 func (Driver) Dropped(r *http.Request, resp *http.Response) bool {
-	return resp.StatusCode == http.StatusUnauthorized && strings.HasPrefix(drivers.Path(r), "/sysmgmt/")
+	if resp.StatusCode != http.StatusUnauthorized {
+		return false
+	}
+	p := drivers.Path(r)
+	return strings.HasPrefix(p, "/sysmgmt/") || strings.HasPrefix(p, "/redfish/") || strings.HasPrefix(p, "/capconsole/")
 }
 
-// PanelLogin implements drivers.Driver. Assumed: the panel's page goes on
-// with a result of 0 and the token header, whatever was typed.
+// PanelLogin implements drivers.Driver: the login form gets the card's own
+// answer with a placeholder for the token, whatever was typed, and the first
+// pages lead to the dashboard, to which the card's page hands the token in
+// the address.
 func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
-	if r.Method != http.MethodPost || drivers.Path(r) != pathSession {
+	switch p := drivers.Path(r); {
+	case r.Method == http.MethodGet && (p == "/" || p == "/restgui" || p == pathStart):
+		return drivers.GoTo(pathPanel + "?" + placeholder), true
+	case r.Method != http.MethodPost || p != pathSession:
 		return drivers.Answer{}, false
 	}
-	return drivers.Answer{Status: http.StatusOK, ContentType: "application/json", Body: []byte(`{"authResult":0}`),
+	return drivers.Answer{Status: http.StatusCreated, ContentType: "application/json", Body: []byte(`{"authResult":0}`),
 		Header: http.Header{tokenHeader: {placeholder}}}, true
 }
 

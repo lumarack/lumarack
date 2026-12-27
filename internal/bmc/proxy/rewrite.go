@@ -262,7 +262,10 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 func securePanel(h http.Header) {
 	h.Set("Content-Security-Policy", proxyCSP)
 	h.Set("X-Frame-Options", "SAMEORIGIN")
-	h.Set("Referrer-Policy", "no-referrer")
+	// Not no-referrer: a browser would send a form with "Origin: null" and
+	// no Referer, which precheck and older cards refuse (R0.19). Nothing
+	// leaves the panel's own origin.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")

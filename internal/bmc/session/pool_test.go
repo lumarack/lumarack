@@ -104,9 +104,17 @@ func (e *poolEnv) session(t *testing.T, user string) proxy.Session {
 		Ready: rd}
 }
 
+// open opens the BMC side for user, who chooses the card's own login form
+// when Lumarack cannot log in.
 func (e *poolEnv) open(t *testing.T, user string) proxy.Upstream {
 	t.Helper()
-	up, err := e.pool.Open(context.Background(), e.session(t, user))
+	s := e.session(t, user)
+	up, err := e.pool.Open(context.Background(), s)
+	var f *proxy.LoginFailure
+	if errors.As(err, &f) {
+		s.Manual = true
+		up, err = e.pool.Open(context.Background(), s)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

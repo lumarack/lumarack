@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"strings"
 )
 
 const (
@@ -53,6 +54,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == redeemPath {
 		s.redeem(w, r, endpoint)
+		return
+	}
+	if action, ok := strings.CutPrefix(r.URL.Path, actionPrefix); ok && loginActions[action] {
+		s.loginAction(w, r, endpoint, action)
 		return
 	}
 	// An upgrade has its own checks, also before any session (T4.2c).
@@ -235,6 +240,8 @@ func (s *Service) redeem(w http.ResponseWriter, r *http.Request, endpoint string
 	}
 	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: value, Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode})
+	// What an earlier panel stored, such as the token of a login by hand.
+	w.Header().Set("Clear-Site-Data", clearStorage)
 	// A meta refresh from this page makes the first panel request
 	// same-origin, which a redirect chain from the app would not.
 	s.page(w, http.StatusOK, msgConnected, "/")
@@ -281,7 +288,13 @@ var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 // page writes one of the proxy's own pages with its security headers
 // (T23, G6). refresh, when set, is a same-origin path to move on to.
 func (s *Service) page(w http.ResponseWriter, status int, msg, refresh string) {
-	h := w.Header()
+	ownHeaders(w.Header())
+	w.WriteHeader(status)
+	_ = pageTemplate.Execute(w, struct{ Message, Refresh string }{msg, refresh})
+}
+
+// ownHeaders are the security headers of the proxy's own pages.
+func ownHeaders(h http.Header) {
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", pageCSP)
 	h.Set("Referrer-Policy", "no-referrer")
@@ -290,6 +303,4 @@ func (s *Service) page(w http.ResponseWriter, status int, msg, refresh string) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = pageTemplate.Execute(w, struct{ Message, Refresh string }{msg, refresh})
 }

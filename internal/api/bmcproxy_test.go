@@ -57,7 +57,7 @@ func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, er
 func (okUpstreams) DialWebSocket(context.Context, *http.Request) (*websocket.Conn, *http.Response, error) {
 	return nil, nil, errors.New("no WebSocket")
 }
-func (okUpstreams) ResponseHeaders() []string { return nil }
+func (okUpstreams) ResponseHeaders(*http.Request, int) []string { return nil }
 func (okUpstreams) Close(string)              {}
 
 // bmcHarness serves the app and the BMC proxy hosts, with the TLS pin

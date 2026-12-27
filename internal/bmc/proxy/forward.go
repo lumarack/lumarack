@@ -108,11 +108,14 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		return
 	}
 	// Driver matchers compare one spelling of a path (T47).
+	if driverMatched(up) {
+		foldSlashes(r)
+	}
 	if driverMatched(up) && !canonicalPath(r) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return
 	}
-	if s.panelLogout(r.Context(), w, r, ps, up) || s.panelLogin(w, r, up) ||
+	if s.panelLogout(r.Context(), w, r, ps, up) || s.panelLogin(w, r, ps, up) ||
 		s.consolePage(r.Context(), w, r, ps, up) {
 		return
 	}
@@ -155,6 +158,11 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		default:
 			if errors.Is(err, ErrUpstreamEnded) {
 				ps.dropUpstream(up)
+				if r.Method == http.MethodGet && navigation(r) {
+					// Opened anew, or told why it cannot be.
+					s.page(w, http.StatusOK, msgBMCReopen, "/")
+					return
+				}
 			}
 			s.upstreamFailed(w, r, ps, err)
 		}
@@ -174,7 +182,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
 		return
 	}
-	hd, ok := t.downHeader(resp, up.ResponseHeaders(), origin, r.Method == http.MethodHead)
+	hd, ok := t.downHeader(resp, up.ResponseHeaders(r, resp.StatusCode), origin, r.Method == http.MethodHead)
 	if !ok {
 		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
 		return
@@ -294,7 +302,11 @@ func (s *Service) openUpstream(ctx context.Context, ps *session) (up Upstream, e
 			up, err = nil, errUpstreamPanic
 		}
 	}()
-	return s.cfg.Upstreams.Open(ctx, ps.public())
+	pub := ps.public()
+	ps.mu.Lock()
+	pub.Manual = ps.manual
+	ps.mu.Unlock()
+	return s.cfg.Upstreams.Open(ctx, pub)
 }
 
 // dialReasons are the constant reasons of tlslegacy refusals, in order of
@@ -331,7 +343,7 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 		}
 		return
 	}
-	if s.poolFailed(w, err) {
+	if s.poolFailed(w, r, ps, err) {
 		return
 	}
 	for _, d := range dialReasons {

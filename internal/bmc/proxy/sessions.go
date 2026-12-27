@@ -80,7 +80,12 @@ type session struct {
 	mu sync.Mutex
 	// hidden: reserved until its start event is written; rechecks, logout
 	// and lookups skip it.
-	hidden   bool
+	hidden bool
+	// manual: the user chose the card's own login form after the automatic
+	// login failed.
+	manual bool
+	// bounces are the latest times the panel came back to its first page.
+	bounces  []time.Time
 	lastUsed time.Time
 	requests int64
 	inflight int

@@ -35,7 +35,7 @@ func (consoleUpstream) RoundTrip(context.Context, *http.Request) (*http.Response
 func (c consoleUpstream) DialWebSocket(ctx context.Context, _ *http.Request) (*websocket.Conn, *http.Response, error) {
 	return websocket.Dial(ctx, c.echo, &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled})
 }
-func (consoleUpstream) ResponseHeaders() []string { return nil }
+func (consoleUpstream) ResponseHeaders(*http.Request, int) []string { return nil }
 func (consoleUpstream) Close(string)              {}
 
 func (consoleUpstream) Console(r *http.Request) drivers.ConsoleKind {

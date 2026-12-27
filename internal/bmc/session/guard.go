@@ -183,7 +183,7 @@ func (u *upstream) atLogin(r *http.Request) {
 	}
 	u.p.mu.Unlock()
 	if due && u.p.confirmDropped(r.Context(), u.e) {
-		u.p.dropped(r.Context(), u.e)
+		u.p.dropped(r.Context(), u.e, sign{path: r.URL.Path})
 	}
 }
 

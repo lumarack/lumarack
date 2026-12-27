@@ -1,10 +1,14 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +26,8 @@ type Session struct {
 	UserID                          string
 	WorkspaceID, HostID, EndpointID string
 	Ready                           tlslegacy.Ready
+	// Manual asks for the card's own login form, without an automatic login.
+	Manual bool
 }
 
 // Upstreams opens the BMC side of a proxy session (T4.2 to T4.3).
@@ -39,9 +45,9 @@ type Upstream interface {
 	// request: r's URL, Host and headers, with the browser's offered
 	// protocols in Sec-WebSocket-Protocol. Compression is off (T4.2c).
 	DialWebSocket(ctx context.Context, r *http.Request) (*websocket.Conn, *http.Response, error)
-	// ResponseHeaders names extra BMC response headers the browser may
-	// see.
-	ResponseHeaders() []string
+	// ResponseHeaders names extra BMC response headers the browser may see
+	// in the answer to r with the given status.
+	ResponseHeaders(r *http.Request, status int) []string
 	// Close ends the upstream when its proxy session ends.
 	Close(reason string)
 }
@@ -72,7 +78,74 @@ func (d direct) Open(ctx context.Context, s Session) (Upstream, error) {
 type directUpstream struct{ c *http.Client }
 
 func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
-	return u.c.Do(r.WithContext(ctx))
+	login := r.Method == http.MethodPost && loginPath(r) == iloLogin
+	if login {
+		r.Header.Set("Accept-Encoding", "identity")
+	}
+	resp, err := u.c.Do(r.WithContext(ctx))
+	if err == nil && login && resp.StatusCode == http.StatusOK {
+		u.learnKey(r.URL, resp)
+	}
+	return resp, err
+}
+
+// iloLogin is where an iLO's page logs in and out.
+const iloLogin = "/json/login_session"
+
+// tokenLogins are the logins whose answer carries a token in a header that
+// the card's own page reads and sends back: without it nobody can log in by
+// hand. The token goes only to the page of whoever just typed the password,
+// in that one answer (G5, T217). Session cookies always stay here.
+var tokenLogins = map[string]string{
+	"/sysmgmt/2015/bmc/session":           "Xsrf-Token",   // iDRAC 9
+	"/redfish/v1/sessionservice/sessions": "X-Auth-Token", // Supermicro
+}
+
+// loginPath is r's path in the one form the logins are compared in.
+func loginPath(r *http.Request) string {
+	return strings.ToLower(strings.TrimSuffix(oneSlash(r.URL.Path), "/"))
+}
+
+// maxLoginAnswer bounds the answer learnKey reads.
+const maxLoginAnswer = 64 << 10
+
+var iloKey = regexp.MustCompile(`^[0-9A-Fa-f]{32}$`)
+
+// learnKey keeps the session key of an iLO's login answer as the cookie the
+// card expects. The page sets that cookie itself, in the browser, whose
+// cookies never reach a card (T28), so a login by hand would be lost. Only
+// the card's own answer is believed, never a cookie the browser names: a
+// page of another card could have planted that one (T27).
+func (u *directUpstream) learnKey(at *url.URL, resp *http.Response) {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxLoginAnswer))
+	resp.Body = &prefixed{Reader: io.MultiReader(bytes.NewReader(b), &failed{resp.Body, err}), Closer: resp.Body}
+	var a struct {
+		Key string `json:"session_key"`
+	}
+	if err != nil || json.Unmarshal(b, &a) != nil || !iloKey.MatchString(a.Key) || u.c.Jar == nil {
+		return
+	}
+	u.c.Jar.SetCookies(at, []*http.Cookie{{Name: "sessionKey", Value: a.Key, Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode}})
+}
+
+// prefixed is a body whose start was read already.
+type prefixed struct {
+	io.Reader
+	io.Closer
+}
+
+// failed is the rest of a body, or the error its start ended with.
+type failed struct {
+	r   io.Reader
+	err error
+}
+
+func (f *failed) Read(p []byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	return f.r.Read(p)
 }
 
 // DialWebSocket upgrades over the session's pinned client, so the relay's
@@ -85,7 +158,13 @@ func (u *directUpstream) DialWebSocket(ctx context.Context, r *http.Request) (*w
 		Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
 }
 
-func (*directUpstream) ResponseHeaders() []string { return nil }
+// ResponseHeaders implements Upstream: the token of a login that worked.
+func (*directUpstream) ResponseHeaders(r *http.Request, status int) []string {
+	if h := tokenLogins[loginPath(r)]; h != "" && r.Method == http.MethodPost && status >= 200 && status < 300 {
+		return []string{h}
+	}
+	return nil
+}
 
 func (u *directUpstream) Close(string) {
 	if j, ok := u.c.Jar.(*Jar); ok {

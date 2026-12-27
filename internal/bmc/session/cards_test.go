@@ -40,8 +40,9 @@ type cardCase struct {
 }
 
 var cards = []cardCase{
-	{name: "idrac9", driver: "idrac", card: drivertest.IDRAC9, alive: "/sysmgmt/2015/bmc/info", leak: "/sysmgmt/leak",
+	{name: "idrac9", driver: "idrac", card: drivertest.IDRAC9, alive: "/sysmgmt/2015/server/privileges", leak: "/sysmgmt/leak",
 		login: [3]string{"POST", "/sysmgmt/2015/bmc/session", `"authResult":0`}, logout: [2]string{"DELETE", "/sysmgmt/2015/bmc/session"},
+		first: "/restgui/start.html",
 		viewer:   "/restgui/vconsole/index.html",
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "idrac8", driver: "idrac", card: drivertest.IDRAC8, alive: "/data?get=x",
@@ -50,11 +51,11 @@ var cards = []cardCase{
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "ilo5", driver: "ilo", card: func() *drivertest.Card { return drivertest.ILO("iLO 5") }, alive: "/json/overview", leak: "/json/leak",
 		login:    [3]string{"POST", "/json/login_session", `"session_key":"0000`},
-		viewer:   "/irc.html",
+		first: "/", viewer: "/irc.html",
 		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
 	{name: "supermicro", driver: "supermicro", card: func() *drivertest.Card { return drivertest.Supermicro(smcRoot) },
 		alive: "/cgi/url_redirect.cgi?url_name=servh_sensor", leak: "/cgi/url_redirect.cgi?url_name=leak",
-		login: [3]string{"POST", "/cgi/login.cgi", "url_name=mainmenu"}, logout: [2]string{"GET", "/cgi/logout.cgi"},
+		login: [3]string{"POST", "/cgi/login.cgi", "url_name=topmenu"}, logout: [2]string{"GET", "/cgi/logout.cgi"},
 		first: "/", viewer: "/cgi/url_redirect.cgi?url_name=x&URL_NAME=Man_IKVM_html5_bootstrap",
 		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
 }
@@ -117,12 +118,12 @@ func TestCards(t *testing.T) {
 
 			// The panel's own login and logout never reach the card.
 			before := len(card.Seen())
-			if rec := ask(a, tc.login[0], tc.login[1], "typed-by-hand", "User", "typed-by-hand"); rec.Code != http.StatusOK ||
+			if rec := ask(a, tc.login[0], tc.login[1], "typed-by-hand", "User", "typed-by-hand"); rec.Code/100 != 2 ||
 				!strings.Contains(rec.Body.String(), tc.login[2]) {
 				t.Errorf("panel login = %d %s", rec.Code, rec.Body)
 			}
 			if tc.first != "" {
-				if rec := ask(a, "GET", tc.first, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `http-equiv="refresh"`) {
+				if rec := ask(a, "GET", tc.first, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `>Open the panel</a>`) {
 					t.Errorf("first page = %d %s", rec.Code, rec.Body)
 				}
 			}
@@ -260,6 +261,7 @@ func TestCardRefusals(t *testing.T) {
 					t.Errorf("events = %v", got)
 				}
 				card.Refuse("")
+				e.manual(t, a)
 				e.ask(t, a, tc.login[0], tc.login[1], "by-hand")
 				if s := card.Seen(); s[len(s)-1].Body != "by-hand" {
 					t.Error("the card's own form does not work")
@@ -356,7 +358,7 @@ func TestCardDetails(t *testing.T) {
 		e := newCardProxy(t, "idrac", drivertest.IDRAC8())
 		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/index.html", "")
 		// Unpacked on the way, so that it can be searched for the session.
-		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "the panel") {
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "Log out") {
 			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
 		}
 	})

@@ -49,8 +49,7 @@ type detected struct {
 }
 
 // detect returns the driver of family that recognises the BMC of k, or
-// nil when none does or the BMC could not be read: the endpoint is then
-// served by Direct, as if it had no driver (Decision 2). It runs behind
+// a *proxy.LoginFailure when none does or the BMC could not be read. It runs behind
 // the pin (SessionClient refuses an unconfirmed or changed one, G7) and
 // before any credential is read, with no jar and no session, so it sends
 // neither a credential nor a cookie (T31). Concurrent calls for one
@@ -76,10 +75,10 @@ func (p *Pool) detect(ctx context.Context, s proxy.Session, k key, family []driv
 			}
 		}
 		if d != nil && now.Before(d.until) {
-			drv, det, failed := d.drv, d.det, d.failed
+			drv, det, failed, until := d.drv, d.det, d.failed, d.until
 			p.mu.Unlock()
 			if drv == nil {
-				p.auditMiss(ctx, s, k, failed)
+				return nil, det, p.miss(ctx, s, k, failed, until)
 			}
 			return drv, det, nil
 		}
@@ -123,12 +122,13 @@ func (p *Pool) detect(ctx context.Context, s proxy.Session, k key, family []driv
 			close(d.done)
 			d.done = nil
 		}
+		until := d.until
 		p.mu.Unlock()
 		if err != nil {
 			return nil, drivers.Detection{}, err
 		}
 		if drv == nil {
-			p.auditMiss(ctx, s, k, failed)
+			return nil, det, p.miss(ctx, s, k, failed, until)
 		}
 		return drv, det, nil
 	}
@@ -195,13 +195,15 @@ func (p *Pool) runDetect(ctx context.Context, k key, family []drivers.Driver) (d
 	return nil, drivers.Detection{}, false, nil
 }
 
-// auditMiss records that an endpoint with a driver is served without
-// one. Neither reason sent a credential, so both are limited to one
-// event per key and minute.
-func (p *Pool) auditMiss(ctx context.Context, s proxy.Session, k key, failed bool) {
-	reason := "driver_mismatch"
+// miss records that no driver of the family fits the card, and is the
+// refusal the user is shown. Neither reason sent a credential, so both are
+// limited to one event per key and minute.
+func (p *Pool) miss(ctx context.Context, s proxy.Session, k key, failed bool, until time.Time) error {
+	f := &proxy.LoginFailure{Reason: proxy.ReasonOtherCard}
 	if failed {
-		reason = "detect_failed"
+		f.Reason, f.Until = proxy.ReasonUnreadable, until
 	}
-	p.auditLogin(ctx, s, k, "", reason, nil)
+	p.auditLogin(ctx, s, k, "", f.Reason, nil)
+	p.setState(k.state(), proxy.LoginState{Reason: f.Reason, At: p.cfg.Now(), Until: f.Until})
+	return f
 }
