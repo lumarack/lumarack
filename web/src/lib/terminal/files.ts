@@ -69,9 +69,9 @@ export interface FilesTarget {
 const sftpBase = (t: FilesTarget) =>
   `/api/workspaces/${enc(t.workspace)}/hosts/${enc(t.hostId)}/endpoints/${enc(t.endpointId)}/sftp`;
 
-/** Lists a directory; an empty path lists the remote home directory. */
-export async function listFiles(api: Api, t: FilesTarget, path: string): Promise<ApiResult<Listing>> {
-  const res = await api.send('POST', `${sftpBase(t)}/list`, { path }, (d): d is Listing => listingOf(d) !== null);
+/** Lists a directory; an empty path lists the remote home directory. login is the ticket of a typed login. */
+export async function listFiles(api: Api, t: FilesTarget, path: string, login?: string): Promise<ApiResult<Listing>> {
+  const res = await api.send('POST', `${sftpBase(t)}/list`, login ? { path, login } : { path }, (d): d is Listing => listingOf(d) !== null);
   return res.ok ? { ...res, data: listingOf(res.data)! } : res;
 }
 

@@ -255,6 +255,7 @@ describe('NewHostDialog', () => {
 
   it('keeps what was typed when the server refuses the login', async () => {
     const { dialog } = await show('admin', {
+      [`POST ${ws}/credential-profiles/inspect-key`]: { status: 200, body: { type: 'ssh-ed25519', bits: 256, fingerprint: 'SHA256:abc', comment: '', locked: false, opened: true } },
       [`POST ${ws}/hosts`]: { status: 400, body: { error: 'Login: The private key is not valid.', part: 'logins[0]' } },
     });
     await type(field(dialog, 'Name'), 'web-01');
@@ -262,6 +263,7 @@ describe('NewHostDialog', () => {
     await type(field(dialog, 'User name'), 'deploy');
     await fireEvent.change(field(dialog, 'Log in with'), { target: { value: 'paste' } });
     await type(field(dialog, 'Private key'), 'nonsense');
+    await within(dialog).findByText('SHA256:abc');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Create host' }));
     expect(await within(dialog).findByText('The private key is not valid.')).toBeInTheDocument();
     expect(field(dialog, 'Private key')).toHaveValue('nonsense');

@@ -377,7 +377,7 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 		if code == "internal" {
 			h.logger.Error("opening VNC", "err", err)
 		}
-		th.refuse(ctx, conn, code, msg)
+		th.refuseFor(ctx, conn, code, msg, err)
 		return
 	}
 	var fromTarget, toTarget atomic.Int64
@@ -447,7 +447,7 @@ func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live l
 				h.logger.Error("authenticating to VNC", "err", err)
 				code, msg = "internal", "Something went wrong on the server. Check the server log."
 			}
-			th.refuse(ctx, conn, code, msg)
+			th.refuseFor(ctx, conn, code, msg, err)
 			return sshx.EndReason(code)
 		}
 		version = []byte(viewerVersion)

@@ -222,9 +222,7 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		if reason := lt.stopReason(); reason != "" {
 			code, msg = string(reason), "The terminal was closed before it connected."
 		}
-		e := terminalError{Code: code, Message: msg}
-		e.ProfileID, e.Profile = lockedKeyOf(err)
-		h.refuseWith(ctx, conn, e)
+		h.refuseFor(ctx, conn, code, msg, err)
 		return
 	}
 	// How the host is drawn follows what its SSH server says it is.
@@ -276,6 +274,13 @@ func (h *terminalHandlers) finish(term *sshx.Terminal, rec *recording.Recorder, 
 // refuse sends an error message and closes with closeRefused.
 func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, code, msg string) {
 	h.refuseWith(ctx, conn, terminalError{Code: code, Message: msg})
+}
+
+// refuseFor is refuse, naming the locked key that err asks for.
+func (h *terminalHandlers) refuseFor(ctx context.Context, conn *websocket.Conn, code, msg string, err error) {
+	e := terminalError{Code: code, Message: msg}
+	e.ProfileID, e.Profile = lockedKeyOf(err)
+	h.refuseWith(ctx, conn, e)
 }
 
 func (h *terminalHandlers) refuseWith(ctx context.Context, conn *websocket.Conn, e terminalError) {
@@ -500,7 +505,7 @@ func terminalRefusal(err error) (code, msg string) {
 	_, jump := errors.AsType[*sshx.JumpHopError](err)
 	switch {
 	case errors.Is(err, sshx.ErrKeyLocked):
-		return "key_locked", "The SSH key for this host is locked. Enter its passphrase."
+		return "key_locked", "The SSH key for this host, or for a jump host in front of it, is locked. Enter its passphrase once in a terminal of this host."
 	case errors.Is(err, errLoginRefused):
 		return "login_refused", "The host refused this login."
 	case errors.Is(err, errLoginLimit):

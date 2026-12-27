@@ -113,14 +113,14 @@ export class Side {
     return marked.length > 0 ? marked : shown.filter((r) => r.name === this.cursor);
   }
 
-  async load(path: string): Promise<void> {
+  async load(path: string, login?: string): Promise<void> {
     const mine = ++this.#gen;
     const ref = this.ref;
     this.wanted = path;
     this.loading = true;
     let res: ApiResult<{ path: string; rows: Row[]; truncated: boolean }>;
     if (ref.kind === 'host') {
-      const got = await listFiles(this.#api, ref, path);
+      const got = await listFiles(this.#api, ref, path, login);
       res = got.ok ? { ...got, data: { path: got.data.path, rows: got.data.entries.map(rowOfEntry), truncated: got.data.truncated } } : got;
     } else {
       const got = await listLocal(this.#api, ref.id, path);

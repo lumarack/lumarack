@@ -15,7 +15,7 @@
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { errorText, getApi, type SocketTicket } from '../api';
   import { fieldPasteKeys, readClipboard } from '../clipboard';
   import Badge from '../components/Badge.svelte';
@@ -23,6 +23,8 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { getShell } from '../shell';
   import type { Edge, Pane } from '../terminal/tabs.svelte';
+  import SshAskForm from '../credentials/SshAsk.svelte';
+  import { SshAsk } from '../credentials/ssh-ask.svelte';
   import { credentialCodes, hostKeyButton, hostKeyCodes, vncPasswordCodes } from '../terminal/session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import type { Environment } from '../types';
@@ -54,6 +56,7 @@
   const changeLogin = getChangeLogin();
 
   const api = getApi();
+  const ask = untrack(() => new SshAsk(api, { workspace: pane.workspace, hostId: pane.hostId, hostName: pane.hostName, endpointId: pane.endpointId }));
   const desktop = getShell()?.desktop?.() ?? false;
   const webview = getShell()?.webview?.() ?? desktop;
   const uid = $props.id();
@@ -351,6 +354,9 @@
   {:else if failure}
     <div class="ended"><Button onclick={onReconnect}>Reconnect</Button></div>
   {:else if session?.phase === 'closed' && session.ended}
+    {#if session.ended.code === 'key_locked' && session.ended.key}
+      <SshAskForm {ask} code="key_locked" message={session.ended.message} key_={session.ended.key} onRetry={onReconnect} />
+    {/if}
     <div class="ended">
       <p class="small" role="alert">{session.ended.message}</p>
       {#if hostKeyCodes.includes(session.ended.code)}

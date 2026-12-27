@@ -25,7 +25,7 @@
   import Trash from '@lucide/svelte/icons/trash';
   import Upload from '@lucide/svelte/icons/upload';
   import X from '@lucide/svelte/icons/x';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { errorText, getApi } from '../api';
   import { getShell } from '../shell';
   import { saveText, savesInGo } from '../save/save';
@@ -35,6 +35,8 @@
   import EnvironmentTag from '../components/EnvironmentTag.svelte';
   import { crumbs, downloadHref, formatSize, formatTime, sftpChmod, type Row } from './files';
   import { isFile, opens, type Side, type SortKey } from './file-side.svelte';
+  import SshAskForm from '../credentials/SshAsk.svelte';
+  import { askCodes, SshAsk } from '../credentials/ssh-ask.svelte';
   import { credentialCodes, hostKeyButton, hostKeyCodes } from './session.svelte';
 
   interface Props {
@@ -78,6 +80,17 @@
   }: Props = $props();
 
   const api = getApi();
+  /** What is asked for when this host's connection lacks something (R0.19). */
+  const ask = untrack(() => {
+    const r = side.ref;
+    return r.kind === 'host' ? new SshAsk(api, { workspace: r.workspace, hostId: r.hostId, hostName: r.hostName, endpointId: r.endpointId }) : null;
+  });
+  async function retry(login?: string) {
+    await side.load(side.wanted, login);
+    if (side.failure) ask?.drop();
+    else side.notice = (await ask?.connected()) ?? '';
+  }
+
   const native = savesInGo(getShell());
   /** What became of a download that Go saves. */
   let saving = $state('');
@@ -475,6 +488,11 @@
   <div class="body">
     {#if side.failure}
       {@const failure = side.failure}
+      {#if ask && failure.code && askCodes.includes(failure.code)}
+        {#key failure}
+          <SshAskForm {ask} code={failure.code} message={errorText(failure)} key_={failure.kind === 'error' ? failure.key : undefined} onRetry={retry} again="Retry" onShowHost={onShowHostKey} />
+        {/key}
+      {:else}
       <div class="failed">
         <p class="small" role="alert">{errorText(failure)}</p>
         {#if onShowHostKey && failure.code && hostKeyCodes.includes(failure.code)}
@@ -489,6 +507,7 @@
         {/if}
         <Button onclick={() => side.load(side.wanted)}>Retry</Button>
       </div>
+      {/if}
     {/if}
     {#if side.listed}
       {#if side.truncated}

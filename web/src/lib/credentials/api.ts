@@ -19,6 +19,8 @@ export interface Profile {
   comment: string;
   createdAt: string | null;
   rotatedAt: string | null;
+  /** The key keeps its own passphrase, asked for once per start. */
+  keyLocked: boolean;
   /** Goes back with a change, so that it applies only to the login shown (0 when the server sent none). */
   revision: number;
   /** The login before the last change, while it can be put back; never its secret. */
@@ -71,6 +73,7 @@ function profileOf(v: unknown): Profile | null {
     comment: isStr(v.comment) ? v.comment : '',
     createdAt: v.createdAt ?? null,
     rotatedAt: v.rotatedAt ?? null,
+    keyLocked: v.keyLocked === true,
     revision: typeof v.revision === 'number' ? v.revision : 0,
     previous,
   };
@@ -120,6 +123,9 @@ export interface NewProfile {
   username: string;
   /** Empty when the server generates the key. */
   secret?: string;
+  /** Of a key file that has one; keepLocked stores the file still locked with it. */
+  passphrase?: string;
+  keepLocked?: boolean;
   generate?: Generate;
   comment?: string;
 }
@@ -135,7 +141,7 @@ export async function updateProfile(
   api: Api,
   ws: string,
   id: string,
-  change: { name?: string; username?: string; secret?: string; comment?: string; revision?: number },
+  change: { name?: string; username?: string; secret?: string; passphrase?: string; keepLocked?: boolean; comment?: string; revision?: number },
 ) {
   return mapped(await api.send('PATCH', one(ws, id), change, single(profileOf)), (d) => profileOf(d)!);
 }
@@ -162,6 +168,48 @@ export async function profileUsage(api: Api, ws: string, id: string) {
 export async function publicKey(api: Api, ws: string, id: string): Promise<ApiResult<string>> {
   const ok = (d: unknown): d is { publicKey: string } => isObj(d) && isStr(d.publicKey);
   return mapped(await api.send('POST', `${one(ws, id)}/public-key`, {}, ok), (d) => d.publicKey);
+}
+
+/** What a key file shows before it is stored. */
+export interface KeyFile {
+  type: string;
+  bits: number;
+  fingerprint: string;
+  comment: string;
+  /** The file has a passphrase. */
+  locked: boolean;
+}
+
+/** Reads a key file on the server and stores nothing. */
+export async function inspectKey(api: Api, ws: string, secret: string): Promise<ApiResult<KeyFile>> {
+  const ok = (d: unknown): d is KeyFile =>
+    isObj(d) && isStr(d.type) && typeof d.bits === 'number' && isStr(d.fingerprint) && isStr(d.comment) && typeof d.locked === 'boolean';
+  return mapped(await api.send('POST', `${base(ws)}/inspect-key`, { secret }, ok), (d) => ({
+    type: d.type,
+    bits: d.bits,
+    fingerprint: d.fingerprint,
+    comment: d.comment,
+    locked: d.locked,
+  }));
+}
+
+const hostBase = (ws: string, host: string) => `/api/workspaces/${enc(ws)}/hosts/${enc(host)}`;
+
+/** Opens the stored key a host needs with its passphrase, until the app closes, is locked or the user logs out. */
+export const openKey = (api: Api, ws: string, host: string, profileId: string, passphrase: string) =>
+  api.send<undefined>('POST', `${hostBase(ws, host)}/ssh-key/open`, { profileId, passphrase });
+
+export interface TypedLogin {
+  username: string;
+  secretType: SecretType;
+  secret: string;
+  passphrase?: string;
+}
+
+/** Hands over a login for one connection; the answer is the ticket that connection names. */
+export async function typedLogin(api: Api, ws: string, host: string, endpoint: string, login: TypedLogin): Promise<ApiResult<string>> {
+  const ok = (d: unknown): d is { ticket: string } => isObj(d) && isStr(d.ticket) && /^[A-Za-z0-9_-]{43}$/.test(d.ticket);
+  return mapped(await api.send('POST', `${hostBase(ws, host)}/endpoints/${enc(endpoint)}/typed-login`, login, ok), (d) => d.ticket);
 }
 
 const methods = ['passphrase', 'password', 'password_code', 'directory', 'directory_code', 'provider', 'none'] as const;

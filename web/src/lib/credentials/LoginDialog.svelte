@@ -14,7 +14,7 @@
   import { getHost, getSettings, setHostLogin, testLogin, type HostDetail, type LoginChange, type LoginTest as Tried, type Settings } from '../workspace/api';
   import { listProfiles, profileUsage, updateProfile, type Kind, type Profile, type Usage } from './api';
   import HostsUsing from './HostsUsing.svelte';
-  import { consentHolds, draftError, emptyDraft, generating, loginInput, profileText, provenPath } from './login';
+  import { consentHolds, draftError, emptyDraft, forgetSecret, generating, keyError, keyParts, loginInput, profileText, provenPath } from './login';
   import LoginFields from './LoginFields.svelte';
   import LoginTest from './LoginTest.svelte';
   import PublicKeyDialog from './PublicKeyDialog.svelte';
@@ -108,7 +108,7 @@
   function choose(m: Mode) {
     mode = m;
     error = '';
-    draft.secret = '';
+    forgetSecret(draft);
     if (m === 'change' && current) draft.username = current.username;
   }
 
@@ -123,6 +123,7 @@
       username: kind === 'vnc' ? '' : change && fixedUser ? fixedUser : d.username.trim(),
       secretType: d.secretType,
       secret: d.secret,
+      ...(d.secretType === 'private_key' && d.file?.info?.locked ? { passphrase: d.passphrase } : {}),
       // Otherwise the server goes by the stored consent, for the path it was given for.
       ...(needsConsent && consent ? { unverified: true } : {}),
     });
@@ -149,7 +150,7 @@
       error = errorText(res);
       return;
     }
-    draft.secret = '';
+    forgetSecret(draft);
     const message = mode === 'inherit' ? `The ${kindText} login of ${hostName} is ${kind === 'vnc' ? 'no longer stored' : 'inherited now'}.` : `The ${kindText} login of ${hostName} is saved.`;
     if (makes) {
       const id = res.data.resolved.ssh_credential_profile.value;
@@ -170,11 +171,12 @@
     const username = draft.username.trim();
     if (kind !== 'vnc' && !username) error = 'Enter the user name.';
     else if (!draft.secret && username === current.username) error = `Enter the new ${secretWord}.`;
+    else if (draft.secret && current.secretType === 'private_key') error = keyError(draft);
     if (error) return;
     busy = true;
     const res = await updateProfile(api, workspace, current.id, {
       ...(username !== current.username ? { username } : {}),
-      ...(draft.secret ? { secret: draft.secret } : {}),
+      ...(draft.secret ? { secret: draft.secret, ...(current.secretType === 'private_key' ? keyParts(draft) : {}) } : {}),
       ...(current.revision ? { revision: current.revision } : {}),
     });
     busy = false;
@@ -182,13 +184,13 @@
       error = errorText(res);
       return;
     }
-    draft.secret = '';
+    forgetSecret(draft);
     onDone(`${res.data.name} is changed.${res.data.previous ? ` The earlier login can be put back until ${new Date(res.data.previous.expiresAt).toLocaleString()} under Credential profiles.` : ''}`);
   }
 
   function close() {
     if (busy) return;
-    draft.secret = '';
+    forgetSecret(draft);
     onClose();
   }
 
@@ -251,12 +253,13 @@
 
         {#if mode === 'change' && current}
           {#if usage && usage.loginTotal > 1}<HostsUsing {usage} />{/if}
-          <LoginFields {kind} bind:draft fixedType={current.secretType} {fixedUser} />
+          <LoginFields {workspace} {kind} bind:draft fixedType={current.secretType} {fixedUser} />
           {#if fixedUser !== undefined}
             <p class="lr-field__help">The setting "SSH user" gives this host its user name, not the stored login.</p>
           {/if}
         {:else if mode === 'new'}
           <LoginFields
+            {workspace}
             {kind}
             bind:draft
             profiles={others}
@@ -300,7 +303,7 @@
         {/if}
 
         {#if endpoint && (mode === 'change' || (mode === 'new' && !generating(kind, draft)))}
-          <LoginTest of={[mode, draft.username, draft.secretType, draft.secret, consent]} {run} bind:refused={testRefused} />
+          <LoginTest of={[mode, draft.username, draft.secretType, draft.secret, draft.passphrase, consent]} {run} bind:refused={testRefused} />
         {/if}
         {#if testRefused}<p class="lr-dialog__notice">You can still save it, for example when the device gets this password later.</p>{/if}
         {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}

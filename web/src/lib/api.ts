@@ -87,7 +87,19 @@ export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flo
 export type ApiError =
   | { kind: 'unauthorized'; status: 401; message: string; code?: string }
   | { kind: 'throttled'; status: 429; message: string; code?: string; retryAfter: number | null }
-  | { kind: 'error'; status: number; message: string; code?: string; line?: number; column?: number };
+  | { kind: 'error'; status: number; message: string; code?: string; line?: number; column?: number; key?: LockedKey };
+
+/** The stored SSH key whose passphrase a connection asks for (key_locked). */
+export interface LockedKey {
+  id: string;
+  name: string;
+}
+
+export function lockedKeyOf(data: unknown): LockedKey | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const { profileId, profile } = data as { profileId?: unknown; profile?: unknown };
+  return typeof profileId === 'string' && profileId && typeof profile === 'string' ? { id: profileId.slice(0, 64), name: profile.slice(0, 128) } : undefined;
+}
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | ({ ok: false } & ApiError);
 
@@ -356,7 +368,8 @@ export class Api {
     if (status === 429) {
       return { ok: false, kind: 'throttled', status: 429, message, code, retryAfter: parseRetryAfter(retryAfterHeader) };
     }
-    return { ok: false, kind: 'error', status, message, code, ...placeOf(data) };
+    const key = lockedKeyOf(data);
+    return { ok: false, kind: 'error', status, message, code, ...placeOf(data), ...(key ? { key } : {}) };
   }
 
   /**
@@ -593,9 +606,10 @@ export class Api {
    * Opens a terminal WebSocket on this server's API. A browser cannot set
    * headers on an upgrade, so the CSRF token goes as a second subprotocol
    * (never in the URL); the server answers with the terminal protocol only.
+   * login is the ticket of a typed login, also a subprotocol (R0.19).
    * Null without a session token.
    */
-  terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket, extra?: Record<string, string>): WebSocket | null {
+  terminalSocket(path: string, cols: number, rows: number, ticket?: SocketTicket, extra?: Record<string, string>, login?: string): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('terminalSocket: not an API path');
     // A serial terminal's line settings (T10.5b) or the prompt; the server refuses any other key.
     for (const key of Object.keys(extra ?? {})) if (!(socketQueryKeys as readonly string[]).includes(key)) throw new Error('terminalSocket: key not allowed');
@@ -606,6 +620,7 @@ export class Api {
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
     // Desktop (T8.D2): the single-use ticket the loopback listener wants.
     if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);
+    if (login !== undefined) protocols.push(`lumarack.login.${login}`);
     const socket = new WebSocket(url, protocols);
     socket.binaryType = 'arraybuffer';
     return socket;

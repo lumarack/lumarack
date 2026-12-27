@@ -321,6 +321,7 @@ describe('credential profiles', () => {
 
   it('takes a private key in a textarea, cleared after each submit and when the type changes', async () => {
     const server = routes('admin', {
+      [`POST ${base}/inspect-key`]: { status: 200, body: { type: 'ssh-ed25519', bits: 256, fingerprint: 'SHA256:abc', comment: 'ops', locked: false, opened: true } },
       [`POST ${base}`]: [{ status: 400, body: { error: 'The private key must be an unencrypted Ed25519 key.' } }, { status: 201, body: { ...profile, id: 'p2', kind: 'ssh', secretType: 'private_key' } }],
     });
     start();
@@ -337,10 +338,15 @@ describe('credential profiles', () => {
     await fireEvent.input(within(dialog).getByLabelText('Username'), { target: { value: 'deploy' } });
     await fireEvent.input(key, { target: { value: 'KEY-ONE' } });
     await fireEvent.submit(key.form!);
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('private key must be');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('still reading');
+    expect(server.writes().filter((w) => w.path === base)).toHaveLength(0);
+    expect(await within(dialog).findByText('SHA256:abc')).toBeInTheDocument();
+    await fireEvent.submit(key.form!);
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('private key must be'));
     expect(key.value).toBe('');
     expect(server.bodyOf('POST', base)).toMatchObject({ kind: 'ssh', secretType: 'private_key', secret: 'KEY-ONE' });
     await fireEvent.input(key, { target: { value: 'KEY-TWO' } });
+    await within(dialog).findByText('SHA256:abc');
     await fireEvent.submit(key.form!);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.innerHTML).not.toMatch(/KEY-ONE|KEY-TWO|typed-pass/);

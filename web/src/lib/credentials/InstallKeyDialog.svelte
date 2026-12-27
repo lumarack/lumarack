@@ -310,7 +310,7 @@
         </div>
       {:else}
         <Input label="Credential name" required autocomplete="off" maxlength={128} bind:value={name} />
-        <LoginFields kind="ssh" bind:draft fixedUser={plan.username} keyOnly />
+        <LoginFields {workspace} kind="ssh" bind:draft fixedUser={plan.username} keyOnly />
       {/if}
       {#if problem}<p class="lr-field__error" role="alert">{problem}</p>{/if}
       {@render kept()}

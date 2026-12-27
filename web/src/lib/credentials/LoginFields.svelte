@@ -8,9 +8,11 @@
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import type { Kind, Profile, SecretType } from './api';
-  import { generating, maxKeyFile, noManager, sameUser, type LoginDraft } from './login';
+  import KeyFields from './KeyFields.svelte';
+  import { forgetSecret, generating, noManager, sameUser, type LoginDraft } from './login';
 
   interface Props {
+    workspace: string;
     kind: Kind;
     draft: LoginDraft;
     /** The type cannot change: an existing login gets a new secret. */
@@ -22,34 +24,17 @@
     onUse?: (id: string) => void;
     /** Only the choice of the key the server makes: the type of login is fixed by the caller. */
     keyOnly?: boolean;
+    /** For one connection only: nothing is stored, and no key is made. */
+    once?: boolean;
     error?: string;
   }
 
-  let { kind, draft = $bindable(), fixedType, fixedUser, profiles = null, onUse, keyOnly = false, error = '' }: Props = $props();
+  let { workspace, kind, draft = $bindable(), fixedType, fixedUser, profiles = null, onUse, keyOnly = false, once = false, error = '' }: Props = $props();
 
   const uid = $props.id();
   const type = $derived<SecretType>(fixedType ?? (kind === 'ssh' ? draft.secretType : 'password'));
   const making = $derived(!fixedType && generating(kind, draft));
   const similar = $derived(onUse && !fixedType ? sameUser(profiles, kind, draft.username).slice(0, 3) : []);
-  let picker = $state<HTMLInputElement>();
-  let fileError = $state('');
-
-  async function load(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-    fileError = '';
-    if (file.size > maxKeyFile) {
-      fileError = 'That file is too large for a private key.';
-      return;
-    }
-    try {
-      draft.secret = await file.text();
-    } catch {
-      fileError = 'The file could not be read.';
-    }
-  }
 </script>
 
 {#if fixedUser !== undefined}
@@ -75,14 +60,14 @@
       bind:value={() => (draft.secretType === 'password' ? 'password' : draft.source),
       (v) => {
         // What was typed as a password never shows in the key field, nor the other way round.
-        draft.secret = '';
+        forgetSecret(draft);
         draft.secretType = v === 'password' ? 'password' : 'private_key';
         if (v !== 'password') draft.source = v;
       }}
     >
       <option value="password">Password</option>
       <option value="paste">SSH key that exists already</option>
-      <option value="generate">New SSH key, made by Lumarack</option>
+      {#if !once}<option value="generate">New SSH key, made by Lumarack</option>{/if}
     </select>
   </div>
 {/if}
@@ -99,40 +84,32 @@
       Choose RSA only for devices that do not accept Ed25519.
     </p>
   </div>
+{:else if type === 'private_key'}
+  <KeyFields
+    {workspace}
+    bind:draft
+    {once}
+    label={fixedType ? 'New private key' : 'Private key'}
+    invalid={!!error}
+    help={once ? '' : 'Stored encrypted and never shown again in a form.'}
+  />
 {:else}
   <div class="lr-field">
-    <label class="lr-field__label" for="{uid}-secret">{fixedType ? 'New ' : ''}{type === 'private_key' ? (fixedType ? 'private key' : 'Private key') : fixedType ? 'password' : 'Password'}</label>
-    {#if type === 'private_key'}
-      <textarea
-        {...noManager}
-        id="{uid}-secret"
-        class="lr-input lr-input--mono"
-        rows="5"
-        spellcheck="false"
-        autocomplete="off"
-        aria-invalid={error ? 'true' : undefined}
-        aria-describedby="{uid}-secret-help"
-        bind:value={draft.secret}
-      ></textarea>
-      <input bind:this={picker} class="lr-visually-hidden" type="file" tabindex="-1" aria-hidden="true" onchange={load} />
-      <span><Button onclick={() => picker?.click()}>Load from a file…</Button></span>
-    {:else}
-      <input
-        {...noManager}
-        id="{uid}-secret"
-        class="lr-input"
-        type="password"
-        autocomplete="new-password"
-        aria-invalid={error ? 'true' : undefined}
-        aria-describedby="{uid}-secret-help"
-        bind:value={draft.secret}
-      />
-    {/if}
+    <label class="lr-field__label" for="{uid}-secret">{fixedType ? 'New password' : 'Password'}</label>
+    <input
+      {...noManager}
+      id="{uid}-secret"
+      class="lr-input"
+      type="password"
+      autocomplete="new-password"
+      aria-invalid={error ? 'true' : undefined}
+      aria-describedby="{uid}-secret-help"
+      bind:value={draft.secret}
+    />
     <p id="{uid}-secret-help" class="lr-field__help">
-      {#if type === 'private_key'}An Ed25519 or RSA key without a passphrase.{:else if kind === 'vnc'}VNC reads the first 8 characters only.{/if}
-      Stored encrypted and never shown again in a form.
+      {#if kind === 'vnc'}VNC reads the first 8 characters only.{/if}
+      {once ? '' : 'Stored encrypted and never shown again in a form.'}
     </p>
-    {#if fileError}<p class="lr-field__error" role="alert">{fileError}</p>{/if}
   </div>
 {/if}
 {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}

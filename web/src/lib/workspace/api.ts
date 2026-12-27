@@ -242,6 +242,9 @@ export interface LoginInput {
   username?: string;
   secretType?: 'password' | 'private_key';
   secret?: string;
+  /** Of a key file that has one; keepLocked stores the file still locked with it. */
+  passphrase?: string;
+  keepLocked?: boolean;
   generate?: string;
   /** Assign it to the host's folder instead of the host. */
   forFolder?: boolean;
@@ -270,7 +273,7 @@ export function testLogin(
   ws: string,
   host: string,
   endpoint: string,
-  input: { kind: LoginInput['kind']; username: string; secretType: 'password' | 'private_key'; secret: string; unverified?: boolean },
+  input: { kind: LoginInput['kind']; username: string; secretType: 'password' | 'private_key'; secret: string; passphrase?: string; unverified?: boolean },
 ): Promise<ApiResult<LoginTest>> {
   const ok = (d: unknown): d is LoginTest =>
     isObj(d) && (d.result === 'accepted' || d.result === 'refused' || d.result === 'unclear') && isStr(d.message);
