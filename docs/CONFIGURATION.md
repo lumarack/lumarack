@@ -352,7 +352,9 @@ The **Files** pane transfers files between a host and a second side: another hos
 
 ## Virtual media
 
-Members with the `power` permission (operators and admins) can mount an installer or rescue image on a server's BMC from the host detail panel, set a one-time boot from it, and eject it (T9.9). Each System of a BMC endpoint shows a **Virtual media** section under its Redfish status. The slots are read from the BMC with the user's own credential only when the user asks, and every read and action is audited (`vmedia.read`, `vmedia.insert`, `vmedia.eject`, `vmedia.boot`). The BMC fetches the image itself; it is mounted read-only. Virtual media has been tested against a simulated Redfish service only, not on real cards yet (see [SUPPORT.md](SUPPORT.md)).
+**Off by default since 0.19.** A workspace admin turns on **BMC power actions and virtual media** in the settings of the workspace, a folder or a host; those below inherit it. Until then neither power actions through the BMC nor virtual media work, for anybody. Restart and shutdown over SSH are not affected.
+
+Where it is on, members with the `power` permission (operators and admins) can mount an installer or rescue image on a server's BMC from the host detail panel, set a one-time boot from it, and eject it (T9.9). Each System of a BMC endpoint shows a **Virtual media** section under its Redfish status. The slots are read from the BMC with the user's own credential only when the user asks, and every read and action is audited (`vmedia.read`, `vmedia.insert`, `vmedia.eject`, `vmedia.boot`). The BMC fetches the image itself; it is mounted read-only. Virtual media has been tested against a simulated Redfish service only, not on real cards yet (see [SUPPORT.md](SUPPORT.md)).
 
 An image can come from two places:
 
@@ -392,7 +394,7 @@ The listener and `public_host` are added to the addresses a Telnet target may no
 
 ## Opening hosts
 
-Add hosts, folders or an import with **Add** above the host tree. Click a host to select it and see its details; double-click it, or press Enter on it, to open it: a terminal if it has an SSH endpoint, else its BMC panel. A host with both has a button on its row for the panel. The row menu ("…", right-click or Shift+F10) has the other actions, among them **Duplicate** and the favourite star; Space selects a host without opening it. Under **Settings**, **Hosts**, one click can open the host instead, as it did up to 0.13. Viewers can only look.
+Add hosts, folders or an import with **Add** above the host tree. Click a host to select it and see its details; double-click it, or press Enter on it, to open it: a terminal if it has an SSH endpoint, else its BMC panel. A host with both has a button on its row for the panel. The row menu ("…", right-click or Shift+F10) has the other actions, among them **Duplicate** and the favourite star; Space selects a host without opening it. Under **Settings**, **Hosts**, one click can open the host instead, as it did up to 0.13. Viewers can only look. Hosts are listed by name; those named by an IP address come after them, in the order of the numbers.
 
 To change several hosts at once, choose them with Ctrl or Cmd click (Ctrl+Space by keyboard) and use **Edit**: move, tags, environment, credential profiles (admins) or delete. A preview shows what each host would meet; deleting prod hosts asks you to type `prod`.
 
@@ -407,6 +409,16 @@ An admin of the workspace can type a host's login where it is needed: in **New h
 
 - **Install an SSH key:** **Install SSH key…**, in the host's details and its menu, adds the public half of a stored or new key to `~/.ssh/authorized_keys` of the user the host's login belongs to. It uses SFTP and the host's current login, only adds, and refuses links and files that others can write. Then it tries the key on a new connection. Only if the host accepts it can you switch the host to the key; the old login stays saved. For Linux and Unix hosts, one at a time.
 
+- **Key files:** Lumarack reads PuTTY's `.ppk` (versions 2 and 3) and OpenSSH private keys, Ed25519 and RSA from 2048 to 8192 bits, and shows type and fingerprint before you save. A file with a passphrase can be kept in two ways. **Ask for the passphrase once per start** stores the file still locked: Lumarack asks at the first connection that needs it and then uses the key for every host with that login until you lock or close Lumarack, or log out of a server. **Let the vault protect it** opens it once and stores it like every other login. The passphrase itself is never stored. Not readable: DSA and ECDSA keys, the old PEM form with a passphrase, and `.ppk` files made with Argon2d; save such a key again in PuTTYgen with Argon2id.
+- **Alerts, schedules and runs** cannot ask for a passphrase. They say that the key is locked, which does not count as a wrong login. In the desktop app they work as soon as you have opened the key. On a server a schedule can use a key its owner has open at that moment; alerts never do.
+- **No stored login:** a terminal or the Files pane asks for a user name and a password or key, after the host key is confirmed. **Only this time** keeps nothing. An admin of the workspace can also choose **Save for this host** or **Save for the folder**; it is saved after the login worked.
+
+## Host keys
+
+A first connection shows the server's host key in the terminal. A workspace admin compares it and confirms it there; others are told to ask one.
+
+For many hosts, **Add**, **Import host keys…** (workspace admins) takes over the keys another program on your computer already trusts: OpenSSH's `known_hosts`, also with hidden names, an export of PuTTY's `HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\SshHostKeys`, or `MobaXterm.ini`, of which only the host keys are read. You see each host with its fingerprint and confirm. A key that differs from the one Lumarack knows is only listed. Every connection still compares the server's own key.
+
 **A new address or port** may lead to another device. The confirmed host key or certificate is removed, open terminals and panels are closed, and the login, which stays assigned, is sent only after an admin confirms the identity at the new address. The host's details then say whether the device offers the same key as at the old address. A stored VNC password has to be chosen again. Recordings and the audit log keep the address that was used.
 
 **A changed host key or certificate** stops every connection until an admin decides. Compare the fingerprint with the one on the device itself before confirming.
@@ -416,6 +428,8 @@ An admin of the workspace can type a host's login where it is needed: in **New h
 **Settings**, in the menu under your user name, holds what is yours alone: themes and terminal colours, font, cursor and scrollback, copy and paste, what a click on a host does, the folder and environment of a new host, session recovery, reconnect, the macro bar and statistics. A rule of a workspace or of the instance always wins.
 
 Selecting text in a terminal copies it, and the right mouse button pastes; both can be turned off. A program that uses the mouse itself (vim, tmux) gets the clicks: hold Shift to select and to paste. If your browser does not let a page read the clipboard, paste with Ctrl+Shift+V (Cmd+V on a Mac). A paste with line breaks always asks first.
+
+**Shell prompt** has the option **Keep it, in red, after `sudo -i`, `sudo -s` and `sudo su -`**, off by default. On SSH hosts that show the Lumarack prompt, where you and root use bash, the root shell then has it, too. For this the command that sudo runs gets longer, and sudo's log on the host shows it, with a check before it. Where sudo's rules do not allow the longer command, exactly what you typed runs. If sudo is set to ask every time (`timestamp_timeout=0`), it asks twice.
 
 The search box at the top finds a setting by its name, its explanation or its section. Under **Hosts** you can hide recent hosts and favourites in the host tree and clear the recent hosts. A paste with line breaks shows its text first, and you can change it there.
 

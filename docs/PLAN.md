@@ -512,9 +512,9 @@ Fixes, simpler screens, measured speed and documentation, no big new feature, as
 
 The findings of the first real BMC cards and of daily use with about 600 hosts, as one branch, one PR and one release (`docs/tasks/R0.19-bmc-logins-keys.md`, which holds the decisions and the progress). Security threats T217–T224 (`docs/THREAT_MODEL.md` section 6.24).
 
-- [ ] R0.19A BMC panels: login by hand and by Lumarack on iDRAC 9, iDRAC 8, Supermicro and iLO, the reason when it fails, Open directly, power actions and virtual media off by default
-- [ ] R0.19B SSH keys and logins: import of `.ppk` and OpenSSH keys, the passphrase once per start, a login asked for in the terminal, host keys for many hosts, the prompt in a root shell
-- [ ] R0.19C Host list and desktop app: a renewed session without an error, order of hosts, menu in the search, the strip of open hosts, 1,000 hosts
+- [x] R0.19A BMC panels: login by hand and by Lumarack on iDRAC 9, iDRAC 8, Supermicro and iLO, the reason when it fails, Open directly, power actions and virtual media off by default
+- [x] R0.19B SSH keys and logins: import of `.ppk` and OpenSSH keys, the passphrase once per start, a login asked for in the terminal, host keys for many hosts, the prompt in a root shell
+- [x] R0.19C Host list and desktop app: a renewed session without an error, order of hosts, menu in the search, the strip of open hosts, 1,000 hosts
 
 ### What still blocks 1.0
 
