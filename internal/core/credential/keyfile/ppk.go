@@ -170,7 +170,7 @@ func readPPK(data []byte) (*File, error) {
 	if pub.Type() != p.algorithm {
 		return nil, ErrDamaged
 	}
-	return &File{Format: "ppk" + version, Locked: locked, Comment: p.comment, public: pub, open: p.open}, nil
+	return &File{Format: "ppk" + version, Locked: locked, Comment: p.comment, public: pub, open: p.open, copies: [][]byte{p.private}}, nil
 }
 
 // readArgon reads how version 3 derives its keys, and bounds it.

@@ -276,6 +276,9 @@ func (p *Pool) Close(ctx context.Context) {
 	case <-ctx.Done():
 		p.cfg.Logger.Error("BMC logins still running at shutdown")
 	}
+	if d, ok := p.cfg.Direct.(interface{ Close(ctx context.Context) }); ok {
+		d.Close(ctx)
+	}
 }
 
 // event is a bmc.session event. It never holds a credential, a BMC

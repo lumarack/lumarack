@@ -61,28 +61,94 @@ type Clients interface {
 // Direct returns the upstreams of T4.2: one pinned client per proxy
 // session with its own cookie jar in memory, and no BMC login; the user
 // signs in on the BMC's own page through the proxy.
-func Direct(c Clients) Upstreams { return direct{c} }
+func Direct(c Clients) Upstreams { return &direct{clients: c} }
 
-type direct struct{ clients Clients }
+type direct struct {
+	clients Clients
+	// ending counts the logouts that are on their way to a card.
+	ending sync.WaitGroup
+}
 
-func (d direct) Open(ctx context.Context, s Session) (Upstream, error) {
+// Close waits, at shutdown, for the logouts of sessions that ended.
+func (d *direct) Close(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		d.ending.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (d *direct) Open(ctx context.Context, s Session) (Upstream, error) {
 	c, err := d.clients.Client(ctx, s.UserID, s.WorkspaceID, s.HostID, s.EndpointID,
 		tlslegacy.ClientConfig{MaxBodyBytes: maxResponseBytes})
 	if err != nil {
 		return nil, err
 	}
 	c.Jar = NewJar(s.Ready.Address)
-	return &directUpstream{c: c}, nil
+	return &directUpstream{c: c, ending: &d.ending}, nil
 }
 
-type directUpstream struct{ c *http.Client }
+type directUpstream struct {
+	c      *http.Client
+	ending *sync.WaitGroup
+
+	mu sync.Mutex
+	// logout ends the card's session of the last login by hand: what the
+	// browser was told of it is worth nothing after that (T217).
+	logout *http.Request
+}
+
+// cardLogout bounds the logout of a login by hand.
+const cardLogout = 10 * time.Second
+
+// remember keeps how the card's session of a login that worked is ended.
+func (u *directUpstream) remember(at *url.URL, resp *http.Response) {
+	path := loginPath(&http.Request{URL: at})
+	h := tokenLogins[path]
+	token := resp.Header.Get(h)
+	if h == "" || token == "" || resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return
+	}
+	end := *at
+	end.RawQuery = ""
+	if h == "X-Auth-Token" {
+		// Redfish names the session it made; only its last part is taken.
+		loc, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			return
+		}
+		p := strings.TrimSuffix(loc.Path, "/")
+		id := p[strings.LastIndex(p, "/")+1:]
+		if !redfishID.MatchString(id) {
+			return
+		}
+		end.Path = strings.TrimSuffix(end.Path, "/") + "/" + id
+	}
+	u.endWith(&http.Request{Method: http.MethodDelete, URL: &end, Host: end.Host, Header: http.Header{h: {token}}})
+}
+
+var redfishID = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+
+func (u *directUpstream) endWith(r *http.Request) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.logout = r
+}
 
 func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
 	login := r.Method == http.MethodPost && loginPath(r) == iloLogin
 	if login {
 		r.Header.Set("Accept-Encoding", "identity")
 	}
+	at := *r.URL
 	resp, err := u.c.Do(r.WithContext(ctx))
+	if err == nil && r.Method == http.MethodPost {
+		u.remember(&at, resp)
+	}
 	if err == nil && login && resp.StatusCode == http.StatusOK {
 		u.learnKey(r.URL, resp)
 	}
@@ -101,8 +167,12 @@ var tokenLogins = map[string]string{
 	"/redfish/v1/sessionservice/sessions": "X-Auth-Token", // Supermicro
 }
 
-// loginPath is r's path in the one form the logins are compared in.
+// loginPath is r's path in the one form the logins are compared in, or "" for
+// one with escapes, which a card may read as another.
 func loginPath(r *http.Request) string {
+	if r.URL.RawPath != "" {
+		return ""
+	}
 	return strings.ToLower(strings.TrimSuffix(oneSlash(r.URL.Path), "/"))
 }
 
@@ -127,6 +197,11 @@ func (u *directUpstream) learnKey(at *url.URL, resp *http.Response) {
 	}
 	u.c.Jar.SetCookies(at, []*http.Cookie{{Name: "sessionKey", Value: a.Key, Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode}})
+	body := `{"method":"logout","session_key":"` + a.Key + `"}`
+	end := *at
+	end.RawQuery = ""
+	u.endWith(&http.Request{Method: http.MethodPost, URL: &end, Host: end.Host, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))})
 }
 
 // prefixed is a body whose start was read already.
@@ -166,10 +241,29 @@ func (*directUpstream) ResponseHeaders(r *http.Request, status int) []string {
 	return nil
 }
 
+// Close drops the cookies and logs out a login by hand.
 func (u *directUpstream) Close(string) {
+	c := *u.c
 	if j, ok := u.c.Jar.(*Jar); ok {
-		j.Clear()
+		c.Jar = j.take()
 	}
+	u.mu.Lock()
+	r := u.logout
+	u.logout = nil
+	u.mu.Unlock()
+	if r == nil {
+		return
+	}
+	u.ending.Add(1)
+	go func() {
+		defer u.ending.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), cardLogout)
+		defer cancel()
+		// A card that does not answer ends the session by its own timeout.
+		if resp, err := c.Do(r.WithContext(ctx)); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
 }
 
 // Bounds on a session's cookie jar.
@@ -280,6 +374,15 @@ func (j *Jar) Values() []string {
 	for _, c := range j.cookies {
 		out = append(out, c.Value)
 	}
+	return out
+}
+
+// take returns a jar with j's cookies, which j loses.
+func (j *Jar) take() *Jar {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := &Jar{host: j.host, cookies: j.cookies}
+	j.cookies = map[string]*http.Cookie{}
 	return out
 }
 

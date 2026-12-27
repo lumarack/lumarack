@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"golang.org/x/crypto/ssh"
 
@@ -53,6 +54,7 @@ type KnownHost struct {
 	Fingerprint      string
 	OtherFingerprint string // the confirmed or seen one, for KnownDiffers
 	key              ssh.PublicKey
+	profile, jump    *string
 }
 
 // KnownPlan is what a file would change.
@@ -71,50 +73,38 @@ type KnownChoice struct{ EndpointID, Fingerprint string }
 // (trust_host_keys). Nothing is stored.
 func (s *Service) PlanKnownHosts(ctx context.Context, actorID, workspaceID string, file []byte) (KnownPlan, error) {
 	if err := s.authorize(ctx, actorID, rbac.PermTrustHostKeys, workspaceID); err != nil {
-		return KnownPlan{}, s.auditFailure(ctx, newEvent(ActionHostKeyImport, actorID, workspaceID, "workspace:"+auditID(workspaceID)), err)
+		ev := newEvent(ActionHostKeyImport, actorID, workspaceID, "")
+		ev.Target = "workspace:" + auditID(workspaceID)
+		return KnownPlan{}, s.auditFailure(ctx, ev, err)
 	}
-	p, err := planKnown(ctx, s.db, workspaceID, file)
-	if err != nil {
-		return KnownPlan{}, err
-	}
-	for i := range p.Hosts {
-		_, r, err := s.inv.HostSettings(ctx, workspaceID, p.Hosts[i].HostID)
-		if errors.Is(err, inventory.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return KnownPlan{}, fmt.Errorf("resolving settings: %w", err)
-		}
-		if r.JumpHost.Value == nil {
-			continue
-		}
-		p.Hosts[i].Via = "a jump host"
-		if hv, _, err := s.inv.Host(ctx, workspaceID, *r.JumpHost.Value); err == nil {
-			p.Hosts[i].Via = hv.Name
-		}
-	}
-	return p, nil
+	return s.planKnown(ctx, workspaceID, file)
 }
 
 // ConfirmKnownHosts confirms the chosen keys of a file (trust_host_keys). The
 // file is read again: only a key that is still new, with the fingerprint that
 // was shown, is confirmed. It returns how many were.
 func (s *Service) ConfirmKnownHosts(ctx context.Context, actorID, workspaceID string, file []byte, chosen []KnownChoice) (int, error) {
-	ev := newEvent(ActionHostKeyImport, actorID, workspaceID, "workspace:"+auditID(workspaceID))
+	ev := newEvent(ActionHostKeyImport, actorID, workspaceID, "")
+	ev.Target = "workspace:" + auditID(workspaceID)
+	if err := s.authorize(ctx, actorID, rbac.PermTrustHostKeys, workspaceID); err != nil {
+		return 0, s.auditFailure(ctx, ev, err)
+	}
+	if len(chosen) > maxKnownHosts {
+		return 0, s.auditFailure(ctx, ev, ErrToolInput)
+	}
+	want := make(map[string]string, len(chosen))
+	for _, c := range chosen {
+		want[c.EndpointID] = c.Fingerprint
+	}
+	// Reading and comparing takes time, so it is done before the transaction,
+	// which only looks whether anything changed since.
+	p, err := s.planKnown(ctx, workspaceID, file)
+	if err != nil {
+		return 0, s.auditFailure(ctx, ev, err)
+	}
 	n := 0
-	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
+	err = s.write(ctx, &ev, func(tx *sql.Tx) error {
 		if err := s.authorize(ctx, actorID, rbac.PermTrustHostKeys, workspaceID); err != nil {
-			return err
-		}
-		if len(chosen) > maxKnownHosts {
-			return ErrToolInput
-		}
-		want := make(map[string]string, len(chosen))
-		for _, c := range chosen {
-			want[c.EndpointID] = c.Fingerprint
-		}
-		p, err := planKnown(ctx, tx, workspaceID, file)
-		if err != nil {
 			return err
 		}
 		at := s.now().UTC().Format(timeFormat)
@@ -122,19 +112,28 @@ func (s *Service) ConfirmKnownHosts(ctx context.Context, actorID, workspaceID st
 			if h.State != KnownNew || want[h.EndpointID] != h.Fingerprint {
 				continue
 			}
-			// A key seen at the host goes only if it is this one.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ssh_host_keys (endpoint_id, pinned_type, pinned_key, pinned_fingerprint, pinned_at, pinned_by)
-				VALUES (?, ?, ?, ?, ?, ?)
+			// The address is still the one the file named, no key was confirmed,
+			// and none was seen but this one.
+			res, err := tx.ExecContext(ctx, `INSERT INTO ssh_host_keys (endpoint_id, pinned_type, pinned_key, pinned_fingerprint, pinned_at, pinned_by)
+				SELECT e.id, ?1, ?2, ?3, ?4, ?5 FROM endpoints e JOIN hosts h ON h.id = e.host_id
+				WHERE e.id = ?6 AND h.workspace_id = ?7 AND e.kind = 'ssh' AND e.address = ?8 AND e.port = ?9
 				ON CONFLICT (endpoint_id) DO UPDATE SET pinned_type = excluded.pinned_type, pinned_key = excluded.pinned_key,
 					pinned_fingerprint = excluded.pinned_fingerprint, pinned_at = excluded.pinned_at, pinned_by = excluded.pinned_by,
 					pending_type = NULL, pending_key = NULL, pending_fingerprint = NULL, observed_at = NULL, observed_by = NULL, pending_via = NULL
-				WHERE pinned_key IS NULL`,
-				h.EndpointID, h.Type, h.key.Marshal(), h.Fingerprint, at, actorID); err != nil {
+				WHERE pinned_key IS NULL AND (pending_key IS NULL OR pending_key = excluded.pinned_key OR pending_type <> excluded.pinned_type)`,
+				h.Type, h.key.Marshal(), h.Fingerprint, at, actorID, h.EndpointID, workspaceID, h.Address, h.Port)
+			if err != nil {
 				return fmt.Errorf("pinning host key: %w", err)
+			}
+			if done, err := res.RowsAffected(); err != nil {
+				return fmt.Errorf("pinning host key: %w", err)
+			} else if done == 0 {
+				continue
 			}
 			one := newEvent(ActionHostKeyConfirm, actorID, workspaceID, h.EndpointID)
 			one.Details["host"], one.Details["fingerprint"], one.Details["key_type"] = auditID(h.HostID), h.Fingerprint, h.Type
 			one.Details["from_file"] = p.Format
+			one.Details["ssh_credential_profile"], one.Details["jump_host"] = h.profile, h.jump
 			if err := s.audit.AppendTx(ctx, tx, one); err != nil {
 				return fmt.Errorf("writing audit event: %w", err)
 			}
@@ -149,11 +148,44 @@ func (s *Service) ConfirmKnownHosts(ctx context.Context, actorID, workspaceID st
 	return n, nil
 }
 
+// planKnown is matchKnown with the jump host and login of each host.
+func (s *Service) planKnown(ctx context.Context, workspaceID string, file []byte) (KnownPlan, error) {
+	p, err := matchKnown(ctx, s.db, workspaceID, file)
+	if err != nil {
+		return KnownPlan{}, err
+	}
+	names := map[string]string{}
+	for i := range p.Hosts {
+		h := &p.Hosts[i]
+		_, r, err := s.inv.HostSettings(ctx, workspaceID, h.HostID)
+		if errors.Is(err, inventory.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return KnownPlan{}, fmt.Errorf("resolving settings: %w", err)
+		}
+		h.profile, h.jump = r.SSHCredentialProfile.Value, r.JumpHost.Value
+		if h.jump == nil {
+			continue
+		}
+		name, ok := names[*h.jump]
+		if !ok {
+			name = "a jump host"
+			if hv, _, err := s.inv.Host(ctx, workspaceID, *h.jump); err == nil {
+				name = hv.Name
+			}
+			names[*h.jump] = name
+		}
+		h.Via = name
+	}
+	return p, nil
+}
+
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func planKnown(ctx context.Context, q querier, workspaceID string, file []byte) (KnownPlan, error) {
+func matchKnown(ctx context.Context, q querier, workspaceID string, file []byte) (KnownPlan, error) {
 	f, err := knownkeys.Read(file)
 	if err != nil {
 		return KnownPlan{}, err
@@ -186,7 +218,7 @@ func planKnown(ctx context.Context, q querier, workspaceID string, file []byte) 
 	if err := rows.Err(); err != nil {
 		return KnownPlan{}, fmt.Errorf("reading endpoints: %w", err)
 	}
-	found, err := f.Find(places)
+	found, err := f.Find(ctx, places)
 	if err != nil {
 		return KnownPlan{}, err
 	}
@@ -207,7 +239,7 @@ func (h *KnownHost) judge(f knownkeys.Found, pinned, pending keySlot) {
 	show := func(state string, k ssh.PublicKey) {
 		h.State, h.key, h.Type, h.Fingerprint = state, k, k.Type(), ssh.FingerprintSHA256(k)
 	}
-	byType := map[string]ssh.PublicKey{}
+	byType := map[string][]ssh.PublicKey{}
 	twice := false
 	for _, k := range f.Keys {
 		for _, r := range f.Revoked {
@@ -216,19 +248,18 @@ func (h *KnownHost) judge(f knownkeys.Found, pinned, pending keySlot) {
 				return
 			}
 		}
-		if checkKey(k) != nil {
-			continue
+		if checkKey(k) == nil {
+			byType[k.Type()] = append(byType[k.Type()], k)
+			twice = twice || len(byType[k.Type()]) > 1
 		}
-		twice = twice || byType[k.Type()] != nil
-		byType[k.Type()] = k
 	}
 	for _, s := range []keySlot{pinned, pending} {
-		k := byType[s.Type]
-		if s.key == nil || k == nil || twice {
+		ks := byType[s.Type]
+		if s.key == nil || len(ks) == 0 {
 			continue
 		}
-		if !keysEqual(s.key, k.Marshal()) {
-			show(KnownDiffers, k)
+		if !slices.ContainsFunc(ks, func(k ssh.PublicKey) bool { return keysEqual(s.key, k.Marshal()) }) {
+			show(KnownDiffers, ks[0])
 			h.OtherFingerprint = s.Fingerprint
 			return
 		}
@@ -243,8 +274,8 @@ func (h *KnownHost) judge(f knownkeys.Found, pinned, pending keySlot) {
 	}
 	// The type a connection asks for first.
 	for _, t := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSA} {
-		if k := byType[t]; k != nil {
-			show(KnownNew, k)
+		if ks := byType[t]; len(ks) > 0 {
+			show(KnownNew, ks[0])
 			return
 		}
 	}

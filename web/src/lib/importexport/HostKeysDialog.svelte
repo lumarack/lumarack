@@ -18,8 +18,10 @@
 
   const api = getApi();
   const uid = $props.id();
-  /** Rows drawn of each group; all of them are counted and confirmed. */
+  /** Rows drawn of the lists that only inform. */
   const shown = 300;
+  /** Keys offered at once. Every one of them is drawn: none is confirmed that was not on the list. */
+  const atOnce = 2000;
 
   let content = '';
   let plan = $state.raw<KnownPlan | null>(null);
@@ -30,7 +32,8 @@
   let gen = 0;
 
   const of = (...states: KnownState[]) => plan?.hosts.filter((h) => states.includes(h.state)) ?? [];
-  const fresh = $derived(of('new'));
+  const allNew = $derived(of('new'));
+  const fresh = $derived(allNew.slice(0, atOnce));
   const chosen = $derived(fresh.filter((h) => !left.has(h.endpointId)));
   const differs = $derived(of('differs'));
   const other = $derived(of('unclear', 'revoked'));
@@ -61,6 +64,8 @@
     }
     content = read;
     plan = res.data;
+    // Behind a jump host the same address can be another machine than from here.
+    for (const h of plan.hosts) if (h.via) left.add(h.endpointId);
   }
 
   async function submit(event: SubmitEvent) {
@@ -104,14 +109,14 @@
       </div>
       {#if plan}
         <p class="small" role="status">
-          {plan.keys} {plan.keys === 1 ? 'key' : 'keys'} read. {hosts(fresh.length)} can be confirmed, {same} already confirmed, {plan.unmatched} without
+          {plan.keys} {plan.keys === 1 ? 'key' : 'keys'} read. {hosts(allNew.length)} can be confirmed, {same} already confirmed, {plan.unmatched} without
           a key in the file.{#if plan.skipped} {plan.skipped} {plan.skipped === 1 ? 'line was' : 'lines were'} not usable.{/if}
         </p>
         {#if fresh.length}
           <section aria-labelledby="{uid}-new">
             <h3 id="{uid}-new" class="label">To confirm</h3>
             <ul class="small">
-              {#each fresh.slice(0, shown) as h (h.endpointId)}
+              {#each fresh as h (h.endpointId)}
                 <li>
                   <label>
                     <input
@@ -124,8 +129,13 @@
                   </label>
                 </li>
               {/each}
-              {@render more(fresh)}
             </ul>
+            {#if allNew.length > fresh.length}
+              <p class="small">These are the first {fresh.length} of {allNew.length}. Confirm them, then choose the file again for the next ones.</p>
+            {/if}
+            {#if fresh.some((h) => h.via)}
+              <p class="small">Hosts behind a jump host are not ticked: from there, the same address can be another machine.</p>
+            {/if}
           </section>
         {/if}
         {#if differs.length}

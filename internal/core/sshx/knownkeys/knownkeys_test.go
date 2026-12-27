@@ -2,6 +2,7 @@ package knownkeys
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -95,7 +96,7 @@ func decompress(t testing.TB, k ed25519.PublicKey) (x, y *big.Int) {
 
 func find(t *testing.T, f *File, host string, port int) Found {
 	t.Helper()
-	out, err := f.Find([]Place{{Host: "192.0.2.99", Port: 22}, {Host: host, Port: port}})
+	out, err := f.Find(t.Context(), []Place{{Host: "192.0.2.99", Port: 22}, {Host: host, Port: port}})
 	if err != nil || len(out[0].Keys) != 0 {
 		t.Fatalf("%v, %v", out, err)
 	}
@@ -139,7 +140,7 @@ func TestKnownHosts(t *testing.T) {
 		{"192.0.2.10", 2222, []ssh.PublicKey{k.ec}}, {"192.0.2.20", 22, []ssh.PublicKey{k.ed}},
 		{"192.0.2.20", 2222, []ssh.PublicKey{k.ec}}, {"192.0.2.1", 22, nil}, {"db.example.test", 22, nil}, {"192.0.2.30", 22, nil},
 	} {
-		if got := find(t, f, c.host, c.port); !same(got.Keys, c.want...) || !same(got.Revoked, k.ec) {
+		if got := find(t, f, c.host, c.port); !same(got.Keys, c.want...) || slices.ContainsFunc(c.want, func(w ssh.PublicKey) bool { return w == k.ec }) != same(got.Revoked, k.ec) {
 			t.Errorf("%s:%d: %d keys, want %d", c.host, c.port, len(got.Keys), len(c.want))
 		}
 	}
@@ -207,6 +208,40 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// A file cannot ask for more memory or time than the bounds allow, and stops
+// with the request.
+func TestWorkBound(t *testing.T) {
+	t.Parallel()
+	k := newKeys(t)
+	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.ed)))
+	places := make([]Place, 1000)
+	for i := range places {
+		places[i] = Place{Host: fmt.Sprintf("10.0.%d.%d", i/250, i%250), Port: 22}
+	}
+	f, err := Read([]byte(strings.Repeat("@revoked "+strings.TrimSuffix(strings.Repeat("*,", 100), ",")+" "+key+"\n", 5000) + "10.0.0.1 " + key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.Find(t.Context(), places); err != nil || !same(out[1].Revoked, k.ed) || len(out[2].Revoked) != 0 {
+		t.Fatalf("revoked everywhere: %v", err)
+	}
+	same := make([]Place, 5000)
+	for i := range same {
+		same[i] = Place{Host: "10.0.0.1", Port: 22}
+	}
+	if f, err = Read([]byte(strings.Repeat("10.0.0.1 "+key+"\n", 15000))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Find(t.Context(), same); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("work: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.Find(ctx, places); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+}
+
 func FuzzRead(f *testing.F) {
 	k := newKeys(f)
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.ed)))
@@ -220,7 +255,7 @@ func FuzzRead(f *testing.F) {
 		if err != nil {
 			return
 		}
-		got, err := file.Find([]Place{{Host: "192.0.2.1", Port: 22}})
+		got, err := file.Find(t.Context(), []Place{{Host: "192.0.2.1", Port: 22}})
 		if err != nil {
 			return
 		}

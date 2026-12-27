@@ -410,6 +410,9 @@ func (s *Service) planned(ctx context.Context, actorID, workspaceID, forHostID, 
 					h.missing, h.typed, h.user = false, how.typed, how.typed.Username
 				}
 			}
+			if err == nil && last && how.typed != nil && h.typed == nil {
+				return nil, ErrLoginStored
+			}
 			if err != nil {
 				return nil, atHop(err, !last || forHostID != hostID)
 			}
@@ -549,6 +552,11 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		if herr != nil {
 			_ = conn.Close()
 			return fail(i, kc, a.failure(kc))
+		}
+		if h.missing {
+			// A device that lets anybody in: under which name is the user's say.
+			_ = c.Close()
+			return fail(i, kc, ErrNoCredential)
 		}
 		clients = append(clients, c)
 		fp := ssh.FingerprintSHA256(kc.seen)

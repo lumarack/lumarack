@@ -142,7 +142,10 @@ func (u *upstream) guard(r *http.Request, resp *http.Response) {
 	path := r.URL.Path
 	resp.Body = &guarded{r: resp.Body, secrets: secrets, echoed: func() {
 		// For whoever tries a driver with a new card.
-		u.p.cfg.Logger.Warn("cut a BMC answer that holds its session", "bmc_session", u.e.id, "path", path)
+		u.p.mu.Lock()
+		at := sign{path: path}.clean(u.e)
+		u.p.mu.Unlock()
+		u.p.cfg.Logger.Warn("cut a BMC answer that holds its session", "bmc_session", u.e.id, "path", at.path)
 	}}
 }
 

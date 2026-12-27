@@ -653,8 +653,8 @@ func (s *Service) onlyHardware(ctx context.Context, ws, hostID string) error {
 // look logs in and reads. reason says why the host could not be checked, or
 // "" when it was; a host that does not answer was.
 func (s *Service) look(ctx context.Context, ws string, st Settings, hostID, ep string, r *row, found map[Kind]Finding) (reason string, slow bool, err error) {
-	if !s.cfg.OpenKeys {
-		ctx = credential.WithoutOpenKeys(ctx)
+	if s.cfg.OpenKeys {
+		ctx = credential.WithAnyOpenKey(ctx)
 	}
 	p, err := s.cfg.SSH.PlanCheck(ctx, st.OwnerID, ws, hostID, ep)
 	if err != nil {

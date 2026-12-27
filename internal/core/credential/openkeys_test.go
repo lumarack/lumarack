@@ -172,14 +172,16 @@ func TestOpenKeySessions(t *testing.T) {
 	}
 	e.wantUse(mine, t, e.ops, "session", nil)
 	e.wantUse(mine, t, e.ops, "again", nil)
-	e.wantUse(t.Context(), t, e.ops, "work without a request", nil)
+	e.wantUse(WithAnyOpenKey(t.Context()), t, e.ops, "a schedule", nil)
+	e.wantUse(KeepKeySession(t.Context(), mine), t, e.ops, "a run it started", nil)
+	e.wantUse(KeepKeySession(t.Context(), at(t, "s2", nil)), t, e.ops, "a run of another session", ErrKeyLocked)
 	e.wantUse(at(t, "s2", nil), t, e.ops, "another session of the user", ErrKeyLocked)
 	e.wantUse(mine, t, colleague, "another user in that session", ErrKeyLocked)
-	e.wantUse(t.Context(), t, colleague, "another user", ErrKeyLocked)
-	e.wantUse(WithoutOpenKeys(t.Context()), t, e.ops, "nobody there", ErrKeyLocked)
+	e.wantUse(WithAnyOpenKey(t.Context()), t, colleague, "another user", ErrKeyLocked)
+	e.wantUse(t.Context(), t, e.ops, "a context that names nothing", ErrKeyLocked)
 
 	alive.Store(false)
-	e.wantUse(t.Context(), t, e.ops, "work after the session ended", ErrKeyLocked)
+	e.wantUse(WithAnyOpenKey(t.Context()), t, e.ops, "work after the session ended", ErrKeyLocked)
 	e.s.keys.sweep(t.Context(), time.Now())
 	if n := len(e.s.keys.sessions); n != 0 {
 		t.Fatalf("%d sessions after the sweep", n)

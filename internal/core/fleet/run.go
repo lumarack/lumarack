@@ -182,7 +182,8 @@ func (s *Service) start(ctx context.Context, c Caller, workspaceID, previewID st
 		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}, done: map[int]bool{}, rb: rr}
 	// The run outlives the request: its context is its own (T9.3
 	// Decision 4). It exists before the slot, so Close can end it.
-	r.ctx, r.cancel = context.WithCancelCause(context.Background())
+	// The run may use the SSH keys that its starter's session has open.
+	r.ctx, r.cancel = context.WithCancelCause(credential.KeepKeySession(context.Background(), ctx))
 	if err := s.admit(r, now); err != nil {
 		r.cancel(nil)
 		reason := "running_limit"

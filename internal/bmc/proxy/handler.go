@@ -72,33 +72,43 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ps := s.current(r, endpoint)
 	if ps == nil {
+		if navigation(r) {
+			clearPanel(w)
+		}
 		s.page(w, http.StatusForbidden, msgOpenFromApp, "")
 		return
 	}
-	// A page navigation counts as activity on the app session; polling
-	// does not (T4.2 Question 1). It also checks the app session again.
-	if navigation(r) {
-		cctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
-		// Only a navigation the user started counts as activity; a page
-		// that refreshes itself must not keep the app session alive.
-		uid, err := ps.check(cctx, oneOf(r.Header, "Sec-Fetch-User", "?1"))
-		cancel()
-		reason := sessionReason(err)
-		if reason == "" && uid != ps.userID {
-			reason = endSessionEnded
-		}
-		if reason != "" {
-			if reason == endError {
-				s.cfg.Logger.Error("checking app session of BMC proxy session", "session", ps.id, "err", err)
-				s.page(w, http.StatusInternalServerError, msgServerError, "")
-				return
-			}
-			s.end(r.Context(), ps, reason)
-			s.page(w, http.StatusForbidden, msgNotAllowed, "")
-			return
-		}
+	if navigation(r) && !s.stillAllowed(w, r, ps) {
+		return
 	}
 	s.forward(w, r, ps)
+}
+
+// stillAllowed checks the app session behind a page navigation again, and
+// answers it when that is over. The navigation counts as activity on the app
+// session; polling does not (T4.2 Question 1).
+func (s *Service) stillAllowed(w http.ResponseWriter, r *http.Request, ps *session) bool {
+	cctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
+	// Only a navigation the user started counts as activity; a page
+	// that refreshes itself must not keep the app session alive.
+	uid, err := ps.check(cctx, oneOf(r.Header, "Sec-Fetch-User", "?1"))
+	cancel()
+	reason := sessionReason(err)
+	if reason == "" && uid != ps.userID {
+		reason = endSessionEnded
+	}
+	switch reason {
+	case "":
+		return true
+	case endError:
+		s.cfg.Logger.Error("checking app session of BMC proxy session", "session", ps.id, "err", err)
+		s.page(w, http.StatusInternalServerError, msgServerError, "")
+		return false
+	}
+	s.end(r.Context(), ps, reason)
+	clearPanel(w)
+	s.page(w, http.StatusForbidden, msgNotAllowed, "")
+	return false
 }
 
 // current returns the request's proxy session if it is bound to endpoint
@@ -241,7 +251,7 @@ func (s *Service) redeem(w http.ResponseWriter, r *http.Request, endpoint string
 	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: value, Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode})
 	// What an earlier panel stored, such as the token of a login by hand.
-	w.Header().Set("Clear-Site-Data", clearStorage)
+	clearPanel(w)
 	// A meta refresh from this page makes the first panel request
 	// same-origin, which a redirect chain from the app would not.
 	s.page(w, http.StatusOK, msgConnected, "/")

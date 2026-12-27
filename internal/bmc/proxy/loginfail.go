@@ -14,6 +14,14 @@ import (
 // origin: after a login by hand that may be a token of the card (T217).
 const clearStorage = `"storage"`
 
+// clearPanel makes the browser forget what a panel stored on this origin: its
+// storage, and the cookie in which an iLO's page keeps its session key. The
+// other cookies stay, since clearing them all would reach the app's.
+func clearPanel(w http.ResponseWriter) {
+	w.Header().Set("Clear-Site-Data", clearStorage)
+	http.SetCookie(w, &http.Cookie{Name: "sessionKey", Path: "/", MaxAge: -1, Secure: true, SameSite: http.SameSiteStrictMode}) //nolint:gosec // G124: it only deletes the page's own cookie
+}
+
 // Reasons why an automatic login did not work, or its session stopped. They
 // are constants: none holds anything a card said.
 const (
@@ -140,7 +148,11 @@ func (s *Service) loginAction(w http.ResponseWriter, r *http.Request, endpoint, 
 	}
 	ps := s.current(r, endpoint)
 	if ps == nil {
+		clearPanel(w)
 		s.page(w, http.StatusForbidden, msgOpenFromApp, "")
+		return
+	}
+	if !s.stillAllowed(w, r, ps) {
 		return
 	}
 	if action == actionDirect {
@@ -160,7 +172,7 @@ func (s *Service) loginAction(w http.ResponseWriter, r *http.Request, endpoint, 
 			ps.dropUpstream(up)
 		}
 	}
-	w.Header().Set("Clear-Site-Data", clearStorage)
+	clearPanel(w)
 	s.page(w, http.StatusOK, msgConnected, "/")
 }
 

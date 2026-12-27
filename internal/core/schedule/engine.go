@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/fleet"
 	"github.com/lumarack/lumarack/internal/core/notify"
 	"github.com/lumarack/lumarack/internal/core/rbac"
@@ -278,7 +279,8 @@ func (s *Service) launch(ctx context.Context, x Schedule, byHand bool) (run, why
 			}
 			return nil
 		}}
-	run, err = s.cfg.Runs.StartFrozen(ctx, c, x.WorkspaceID, f)
+	// Nobody's session starts it: it uses what its owner has open anywhere.
+	run, err = s.cfg.Runs.StartFrozen(credential.WithAnyOpenKey(ctx), c, x.WorkspaceID, f)
 	switch {
 	case err == nil:
 		return run, "", nil

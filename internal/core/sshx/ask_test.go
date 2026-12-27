@@ -52,7 +52,7 @@ func TestAskedLogin(t *testing.T) {
 	}
 	p := e.profile(t, "stored", "root", credential.SecretPassword, []byte("old-pw"))
 	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &p})
-	if err := e.asked(t, typedLogin(t, "root", "typed-pw")); !errors.Is(err, ErrAuthFailed) {
+	if err := e.asked(t, typedLogin(t, "root", "typed-pw")); !errors.Is(err, ErrLoginStored) {
 		t.Fatalf("a typed login took the place of the stored one: %v", err)
 	}
 	// Work without a person to ask still says so before it dials.

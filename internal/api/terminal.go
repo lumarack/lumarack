@@ -211,6 +211,9 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		term, err = h.terms.OpenTerminalAsked(ctx, sess.User.ID, ws, hostID, endpointID, typed, size, queryPrompt(r))
 		return err
 	})
+	if typed != nil {
+		typed.Clear() // not kept for as long as the terminal is open
+	}
 	if err != nil {
 		if errors.Is(err, sshx.ErrNotAudited) {
 			h.logger.Error("opening terminal", "err", err)
@@ -506,6 +509,8 @@ func terminalRefusal(err error) (code, msg string) {
 	switch {
 	case errors.Is(err, sshx.ErrKeyLocked):
 		return "key_locked", "The SSH key for this host, or for a jump host in front of it, is locked. Enter its passphrase once in a terminal of this host."
+	case errors.Is(err, sshx.ErrLoginStored):
+		return "login_stored", "Somebody saved a login for this host meanwhile. What you typed was not used. Connect again to use the saved one."
 	case errors.Is(err, errLoginRefused):
 		return "login_refused", "The host refused this login."
 	case errors.Is(err, errLoginLimit):

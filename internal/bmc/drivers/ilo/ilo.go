@@ -113,6 +113,9 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 			return nil, drivers.ErrBadCredentials
 		}
 	}
+	if r.Status == http.StatusUnauthorized || r.Status == http.StatusForbidden {
+		return nil, drivers.ErrBadCredentials
+	}
 	return nil, drivers.ErrBMC
 }
 

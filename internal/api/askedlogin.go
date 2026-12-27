@@ -259,6 +259,9 @@ func (h *askHandlers) openKey(w http.ResponseWriter, r *http.Request) {
 	passphrase := []byte(body.Passphrase)
 	defer clear(passphrase)
 	err := h.ssh.OpenKey(r.Context(), actor(r), ws, hostID, body.ProfileID, passphrase)
+	if errors.Is(err, credential.ErrNotAudited) || errors.Is(err, sshx.ErrNotAudited) {
+		h.logger.Error("writing audit event", "doing", "opening an SSH key", "err", err)
+	}
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)

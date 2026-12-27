@@ -6,6 +6,7 @@ package knownkeys
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -33,7 +34,7 @@ const (
 	maxEntries   = 20_000
 	maxNames     = 100 // of one line
 	maxKeyBytes  = 16 << 10
-	// maxCompares bounds the work of finding hashed names: each needs one
+	// maxCompares bounds the work of finding names: a hashed one needs one
 	// HMAC for each address that is looked for.
 	maxCompares = 20_000_000
 )
@@ -64,6 +65,7 @@ type File struct {
 type entry struct {
 	names []name
 	key   ssh.PublicKey
+	raw   string // the key's bytes, to compare
 	// revoked: the key must not be trusted for these names.
 	revoked bool
 }
@@ -145,6 +147,7 @@ func Read(data []byte) (*File, error) {
 		if len(f.entries) == maxEntries {
 			return nil, ErrTooLarge
 		}
+		e.raw = string(e.key.Marshal())
 		f.entries = append(f.entries, e)
 	}
 	if len(f.entries) == 0 {
@@ -358,54 +361,73 @@ type Place struct {
 
 // Found is what a file says about a place.
 type Found struct {
-	Keys    []ssh.PublicKey
+	Keys []ssh.PublicKey
+	// Revoked are those of Keys that the file says not to trust.
 	Revoked []ssh.PublicKey
 }
 
+// maxKeysAt bounds the keys kept for one address. A server has a handful.
+const maxKeysAt = 20
+
 // Find returns, for each place, the keys the file has for exactly that
-// address and port. ErrTooLarge means that the hashed names are too many.
-func (f *File) Find(places []Place) ([]Found, error) {
-	out := make([]Found, len(places))
+// address and port. ErrTooLarge means that the file asks for too much work.
+func (f *File) Find(ctx context.Context, places []Place) ([]Found, error) {
 	at := map[string][]int{}
-	addrs := make([]string, len(places))
 	for i, p := range places {
-		addrs[i] = address(p.Host, p.Port)
-		at[addrs[i]] = append(at[addrs[i]], i)
+		a := address(p.Host, p.Port)
+		at[a] = append(at[a], i)
 	}
-	put := func(i int, e *entry) {
-		if e.revoked {
-			out[i].Revoked = append(out[i].Revoked, e.key)
-		} else if !slices.ContainsFunc(out[i].Keys, func(k ssh.PublicKey) bool { return bytes.Equal(k.Marshal(), e.key.Marshal()) }) {
-			out[i].Keys = append(out[i].Keys, e.key)
+	found := make([][]*entry, len(places))
+	// Revoked keys by their bytes: for every host, or for one place.
+	everywhere, revoked := map[string]bool{}, make([]map[string]bool, len(places))
+	work := 0
+	put := func(is []int, e *entry) {
+		work += len(is)
+		for _, i := range is {
+			switch {
+			case e.revoked:
+				if revoked[i] == nil {
+					revoked[i] = map[string]bool{}
+				}
+				revoked[i][e.raw] = true
+			case len(found[i]) < maxKeysAt && !slices.ContainsFunc(found[i], func(o *entry) bool { return o.raw == e.raw }):
+				found[i] = append(found[i], e)
+			}
 		}
 	}
-	work := 0
 	for n := range f.entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e := &f.entries[n]
 		for _, nm := range e.names {
-			if nm.hash == nil {
-				if e.revoked && strings.ContainsAny(nm.clear, "*?!") {
-					for i := range places {
-						put(i, e)
-					}
-					continue
-				}
-				for _, i := range at[canonical(nm.clear)] {
-					put(i, e)
-				}
-				continue
-			}
-			if work += len(at); work > maxCompares {
+			if work > maxCompares {
 				return nil, ErrTooLarge
 			}
+			if nm.hash == nil {
+				if e.revoked && strings.ContainsAny(nm.clear, "*?!") {
+					everywhere[e.raw] = true
+					continue
+				}
+				put(at[canonical(nm.clear)], e)
+				continue
+			}
+			work += len(at)
 			for a, is := range at {
 				m := hmac.New(sha1.New, nm.salt)
 				_, _ = m.Write([]byte(a))
 				if subtle.ConstantTimeCompare(m.Sum(nil), nm.hash) == 1 {
-					for _, i := range is {
-						put(i, e)
-					}
+					put(is, e)
 				}
+			}
+		}
+	}
+	out := make([]Found, len(places))
+	for i := range places {
+		for _, e := range found[i] {
+			out[i].Keys = append(out[i].Keys, e.key)
+			if everywhere[e.raw] || revoked[i][e.raw] {
+				out[i].Revoked = append(out[i].Revoked, e.key)
 			}
 		}
 	}

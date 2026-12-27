@@ -50,6 +50,8 @@ type KeySession struct {
 	ID string
 	// Alive reports whether it goes on; nil means as long as Lumarack runs.
 	Alive func(ctx context.Context) bool
+	// any stands for every session of the user (WithAnyOpenKey).
+	any bool
 }
 
 type keySessionKey struct{}
@@ -60,10 +62,19 @@ func WithKeySession(ctx context.Context, s KeySession) context.Context {
 	return context.WithValue(ctx, keySessionKey{}, s)
 }
 
-// WithoutOpenKeys returns a context whose connections use no opened key, for
-// what runs without the person who opened it.
-func WithoutOpenKeys(ctx context.Context) context.Context {
-	return context.WithValue(ctx, keySessionKey{}, KeySession{})
+// WithAnyOpenKey returns a context whose connections use a key that their user
+// has open in any living session: for schedules, and for the alerts of a
+// desktop app, which run without a session. A context that names nothing uses
+// no opened key.
+func WithAnyOpenKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keySessionKey{}, KeySession{any: true})
+}
+
+// KeepKeySession returns ctx with the opened keys that from may use, for work
+// that outlives the request that started it.
+func KeepKeySession(ctx, from context.Context) context.Context {
+	at, _ := from.Value(keySessionKey{}).(KeySession)
+	return context.WithValue(ctx, keySessionKey{}, at)
 }
 
 // openKeys holds the opened keys. It never prints them.
@@ -92,11 +103,10 @@ func (o *openKeys) String() string   { return "credential.openKeys" }
 func (o *openKeys) GoString() string { return o.String() }
 
 // find returns a copy of the opened key of profileID for userID. The context
-// names the session; work that goes on without a request, such as a run or a
-// schedule, has none and uses what its user has open at that moment.
+// names the session, or any of the user's (WithAnyOpenKey).
 func (o *openKeys) find(ctx context.Context, userID, profileID string, revision int) ([]byte, bool) {
-	at, named := ctx.Value(keySessionKey{}).(KeySession)
-	if named {
+	at, _ := ctx.Value(keySessionKey{}).(KeySession)
+	if !at.any {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		h := o.sessions[at.ID]
@@ -299,6 +309,7 @@ func (s *Service) openKey(ctx context.Context, actorID, workspaceID, hostID, pro
 	if err != nil {
 		return p.Name, ErrUnreadable
 	}
+	defer f.Close()
 	k, err := f.Open(passphrase)
 	if errors.Is(err, keyfile.ErrPassphrase) || errors.Is(err, keyfile.ErrNeedsPassphrase) {
 		return p.Name, ErrKeyPassphrase
@@ -371,6 +382,7 @@ func InspectKey(data, passphrase []byte) (KeyFile, error) {
 	if err != nil {
 		return KeyFile{}, keyFileError(err)
 	}
+	defer f.Close()
 	info := f.Info()
 	out := KeyFile{Format: info.Format, Type: info.Type, Bits: info.Bits, Fingerprint: info.Fingerprint, Locked: f.Locked}
 	if validComment(f.Comment) {

@@ -74,6 +74,8 @@ type File struct {
 	public ssh.PublicKey
 
 	open func(passphrase []byte) (any, error)
+	// copies are cleared by Close.
+	copies [][]byte
 }
 
 // Key is an opened key.
@@ -111,6 +113,15 @@ func Read(data []byte) (*File, error) {
 		return readPPK(data)
 	}
 	return readPEM(data)
+}
+
+// Close overwrites the copies of the file that f holds. f opens nothing after.
+func (f *File) Close() {
+	for _, b := range f.copies {
+		clear(b)
+	}
+	f.copies = nil
+	f.open = func([]byte) (any, error) { return nil, ErrDamaged }
 }
 
 // opening lets two locked files be opened at once: each may cost the memory

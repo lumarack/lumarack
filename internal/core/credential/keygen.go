@@ -113,7 +113,11 @@ func (s *Service) PublicKey(ctx context.Context, actorID, workspaceID, profileID
 		// A locked file shows its public half without its passphrase; that
 		// both belong together was proved before it was stored.
 		f, err := keyfile.Read(secret)
-		if err != nil || f.Public() == nil {
+		if err != nil {
+			return ErrUnreadable
+		}
+		defer f.Close()
+		if f.Public() == nil {
 			return ErrUnreadable
 		}
 		line = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(f.Public())), "\n")

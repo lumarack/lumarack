@@ -125,7 +125,7 @@ func (s *Service) panelLogout(ctx context.Context, w http.ResponseWriter, r *htt
 		return false
 	}
 	s.end(ctx, ps, endPanelLogout)
-	w.Header().Set("Clear-Site-Data", clearStorage)
+	clearPanel(w)
 	s.page(w, http.StatusOK, msgPanelLogout, "")
 	return true
 }

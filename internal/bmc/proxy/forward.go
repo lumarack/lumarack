@@ -108,9 +108,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		return
 	}
 	// Driver matchers compare one spelling of a path (T47).
-	if driverMatched(up) {
-		foldSlashes(r)
-	}
+	foldSlashes(r)
 	if driverMatched(up) && !canonicalPath(r) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return

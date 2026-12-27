@@ -24,6 +24,10 @@ func (e *KeyLockedError) Error() string { return ErrKeyLocked.Error() }
 // Unwrap makes it an ErrKeyLocked.
 func (e *KeyLockedError) Unwrap() error { return ErrKeyLocked }
 
+// ErrLoginStored means that a login was typed for a host that has a stored one
+// by now. Neither was sent.
+var ErrLoginStored = errors.New("a login is stored for this host now")
+
 // opening is how a connection to a host is opened.
 type opening struct {
 	// asking: somebody is there to be asked. A host without a stored login is
@@ -40,16 +44,23 @@ type opening struct {
 // host in front of it. Another profile is answered like a missing one, except
 // to who may manage the logins.
 func (s *Service) OpenKey(ctx context.Context, actorID, workspaceID, hostID, profileID string, passphrase []byte) error {
+	// The credential service audits every attempt that gets there.
+	refuse := func(err error) error {
+		ev := newEvent(credential.ActionKeyOpen, actorID, workspaceID, "")
+		ev.Target = "credential:" + auditID(profileID)
+		ev.Details["host"] = auditID(hostID)
+		return s.auditFailure(ctx, ev, err)
+	}
 	if err := s.authorizeOpen(ctx, actorID, workspaceID, hostID); err != nil {
-		return err
+		return refuse(err)
 	}
 	needed, err := s.needs(ctx, workspaceID, hostID, profileID)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
 	if !needed {
 		if err := s.authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID); err != nil {
-			return ErrNotFound
+			return refuse(ErrNotFound)
 		}
 	}
 	return s.creds.OpenKey(ctx, actorID, workspaceID, hostID, profileID, passphrase)

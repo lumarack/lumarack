@@ -677,20 +677,30 @@ func (s *Service) bmcEndpoints(ctx context.Context, perWorkspace, total int) ([]
 	return out, nil
 }
 
+var errActionsOff = errors.New("BMC actions are off for this host")
+
 // BMCEndpointAddress returns the address of a BMC endpoint of the
 // workspace, or ErrNotFound when it is gone. It acts for no user: the
 // virtual media listener uses it to revoke tokens whose endpoint was
 // deleted or moved (T9.9a, T78). It is read-only and scoped to the
-// workspace (T12).
+// workspace (T12). While BMC actions are off for the host it answers with an
+// error that is not ErrNotFound: no image is served then (T219).
 func (s *Service) BMCEndpointAddress(ctx context.Context, workspaceID, endpointID string) (string, error) {
-	var addr string
-	err := s.db.QueryRowContext(ctx, `SELECT e.address FROM endpoints e JOIN hosts h ON h.id = e.host_id
-		WHERE h.workspace_id = ? AND e.id = ? AND e.kind = 'bmc'`, workspaceID, endpointID).Scan(&addr)
+	var addr, hostID string
+	err := s.db.QueryRowContext(ctx, `SELECT e.address, h.id FROM endpoints e JOIN hosts h ON h.id = e.host_id
+		WHERE h.workspace_id = ? AND e.id = ? AND e.kind = 'bmc'`, workspaceID, endpointID).Scan(&addr, &hostID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", fmt.Errorf("reading endpoint address: %w", err)
+	}
+	_, r, err := s.HostSettings(ctx, workspaceID, hostID)
+	if err != nil {
+		return "", err
+	}
+	if !r.BMCActionsOn() {
+		return "", errActionsOff
 	}
 	return addr, nil
 }

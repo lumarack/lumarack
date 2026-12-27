@@ -104,6 +104,7 @@ func canonicalPrivateKey(data, passphrase []byte) ([]byte, error) {
 	if err != nil {
 		return nil, keyFileError(err)
 	}
+	defer f.Close()
 	k, err := f.Open(passphrase)
 	if err != nil {
 		return nil, keyFileError(err)
@@ -123,6 +124,7 @@ func lockedPrivateKey(data, passphrase []byte) ([]byte, error) {
 	if err != nil {
 		return nil, keyFileError(err)
 	}
+	defer f.Close()
 	if !f.Locked {
 		return nil, ErrKeyNotLocked
 	}
@@ -137,5 +139,26 @@ func lockedPrivateKey(data, passphrase []byte) ([]byte, error) {
 // isLocked says that a stored key is still locked with its passphrase.
 func isLocked(stored []byte) bool {
 	f, err := keyfile.Read(stored)
-	return err == nil && f.Locked
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return f.Locked
+}
+
+// sameKey says that two stored keys have the same public half.
+func sameKey(a, b []byte) bool {
+	public := func(stored []byte) []byte {
+		f, err := keyfile.Read(stored)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		if f.Public() == nil {
+			return nil
+		}
+		return f.Public().Marshal()
+	}
+	k := public(a)
+	return k != nil && bytes.Equal(k, public(b))
 }

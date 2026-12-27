@@ -42,6 +42,8 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 	}
 	out := Duplicate{}
 	// A copy is another server: what its BMC may do is decided anew (T219).
+	// Only "off" stays, so that a copy is no way around it.
+	off := own.BMCActions != nil && !*own.BMCActions
 	own.BMCActions = nil
 	if own.SSHCredentialProfile != nil || own.BMCCredentialProfile != nil {
 		err := s.authz.Authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID)
@@ -72,7 +74,7 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 		return Duplicate{}, err
 	}
 	in := HostSetup{Host: NewHost{FolderID: h.FolderID, Name: h.Name, Notes: h.Notes, Icon: h.Icon},
-		AsCopy: true, From: h.ID, Tags: tags}
+		AsCopy: true, From: h.ID, Tags: tags, actionsOff: off}
 	if own != (org.Settings{}) {
 		in.Settings = &own
 	}

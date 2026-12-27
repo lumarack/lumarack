@@ -198,3 +198,48 @@ func TestLoginFailureKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestLoginByHandEnds (T217): a login by hand ends on the card with the proxy
+// session, so what the browser still knows of it is worth nothing.
+func TestLoginByHandEnds(t *testing.T) {
+	t.Parallel()
+	const key = "0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct{ name, login, method, end, header, value string }{
+		{"iDRAC", "/sysmgmt/2015/bmc/session", http.MethodDelete, "/sysmgmt/2015/bmc/session", "Xsrf-Token", "idrac-token"},
+		{"Supermicro", "/redfish/v1/SessionService/Sessions", http.MethodDelete, "/redfish/v1/SessionService/Sessions/7", "X-Auth-Token", "redfish-token"},
+		{"iLO", "/json/login_session", http.MethodPost, "/json/login_session", "Cookie", "sessionKey=" + key},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newBMCEnv(t)
+			e.serve(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("XSRF-TOKEN", "idrac-token")
+				w.Header().Set("X-Auth-Token", "redfish-token")
+				w.Header().Set("Location", "https://evil.example/redfish/v1/SessionService/Sessions/7")
+				_, _ = io.WriteString(w, `{"session_key":"`+key+`"}`)
+			})
+			ps, c := e.open(t)
+			e.do(e.req(t, c, http.MethodPost, tc.login, strings.NewReader("{}")))
+			e.svc.end(t.Context(), ps, endPanelLogout)
+			var last *http.Request
+			for range 500 {
+				if rs := e.requests(); len(rs) > 1 {
+					last = rs[len(rs)-1]
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if last == nil || last.Method != tc.method || last.URL.Path != tc.end || last.Header.Get(tc.header) != tc.value {
+				t.Fatalf("logout %+v", last)
+			}
+			// The page that says so clears what the panel stored.
+			r := e.req(t, c, http.MethodGet, "/", nil)
+			r.Header.Set("Sec-Fetch-Mode", "navigate")
+			r.Header.Set("Sec-Fetch-Dest", "document")
+			rec, _ := e.do(r)
+			if rec.Header().Get("Clear-Site-Data") != clearStorage || !strings.HasPrefix(rec.Header().Get("Set-Cookie"), "sessionKey=;") {
+				t.Fatalf("left over: %d %v", rec.Code, rec.Header())
+			}
+		})
+	}
+}

@@ -32,6 +32,7 @@ func readPEM(data []byte) (*File, error) {
 		return nil, ErrFormat
 	}
 	if block.Type == opensshBlock {
+		defer clear(block.Bytes)
 		return readOpenSSH(block)
 	}
 	if block.Type == "ENCRYPTED PRIVATE KEY" || block.Headers["DEK-Info"] != "" {
@@ -44,8 +45,8 @@ func readPEM(data []byte) (*File, error) {
 		return nil, ErrFormat
 	}
 	defer clearRaw(key)
-	return &File{Format: FormatPEM, public: publicOf(key), open: func([]byte) (any, error) {
-		defer clear(one)
+	defer clear(block.Bytes)
+	return &File{Format: FormatPEM, public: publicOf(key), copies: [][]byte{one}, open: func([]byte) (any, error) {
 		return rawKey(ssh.ParseRawPrivateKey(one))
 	}}, nil
 }
@@ -80,7 +81,7 @@ func readOpenSSH(block *pem.Block) (*File, error) {
 	}
 	f := &File{Format: FormatOpenSSH}
 	var err error
-	if f.public, err = checkPublic(public); err != nil {
+	if f.public, err = checkPublic(bytes.Clone(public)); err != nil {
 		return nil, err
 	}
 	switch {
@@ -100,6 +101,7 @@ func readOpenSSH(block *pem.Block) (*File, error) {
 		return nil, ErrCipher
 	}
 	one := pem.EncodeToMemory(block)
+	f.copies = [][]byte{one}
 	f.open = func(passphrase []byte) (any, error) {
 		if !f.Locked {
 			return rawKey(ssh.ParseRawPrivateKey(one))

@@ -115,6 +115,8 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 	case ok:
 		// 7 and 9: the password must be changed; 10, 12, 13: a second factor.
 		return nil, fmt.Errorf("%w: login result %d", drivers.ErrBMC, result)
+	case r.Status == http.StatusUnauthorized:
+		return nil, drivers.ErrBadCredentials
 	}
 	return nil, drivers.ErrBMC
 }
@@ -143,9 +145,23 @@ func (Driver) Logout(ctx context.Context, c *http.Client, t drivers.Target, a *d
 	return err
 }
 
+// redfishSessions reports whether p is Redfish's list of sessions, and whether
+// it is one of them: the card may list its web session there too.
+func redfishSessions(p string) (list, one bool) {
+	if !strings.HasPrefix(p, "/redfish/v1/") {
+		return false, false
+	}
+	if strings.HasSuffix(p, "/sessions") {
+		return true, false
+	}
+	return false, strings.HasSuffix(p[:strings.LastIndex(p, "/")], "/sessions")
+}
+
 // LogoutRequest implements drivers.Driver.
 func (Driver) LogoutRequest(r *http.Request) bool {
-	return r.Method == http.MethodDelete && drivers.Path(r) == pathSession
+	p := drivers.Path(r)
+	_, one := redfishSessions(p)
+	return r.Method == http.MethodDelete && (p == pathSession || one)
 }
 
 // Console implements drivers.Driver.
@@ -173,7 +189,12 @@ func (Driver) Dropped(r *http.Request, resp *http.Response) bool {
 // pages lead to the dashboard, to which the card's page hands the token in
 // the address.
 func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
-	switch p := drivers.Path(r); {
+	p := drivers.Path(r)
+	list, _ := redfishSessions(p)
+	switch {
+	case r.Method == http.MethodPost && list:
+		return drivers.Answer{Status: http.StatusCreated, ContentType: "application/json", Body: []byte(`{"Id":"0"}`),
+			Header: http.Header{redfishHeader: {placeholder}}}, true
 	case r.Method == http.MethodGet && (p == "/" || p == "/restgui" || p == pathStart):
 		return drivers.GoTo(pathPanel + "?" + placeholder), true
 	case r.Method != http.MethodPost || p != pathSession:

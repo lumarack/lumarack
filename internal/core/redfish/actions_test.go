@@ -82,6 +82,9 @@ func TestActionsOff(t *testing.T) {
 			if _, err := s.MediaSlots(ctx, "oper", "A", "hA", "eA", "S1"); !errors.Is(err, tc.want) {
 				t.Fatalf("MediaSlots: %v", err)
 			}
+			if _, err := s.InsertMedia(ctx, "oper", "A", "hA", "eA", libInsert); !errors.Is(err, tc.want) {
+				t.Fatalf("InsertMedia: %v", err)
+			}
 			if err := s.EjectMedia(ctx, "oper", "A", "hA", "eA", "S1", "1"); !errors.Is(err, tc.want) {
 				t.Fatalf("EjectMedia: %v", err)
 			}
