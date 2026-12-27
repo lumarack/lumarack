@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -40,7 +41,7 @@ var (
 	ErrInvalidKind       = errors.New("kind must be ssh or bmc, and BMC profiles hold a password")
 	ErrInvalidUsername   = errors.New("username is not valid for this kind of profile")
 	ErrInvalidPassword   = errors.New("password must be 1 to 1024 bytes of text without control characters")
-	ErrInvalidPrivateKey = errors.New("private key must be an unencrypted Ed25519 key or an RSA key of 2048 to 8192 bits in PEM form")
+	ErrInvalidPrivateKey = errors.New("the private key must be an Ed25519 key or an RSA key of 2048 to 8192 bits, in OpenSSH, PEM or PuTTY format, with its passphrase if it has one")
 	ErrTooMany           = errors.New("the workspace already holds the maximum number of credential profiles")
 	ErrInUse             = errors.New("the credential profile is used by folders or hosts")
 	ErrWrongKind         = errors.New("the credential profile is of another kind")
@@ -61,7 +62,7 @@ var ErrNotAudited = errors.New("failure event not written")
 // a write while sealed is a refusal, not a fault.
 var refusals = []error{ErrNotFound, ErrInvalidName, ErrNameTaken, ErrInvalidKind, ErrInvalidUsername,
 	ErrInvalidPassword, ErrInvalidPrivateKey, ErrTooMany, ErrInUse, ErrWrongKind, ErrUnreadable, ErrChanged, ErrNoPrevious,
-	ErrInvalidGenerate, ErrInvalidComment, ErrNewAddress, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
+	ErrInvalidGenerate, ErrInvalidComment, ErrNewAddress, ErrKeyLocked, ErrKeyPassphrase, ErrKeyTries, ErrKeyNotLocked, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember}
 
 func refused(err error) bool {
 	for _, r := range refusals {
@@ -130,12 +131,16 @@ type Service struct {
 	now   func() time.Time
 	// anyAddress is for tests of what comes after the check.
 	anyAddress bool
+	// keys are the opened ones of keys stored locked; seals counts how often
+	// the vault was sealed.
+	keys  *openKeys
+	seals atomic.Int64
 }
 
 // New returns a service on db that encrypts secrets with v, checks reveal
 // and use with authz, and writes its audit events to log.
 func New(db *sql.DB, log *audit.Log, v Vault, authz Authorizer) *Service {
-	return &Service{db: db, audit: log, vault: v, authz: authz, now: time.Now}
+	return &Service{db: db, audit: log, vault: v, authz: authz, now: time.Now, keys: newOpenKeys()}
 }
 
 // binding is the associated data that ties a profile's secret to the

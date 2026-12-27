@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
@@ -189,12 +190,24 @@ func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID stri
 // T18).
 func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
 	size TerminalSize, prompt ...Prompt) (*Terminal, error) {
+	return s.openTerminal(ctx, actorID, workspaceID, hostID, endpointID, opening{}, size, prompt...)
+}
+
+// OpenTerminalAsked is OpenTerminal for a person who can be asked, as
+// OpenFilesAsked is OpenFiles.
+func (s *Service) OpenTerminalAsked(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
+	login *credential.Credential, size TerminalSize, prompt ...Prompt) (*Terminal, error) {
+	return s.openTerminal(ctx, actorID, workspaceID, hostID, endpointID, opening{asking: true, typed: login}, size, prompt...)
+}
+
+func (s *Service) openTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string, how opening,
+	size TerminalSize, prompt ...Prompt) (*Terminal, error) {
 	if !size.Valid() {
 		return nil, ErrTerminalSize
 	}
 	cctx, cancel := context.WithTimeout(ctx, connectBudget)
 	defer cancel()
-	c, err := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+	c, err := s.connect(cctx, actorID, workspaceID, hostID, hostID, endpointID, how)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +234,7 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 	// more, without asking.
 	if err != nil && probed && cctx.Err() == nil {
 		_ = c.Close()
-		c2, cerr := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+		c2, cerr := s.connect(cctx, actorID, workspaceID, hostID, hostID, endpointID, how)
 		if cerr != nil {
 			return nil, s.auditFailure(ctx, ev, cerr)
 		}

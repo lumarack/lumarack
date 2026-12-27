@@ -147,7 +147,7 @@ func (s *Service) connectHost(ctx context.Context, actorID, workspaceID, hostID 
 	if n != 1 {
 		return nil, ErrJumpChain
 	}
-	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID)
+	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID, opening{})
 }
 
 // compareKey names the workspace's hosts whose confirmed key at address and

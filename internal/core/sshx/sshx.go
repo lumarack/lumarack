@@ -58,7 +58,7 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
+	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, ErrKeyLocked, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
 	ErrKeyProd, ErrKeyLoginChanged, ErrKeyProfile, ErrKeyHome, ErrKeyUnsafe, ErrKeyFileTooLarge, ErrKeyWrite, ErrKeyUnverified, ErrKeyTooSlow,
 	rbac.ErrForbidden, rbac.ErrNotMember}
 
@@ -101,6 +101,10 @@ type Inventory interface {
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
+	// KeyOpen reports whether a profile can be used now: its key is not locked,
+	// or open for actorID in ctx. OpenKey opens one.
+	KeyOpen(ctx context.Context, actorID string, p credential.Profile) bool
+	OpenKey(ctx context.Context, actorID, workspaceID, hostID, profileID string, passphrase []byte) error
 	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 

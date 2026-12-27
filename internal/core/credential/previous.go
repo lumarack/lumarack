@@ -158,8 +158,8 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 		if ev.Details["used_by_folders"], ev.Details["used_by_hosts"], err = references(ctx, tx, workspaceID, cur.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET username = ?, secret_ref = ?, revision = revision + 1
-			WHERE workspace_id = ? AND id = ?`, username, secretRef, workspaceID, cur.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET username = ?, secret_ref = ?, revision = revision + 1,
+			key_locked = ? WHERE workspace_id = ? AND id = ?`, username, secretRef, cur.SecretType == SecretPrivateKey && isLocked(old), workspaceID, cur.ID); err != nil {
 			return fmt.Errorf("restoring the earlier login: %w", err)
 		}
 		p, err = profile(ctx, tx, workspaceID, cur.ID)

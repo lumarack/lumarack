@@ -98,6 +98,8 @@ type Config struct {
 	// Backups creates and lists plain database backups; nil answers 500
 	// on its routes (tests).
 	Backups Backups
+	// SSHAsks opens locked SSH keys (T221).
+	SSHAsks SSHAsks
 	// Terminals opens SSH terminals; nil answers 500 on its route (tests).
 	Terminals Terminals
 	// Telnet serves the Telnet policy, targets and terminals (T9.7); nil
@@ -291,6 +293,7 @@ type Server struct {
 	apiRoutes []route
 	// terminals are the open browser terminals, ended on shutdown.
 	terminals *terminalRegistry
+	asked     *askedLogins
 	// files are the held SFTP connections, closed on shutdown.
 	files *filesRegistry
 	// jobs are the file view's transfers.
@@ -351,7 +354,7 @@ func NewServer(cfg Config) *Server {
 		cfg.AllowedHosts = []string{host}
 	}
 	s := &Server{cfg: cfg, origins: newOrigins(originScheme(cfg, scheme), cfg.AllowedHosts), logger: cfg.Logger,
-		confirmed: newConfirmations(cfg.Now), terminals: newTerminalRegistry(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
+		confirmed: newConfirmations(cfg.Now), terminals: newTerminalRegistry(), asked: newAskedLogins(), files: newFilesRegistry(), jobs: transfer.NewJobs(logJob(cfg.Logger)), tickets: newSocketTickets(cfg.Now),
 		forwards: newForwardRegistry(cfg.Logger), handoffs: newHandoffs(cfg.Now)}
 	served := s.routes()
 	if cfg.Desktop == nil {
@@ -458,6 +461,7 @@ func (s *Server) routes() http.Handler {
 	ah := newAuthHandlers(s.cfg.Auth, s.logger, s.cfg.AuthEvents, s.cfg.UsernameKey, s.cfg.Now)
 	ah.onRenew = func(ref string) { s.endRekey(ref) }
 	ah.onLogout = func(ref string) {
+		s.endAsked(ref)
 		if s.cfg.ServerTools != nil {
 			go s.cfg.ServerTools.EndSession(ref)
 		}
@@ -523,7 +527,10 @@ func (s *Server) routes() http.Handler {
 	}
 	ch.register(rt)
 	(&loginAddressHandlers{s: s.cfg.LoginAddresses, confirm: ch.confirm, logger: s.logger}).register(rt)
-	newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now).register(rt)
+	lh := newLoginHandlers(s.cfg.Logins, ih, s.logger, s.cfg.Now)
+	lh.register(rt)
+	(&askHandlers{ssh: s.cfg.SSHAsks, logins: s.asked, logger: s.logger,
+		perUser: newLimiter(askedPerUser, askedWindow, limiterKeys, s.cfg.Now)}).register(rt)
 	newHostKeyHandlers(s.cfg.HostKeys, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	newTLSPinHandlers(s.cfg.TLSPins, s.cfg.RBAC, s.cfg.Members, s.logger, s.cfg.Now).register(rt)
 	uh := newUserHandlers(s.cfg.Users, s.cfg.Members, s.cfg.SSOProviders, s.logger)
@@ -537,6 +544,7 @@ func (s *Server) routes() http.Handler {
 	auditH.register(rt)
 	(&reportHandlers{auditHandlers: auditH, hosts: s.cfg.Inventory, profiles: s.cfg.Credentials}).register(rt)
 	th := newTerminalHandlers(s.cfg.Terminals, s.terminals, s.logger, s.cfg.Now)
+	th.asked, th.tries = s.asked, lh
 	th.icons = s.cfg.Inventory
 	th.rec = s.cfg.Recordings
 	th.mx.authz, th.mx.audit, th.mx.macros = s.cfg.RBAC, s.cfg.Audit, s.cfg.Macros
@@ -577,6 +585,7 @@ func (s *Server) routes() http.Handler {
 	(&assistantHandlers{s: s.cfg.Assistant, logger: s.logger}).register(rt)
 	(&remoteHandlers{s: s.cfg.Remote, rdp: s.cfg.RDPClient, th: th, logger: s.logger}).register(rt, s.cfg.Desktop != nil)
 	fh := newSFTPHandlers(s.cfg.Files, s.files, s.logger, s.cfg.Now)
+	fh.asked, fh.tries = s.asked, lh
 	if s.cfg.filesCheckInterval > 0 {
 		fh.checkIn = s.cfg.filesCheckInterval
 	}
@@ -699,6 +708,8 @@ func (s *Server) routes() http.Handler {
 // secondary windows close, and the tickets moving between windows are
 // dropped (T9.2c).
 func (s *Server) endLocal(ref string) {
+	s.endAsked(desktopKeySession)
+	s.asked.closeSession("")
 	s.confirmed.drop(ref)
 	s.dropRekey()
 	s.closeTools(ref)
@@ -741,6 +752,15 @@ func (s *Server) endLocal(ref string) {
 	s.files.closeSession(ref)
 	if s.cfg.LocalFiles != nil {
 		s.cfg.LocalFiles.CloseAll()
+	}
+}
+
+// endAsked forgets what a session was asked for: the keys it opened, and
+// logins that wait for their connection.
+func (s *Server) endAsked(ref string) {
+	s.asked.closeSession(ref)
+	if s.cfg.Credentials != nil {
+		s.cfg.Credentials.EndKeySession(ref)
 	}
 }
 

@@ -168,6 +168,13 @@ func (s *Service) UseForHost(ctx context.Context, actorID, workspaceID, hostID, 
 	if err != nil {
 		return Credential{}, err
 	}
+	if p.SecretType == SecretPrivateKey && isLocked(secret) {
+		clear(secret)
+		var ok bool
+		if secret, ok = s.keys.find(ctx, actorID, p.ID, p.Revision); !ok {
+			return Credential{}, ErrKeyLocked
+		}
+	}
 	return Credential{ProfileID: p.ID, Username: p.Username, SecretType: p.SecretType, Secret: secret, Revision: p.Revision}, nil
 }
 

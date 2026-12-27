@@ -212,6 +212,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	vlt.OnSeal(creds.DropOpenKeys)
 	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
 	if err != nil {
 		stopBG()
@@ -220,6 +221,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	expired := make(chan struct{})
 	go func() {
 		defer close(expired)
+		go creds.RunKeySweep(bg)
 		creds.RunExpiry(bg, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	}()
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds, Vault: vlt})
@@ -323,7 +325,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	telnet := compose.Telnet(telnetCfg)
 	// Only while the app is open and unlocked, as the scheduled scans.
 	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
-		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger})
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger, OpenKeys: true})
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +360,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		SSHAsks:        ssh,
 		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
 		LoginAddresses: addresses,
 		TLSPins:        pins,

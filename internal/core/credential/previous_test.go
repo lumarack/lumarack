@@ -186,7 +186,7 @@ func TestExpirePrevious(t *testing.T) {
 func TestTypedLogin(t *testing.T) {
 	t.Parallel()
 	in := []byte("a-password")
-	c, err := TypedLogin(KindSSH, SecretPassword, "root", in)
+	c, err := TypedLogin(KindSSH, SecretPassword, "root", in, nil)
 	if err != nil || string(c.Secret) != "a-password" {
 		t.Fatalf("%v", err)
 	}
@@ -207,7 +207,7 @@ func TestTypedLogin(t *testing.T) {
 		"password": {KindSSH, SecretPassword, "root", "", ErrInvalidPassword},
 		"key":      {KindSSH, SecretPrivateKey, "root", "p", ErrInvalidPrivateKey},
 	} {
-		if _, err := TypedLogin(tc.k, tc.st, tc.user, []byte(tc.s)); !errors.Is(err, tc.want) {
+		if _, err := TypedLogin(tc.k, tc.st, tc.user, []byte(tc.s), nil); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

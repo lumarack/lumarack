@@ -97,7 +97,7 @@ func (ps *session) dropUpstream(up Upstream) {
 
 // poolFailed answers a refusal of the session pool and reports whether
 // err was one.
-func (s *Service) poolFailed(w http.ResponseWriter, r *http.Request, ps *session, err error) bool {
+func (s *Service) poolFailed(w http.ResponseWriter, ps *session, err error) bool {
 	var f *LoginFailure
 	switch {
 	case errors.As(err, &f):

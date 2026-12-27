@@ -58,8 +58,8 @@ type HostSettings interface {
 // service serves requests.
 func (s *Service) UseSettings(h HostSettings) { s.settings = h }
 
-// ErrActionsOff: BMC power actions and virtual media are not turned on for
-// the host.
+// ErrActionsOff means that BMC power actions and virtual media are not
+// turned on for the host.
 var ErrActionsOff = errors.New("BMC power actions and virtual media are off for this host")
 
 // actionsOn is the one check of whether a host's BMC may be switched or

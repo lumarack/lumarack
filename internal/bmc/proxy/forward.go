@@ -343,7 +343,7 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 		}
 		return
 	}
-	if s.poolFailed(w, r, ps, err) {
+	if s.poolFailed(w, ps, err) {
 		return
 	}
 	for _, d := range dialReasons {

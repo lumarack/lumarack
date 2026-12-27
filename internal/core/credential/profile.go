@@ -31,6 +31,9 @@ type Profile struct {
 	Comment   string
 	CreatedAt time.Time
 	RotatedAt *time.Time
+	// KeyLocked: the key is stored locked with its own passphrase, which is
+	// asked for once in a session (T221).
+	KeyLocked bool
 	// Revision counts the changes of the user name or secret.
 	Revision int
 	// Previous is the login before the last change while it can still be
@@ -55,16 +58,29 @@ type NewProfile struct {
 	Generate string
 	// Comment is the key's comment, for private key profiles.
 	Comment string
+	// Passphrase opens a key file that has one. KeepLocked stores the file as
+	// it is, instead of leaving its protection to the vault.
+	Passphrase []byte
+	KeepLocked bool
 	// FreeName takes the next free copy name when the name is taken.
 	FreeName bool
 
-	// generated is the key Prepare made.
+	// generated is the key Prepare made. checked is the form to store of a key
+	// that Prepare opened, or checkErr why it could not.
 	generated []byte
+	checked   []byte
+	checkErr  error
 }
 
-// Prepare makes the key that Generate asks for, before any transaction, so
-// that the database is not locked while it is computed. Clear removes it.
+// Prepare makes the key that Generate asks for, or opens the key file, before
+// any transaction, so that the database is not locked while that computes.
+// Clear removes the result. A file that cannot be opened is refused when the
+// profile is created.
 func (p *NewProfile) Prepare() error {
+	if p.Generate == "" && p.SecretType == SecretPrivateKey && p.checked == nil && p.checkErr == nil {
+		p.checked, p.checkErr = checkKey(p.Secret, p.Passphrase, p.KeepLocked)
+		return nil
+	}
 	if p.Generate == "" || p.generated != nil {
 		return nil
 	}
@@ -79,7 +95,17 @@ func (p *NewProfile) Prepare() error {
 // Clear overwrites the secret and the generated key.
 func (p *NewProfile) Clear() {
 	clear(p.Secret)
+	clear(p.Passphrase)
 	clear(p.generated)
+	clear(p.checked)
+}
+
+// checkKey returns the form of a key file to store.
+func checkKey(file, passphrase []byte, keepLocked bool) ([]byte, error) {
+	if keepLocked {
+		return lockedPrivateKey(file, passphrase)
+	}
+	return canonicalPrivateKey(file, passphrase)
 }
 
 func (p NewProfile) String() string {
@@ -110,6 +136,9 @@ type ProfileUpdate struct {
 	Username *string
 	Secret   []byte
 	Comment  *string
+	// Passphrase and KeepLocked are NewProfile's, for a new key.
+	Passphrase []byte
+	KeepLocked bool
 	// Revision, if set, is the profile's revision the change was made for:
 	// any other refuses it (ErrChanged).
 	Revision *int
@@ -166,7 +195,7 @@ func (s *Service) CreateProfile(ctx context.Context, actorID, workspaceID string
 	p := Profile{ID: id.New(), WorkspaceID: workspaceID, Kind: in.Kind, SecretType: in.SecretType}
 	ev := newEvent(ActionCreate, actorID, workspaceID, target(p.ID))
 	genErr := in.Prepare()
-	defer clear(in.generated)
+	defer func() { clear(in.generated); clear(in.checked) }()
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
 		return s.createProfile(ctx, tx, &p, in, genErr, ev.Details)
 	})
@@ -229,13 +258,20 @@ func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in 
 			return genErr
 		}
 		secret, details["generated"] = in.generated, in.Generate
-	} else {
-		if secret, err = checkSecret(in.SecretType, in.Secret); err != nil {
+	} else if in.SecretType == SecretPrivateKey {
+		if secret, err = in.checked, in.checkErr; err == nil && secret == nil {
+			err = ErrInvalidPrivateKey // not prepared
+		}
+		if err != nil {
 			return err
 		}
-		if in.SecretType == SecretPrivateKey {
-			defer clear(secret)
-		}
+		p.KeyLocked = in.KeepLocked
+		details["key_locked"] = p.KeyLocked
+	} else if secret, err = checkSecret(in.SecretType, in.Secret, nil); err != nil {
+		return err
+	}
+	if in.KeepLocked && !p.KeyLocked {
+		return ErrKeyNotLocked // a password, or a key made here
 	}
 	if err := workspaceExists(ctx, tx, workspaceID); err != nil {
 		return err
@@ -267,9 +303,9 @@ func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in 
 		return fmt.Errorf("storing secret: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO credential_profiles
-		(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment); err != nil {
+		(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment, key_locked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment, p.KeyLocked); err != nil {
 		return fmt.Errorf("creating profile: %w", err)
 	}
 	*p, err = profile(ctx, tx, workspaceID, p.ID)
@@ -282,6 +318,15 @@ func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in 
 func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profileID string, u ProfileUpdate) (Profile, error) {
 	var p Profile
 	ev := newEvent(ActionUpdate, actorID, workspaceID, target(profileID))
+	// Opened before the transaction, as in Prepare.
+	var key []byte
+	var keyErr error
+	if u.Secret != nil {
+		if p, err := profile(ctx, s.db, workspaceID, profileID); err == nil && p.SecretType == SecretPrivateKey {
+			key, keyErr = checkKey(u.Secret, u.Passphrase, u.KeepLocked)
+			defer clear(key)
+		}
+	}
 	err := s.write(ctx, &ev, func(tx *sql.Tx) error {
 		cur, secretRef, err := profileRow(ctx, tx, workspaceID, profileID)
 		if err != nil {
@@ -338,12 +383,15 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			ev.Details["previous_kept"] = kept
 		}
 		if u.Secret != nil {
-			secret, err := checkSecret(cur.SecretType, u.Secret)
-			if err != nil {
-				return err
-			}
+			secret := key
 			if cur.SecretType == SecretPrivateKey {
-				defer clear(secret)
+				if keyErr != nil {
+					return keyErr
+				}
+				cur.KeyLocked = u.KeepLocked
+				ev.Details["key_locked"] = cur.KeyLocked
+			} else if secret, err = checkSecret(cur.SecretType, u.Secret, nil); err != nil {
+				return err
 			}
 			bind := binding(workspaceID, cur.ID, cur.Kind, cur.SecretType)
 			if secretRef.Valid {
@@ -367,7 +415,7 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET name = ?, username = ?, secret_ref = ?, key_comment = ?,
-			revision = ? WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, cur.Revision,
+			revision = ?, key_locked = ? WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, cur.Revision, cur.KeyLocked,
 			workspaceID, cur.ID); err != nil {
 			return fmt.Errorf("updating profile: %w", err)
 		}
@@ -467,7 +515,7 @@ type queryRower interface {
 // is joined for created_at and rotated_at only; ciphertext and nonce stay
 // with the vault.
 const profileSelect = `SELECT p.id, p.name, p.kind, p.secret_type, p.username, p.secret_ref,
-	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision,
+	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision, p.key_locked,
 	o.username, o.replaced_at, o.expires_at, coalesce(o.restored, 0)
 	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref
 	LEFT JOIN credential_previous o ON o.profile_id = p.id AND o.workspace_id = p.workspace_id
@@ -485,7 +533,7 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 		restored                  bool
 	)
 	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated,
-		&used, &p.Comment, &p.Revision, &oldUser, &replaced, &expires, &restored); err != nil {
+		&used, &p.Comment, &p.Revision, &p.KeyLocked, &oldUser, &replaced, &expires, &restored); err != nil {
 		return Profile{}, sql.NullString{}, err
 	}
 	p.Kind, p.SecretType = Kind(kind), SecretType(secretType)

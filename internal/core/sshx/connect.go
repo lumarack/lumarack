@@ -173,6 +173,8 @@ type hop struct {
 	// typed is a login being tried on the target (TestLogin): it is offered
 	// instead of a stored one, which is then not looked up.
 	typed *credential.Credential
+	// missing: no login is stored for the target, and somebody can be asked.
+	missing bool
 	// used is true once the hop's credential was offered, unclear that the
 	// handshake then ended without the server refusing it.
 	used, unclear bool
@@ -287,13 +289,13 @@ func (s *Service) Way(ctx context.Context, workspaceID, hostID, endpointID strin
 // in front of it are transit: the user needs no permission on them, and
 // their credentials are used for this connection (T10.1 Decision 5).
 func (s *Service) Connect(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*Client, error) {
-	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID)
+	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID, opening{})
 }
 
 // connect is Connect to hostID on behalf of forHostID, the host the user
 // is authorized on: hostID itself, or for DialThrough the Telnet target's
 // host, whose jump host hostID is.
-func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string) (*Client, error) {
+func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string, how opening) (*Client, error) {
 	ev := newEvent(ActionConnect, actorID, workspaceID, endpointID)
 	ev.Details["host"] = auditID(hostID)
 	if forHostID != hostID {
@@ -301,9 +303,13 @@ func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, 
 	}
 	connID := id.New()
 	ev.Details["connection"] = connID
-	hops, err := s.plan(ctx, actorID, workspaceID, forHostID, hostID, endpointID, &ev, false)
+	hops, err := s.planFor(ctx, actorID, workspaceID, forHostID, hostID, endpointID, &ev, how)
 	if err != nil {
 		return nil, s.auditFailure(ctx, ev, err)
+	}
+	if hops[len(hops)-1].typed != nil {
+		// Whose login it is stands in no profile.
+		ev.Details["login"], ev.Details["username"] = "typed", auditID(how.typed.Username)
 	}
 	c, failed, kc, err := s.dialChain(ctx, actorID, workspaceID, forHostID, hops, &ev)
 	// The handshakes may have used up the request's deadline; the writes
@@ -341,6 +347,15 @@ func (s *Service) connect(ctx context.Context, actorID, workspaceID, forHostID, 
 // workspace-wide check, so folder-scoped members never scan host keys
 // (T10.1 Decision 6).
 func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string, ev *auditEvent, scan bool) ([]hop, error) {
+	return s.planned(ctx, actorID, workspaceID, forHostID, hostID, endpointID, ev, scan, opening{})
+}
+
+// planFor is plan for a connection that is opened as how says.
+func (s *Service) planFor(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string, ev *auditEvent, how opening) ([]hop, error) {
+	return s.planned(ctx, actorID, workspaceID, forHostID, hostID, endpointID, ev, false, how)
+}
+
+func (s *Service) planned(ctx context.Context, actorID, workspaceID, forHostID, hostID, endpointID string, ev *auditEvent, scan bool, how opening) ([]hop, error) {
 	var err error
 	if scan {
 		err = s.authorize(ctx, actorID, rbac.PermConnect, workspaceID)
@@ -383,11 +398,30 @@ func (s *Service) plan(ctx context.Context, actorID, workspaceID, forHostID, hos
 	for i, ch := range chain {
 		details[i] = map[string]any{"host": auditID(ch.host.ID), "endpoint": auditID(ch.ep.ID)}
 		h := hop{target: ch.target}
-		if !scan || i < len(chain)-1 {
-			if h, err = s.hop(ctx, workspaceID, ch); err != nil {
-				return nil, atHop(err, i < len(chain)-1 || forHostID != hostID)
+		last := i == len(chain)-1
+		switch {
+		case scan && last:
+		default:
+			h, err = s.hop(ctx, workspaceID, ch)
+			if last && how.asking && errors.Is(err, ErrNoCredential) {
+				// Its host key is looked at first, then it is asked for.
+				h, err = hop{target: ch.target, missing: true, user: "lumarack"}, nil
+				if how.typed != nil {
+					h.missing, h.typed, h.user = false, how.typed, how.typed.Username
+				}
+			}
+			if err != nil {
+				return nil, atHop(err, !last || forHostID != hostID)
+			}
+			if h.missing || h.typed != nil {
+				break
 			}
 			details[i]["profile"] = auditID(h.profile.ID)
+			// Known before anything is sent, so that a run over many hosts
+			// does not call on them in vain.
+			if !s.creds.KeyOpen(ctx, actorID, h.profile) {
+				return nil, &KeyLockedError{ProfileID: h.profile.ID, Name: h.profile.Name}
+			}
 		}
 		if i == 0 {
 			if h.addrs, err = s.resolve(ctx, h.ep.Address); err != nil {
@@ -480,7 +514,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, typed: h.typed, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
+			profileID: h.profile.ID, profile: h.profile.Name, typed: h.typed, missing: h.missing, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
 		if i == 0 {
 			a.endpoint = h.ep.ID
 		}
@@ -540,7 +574,9 @@ type hopAuth struct {
 	// forHostID is the host the connection is for: every hop's credential
 	// is used on the user's connect permission there (T10.1b2).
 	actorID, workspaceID, forHostID, profileID string
+	profile                                    string // its name
 	typed                                      *credential.Credential
+	missing                                    bool
 	kc                                         *keyCheck
 	address                                    string
 	port                                       int
@@ -569,6 +605,10 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 		a.err = ErrHostKeyUnconfirmed
 		return credential.Credential{}, a.err
 	}
+	if a.missing {
+		a.err = ErrNoCredential
+		return credential.Credential{}, a.err
+	}
 	if a.turn != nil {
 		if a.done, a.err = a.turn(a.ctx, a.login); a.err != nil {
 			a.done = nil
@@ -590,6 +630,8 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 	case errors.Is(err, credential.ErrNotFound), errors.Is(err, credential.ErrWrongKind),
 		errors.Is(err, credential.ErrUnreadable):
 		a.err = ErrNoCredential
+	case errors.Is(err, ErrKeyLocked):
+		a.err = &KeyLockedError{ProfileID: a.profileID, Name: a.profile}
 	case errors.Is(err, vault.ErrSealed), errors.Is(err, rbac.ErrForbidden), errors.Is(err, rbac.ErrNotMember),
 		errors.Is(err, credential.ErrNewAddress):
 		a.err = err

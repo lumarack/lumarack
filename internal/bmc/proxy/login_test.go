@@ -86,7 +86,7 @@ func TestILOKeyFromAnswerOnly(t *testing.T) {
 			}
 			get := func() {
 				r := e.req(t, c, http.MethodGet, "/json/overview", nil)
-				r.AddCookie(&http.Cookie{Name: "sessionKey", Value: "fedcba9876543210fedcba9876543210"})
+				r.AddCookie(&http.Cookie{Name: "sessionKey", Value: "fedcba9876543210fedcba9876543210"}) //nolint:gosec // G124: a request cookie
 				e.do(r)
 			}
 			get()

@@ -30,6 +30,8 @@ type Credentials interface {
 	PublicKey(ctx context.Context, actorID, workspaceID, profileID string) (string, error)
 	// RestorePrevious puts back the login before the last change.
 	RestorePrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) (credential.Profile, error)
+	// EndKeySession drops the locked keys that a session opened (T221).
+	EndKeySession(sessionID string)
 	// ForgetPrevious deletes that login at once.
 	ForgetPrevious(ctx context.Context, actorID, workspaceID, profileID string, revision int) error
 }
@@ -93,12 +95,14 @@ func (h *credentialHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
 // profileJSON is a profile as the API shows it: never a secret or a
 // reference to one.
 type profileJSON struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Kind       string     `json:"kind"`
-	SecretType string     `json:"secretType"`
-	Username   string     `json:"username"`
-	Comment    string     `json:"comment"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	SecretType string `json:"secretType"`
+	Username   string `json:"username"`
+	Comment    string `json:"comment"`
+	// KeyLocked: the key keeps its own passphrase, asked for once a session.
+	KeyLocked  bool       `json:"keyLocked"`
 	CreatedAt  *time.Time `json:"createdAt"`
 	RotatedAt  *time.Time `json:"rotatedAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
@@ -117,7 +121,8 @@ type previousJSON struct {
 
 func toProfileJSON(p credential.Profile) profileJSON {
 	out := profileJSON{ID: p.ID, Name: p.Name, Kind: string(p.Kind), SecretType: string(p.SecretType),
-		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt, Revision: p.Revision}
+		Username: p.Username, Comment: p.Comment, RotatedAt: p.RotatedAt, LastUsedAt: p.LastUsedAt, Revision: p.Revision,
+		KeyLocked: p.KeyLocked}
 	if p.Previous != nil {
 		out.Previous = &previousJSON{Username: p.Previous.Username, ReplacedAt: p.Previous.ReplacedAt,
 			ExpiresAt: p.Previous.ExpiresAt}
@@ -171,6 +176,8 @@ func (h *credentialHandlers) createProfile(w http.ResponseWriter, r *http.Reques
 		SecretType string  `json:"secretType"`
 		Username   string  `json:"username"`
 		Secret     *string `json:"secret"`
+		Passphrase *string `json:"passphrase"`
+		KeepLocked bool    `json:"keepLocked"`
 		Generate   string  `json:"generate"`
 		Comment    string  `json:"comment"`
 	}
@@ -185,8 +192,8 @@ func (h *credentialHandlers) createProfile(w http.ResponseWriter, r *http.Reques
 	}
 	in := credential.NewProfile{Name: body.Name, Kind: credential.Kind(body.Kind),
 		SecretType: credential.SecretType(body.SecretType), Username: body.Username, Secret: secretBytes(body.Secret),
-		Generate: body.Generate, Comment: body.Comment}
-	defer clear(in.Secret)
+		Generate: body.Generate, Comment: body.Comment, Passphrase: secretBytes(body.Passphrase), KeepLocked: body.KeepLocked}
+	defer in.Clear()
 	p, err := h.creds.CreateProfile(r.Context(), actor(r), ws, in)
 	if err != nil {
 		h.credentialError(w, "creating credential profile", err)
@@ -205,7 +212,10 @@ func (h *credentialHandlers) updateProfile(w http.ResponseWriter, r *http.Reques
 		Username *string `json:"username"`
 		Secret   *string `json:"secret"`
 		Comment  *string `json:"comment"`
-		Revision *int    `json:"revision"`
+		// For a new key.
+		Passphrase *string `json:"passphrase"`
+		KeepLocked bool    `json:"keepLocked"`
+		Revision   *int    `json:"revision"`
 	}
 	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
 		return
@@ -215,8 +225,9 @@ func (h *credentialHandlers) updateProfile(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	u := credential.ProfileUpdate{Name: body.Name, Username: body.Username, Secret: secretBytes(body.Secret),
-		Comment: body.Comment, Revision: body.Revision}
+		Comment: body.Comment, Revision: body.Revision, Passphrase: secretBytes(body.Passphrase), KeepLocked: body.KeepLocked}
 	defer clear(u.Secret)
+	defer clear(u.Passphrase)
 	p, err := h.creds.UpdateProfile(r.Context(), actor(r), ws, id, u)
 	if err != nil {
 		h.credentialError(w, "updating credential profile", err)
@@ -388,6 +399,9 @@ func (h *credentialHandlers) credentialError(w http.ResponseWriter, doing string
 // credentialRefusal returns the status and constant message of a refused
 // change, or false for any other error.
 func credentialRefusal(err error) (status int, msg string, ok bool) {
+	if msg, ok := keyFileMessage(err); ok {
+		return http.StatusBadRequest, msg, true
+	}
 	switch {
 	case errors.Is(err, credential.ErrNotFound):
 		return http.StatusNotFound, msgNoProfile, true
@@ -402,7 +416,9 @@ func credentialRefusal(err error) (status int, msg string, ok bool) {
 	case errors.Is(err, credential.ErrInvalidPassword):
 		return http.StatusBadRequest, "The password must be 1 to 1024 bytes of text without control characters.", true
 	case errors.Is(err, credential.ErrInvalidPrivateKey):
-		return http.StatusBadRequest, "The private key must be an unencrypted Ed25519 key, or an RSA key of 2048 to 8192 bits, in PEM form.", true
+		return http.StatusBadRequest, "The private key must be an Ed25519 key or an RSA key of 2048 to 8192 bits, as a PuTTY or OpenSSH file, with its passphrase if it has one.", true
+	case errors.Is(err, credential.ErrKeyNotLocked):
+		return http.StatusBadRequest, "Only a key file with a passphrase can keep it.", true
 	case errors.Is(err, credential.ErrInvalidGenerate):
 		return http.StatusBadRequest, "A key can be generated for an SSH profile only, as ed25519, rsa3072 or rsa4096, without a secret.", true
 	case errors.Is(err, credential.ErrInvalidComment):

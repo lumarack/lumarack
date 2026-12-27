@@ -231,8 +231,8 @@ func (s *Service) ScanHostKey(ctx context.Context, actorID, workspaceID, hostID,
 // credential.
 func (s *Service) markUsed(ctx context.Context, workspaceID string, hops []hop) error {
 	for _, h := range hops {
-		if !h.used {
-			continue
+		if !h.used || h.typed != nil {
+			continue // a typed login is in no profile
 		}
 		if err := s.creds.MarkUsed(ctx, workspaceID, h.profile.ID, h.profile.Revision, s.now()); err != nil {
 			return fmt.Errorf("marking profile used: %w", err)

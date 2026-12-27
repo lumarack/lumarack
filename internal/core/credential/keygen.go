@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/lumarack/lumarack/internal/core/credential/keyfile"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
@@ -109,12 +110,13 @@ func (s *Service) PublicKey(ctx context.Context, actorID, workspaceID, profileID
 			return err
 		}
 		defer clear(secret)
-		// The parse error is dropped, since it may quote the key.
-		signer, err := ssh.ParsePrivateKey(secret)
-		if err != nil {
+		// A locked file shows its public half without its passphrase; that
+		// both belong together was proved before it was stored.
+		f, err := keyfile.Read(secret)
+		if err != nil || f.Public() == nil {
 			return ErrUnreadable
 		}
-		line = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(signer.PublicKey())), "\n")
+		line = strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(f.Public())), "\n")
 		if p.Comment != "" {
 			line += " " + p.Comment
 		}

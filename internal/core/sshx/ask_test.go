@@ -1,0 +1,108 @@
+package sshx
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"testing"
+
+	"github.com/lumarack/lumarack/internal/core/credential"
+	"github.com/lumarack/lumarack/internal/core/credential/keyfile/keyfiletest"
+	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
+)
+
+func (e *env) asked(t *testing.T, login *credential.Credential) error {
+	t.Helper()
+	tm, err := e.s.OpenTerminalAsked(t.Context(), e.oper, e.ws, e.host.ID, e.ep.ID, login, TerminalSize{Cols: 80, Rows: 24})
+	if tm != nil {
+		t.Cleanup(func() { _ = tm.Close(EndClientClosed) })
+	}
+	return err
+}
+
+func typedLogin(t *testing.T, user, password string) *credential.Credential {
+	t.Helper()
+	c, err := credential.TypedLogin(credential.KindSSH, credential.SecretPassword, user, []byte(password), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &c
+}
+
+// TestAskedLogin (T222): the host key comes first, a typed login is sent only
+// after it matched, and never in place of a stored one.
+func TestAskedLogin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", password: "typed-pw"})
+	if err := e.asked(t, typedLogin(t, "root", "typed-pw")); !errors.Is(err, ErrHostKeyUnconfirmed) || d.authTries() != 0 {
+		t.Fatalf("unconfirmed key: %v, %d tries", err, d.authTries())
+	}
+	if err := e.asked(t, nil); !errors.Is(err, ErrHostKeyUnconfirmed) {
+		t.Fatalf("the key is looked at before the login: %v", err)
+	}
+	e.confirmPending(t, e.host.ID, e.ep.ID)
+	if err := e.asked(t, nil); !errors.Is(err, ErrNoCredential) || d.authTries() != 0 {
+		t.Fatalf("no login: %v, %d tries", err, d.authTries())
+	}
+	if err := e.asked(t, typedLogin(t, "root", "typed-pw")); err != nil {
+		t.Fatal(err)
+	}
+	p := e.profile(t, "stored", "root", credential.SecretPassword, []byte("old-pw"))
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &p})
+	if err := e.asked(t, typedLogin(t, "root", "typed-pw")); !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("a typed login took the place of the stored one: %v", err)
+	}
+	// Work without a person to ask still says so before it dials.
+	e.override(t, e.host.ID, org.Settings{})
+	n := e.net.dialCount()
+	if _, err := e.connect(t, e.oper, e.host.ID, e.ep.ID); !errors.Is(err, ErrNoCredential) || e.net.dialCount() != n {
+		t.Fatalf("unattended: %v", err)
+	}
+}
+
+// TestLockedKeyOnTheWay (T221): a locked key, also a jump host's, is named
+// before anything is dialed, and opens only for a host that needs it.
+func TestLockedKeyOnTheWay(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pass = "a Passphrase-77" //nolint:gosec // G101: a test value
+	p, err := e.creds.CreateProfile(t.Context(), e.admin, e.ws, credential.NewProfile{Name: "jump key", Kind: credential.KindSSH,
+		SecretType: credential.SecretPrivateKey, Username: "jump", Passphrase: []byte(pass), KeepLocked: true,
+		Secret: keyfiletest.Write(k, keyfiletest.PPK{Version: 3, Passphrase: pass})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := e.profile(t, "own", "root", credential.SecretPassword, []byte("pw"))
+	j, _ := e.mkHost(t, e.ws, "jump", "198.51.100.21")
+	other, _ := e.mkHost(t, e.ws, "other", "198.51.100.22")
+	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &p.ID})
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &own, JumpHost: &j.ID})
+	_, err = e.connect(t, e.oper, e.host.ID, e.ep.ID)
+	locked, ok := errors.AsType[*KeyLockedError](err)
+	if !ok || !errors.Is(err, ErrKeyLocked) || locked.ProfileID != p.ID || locked.Name != "jump key" || e.net.dialCount() != 0 {
+		t.Fatalf("connect: %v, dialed %v", err, e.net.dials)
+	}
+	if ev := e.wantEvent(t, ActionConnect, "failure"); ev.details["error"] != ErrKeyLocked.Error() {
+		t.Fatalf("event %s", ev.raw)
+	}
+	ctx := credential.WithKeySession(context.Background(), credential.KeySession{ID: "s1"})
+	if err := e.s.OpenKey(ctx, e.oper, e.ws, other.ID, p.ID, []byte(pass)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("for a host that does not need it: %v", err)
+	}
+	if err := e.s.OpenKey(ctx, e.viewer, e.ws, e.host.ID, p.ID, []byte(pass)); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	if err := e.s.OpenKey(ctx, e.oper, e.ws, e.host.ID, p.ID, []byte(pass)); err != nil {
+		t.Fatal(err)
+	}
+	if !e.creds.KeyOpen(ctx, e.oper, p) {
+		t.Fatal("not open")
+	}
+}

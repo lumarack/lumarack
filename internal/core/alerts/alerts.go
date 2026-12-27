@@ -231,6 +231,9 @@ type Config struct {
 	// Ready, when set, gates everything: the desktop checks only while it is
 	// unlocked.
 	Ready func(context.Context) bool
+	// OpenKeys lets the checks use a locked SSH key that its owner has open
+	// (T221): in the desktop app, whose only user sits in front of it.
+	OpenKeys bool
 }
 
 // Service keeps the settings and runs the checks.

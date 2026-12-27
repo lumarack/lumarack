@@ -38,7 +38,7 @@ func chromePath() string {
 	}
 	for _, dir := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
 		p := filepath.Join(dir, "Google", "Chrome", "Application", "chrome.exe")
-		if _, err := os.Stat(p); dir != "" && err == nil {
+		if _, err := os.Stat(p); dir != "" && err == nil { //nolint:gosec // G703: fixed places of a browser
 			return p
 		}
 	}
@@ -119,7 +119,7 @@ func (b *browser) close() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if c, _, err := websocket.Dial(ctx, v.WebSocketDebuggerURL, nil); err == nil {
+	if c, _, err := websocket.Dial(ctx, v.WebSocketDebuggerURL, nil); err == nil { //nolint:bodyclose // the library closes it
 		_ = c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Browser.close"}`))
 		_, _, _ = c.Read(ctx)
 		_ = c.CloseNow()
@@ -139,7 +139,7 @@ func (b *browser) open(t *testing.T) *tab {
 	if err := b.call(http.MethodPut, "/json/new?about:blank", &v); err != nil {
 		t.Fatal(err)
 	}
-	c, _, err := websocket.Dial(t.Context(), v.WebSocketDebuggerURL, nil)
+	c, _, err := websocket.Dial(t.Context(), v.WebSocketDebuggerURL, nil) //nolint:bodyclose // the library closes it
 	if err != nil {
 		t.Fatal(err)
 	}

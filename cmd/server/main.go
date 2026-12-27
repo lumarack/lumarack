@@ -205,10 +205,12 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
 	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	vlt.OnSeal(creds.DropOpenKeys)
 	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
 	if err != nil {
 		return err
 	}
+	go creds.RunKeySweep(ctx)
 	go creds.RunExpiry(ctx, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
@@ -406,6 +408,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		SSHAsks:        ssh,
 		Version:        appVersion(),
 		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
 		LoginAddresses: addresses,

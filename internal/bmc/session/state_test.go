@@ -18,7 +18,7 @@ func TestSignClean(t *testing.T) {
 	t.Parallel()
 	const cookie, token, key, ref = "cookie-0123456789", "token-0123456789", "key-0123456789", "/sessions/ref-012345"
 	jar := proxy.NewJar("192.0.2.10")
-	jar.SetCookies(&url.URL{Scheme: "https", Host: "192.0.2.10", Path: "/"}, []*http.Cookie{{Name: "s", Value: cookie, Path: "/"}})
+	jar.SetCookies(&url.URL{Scheme: "https", Host: "192.0.2.10", Path: "/"}, []*http.Cookie{{Name: "s", Value: cookie, Path: "/"}}) //nolint:gosec // G124: a request cookie
 	e := &entry{jar: jar, auth: &drivers.Auth{Key: key, Ref: ref, Headers: http.Header{"X-Auth-Token": {token}}}}
 	for path, want := range map[string]string{
 		"/sysmgmt/2015/server":           "/sysmgmt/2015/server",

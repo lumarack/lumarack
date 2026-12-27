@@ -653,6 +653,9 @@ func (s *Service) onlyHardware(ctx context.Context, ws, hostID string) error {
 // look logs in and reads. reason says why the host could not be checked, or
 // "" when it was; a host that does not answer was.
 func (s *Service) look(ctx context.Context, ws string, st Settings, hostID, ep string, r *row, found map[Kind]Finding) (reason string, slow bool, err error) {
+	if !s.cfg.OpenKeys {
+		ctx = credential.WithoutOpenKeys(ctx)
+	}
 	p, err := s.cfg.SSH.PlanCheck(ctx, st.OwnerID, ws, hostID, ep)
 	if err != nil {
 		return whyNot(err), false, nil
@@ -869,6 +872,7 @@ var uncheckedWords = map[string]string{
 	"login_refused":        "the host could not be checked: it refused the saved login",
 	"login_stopped":        "the host is not checked: its saved login was refused on other hosts",
 	"no_login":             "the host could not be checked: it has no saved login",
+	"key_locked":           "the host could not be checked: nobody has entered the passphrase of its SSH key",
 	"jump_chain":           "the host could not be checked: its chain of jump hosts cannot be used",
 	"jump_unreachable":     "the host could not be checked: its jump host does not answer",
 	"denied_address":       "the host could not be checked: its address is not allowed",
@@ -888,7 +892,7 @@ func whyNot(err error) string {
 		word string
 	}{
 		{sshx.ErrHostKeyChanged, "host_key_changed"}, {sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrCheckKey, "host_key_changed"},
-		{credential.ErrNewAddress, "new_address"}, {sshx.ErrAuthFailed, "login_refused"}, {sshx.ErrNoCredential, "no_login"}, {sshx.ErrJumpChain, "jump_chain"},
+		{credential.ErrNewAddress, "new_address"}, {sshx.ErrAuthFailed, "login_refused"}, {sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrNoCredential, "no_login"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"}, {sshx.ErrHandshake, "handshake"}, {sshx.ErrSealed, "sealed"},
 		{sshx.ErrPinRevoked, "host_key_unconfirmed"}, {sshx.ErrNotFound, "not_allowed"}, {rbac.ErrForbidden, "not_allowed"}, {rbac.ErrNotMember, "not_allowed"},
 		{sshx.ErrExecTimeout, "timeout"}, {context.DeadlineExceeded, "timeout"}, {sshx.ErrToolOutput, "not_understood"}, {sshx.ErrExecTooLarge, "not_understood"},

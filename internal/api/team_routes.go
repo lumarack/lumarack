@@ -37,6 +37,7 @@ var teamForwarded = []string{
 	"POST /api/workspaces/{workspace}/login-addresses/confirm",
 	"GET /api/workspaces/{workspace}/credential-profiles",
 	"POST /api/workspaces/{workspace}/credential-profiles",
+	"POST /api/workspaces/{workspace}/credential-profiles/inspect-key",
 	"PATCH /api/workspaces/{workspace}/credential-profiles/{profile}",
 	"DELETE /api/workspaces/{workspace}/credential-profiles/{profile}",
 	"POST /api/workspaces/{workspace}/credential-profiles/{profile}/public-key",
@@ -121,6 +122,8 @@ var teamForwarded = []string{
 	// goes one way.
 	"PUT /api/workspaces/{workspace}/hosts/{host}/login",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/login-test",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/typed-login",
+	"POST /api/workspaces/{workspace}/hosts/{host}/ssh-key/open",
 	// Installing a public key on a host (R0.14): the team server does it.
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/key-install",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/key-install",

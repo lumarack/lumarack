@@ -127,6 +127,8 @@ type Service struct {
 	dek []byte // nil while sealed
 	// epoch says which data key dek is (vault_rekeys).
 	epoch int64
+	// onSeal runs after every seal (OnSeal).
+	onSeal func()
 }
 
 // New returns a sealed vault backed by db.
@@ -418,7 +420,14 @@ func (s *Service) slot(ctx context.Context, mode Mode) (keySlot, error) {
 // unseal.
 func (s *Service) Seal() {
 	s.setDEK(nil, 0)
+	if s.onSeal != nil {
+		s.onSeal()
+	}
 }
+
+// OnSeal has f run after every Seal, for what others keep in memory only
+// while the vault is open (T221). It is set once, before the vault is used.
+func (s *Service) OnSeal(f func()) { s.onSeal = f }
 
 // setDEK replaces the in-memory DEK and zeroes the old one.
 func (s *Service) setDEK(dek []byte, epoch int64) {

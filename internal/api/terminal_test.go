@@ -48,6 +48,9 @@ type shellServer struct {
 	// hangs receives a value each time a read of /hostile/hang starts.
 	hangs chan struct{}
 
+	// pub, when set, logs root in too.
+	pub atomic.Pointer[ssh.PublicKey]
+
 	mu          sync.Mutex
 	conns, open int
 	// execs are the commands exec requests carried (T9.1).
@@ -93,6 +96,11 @@ func newShellServer(t *testing.T) *shellServer {
 	s := &shellServer{ln: ln, key: sg, files: files, hangs: hangs}
 	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if m.User() == "root" && string(p) == "right-pw" {
+			return nil, nil
+		}
+		return nil, errors.New("denied")
+	}, PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+		if p := s.pub.Load(); p != nil && m.User() == "root" && bytes.Equal((*p).Marshal(), k.Marshal()) {
 			return nil, nil
 		}
 		return nil, errors.New("denied")
@@ -354,7 +362,7 @@ func newTerminalHarnessRec(t *testing.T, more func(*Config), recTune func(*recor
 		cfg.Inventory, cfg.Members, cfg.Now = inv, a, func() time.Time { return now }
 		svc = sshx.New(sshx.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv,
 			Credentials: cfg.Credentials.(sshx.Credentials), Vault: v, Dialer: shell, StatsInterval: 30 * time.Millisecond})
-		cfg.HostKeys, cfg.Terminals, cfg.Files = svc, svc, svc
+		cfg.HostKeys, cfg.Terminals, cfg.Files, cfg.SSHAsks = svc, svc, svc, svc
 		var err error
 		rcfg := recording.Config{DB: db.DB, Audit: log, Authz: a, Inventory: inv, Vault: v,
 			Dir: recDir, FreeSpace: func(string) (uint64, error) { return free.Load(), nil }}
