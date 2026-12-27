@@ -48,6 +48,7 @@
   import X from '@lucide/svelte/icons/x';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
+  import HostKeysDialog from '../importexport/HostKeysDialog.svelte';
   import ImportDialog from '../importexport/ImportDialog.svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -915,6 +916,7 @@
       { id: 'host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
       { id: 'folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
       { id: 'import', label: 'Import hosts…', icon: Upload, separator: true, run: () => (transfer = 'import') },
+      ...(current?.role === 'admin' ? [{ id: 'host-keys', label: 'Import host keys…', icon: KeyRound, run: () => (transfer = 'host-keys') }] : []),
     ];
   }
 
@@ -2291,7 +2293,7 @@
     sendingMacro = m;
   }
   /** The open export or import dialog (T6.1e); import is offered only to members who may edit. */
-  let transfer = $state<'export' | 'import' | null>(null);
+  let transfer = $state<'export' | 'import' | 'host-keys' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   /** Whether something lies over the terminals: a dialog, or the password form. */
@@ -2409,6 +2411,7 @@
     if (ws) out.push({ id: 'recordings', label: 'Open recordings', icon: pages.recordings.icon, run: goPage(pages.recordings.href) });
     if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
     if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
+    if (ws?.role === 'admin') out.push({ id: 'host-keys', icon: KeyRound, label: `Import host keys into ${ws.name}…`, run: () => (transfer = 'host-keys') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', icon: Radar, run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     if (ws && canRunFleet) {
       const r = selected;
@@ -3061,6 +3064,8 @@
 
 {#if transfer === 'export' && current}
   <ExportDialog workspace={current} onClose={() => (transfer = null)} />
+{:else if transfer === 'host-keys' && current?.role === 'admin'}
+  <HostKeysDialog workspace={current} onClose={() => (transfer = null)} />
 {:else if transfer === 'import' && current && model && editable}
   {@const m = model}
   <ImportDialog workspace={current} model={m} onImported={() => void refresh(m)} onClose={() => (transfer = null)} />

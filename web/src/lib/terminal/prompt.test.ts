@@ -17,12 +17,12 @@ describe('prompt preferences', () => {
   });
 
   it('say the SSH default only when chosen, and nothing at all when off', () => {
-    expect(sshPromptQuery({ style: 'plain', local: false, ssh: true })).toEqual({ prompt: 'plain', promptDefault: '1' });
+    expect(sshPromptQuery({ style: 'plain', local: false, ssh: true, root: false })).toEqual({ prompt: 'plain', promptDefault: '1' });
     expect(sshPromptQuery({ style: 'plain', local: false, ssh: false, root: true })).toEqual({ prompt: 'plain', promptRoot: '1' });
     expect(localPromptQuery({ style: 'plain', local: true, ssh: false, root: true })).toEqual({ prompt: 'plain' });
-    expect(localPromptQuery({ style: 'plain', local: false, ssh: true })).toBeUndefined();
-    expect(sshPromptQuery({ style: 'off', local: true, ssh: true })).toBeUndefined();
-    expect(localPromptQuery({ style: 'off', local: true, ssh: true })).toBeUndefined();
+    expect(localPromptQuery({ style: 'plain', local: false, ssh: true, root: false })).toBeUndefined();
+    expect(sshPromptQuery({ style: 'off', local: true, ssh: true, root: false })).toBeUndefined();
+    expect(localPromptQuery({ style: 'off', local: true, ssh: true, root: false })).toBeUndefined();
   });
 
   it('are stored under one key', () => {
