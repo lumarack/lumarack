@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -97,10 +98,21 @@ type directUpstream struct {
 	ending *sync.WaitGroup
 
 	mu sync.Mutex
-	// logout ends the card's session of the last login by hand: what the
-	// browser was told of it is worth nothing after that (T217).
-	logout *http.Request
+	// logouts end the card's sessions of the logins by hand: what the
+	// browser was told of them is worth nothing after that (T217).
+	logouts []cardSession
+	closed  bool
 }
+
+// cardSession is a request that ends a session on the card, and the cookies
+// that go with it.
+type cardSession struct {
+	end *http.Request
+	jar *Jar
+}
+
+// maxCardSessions bounds the logins by hand that one panel remembers.
+const maxCardSessions = 8
 
 // cardLogout bounds the logout of a login by hand.
 const cardLogout = 10 * time.Second
@@ -133,10 +145,39 @@ func (u *directUpstream) remember(at *url.URL, resp *http.Response) {
 
 var redfishID = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
 
+// endWith keeps r, with the cookies of now, for the end of the panel. A login
+// that worked only after that is logged out at once.
 func (u *directUpstream) endWith(r *http.Request) {
+	jar, ok := u.c.Jar.(*Jar)
+	if !ok {
+		return
+	}
+	cs := cardSession{end: r, jar: jar.copy()}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.logout = r
+	switch {
+	case u.closed:
+		u.end(cs)
+	case len(u.logouts) < maxCardSessions:
+		u.logouts = append(u.logouts, cs)
+	}
+}
+
+// end logs out one session in the background, within cardLogout.
+func (u *directUpstream) end(cs cardSession) {
+	c := *u.c
+	c.Jar = cs.jar
+	u.ending.Add(1)
+	go func() {
+		defer u.ending.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), cardLogout)
+		defer cancel()
+		// A card that does not answer, or may not be asked any more, ends the
+		// session by its own timeout.
+		if resp, err := c.Do(cs.end.WithContext(ctx)); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
 }
 
 func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
@@ -241,29 +282,18 @@ func (*directUpstream) ResponseHeaders(r *http.Request, status int) []string {
 	return nil
 }
 
-// Close drops the cookies and logs out a login by hand.
+// Close drops the cookies and logs out the logins by hand.
 func (u *directUpstream) Close(string) {
-	c := *u.c
-	if j, ok := u.c.Jar.(*Jar); ok {
-		c.Jar = j.take()
-	}
 	u.mu.Lock()
-	r := u.logout
-	u.logout = nil
-	u.mu.Unlock()
-	if r == nil {
-		return
+	defer u.mu.Unlock()
+	u.closed = true
+	for _, cs := range u.logouts {
+		u.end(cs)
 	}
-	u.ending.Add(1)
-	go func() {
-		defer u.ending.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), cardLogout)
-		defer cancel()
-		// A card that does not answer ends the session by its own timeout.
-		if resp, err := c.Do(r.WithContext(ctx)); err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
+	u.logouts = nil
+	if j, ok := u.c.Jar.(*Jar); ok {
+		j.Clear()
+	}
 }
 
 // Bounds on a session's cookie jar.
@@ -377,13 +407,11 @@ func (j *Jar) Values() []string {
 	return out
 }
 
-// take returns a jar with j's cookies, which j loses.
-func (j *Jar) take() *Jar {
+// copy returns a jar with j's cookies.
+func (j *Jar) copy() *Jar {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	out := &Jar{host: j.host, cookies: j.cookies}
-	j.cookies = map[string]*http.Cookie{}
-	return out
+	return &Jar{host: j.host, cookies: maps.Clone(j.cookies)}
 }
 
 // Clear drops every cookie.

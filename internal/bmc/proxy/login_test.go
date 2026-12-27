@@ -219,11 +219,14 @@ func TestLoginByHandEnds(t *testing.T) {
 				_, _ = io.WriteString(w, `{"session_key":"`+key+`"}`)
 			})
 			ps, c := e.open(t)
-			e.do(e.req(t, c, http.MethodPost, tc.login, strings.NewReader("{}")))
+			// Two tabs log in; both sessions end.
+			for range 2 {
+				e.do(e.req(t, c, http.MethodPost, tc.login, strings.NewReader("{}")))
+			}
 			e.svc.end(t.Context(), ps, endPanelLogout)
 			var last *http.Request
 			for range 500 {
-				if rs := e.requests(); len(rs) > 1 {
+				if rs := e.requests(); len(rs) > 3 {
 					last = rs[len(rs)-1]
 					break
 				}

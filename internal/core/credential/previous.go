@@ -102,6 +102,29 @@ func (s *Service) dropPrevious(ctx context.Context, tx *sql.Tx, workspaceID, pro
 	return nil
 }
 
+// dropUnlockedCopy deletes p's kept login if it is the key of locked, without
+// a passphrase, and says whether it did (T221).
+func (s *Service) dropUnlockedCopy(ctx context.Context, tx *sql.Tx, p Profile, locked []byte) (bool, error) {
+	var ref string
+	err := tx.QueryRowContext(ctx, `SELECT secret_ref FROM credential_previous WHERE workspace_id = ? AND profile_id = ?`,
+		p.WorkspaceID, p.ID).Scan(&ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the earlier login: %w", err)
+	}
+	old, err := s.vault.BoundSecret(ctx, tx, ref, previousBinding(p))
+	if err != nil {
+		return false, nil //nolint:nilerr // unreadable, so it is no copy either
+	}
+	defer clear(old)
+	if isLocked(old) || !sameKey(old, locked) {
+		return false, nil
+	}
+	return true, s.dropPrevious(ctx, tx, p.WorkspaceID, p.ID)
+}
+
 // RestorePrevious puts back the login a profile had before its last change.
 // The login it replaces becomes the restorable one, so that this can be
 // undone too. revision is the one the user saw. It needs

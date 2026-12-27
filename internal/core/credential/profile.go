@@ -375,23 +375,18 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 		// The old login stays restorable for a while (T160).
 		if u.Secret != nil || cur.Username != oldUsername {
 			kept := true
-			lockedNow := u.Secret != nil && u.KeepLocked && keyErr == nil && !cur.KeyLocked && cur.SecretType == SecretPrivateKey
-			if lockedNow {
-				// The same key without its passphrase would stay beside it.
-				old, err := s.open(ctx, tx, cur, secretRef)
-				lockedNow = err == nil && sameKey(old, key)
-				clear(old)
-			}
-			switch {
-			case lockedNow:
-				kept = false
-				if err := s.dropPrevious(ctx, tx, workspaceID, cur.ID); err != nil {
-					return err
-				}
-			case !cur.unproven():
+			if !cur.unproven() {
 				if kept, err = s.keepPrevious(ctx, tx, cur, secretRef, oldUsername, false); err != nil {
 					return err
 				}
+			}
+			if kept && u.KeepLocked && keyErr == nil && cur.SecretType == SecretPrivateKey {
+				// The same key without its passphrase would stay beside it.
+				dropped, err := s.dropUnlockedCopy(ctx, tx, cur, key)
+				if err != nil {
+					return err
+				}
+				kept = !dropped
 			}
 			ev.Details["previous_kept"] = kept
 		}

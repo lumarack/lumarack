@@ -305,3 +305,49 @@ func TestInspectKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestNoUnlockedCopy (T221): a key that is stored locked now does not stay
+// beside that without its passphrase, also not by way of a wrong key.
+func TestNoUnlockedCopy(t *testing.T) {
+	t.Parallel()
+	for name, between := range map[string]bool{"at once": false, "a wrong key in between": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLockedEnv(t)
+			open, err := e.s.CreateProfile(t.Context(), "actor", e.ws, NewProfile{Name: "open", Kind: KindSSH, SecretType: SecretPrivateKey,
+				Username: "ops", Secret: bytes.Clone(e.file), Passphrase: []byte(keyPass)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := open.ID
+			change := func(u ProfileUpdate) Profile {
+				t.Helper()
+				p, err := e.s.UpdateProfile(t.Context(), "actor", e.ws, id, u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			if between {
+				other, _ := lockedFile(t)
+				if p := change(ProfileUpdate{Secret: other, Passphrase: []byte(keyPass)}); p.Previous == nil {
+					t.Fatal("the earlier key is not kept")
+				}
+			}
+			if p := change(ProfileUpdate{Secret: bytes.Clone(e.file), Passphrase: []byte(keyPass), KeepLocked: true}); p.Previous != nil {
+				t.Fatal("the unlocked key stays")
+			}
+			rows, err := e.db.QueryContext(t.Context(), `SELECT secret_ref FROM credential_previous`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				t.Fatal("a login is still kept")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
