@@ -66,6 +66,7 @@
     createFolder,
     deleteFolder,
     getHost,
+    getBmcActions,
     getTelnetPolicy,
     fleetLimit,
     listHosts,
@@ -96,7 +97,7 @@
   import NewHostDialog from './NewHostDialog.svelte';
   import type { BulkAction, BulkHost, CreatedHost } from './api';
   import Palette from './Palette.svelte';
-  import { blankTab, openPanel } from './panel';
+  import { blankTab, openDirect, openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
   import TelnetConfirm from './TelnetConfirm.svelte';
   import SerialConfirm from '../serial/SerialConfirm.svelte';
@@ -445,10 +446,10 @@
   }
 
   /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
-  async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
+  async function panelFromPage(page: HostPage, h: Host, e: Endpoint, direct = false) {
     const mine = question();
     const prod = await page.tools.prod();
-    if (!destroyed && active && mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (!destroyed && active && mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e, direct);
   }
 
   function goSection(page: HostPage, section: Section) {
@@ -621,6 +622,8 @@
     hostName: string;
     environment: Environment | null;
     endpoint: Endpoint;
+    /** The card's own address, without Lumarack. */
+    direct?: boolean;
   }
   let panel = $state<{ target: PanelTarget; phase: 'confirm' | 'blocked' | 'error'; url?: string; error?: string; pin?: boolean } | null>(null);
 
@@ -628,9 +631,9 @@
   let notice = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
 
   /** Opens a BMC panel; production asks first, and the confirming click opens it. */
-  function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+  function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, direct = false) {
     if (!current || !canConnect) return;
-    const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e };
+    const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e, direct };
     if (environment === 'prod') panel = { target, phase: 'confirm' };
     else void launchPanel(target);
   }
@@ -643,7 +646,7 @@
   async function launchPanel(t: PanelTarget, tab?: Window | null) {
     panel = null;
     lastPanel = { id: t.endpoint.id, at: Date.now() };
-    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
+    const res = await (t.direct ? openDirect(api, t.ws, t.hostId, t.endpoint.id, desktop) : openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab));
     if (res.ok === true) noteRecent(t.ws, t.hostId);
     // Another question came up meanwhile, or the user went on: this one only leaves a line.
     if (res.ok !== true && (destroyed || !active || dialogShown())) {
@@ -2038,19 +2041,20 @@
     const ws = current.id;
     const moved = movedOf(r);
     moveBusy = true;
-    const [item, target] = await Promise.all([
+    const [item, target, actions] = await Promise.all([
       resolvedSettings(api, ws, moved),
       dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+      dest ? Promise.resolve(null) : getBmcActions(api, ws),
     ]);
     moveBusy = false;
     if (model !== m) return;
-    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    const failed = !item.ok ? item : target && !target.ok ? target : actions && !actions.ok ? actions : null;
     if (failed) {
       moving = { row: r, step: { phase: 'preview', dest, changes: [], error: errorText(failed) } };
       return;
     }
     if (!item.ok) return;
-    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id), !!actions?.ok && actions.data);
     if (changes.length === 0) {
       moving = null;
       await send(r, dest);
@@ -2076,18 +2080,19 @@
     const moved = movedOf(r);
     const dest = step.dest;
     moveBusy = true;
-    const [item, target] = await Promise.all([
+    const [item, target, actions] = await Promise.all([
       resolvedSettings(api, ws, moved),
       dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+      dest ? Promise.resolve(null) : getBmcActions(api, ws),
     ]);
     moveBusy = false;
     if (model !== m || moving?.row !== r) return;
-    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    const failed = !item.ok ? item : target && !target.ok ? target : actions && !actions.ok ? actions : null;
     if (failed || !item.ok) {
       moving = { row: r, step: { phase: 'preview', dest, changes: [], error: failed ? errorText(failed) : '' } };
       return;
     }
-    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id), !!actions?.ok && actions.data);
     // A move that now changes nothing needs no second look.
     if (changes.length > 0 && !sameChanges(changes, step.changes)) {
       moving = { row: r, step: { phase: 'preview', dest, changes, error: '', stale: true } };
@@ -2600,6 +2605,7 @@
           onShowHost={() => void showHostKey(p)}
           onAddEndpoint={() => void addEndpoint(h)}
           onOpenPanel={(e) => void panelFromPage(p, h, e)}
+          onOpenDirect={(e) => void panelFromPage(p, h, e, true)}
           onRedfishChanged={() => void redfish?.refresh()}
         />
       </div>
@@ -2863,6 +2869,7 @@
           onOpenTools={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'tools') : undefined}
           onOpenPage={canConnect && selected.host ? () => void openHostPage(selected!.host!) : undefined}
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
+          onOpenDirect={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e, true) : undefined}
           onOpenRemote={canConnect && selected.host ? (e, env) => openRemote(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => {
             ssh = { hostId, endpoints, environment };
@@ -2982,6 +2989,7 @@
     phase={p.phase}
     url={p.url}
     error={p.error}
+    direct={p.target.direct}
     onShowPin={p.pin ? () => void showPin(p.target) : undefined}
     onConfirm={() => void launchPanel(p.target)}
     onClose={() => (panel = null)}

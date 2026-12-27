@@ -120,7 +120,7 @@ func TestMoveHostAssignment(t *testing.T) {
 	// change.
 	e.exec(t, `UPDATE hosts SET setting_overrides = '{"ssh_port": 0}' WHERE id = ?`, pinned.ID)
 	_, err := e.s.MoveHost(t.Context(), "op", ws, pinned.ID, fx1)
-	e.wantRefused(t, err, ActionHostMove, "[bmc_credential_profile ssh_credential_profile]")
+	e.wantRefused(t, err, ActionHostMove, "[bmc_actions bmc_credential_profile ssh_credential_profile]")
 }
 
 // fixed is an Authorizer that returns err for manage_credentials; the

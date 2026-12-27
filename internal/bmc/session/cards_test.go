@@ -42,7 +42,7 @@ type cardCase struct {
 var cards = []cardCase{
 	{name: "idrac9", driver: "idrac", card: drivertest.IDRAC9, alive: "/sysmgmt/2015/server/privileges", leak: "/sysmgmt/leak",
 		login: [3]string{"POST", "/sysmgmt/2015/bmc/session", `"authResult":0`}, logout: [2]string{"DELETE", "/sysmgmt/2015/bmc/session"},
-		first: "/restgui/start.html",
+		first:    "/restgui/start.html",
 		viewer:   "/restgui/vconsole/index.html",
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "idrac8", driver: "idrac", card: drivertest.IDRAC8, alive: "/data?get=x",
@@ -50,7 +50,7 @@ var cards = []cardCase{
 		first: "/start.html", viewer: "/virtualconsolehtml5.html",
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "ilo5", driver: "ilo", card: func() *drivertest.Card { return drivertest.ILO("iLO 5") }, alive: "/json/overview", leak: "/json/leak",
-		login:    [3]string{"POST", "/json/login_session", `"session_key":"0000`},
+		login: [3]string{"POST", "/json/login_session", `"session_key":"0000`},
 		first: "/", viewer: "/irc.html",
 		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
 	{name: "supermicro", driver: "supermicro", card: func() *drivertest.Card { return drivertest.Supermicro(smcRoot) },

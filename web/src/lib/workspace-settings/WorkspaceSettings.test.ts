@@ -24,6 +24,7 @@ function routes(role: 'admin' | 'operator', extra: Record<string, Reply | Reply[
     [`GET ${ws}/recording-policy`]: { status: 200, body: { mode: 'prod', retentionDays: 90 } },
     [`GET ${ws}/telnet-policy`]: { status: 200, body: { mode: 'off' } },
     [`GET ${ws}/server-tools-policy`]: { status: 200, body: { mode: 'off' } },
+    [`GET ${ws}/bmc-actions`]: { status: 200, body: { on: false } },
     [`GET ${ws}/sudo-hosts`]: { status: 200, body: { hosts: [] } },
     ...extra,
   });
@@ -45,7 +46,7 @@ afterEach(() => {
 });
 
 describe('workspace settings', () => {
-  it('has the four sections, each with its id', async () => {
+  it('has the sections, each with its id', async () => {
     routes('admin');
     await start();
     for (const [name, id] of [
@@ -53,6 +54,7 @@ describe('workspace settings', () => {
       ['Telnet', 'telnet'],
       ['Server tools', 'server-tools'],
       ['Sudo', 'sudo'],
+      ['BMC power actions and virtual media', 'bmc'],
     ]) {
       expect((await section(name)).id).toBe(id);
     }
@@ -70,6 +72,25 @@ describe('workspace settings', () => {
     expect(await screen.findByText(/applies to terminals opened from now on/)).toBeInTheDocument();
     expect(srv.bodyOf('PUT', `${ws}/recording-policy`)).toEqual({ mode: 'all', retentionDays: 30 });
     expect((srv.writes()[0].init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-admin');
+  });
+
+  it('shows that BMC power actions are off, and lets an admin turn them on', async () => {
+    const srv = routes('admin', { [`PUT ${ws}/bmc-actions`]: { status: 200, body: { on: true } } });
+    await start();
+    const bmc = within(await section('BMC power actions and virtual media'));
+    expect(await bmc.findByLabelText('Off')).toBeChecked();
+    await fireEvent.click(bmc.getByLabelText('On'));
+    await fireEvent.click(bmc.getByRole('button', { name: 'Save BMC setting' }));
+    expect(await bmc.findByText(/They are on where no folder or host says otherwise/)).toBeInTheDocument();
+    expect(srv.bodyOf('PUT', `${ws}/bmc-actions`)).toEqual({ on: true });
+  });
+
+  it('only tells an operator how BMC power actions are set', async () => {
+    routes('operator');
+    await start();
+    const bmc = within(await section('BMC power actions and virtual media'));
+    expect(await bmc.findByText(/They are off in this workspace/)).toBeInTheDocument();
+    expect(bmc.queryByRole('button')).toBeNull();
   });
 
   it('lets a workspace admin turn Telnet on, and shows a refusal as text', async () => {
@@ -106,6 +127,7 @@ describe('workspace settings', () => {
     routes('operator', {
       [`GET ${ws}/recording-policy`]: refused,
       [`GET ${ws}/telnet-policy`]: refused,
+      [`GET ${ws}/bmc-actions`]: refused,
       [`GET ${ws}/server-tools-policy`]: refused,
     });
     await start();

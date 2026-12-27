@@ -33,6 +33,8 @@ type fakeBMCs struct {
 	block    chan struct{} // when set, Reset signals inReset and waits on it
 	inReset  chan struct{}
 	collects int
+	// actionsOff: BMC power actions and virtual media are off (T219).
+	actionsOff bool
 
 	// Virtual media (vmedia_test.go): the slot's Image and the actions.
 	slotImage string
@@ -45,9 +47,11 @@ func (f *fakeBMCs) BMCEndpoints(context.Context) ([]inventory.BMCEndpoint, error
 }
 
 func (f *fakeBMCs) HostSettings(context.Context, string, string) (org.Settings, org.ResolvedSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var res org.ResolvedSettings
-	p := "p1"
-	res.BMCCredentialProfile.Value = &p
+	p, on := "p1", !f.actionsOff
+	res.BMCCredentialProfile.Value, res.BMCActions.Value = &p, &on
 	return org.Settings{}, res, nil
 }
 
@@ -149,6 +153,7 @@ func newRedfishHarnessWith(t *testing.T, more func(svc *rf.Service, f *fakeBMCs,
 		go func() { c.Run(ctx); close(done) }()
 		t.Cleanup(func() { cancel(); <-done })
 		svc := rf.NewService(c, authz)
+		svc.UseSettings(f)
 		if more != nil {
 			more(svc, f, db, log)
 		}
@@ -436,5 +441,75 @@ func TestRedfishPowerNotOffered(t *testing.T) {
 	evs := h.powerEvents(t)
 	if len(evs) != 1 || evs[0].details["reason"] != "not_allowed" || evs[0].details["profile"] != "p1" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestBMCActionsOff (T219): while power actions and virtual media are off,
+// the status says so to who could use them, and every call is refused with
+// its own code and never reaches the BMC.
+func TestBMCActionsOff(t *testing.T) {
+	t.Parallel()
+	h, _ := newMediaHarness(t)
+	h.bmcs.mu.Lock()
+	h.bmcs.actionsOff = true
+	h.bmcs.mu.Unlock()
+	base := "/api/workspaces/" + h.a.ID + "/hosts/h1/endpoints/e1/redfish"
+	for path, body := range map[string]string{
+		"/power":                `{"system":"System.Embedded.1","reset_type":"GracefulShutdown"}`,
+		"/virtual-media/insert": `{"system":"System.Embedded.1","slot":"1","image":"rescue.iso","ttl_minutes":90}`,
+		"/virtual-media/eject":  `{"system":"System.Embedded.1","slot":"1"}`,
+		"/virtual-media/boot":   `{"system":"System.Embedded.1"}`,
+	} {
+		rec := h.do(t, req{method: http.MethodPost, path: base + path, cookie: h.ops, body: body})
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"actions_off"`) {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	h.bmcs.mu.Lock()
+	resets, media := len(h.bmcs.resets), len(h.bmcs.media)
+	h.bmcs.mu.Unlock()
+	if resets != 0 || media != 0 {
+		t.Fatalf("%d resets, %d media actions", resets, media)
+	}
+	for cookie, want := range map[string]bool{h.ops: true, h.viewer: false} {
+		rec := h.do(t, req{method: http.MethodGet, path: base, cookie: cookie})
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"actions_off":true`) != want {
+			t.Errorf("status: %d %s, want off %v", rec.Code, rec.Body, want)
+		}
+	}
+}
+
+// TestBMCActionsSetting: every member reads the workspace's setting, only an
+// admin changes it, and the change is audited.
+func TestBMCActionsSetting(t *testing.T) {
+	t.Parallel()
+	h := newOrgHarness(t)
+	a, b := "/api/workspaces/"+h.a.ID+"/bmc-actions", "/api/workspaces/"+h.b.ID+"/bmc-actions"
+	for _, tc := range []struct {
+		method, path, cookie, body string
+		want                       int
+		answer                     string
+	}{
+		{http.MethodGet, a, h.viewer, "", http.StatusOK, `{"on":false}`},
+		{http.MethodGet, a, h.otherTeam, "", http.StatusNotFound, ""},
+		{http.MethodPut, a, h.viewer, `{"on":true}`, http.StatusForbidden, ""},
+		{http.MethodPut, a, h.ops, `{"on":true}`, http.StatusForbidden, ""},
+		{http.MethodPut, a, h.otherTeam, `{"on":true}`, http.StatusNotFound, ""},
+		{http.MethodPut, b, h.otherTeam, `{}`, http.StatusBadRequest, ""},
+		{http.MethodPut, b, h.otherTeam, `{"on":true,"x":1}`, http.StatusBadRequest, ""},
+		{http.MethodGet, b, h.otherTeam, "", http.StatusOK, `{"on":false}`},
+		{http.MethodPut, b, h.otherTeam, `{"on":true}`, http.StatusOK, `{"on":true}`},
+		{http.MethodGet, b, h.otherTeam, "", http.StatusOK, `{"on":true}`},
+		{http.MethodGet, a, h.viewer, "", http.StatusOK, `{"on":false}`},
+	} {
+		rec := h.do(t, req{method: tc.method, path: tc.path, cookie: tc.cookie, body: tc.body})
+		if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.answer) {
+			t.Errorf("%s %s: %d %s, want %d %s", tc.method, tc.body, rec.Code, rec.Body, tc.want, tc.answer)
+		}
+	}
+	var details string
+	if err := h.db.QueryRowContext(t.Context(), `SELECT details FROM audit_events WHERE action = 'workspace.bmc_actions' AND result = 'success'`).
+		Scan(&details); err != nil || !strings.Contains(details, `"on":true,"previous":false`) {
+		t.Fatalf("event %s, %v", details, err)
 	}
 }

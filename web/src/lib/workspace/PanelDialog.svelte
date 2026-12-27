@@ -16,24 +16,26 @@
     phase: 'confirm' | 'blocked' | 'error';
     url?: string;
     error?: string;
+    /** The card's own address, without Lumarack. */
+    direct?: boolean;
     onConfirm: () => void;
     onClose: () => void;
     /** Shows the endpoint's certificate, when the panel was refused for it. */
     onShowPin?: () => void;
   }
 
-  let { hostName, address, environment, phase, url = '', error = '', onConfirm, onClose, onShowPin }: Props = $props();
+  let { hostName, address, environment, phase, url = '', error = '', direct = false, onConfirm, onClose, onShowPin }: Props = $props();
 
-  const title = $derived(phase === 'confirm' ? `Open the BMC panel of prod host ${hostName}?` : `BMC panel of ${hostName}`);
+  const title = $derived(phase === 'confirm' ? `Open the BMC ${direct ? 'itself' : 'panel'} of prod host ${hostName}?` : `BMC panel of ${hostName}`);
 </script>
 
 <Dialog {title} {onClose}>
   <div class="lr-dialog__form">
     <p class="lr-dialog__body"><EnvironmentTag {environment} /> <span class="mono-small">{address}</span></p>
     {#if phase === 'confirm'}
-      <p class="lr-dialog__body">The panel opens in a new tab and acts on a production host.</p>
+      <p class="lr-dialog__body">The panel opens in a new tab and acts on a production host.{direct ? ' It opens without Lumarack; you log in there yourself.' : ''}</p>
     {:else if phase === 'blocked'}
-      <p class="lr-dialog__body">The browser blocked the new tab. Open the panel with this link within 30 seconds:</p>
+      <p class="lr-dialog__body">The browser blocked the new tab. Open the panel with this link{direct ? '' : ' within 30 seconds'}:</p>
       <p class="lr-dialog__body">
         <a href={url} target="_blank" rel="noopener noreferrer" onclick={onClose}>Open the BMC panel of {hostName}</a>
       </p>

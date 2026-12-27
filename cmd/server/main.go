@@ -226,6 +226,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// flight finish and are audited before the collector stops and the
 	// database closes (T18).
 	redfish := rf.NewService(collector, authz)
+	redfish.UseSettings(inv)
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
 		defer cancel()

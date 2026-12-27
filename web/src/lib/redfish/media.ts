@@ -216,6 +216,7 @@ export function mountedText(s: MediaSlot): string {
 }
 
 const codeText: Record<string, string> = {
+  actions_off: 'Virtual media is off for this host. A workspace admin can turn it on.',
   busy: 'Another action is running on this BMC. Wait for it to finish.',
   rate_limited: 'Too many virtual media actions. Wait a few seconds and try again.',
   confirm: 'The host is in prod: type its name exactly to confirm.',

@@ -1,7 +1,7 @@
 import { errorText, type Api } from '../api';
 import { openServerWeb } from '../team/api';
 import { teamId } from '../team/team';
-import { bmcPanelDesktop, bmcTicket } from './api';
+import { bmcDirect, bmcPanelDesktop, bmcTicket } from './api';
 
 export type PanelResult = { ok: true } | { ok: false; error: string; status?: number } | { ok: 'blocked'; url: string };
 
@@ -44,5 +44,24 @@ export async function openPanel(api: Api, ws: string, host: string, ep: string, 
   }
   if (!w) return { ok: 'blocked', url: res.data.url };
   w.location.replace(res.data.url);
+  return { ok: true };
+}
+
+/**
+ * Opens a card's own address in the user's browser, without Lumarack in
+ * between (R0.19). The server writes it down first and builds the address;
+ * on desktop the app opens it itself.
+ */
+export async function openDirect(api: Api, ws: string, host: string, ep: string, desktop = false): Promise<PanelResult> {
+  const w = desktop ? null : blankTab();
+  const res = await bmcDirect(api, ws, host, ep);
+  if (!res.ok) {
+    w?.close();
+    return { ok: false, error: errorText(res), status: res.status };
+  }
+  const url = res.data.url;
+  if (!url) return { ok: true };
+  if (!w) return { ok: 'blocked', url };
+  w.location.replace(url);
   return { ok: true };
 }

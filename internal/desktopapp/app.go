@@ -84,6 +84,9 @@ type Options struct {
 	// OpenURL opens a BMC panel's URL in the default browser
 	// (desktop.OpenBrowser).
 	OpenURL func(string) error
+	// OpenBMC opens a management card's own address (desktop.OpenBMC); nil
+	// leaves Open directly out.
+	OpenBMC func(string) error
 	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
 	// the route out.
 	OpenLink func(string) error
@@ -233,6 +236,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
+	redfish.UseSettings(inv)
 	// No built-in image serving on desktop (G10): operator URLs only.
 	redfish.EnableMedia(nil, inv)
 	// Schedules run only while the app is open and unlocked; a time missed
@@ -387,6 +391,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UsernameKey:     userKey,
 		Desktop:         a.desktop,
 		DesktopOpen:     opts.OpenURL,
+		DesktopOpenBMC:  opts.OpenBMC,
 		DesktopOpenLink: opts.OpenLink, DesktopClipboard: opts.Clipboard, Version: opts.Version,
 		DesktopWindows: opts.Windows,
 		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,

@@ -36,7 +36,7 @@ func (c consoleUpstream) DialWebSocket(ctx context.Context, _ *http.Request) (*w
 	return websocket.Dial(ctx, c.echo, &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled})
 }
 func (consoleUpstream) ResponseHeaders(*http.Request, int) []string { return nil }
-func (consoleUpstream) Close(string)              {}
+func (consoleUpstream) Close(string)                                {}
 
 func (consoleUpstream) Console(r *http.Request) drivers.ConsoleKind {
 	if r.URL.Path == "/console/ws" {

@@ -77,7 +77,7 @@ func TestScopedStatus(t *testing.T) {
 				e.snap.Systems[0].ResetTypes = []string{"On", "ForceOff"}
 			}
 			h.mu.Unlock()
-			s := NewService(h.Collector, scopedAuthz{user: "m", ws: "A", hosts: tc.hosts})
+			s := newOnService(h.Collector, scopedAuthz{user: "m", ws: "A", hosts: tc.hosts})
 			st, err := s.Status(context.Background(), "m", "A", tc.host, "eA")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Status: %v, want %v", err, tc.want)
@@ -130,7 +130,7 @@ func TestScopedPower(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, s := powerHarness(t)
-			s = NewService(s.c, scopedAuthz{user: "m", ws: "A", hosts: tc.hosts})
+			s = newOnService(s.c, scopedAuthz{user: "m", ws: "A", hosts: tc.hosts})
 			err := s.Power(context.Background(), "m", "A", tc.host, "eA", "S1", "On")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Power: %v, want %v", err, tc.want)

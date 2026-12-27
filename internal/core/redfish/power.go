@@ -199,6 +199,9 @@ func (s *Service) Power(ctx context.Context, actorID, workspaceID, hostID, endpo
 	if !validID(hostID) || !validID(endpointID) {
 		return s.refuse(ctx, ev, "not_found", ErrNotFound)
 	}
+	if err := s.actionsOn(ctx, workspaceID, hostID); err != nil {
+		return s.refuseActions(ctx, ev, err)
+	}
 	if _, ok := ev.Details["reset_type"]; !ok {
 		return s.refuse(ctx, ev, "invalid", ErrInvalidPower)
 	}

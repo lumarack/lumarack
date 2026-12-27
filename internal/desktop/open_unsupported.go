@@ -15,3 +15,6 @@ func OpenFolder(string) error { return errors.New("opening a folder is not suppo
 
 // OpenLink is not available on this system.
 func OpenLink(string) error { return errors.New("opening a browser is not supported here") }
+
+// OpenBMC is not available on this system.
+func OpenBMC(string) error { return errors.New("opening a browser is not supported here") }

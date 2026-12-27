@@ -12,6 +12,7 @@
   import Button from '../components/Button.svelte';
   import { getChangeLogin } from '../credentials/change-login';
   import { canEdit, type Endpoint, type Workspace } from '../workspace/api';
+  import BmcAccess from '../workspace/BmcAccess.svelte';
   import ConsoleLock from '../workspace/ConsoleLock.svelte';
   import RedfishStatus from '../workspace/RedfishStatus.svelte';
   import { readBmcs, type Bmc } from './bmc-endpoints.svelte';
@@ -23,13 +24,15 @@
     /** The page is on screen. */
     visible: boolean;
     onOpenPanel: (e: Endpoint) => void;
+    /** Opens the card's own address, without Lumarack. */
+    onOpenDirect: (e: Endpoint) => void;
     /** Opens the detail panel's form for a new endpoint. */
     onAddBmc: () => void;
     onShowHost: () => void;
     onRedfishChanged?: () => void;
   }
 
-  let { page, workspace, visible, onOpenPanel, onAddBmc, onShowHost, onRedfishChanged }: Props = $props();
+  let { page, workspace, visible, onOpenPanel, onOpenDirect, onAddBmc, onShowHost, onRedfishChanged }: Props = $props();
   const api = getApi();
   const changeLogin = getChangeLogin();
 
@@ -79,6 +82,17 @@
         </Button>
         <Button variant="ghost" onclick={onShowHost}>Certificate and login</Button>
       </div>
+      {#if connect}
+        <BmcAccess
+          {workspace}
+          {visible}
+          hostId={page.hostId}
+          hostName={page.hostName}
+          endpoint={e}
+          onOpenPanel={() => onOpenPanel(e)}
+          onOpenDirect={() => onOpenDirect(e)}
+        />
+      {/if}
       {#if connect && e.experimentalLogin}
         <ConsoleLock {workspace} hostId={page.hostId} hostName={page.hostName} endpointId={e.id} environment={page.environment} {visible} beforeAsk={fresh} />
       {/if}
@@ -93,6 +107,7 @@
           address={addr(e)}
           refreshList={onRedfishChanged}
           beforeAsk={fresh}
+          onHostSettings={onShowHost}
           onChangeLogin={changeLogin?.can(page.workspace)
             ? (refused) => changeLogin.open({ workspace: page.workspace, hostId: page.hostId, hostName: page.hostName, endpointId: e.id, kind: 'bmc', refused })
             : undefined}

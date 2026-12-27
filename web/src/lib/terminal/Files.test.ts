@@ -100,6 +100,7 @@ const settings = (env: string): Reply => ({
       terminal_font_size: unset,
       host_stats: unset,
       shell_prompt: unset,
+      bmc_actions: unset,
       default_tags: unset,
     },
   },

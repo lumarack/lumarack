@@ -16,8 +16,9 @@ type Authorizer interface {
 }
 
 // ErrProfileAssignment refuses a write that would change which credential
-// profile a host resolves, by a user without manage_credentials (T45).
-var ErrProfileAssignment = errors.New("changing which credential profile a host resolves needs the manage_credentials permission")
+// profile a host resolves, or whether its BMC may be switched (T219), by a
+// user without manage_credentials, which admins have (T45).
+var ErrProfileAssignment = errors.New("changing which credential profile a host resolves, or its BMC actions, needs the manage_credentials permission")
 
 // AssignmentError is a refused profile assignment: Keys are the profile
 // settings that would have changed.
@@ -30,11 +31,12 @@ func (e *AssignmentError) Error() string {
 }
 func (e *AssignmentError) Unwrap() error { return ErrProfileAssignment }
 
-// profileKeys are the settings that name a credential profile.
-var profileKeys = []string{"bmc_credential_profile", "ssh_credential_profile"}
+// profileKeys are the settings only an admin changes, also through a move:
+// those that name a credential profile, and BMC actions.
+var profileKeys = []string{"bmc_actions", "bmc_credential_profile", "ssh_credential_profile"}
 
 // ProfileKeys returns the profile settings among changed keys, in key
-// order. "*" (every key, as for corrupt stored settings) counts as both.
+// order. "*" (every key, as for corrupt stored settings) counts as all.
 func ProfileKeys(changed []string) []string {
 	out := []string{}
 	for _, k := range profileKeys {

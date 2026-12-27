@@ -91,7 +91,7 @@ func TestFolderSettingsAssignment(t *testing.T) {
 	// Corrupt stored settings count as changing every key.
 	e.exec(t, `UPDATE folders SET settings = '{"ssh_port": 0}' WHERE id = ?`, f.ID)
 	err = e.s.SetFolderSettings(t.Context(), "op", ws, f.ID, Settings{})
-	e.wantRefused(t, err, ActionFolderSettings, "[bmc_credential_profile ssh_credential_profile]")
+	e.wantRefused(t, err, ActionFolderSettings, "[bmc_actions bmc_credential_profile ssh_credential_profile]")
 	e.setSettings(t, ws, f.ID, Settings{})
 }
 
@@ -138,7 +138,7 @@ func TestMoveFolderAssignment(t *testing.T) {
 	// change.
 	e.exec(t, `UPDATE folders SET settings = '{"ssh_port": 0}' WHERE id = ?`, p1.ID)
 	_, err := e.s.MoveFolder(t.Context(), "op", ws, sub.ID, p1.ID, nil)
-	e.wantRefused(t, err, ActionFolderMove, "[bmc_credential_profile ssh_credential_profile]")
+	e.wantRefused(t, err, ActionFolderMove, "[bmc_actions bmc_credential_profile ssh_credential_profile]")
 	if _, err := e.s.MoveFolder(t.Context(), "actor", ws, sub.ID, p1.ID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +183,59 @@ func TestFolderDepthMatchesRBAC(t *testing.T) {
 	t.Parallel()
 	if MaxDepth != rbac.MaxFolderDepth {
 		t.Fatalf("org.MaxDepth %d, rbac.MaxFolderDepth %d", MaxDepth, rbac.MaxFolderDepth)
+	}
+}
+
+// TestBMCActions (T219): off unless the workspace, a folder or the host turns
+// them on, the nearest level wins, and only an admin changes what applies:
+// not a setting, and not a move into a folder where they are on.
+func TestBMCActions(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws, other := e.workspace(t, "A").ID, e.workspace(t, "B").ID
+	on, off := e.folder(t, ws, "", "On"), e.folder(t, ws, "", "Off")
+	sub := e.folder(t, ws, off.ID, "Sub")
+	resolved := func(folderID string, own Settings) (bool, SourceKind) {
+		t.Helper()
+		r, err := ResolveIn(t.Context(), e.db, ws, folderID, own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.BMCActionsOn(), r.BMCActions.Source.Kind
+	}
+	if got, src := resolved(sub.ID, Settings{}); got || src != SourceDefault {
+		t.Fatalf("new workspace: %v from %s", got, src)
+	}
+
+	err := e.s.SetFolderSettings(t.Context(), "op", ws, on.ID, Settings{BMCActions: ptr(true)})
+	e.wantRefused(t, err, ActionFolderSettings, "[bmc_actions]")
+	e.setSettings(t, ws, on.ID, Settings{BMCActions: ptr(true)})
+	if got, src := resolved(on.ID, Settings{}); !got || src != SourceFolder {
+		t.Fatalf("folder: %v from %s", got, src)
+	}
+	if got, src := resolved(on.ID, Settings{BMCActions: ptr(false)}); got || src != SourceHost {
+		t.Fatalf("host: %v from %s", got, src)
+	}
+	_, err = e.s.MoveFolder(t.Context(), "op", ws, sub.ID, on.ID, nil)
+	e.wantRefused(t, err, ActionFolderMove, "[bmc_actions]")
+
+	if err := e.s.SetBMCActions(t.Context(), "actor", ws, true); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.lastEvent(t); ev.action != ActionBMCActions || ev.result != "success" || ev.details["on"] != true || ev.details["previous"] != false {
+		t.Fatalf("event %+v", ev)
+	}
+	if got, src := resolved(sub.ID, Settings{}); !got || src != SourceWorkspace {
+		t.Fatalf("workspace: %v from %s", got, src)
+	}
+	if got, err := e.s.BMCActions(t.Context(), other); err != nil || got {
+		t.Fatalf("other workspace: %v, %v", got, err)
+	}
+	// Where the same applies on both sides, a move needs no admin.
+	if _, err := e.s.MoveFolder(t.Context(), "op", ws, sub.ID, on.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetBMCActions(t.Context(), "actor", id.New(), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown workspace: %v", err)
 	}
 }

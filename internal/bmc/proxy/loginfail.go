@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strconv"
@@ -166,6 +168,22 @@ func (s *Service) loginAction(w http.ResponseWriter, r *http.Request, endpoint, 
 // Lumarack.
 const ActionDirect = "bmc.direct"
 
+// DirectURL writes down that userID opens a management card's own address, and
+// returns that address: https, the stored host and port, nothing else. The
+// caller checked connect. The browser talks to the card without Lumarack
+// then, so there is no pin and no stored login (T218).
+func DirectURL(ctx context.Context, log AuditLog, userID, workspaceID, hostID, endpointID, address string, port int) (string, error) {
+	ev := event(userID, workspaceID, hostID, endpointID, "success")
+	ev.Action = ActionDirect
+	ev.Details["address"], ev.Details["port"] = address, port
+	actx, cancel := detach(ctx)
+	defer cancel()
+	if err := log.Append(actx, ev); err != nil {
+		return "", fmt.Errorf("writing BMC direct event: %w", err)
+	}
+	return newTarget(address, port).origin + "/", nil
+}
+
 // openDirect leads the browser to the BMC's own address, after checking the
 // right to it again and writing it down.
 func (s *Service) openDirect(w http.ResponseWriter, r *http.Request, ps *session) {
@@ -174,20 +192,16 @@ func (s *Service) openDirect(w http.ResponseWriter, r *http.Request, ps *session
 		s.upstreamFailed(w, r, ps, err)
 		return
 	}
-	ev := event(ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, "success")
-	ev.Action = ActionDirect
-	ev.Details["address"], ev.Details["port"], ev.Details["session"] = rd.Address, rd.Port, ps.id
-	actx, cancel := detach(r.Context())
-	defer cancel()
-	if err := s.cfg.Audit.Append(actx, ev); err != nil {
-		s.cfg.Logger.Error("writing BMC direct event", "session", ps.id, "err", err)
+	u, err := DirectURL(r.Context(), s.cfg.Audit, ps.userID, ps.workspaceID, ps.hostID, ps.endpoint, rd.Address, rd.Port)
+	if err != nil {
+		s.cfg.Logger.Error("opening a BMC directly", "session", ps.id, "err", err)
 		s.page(w, http.StatusInternalServerError, msgServerError, "")
 		return
 	}
 	h := w.Header()
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "no-store")
-	h.Set("Location", newTarget(rd.Address, rd.Port).origin+"/")
+	h.Set("Location", u)
 	w.WriteHeader(http.StatusSeeOther)
 }
 

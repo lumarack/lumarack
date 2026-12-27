@@ -213,6 +213,9 @@ type Config struct {
 	// (desktop mode, T8.D2 Decision 3); nil answers 503 on the ticket
 	// route in desktop mode.
 	DesktopOpen func(url string) error
+	// DesktopOpenBMC opens a management card's own https address in the
+	// default browser (desktop mode).
+	DesktopOpenBMC func(url string) error
 	// DesktopOrigin is the origin the desktop's WebView loads the app
 	// from, scheme and host only: "http://wails.localhost" (the default,
 	// Windows) or what Wails reports on WebKit, for instance
@@ -591,7 +594,9 @@ func (s *Server) routes() http.Handler {
 	s.registerLocalFiles(rt, files)
 	files.register(rt)
 	bh := newBMCTicketHandlers(s.cfg.BMC, s.cfg.Auth, s.cfg.Inventory, s.cfg.Members, s.logger, s.cfg.Now)
+	bh.audit = s.cfg.Audit
 	if s.cfg.Desktop != nil {
+		bh.desktop, bh.openBMC = true, s.cfg.DesktopOpenBMC
 		bh.open = s.cfg.DesktopOpen
 		if bh.open == nil {
 			bh.proxy = nil // no browser to open panels in

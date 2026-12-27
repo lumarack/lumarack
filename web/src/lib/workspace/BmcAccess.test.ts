@@ -1,0 +1,87 @@
+// Open directly, and what is said about a failed automatic login (R0.19).
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Api, apiContext } from '../api';
+import { fakeServer, type Reply } from '../fake-server.test-util';
+import type { Endpoint } from './api';
+import BmcAccess from './BmcAccess.svelte';
+import { openDirect } from './panel';
+
+const ep = '/api/workspaces/w1/hosts/h1/endpoints/e1';
+const workspace = { id: 'w1', name: 'Client A', role: 'operator' as const, runFleet: false };
+const endpoint = (experimentalLogin: boolean) => ({ id: 'e1', kind: 'bmc', address: '192.0.2.10', port: 443, driver: 'idrac', experimentalLogin }) as Endpoint;
+
+function show(login: Reply | null, auto = true) {
+  const server = fakeServer(login ? { [`GET ${ep}/bmc-login`]: login } : {});
+  const onOpenPanel = vi.fn();
+  const onOpenDirect = vi.fn();
+  render(BmcAccess, {
+    context: apiContext(new Api(() => {})),
+    props: { workspace, hostId: 'h1', hostName: 'db-01', endpoint: endpoint(auto), onOpenPanel, onOpenDirect },
+  });
+  return { server, onOpenPanel, onOpenDirect };
+}
+const state = (reason: string, over: object = {}): Reply => ({ status: 200, body: { known: true, reason, at: '2026-12-27T10:00:00Z', until: null, ...over } });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('BmcAccess', () => {
+  it('says why the last login failed and when it is tried again, with Try again', async () => {
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const { onOpenPanel } = show(state('session_limit', { until }));
+    expect(await screen.findByText(/no free session/)).toHaveTextContent(/It tries again after/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onOpenPanel).toHaveBeenCalledOnce();
+  });
+
+  it('never shows a code it does not know', async () => {
+    show(state('constructor'));
+    expect(await screen.findByText(/The login failed\./)).not.toHaveTextContent('constructor');
+  });
+
+  it('is quiet after a login that worked, and asks nothing for a login by hand', async () => {
+    const { server } = show(state(''));
+    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+    expect(screen.queryByRole('status')).toBeNull();
+    const second = show(null, false);
+    expect(second.server.calls).toHaveLength(0);
+  });
+
+  it('offers Open directly and says that Lumarack is not in between', async () => {
+    const { onOpenDirect } = show(null, false);
+    expect(screen.getByText(/without Lumarack\. You log in there yourself/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open the BMC of db-01 directly' }));
+    expect(onOpenDirect).toHaveBeenCalledOnce();
+  });
+});
+
+describe('openDirect', () => {
+  const tab = () => {
+    const w = { opener: {}, close: vi.fn(), location: { replace: vi.fn() } };
+    vi.stubGlobal('open', vi.fn(() => w));
+    return w;
+  };
+
+  it('sends a tab without a link to the app to the address', async () => {
+    const w = tab();
+    fakeServer({ [`POST ${ep}/bmc-direct`]: { status: 200, body: { url: 'https://192.0.2.10/' } } });
+    expect(await openDirect(new Api(() => {}), 'w1', 'h1', 'e1')).toEqual({ ok: true });
+    expect(w.opener).toBeNull();
+    expect(w.location.replace).toHaveBeenCalledWith('https://192.0.2.10/');
+  });
+
+  it.each(['http://192.0.2.10/', 'javascript:alert(1)', 'https://u@192.0.2.10/', 'https://192.0.2.10/x'])('does not follow %s', async (url) => {
+    const w = tab();
+    fakeServer({ [`POST ${ep}/bmc-direct`]: { status: 200, body: { url } } });
+    expect((await openDirect(new Api(() => {}), 'w1', 'h1', 'e1')).ok).toBe(false);
+    expect(w.close).toHaveBeenCalled();
+    expect(w.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('opens no tab on desktop', async () => {
+    tab();
+    fakeServer({ [`POST ${ep}/bmc-direct`]: { status: 200, body: { opened: true } } });
+    expect(await openDirect(new Api(() => {}), 'w1', 'h1', 'e1', true)).toEqual({ ok: true });
+    expect(window.open).not.toHaveBeenCalled();
+  });
+});

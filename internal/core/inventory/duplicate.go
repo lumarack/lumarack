@@ -41,6 +41,8 @@ func (s *Service) DuplicateHost(ctx context.Context, actorID, workspaceID, hostI
 		return Duplicate{}, err
 	}
 	out := Duplicate{}
+	// A copy is another server: what its BMC may do is decided anew (T219).
+	own.BMCActions = nil
 	if own.SSHCredentialProfile != nil || own.BMCCredentialProfile != nil {
 		err := s.authz.Authorize(ctx, actorID, rbac.PermManageCredentials, workspaceID)
 		switch {

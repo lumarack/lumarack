@@ -45,6 +45,7 @@ function settings(env: string | null, bmc: string | null, bmcName: string | null
         terminal_font_size: unset,
         host_stats: unset,
         shell_prompt: unset,
+        bmc_actions: unset,
         default_tags: unset,
       },
     },
@@ -221,6 +222,7 @@ describe('moves', () => {
   it('moves a folder to the top level by dropping it on the tree', async () => {
     const server = routes('operator', {
       [`GET ${ws}/folders/f3/settings`]: settings(null, null, null),
+      [`GET ${ws}/bmc-actions`]: { status: 200, body: { on: false } },
       [`POST ${ws}/folders/f3/move`]: { status: 200, body: { id: 'f3', parentId: null, name: 'DC1', sortOrder: 0 } },
     });
     await openFrankfurt();
@@ -250,7 +252,7 @@ describe('moves', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Move db-03 to Paris?' });
     const alert = within(dialog).getByRole('alert');
     expect(alert).toHaveTextContent('Could not check what this move changes: Something went wrong.');
-    expect(alert).toHaveTextContent('may change the environment and the credential profiles');
+    expect(alert).toHaveTextContent('may change the environment, the credential profiles');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Move db-03 anyway' }));
     const nav = screen.getByRole('navigation', { name: 'Organization' });
     expect(await within(nav).findByRole('alert')).toHaveTextContent('Only workspace admins');

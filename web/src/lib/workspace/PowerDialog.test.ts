@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, apiContext } from '../api';
 import { fakeServer, operator, type Reply } from '../fake-server.test-util';
+import { chooseItem, itemNames, openMenu } from '../menu.test-util';
 import RedfishStatus from './RedfishStatus.svelte';
 
 const ws = '/api/workspaces/w1';
@@ -12,7 +13,7 @@ const all = ['On', 'GracefulShutdown', 'ForceOff', 'GracefulRestart'];
 const workspace = { id: 'w1', name: 'Client A', role: 'operator' as const, runFleet: false };
 
 /** An endpoint status whose one System offers the given types; undefined leaves the field out, as for a viewer. */
-const withTypes = (types: string[] | undefined, over: Record<string, unknown> = {}, power = 'On') => ({
+const withTypes = (types: string[] | undefined, over: Record<string, unknown> = {}, power = 'Off') => ({
   host_id: 'h1',
   endpoint_id: 'e1',
   state: 'ok',
@@ -56,41 +57,82 @@ async function show(routes: Record<string, Reply | Reply[]>, environment: 'prod'
 const gets = (server: ReturnType<typeof fakeServer>) =>
   server.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/redfish')).length;
 
+/** Picks an action from the Power menu. */
+async function choose(label: string) {
+  await screen.findByRole('button', { name: 'Power' });
+  await chooseItem('Power', `${label}…`);
+}
+
 /** Opens the action's dialog and presses its confirm button. */
 async function confirm(label: string) {
-  await fireEvent.click(await screen.findByRole('button', { name: label }));
+  await choose(label);
   await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: label }));
 }
 
 describe('power buttons', () => {
   it('shows none to a viewer, whose snapshot has no allowed types', async () => {
     await show({ [epPath]: { status: 200, body: withTypes(undefined) } });
-    await screen.findByText('Power: On');
+    await screen.findByText('Power: Off');
     expect(screen.queryByRole('group', { name: /Power actions/ })).toBeNull();
-    for (const name of ['Power on', 'Shut down', 'Force off', 'Restart']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Power' })).toBeNull();
+    expect(screen.queryByText(/Power actions are off/)).toBeNull();
   });
 
   it('shows only the listed types', async () => {
     await show({ [epPath]: { status: 200, body: withTypes(['GracefulRestart', 'PowerCycle', 'On']) } });
-    const group = await screen.findByRole('group', { name: 'Power actions for System System.Embedded.1' });
-    expect(within(group).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Power on', 'Restart']);
+    await screen.findByRole('group', { name: 'Power actions for System System.Embedded.1' });
+    expect(itemNames(await openMenu('Power'))).toEqual(['Power on…', 'Restart…']);
+  });
+
+  it('puts Force off last and in red, and offers no Power on while the server is on', async () => {
+    await show({ [epPath]: { status: 200, body: withTypes(all, {}, 'On') } });
+    await screen.findByText('Power: On');
+    const menu = await openMenu('Power');
+    expect(itemNames(menu)).toEqual(['Restart…', 'Shut down…', 'Force off…']);
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((i) => /danger/.test(i.className))).toEqual([false, false, true]);
+  });
+
+  it.each([
+    ['operator', false],
+    ['admin', true],
+  ] as const)('says that they are off, and shows the way to an %s', async (role, link) => {
+    const onHostSettings = vi.fn();
+    const server = fakeServer({ [epPath]: { status: 200, body: withTypes(undefined, { actions_off: true }) } });
+    render(RedfishStatus, {
+      context: apiContext(new Api(() => {})),
+      props: { workspace: { ...workspace, role }, hostId: 'h1', endpointId: 'e1', hostName: 'db-01', onHostSettings },
+    });
+    expect(await screen.findByText(/Power actions are off/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Power' })).toBeNull();
+    expect(screen.queryByText(/virtual media/i)).toBeNull();
+    const way = screen.queryByRole('link', { name: 'the whole workspace' });
+    if (!link) {
+      expect(way).toBeNull();
+      expect(screen.getByText(/A workspace admin can turn them on/)).toBeInTheDocument();
+    } else {
+      expect(way).toHaveAttribute('href', expect.stringMatching(/w=w1#bmc$/));
+      await fireEvent.click(screen.getByRole('button', { name: 'this host' }));
+      expect(onHostSettings).toHaveBeenCalledOnce();
+    }
+    expect(server.writes()).toEqual([]);
   });
 });
 
 describe('PowerDialog', () => {
   it('names the host, environment, endpoint, System and the cached state with its age', async () => {
     await show({ [epPath]: { status: 200, body: withTypes(all, { stale: true }) } });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Power on' }));
-    const d = within(screen.getByRole('dialog', { name: 'Power on db-01?' }));
+    await choose('Shut down');
+    const d = within(screen.getByRole('dialog', { name: 'Shut down db-01?' }));
     expect(d.getByText('db-01')).toBeInTheDocument();
     expect(d.getByText('lab')).toHaveClass('lr-env--lab');
     expect(d.getByText('10.0.0.5:443')).toBeInTheDocument();
     expect(d.getByText('System.Embedded.1')).toBeInTheDocument();
-    expect(d.getByText(/Last reported On, 3 min ago/)).toBeInTheDocument();
+    expect(d.getByText(/Last reported Off, 3 min ago/)).toBeInTheDocument();
     expect(d.getByText('Stale')).toBeInTheDocument();
-    expect(d.getByText(/already reports this server as On/)).toBeInTheDocument();
+    expect(d.getByText(/already reports this server as Off/)).toBeInTheDocument();
     expect(d.queryByLabelText('Type the host name to confirm')).toBeNull();
-    expect(d.getByRole('button', { name: 'Power on' })).toBeEnabled();
+    expect(d.getByRole('button', { name: 'Shut down' })).toBeEnabled();
   });
 
   it.each([
@@ -102,7 +144,7 @@ describe('PowerDialog', () => {
     ['Shut down', 'lab', false],
   ] as const)('%s on %s needs the typed name: %s', async (label, env, typed) => {
     await show({ [epPath]: { status: 200, body: withTypes(all) } }, env);
-    await fireEvent.click(await screen.findByRole('button', { name: label }));
+    await choose(label);
     const d = within(screen.getByRole('dialog'));
     const button = d.getByRole('button', { name: label });
     if (!typed) {
@@ -123,7 +165,7 @@ describe('PowerDialog', () => {
 
   it('sends nothing when Enter is pressed with a wrong or empty name', async () => {
     const { server } = await show({ [epPath]: { status: 200, body: withTypes(all) } }, 'prod');
-    await fireEvent.click(await screen.findByRole('button', { name: 'Force off' }));
+    await choose('Force off');
     const input = within(screen.getByRole('dialog')).getByLabelText('Type the host name to confirm');
     await fireEvent.submit(input.closest('form')!);
     await fireEvent.input(input, { target: { value: 'DB-01' } });
@@ -142,7 +184,7 @@ describe('PowerDialog', () => {
       server.calls.push({ method: 'POST', path: String(path), init });
       return new Promise<Response>((r) => (release = r));
     });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Shut down' }));
+    await choose('Shut down');
     const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'Shut down' });
     await fireEvent.click(button);
     await fireEvent.click(button);
@@ -158,7 +200,7 @@ describe('PowerDialog', () => {
     // The time is in the browser's locale ("14:02" or "02:02 PM"); a minute may pass meanwhile.
     expect(screen.getByRole('status')).toHaveTextContent(/^Shut down sent at \d\d:\d\d(\s[AP]M)?\. Waiting for the BMC to report…$/);
     // No optimistic state: the cache still says On.
-    expect(screen.getByText('Power: On')).toBeInTheDocument();
+    expect(screen.getByText('Power: Off')).toBeInTheDocument();
   });
 
   it.each([

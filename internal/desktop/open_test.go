@@ -43,3 +43,33 @@ func TestCheckLinkURL(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckBMCURL (T218): only the address of a card itself is opened.
+func TestCheckBMCURL(t *testing.T) {
+	t.Parallel()
+	for u, ok := range map[string]bool{
+		"https://192.0.2.10/":          true,
+		"https://192.0.2.10:8443/":     true,
+		"https://[2001:db8::1]:444/":   true,
+		"https://bmc-01.example.test/": true,
+		"":                             false,
+		"http://192.0.2.10/":           false,
+		"https://192.0.2.10":           false,
+		"https://192.0.2.10/x":         false,
+		"https://192.0.2.10/?a=b":      false,
+		"https://192.0.2.10/?":         false,
+		"https://192.0.2.10/#x":        false,
+		"https://root@192.0.2.10/":     false,
+		"HTTPS://192.0.2.10/":          false,
+		"https:///":                    false,
+		"https://a b/":                 false,
+		"https://a\"b/":                false,
+		"file:///etc/passwd":           false,
+		"javascript:alert(1)":          false,
+		"--help":                       false,
+	} {
+		if err := checkBMCURL(u); (err == nil) != ok {
+			t.Errorf("checkBMCURL(%q) = %v, want ok %v", u, err, ok)
+		}
+	}
+}

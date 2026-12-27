@@ -141,6 +141,8 @@ var scopedRoutes = map[string]string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/eject":  "workspace(view).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/redfish/virtual-media/boot":   "workspace(view).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket":                   "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-direct":                   "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-login":                     "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console":                       "workspace(connect).scoped(host {host})",
 	// T10.1c: the image library lists for a scoped member only with power on
 	// a visible host (rbac.AuthorizeSomeHost), and is empty otherwise.

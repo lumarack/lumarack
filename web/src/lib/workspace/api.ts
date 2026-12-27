@@ -444,6 +444,7 @@ export const settingKeys = [
   'terminal_font_size',
   'host_stats',
   'shell_prompt',
+  'bmc_actions',
 ] as const;
 
 export type SettingKey = (typeof settingKeys)[number];
@@ -451,7 +452,7 @@ export type SettingKey = (typeof settingKeys)[number];
 /** One resolved setting as the server resolved it, with where it comes from. */
 export interface ResolvedSetting {
   value: unknown;
-  source: 'default' | 'folder' | 'host';
+  source: 'default' | 'workspace' | 'folder' | 'host';
   folderId: string | null;
   /** For source folder: the folder's names from the top level down. */
   path: string[];
@@ -465,7 +466,7 @@ export interface ResolvedSetting {
 
 export type ResolvedSettings = Record<SettingKey, ResolvedSetting>;
 
-const sources: readonly string[] = ['default', 'folder', 'host'];
+const sources: readonly string[] = ['default', 'workspace', 'folder', 'host'];
 
 function resolvedOf(v: unknown): ResolvedSetting | null {
   if (!isObj(v) || !isStr(v.source) || !sources.includes(v.source) || !('value' in v)) return null;
@@ -939,6 +940,45 @@ export function bmcPanelDesktop(api: Api, ws: string, host: string, ep: string) 
   const ok = (d: unknown): d is { opened: true } => isObj(d) && d.opened === true;
   return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
 }
+
+/**
+ * Open directly (R0.19): the server writes it down and answers the card's
+ * own address, which the browser then opens without Lumarack; on desktop
+ * the app opens it itself.
+ */
+export function bmcDirect(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { url?: string; opened?: true } =>
+    isObj(d) && (d.opened === true || (isStr(d.url) && /^https:\/\/[^/?#@\s]+\/$/.test(d.url)));
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-direct`, undefined, ok);
+}
+
+/** How Lumarack's own last login to a card went. reason is '' when it worked. */
+export interface BmcLogin {
+  known: boolean;
+  reason: string;
+  at: Date | null;
+  until: Date | null;
+}
+
+export async function bmcLogin(api: Api, ws: string, host: string, ep: string) {
+  const isTime = (v: unknown) => v === null || (isStr(v) && !Number.isNaN(Date.parse(v)));
+  const ok = (d: unknown): d is { known: boolean; reason: string; at: string | null; until: string | null } =>
+    isObj(d) && typeof d.known === 'boolean' && isStr(d.reason) && isTime(d.at) && isTime(d.until);
+  const res = await api.send('GET', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-login`, undefined, ok);
+  const date = (v: string | null) => (v === null ? null : new Date(v));
+  return mapped(res, (d): BmcLogin => ({ known: d.known, reason: d.reason, at: date(d.at), until: date(d.until) }));
+}
+
+/** Whether BMC power actions and virtual media are on where no folder or host says otherwise (R0.19). */
+export async function getBmcActions(api: Api, ws: string) {
+  return mapped(await api.send('GET', `${base(ws)}/bmc-actions`, undefined, isOn), (d) => d.on);
+}
+
+export async function setBmcActions(api: Api, ws: string, on: boolean) {
+  return mapped(await api.send('PUT', `${base(ws)}/bmc-actions`, { on }, isOn), (d) => d.on);
+}
+
+const isOn = (d: unknown): d is { on: boolean } => isObj(d) && typeof d.on === 'boolean';
 
 /** A running local port forward on desktop (T8.D2): 127.0.0.1:localPort to remoteHost:remotePort through an SSH endpoint. */
 export interface PortForward {

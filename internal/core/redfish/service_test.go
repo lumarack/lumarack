@@ -43,7 +43,7 @@ func TestServiceReads(t *testing.T) {
 	h.mu.Unlock()
 	view := []rbac.Permission{rbac.PermView}
 	power := []rbac.Permission{rbac.PermView, rbac.PermConnect, rbac.PermPower}
-	s := NewService(h.Collector, roles{"viewer/A": view, "oper/A": power, "oper/B": power, "none/A": nil})
+	s := newOnService(h.Collector, roles{"viewer/A": view, "oper/A": power, "oper/B": power, "none/A": nil})
 	ctx := context.Background()
 
 	for _, tc := range []struct {
@@ -85,7 +85,7 @@ func TestServiceAuthzError(t *testing.T) {
 	h.at(0)
 	h.at(time.Minute)
 	boom := errors.New("db down")
-	s := NewService(h.Collector, failPower{boom})
+	s := newOnService(h.Collector, failPower{boom})
 	if st, err := s.Status(context.Background(), "u", "A", "hA", "eA"); !errors.Is(err, boom) || st.Snapshot != nil {
 		t.Fatalf("Status: %+v, %v", st, err)
 	}

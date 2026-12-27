@@ -52,6 +52,7 @@ const actions: Record<string, string> = {
   'backup.restore': 'Restored a backup',
   'bmc.console': 'Opened a BMC console',
   'bmc.console.release': 'Released a BMC console',
+  'bmc.direct': 'Opened a BMC directly',
   'bmc.proxy': 'Opened a BMC panel',
   'bmc.proxy.dial': 'BMC panel connected to the device',
   'bmc.proxy.relay': 'BMC panel relayed a connection',
@@ -206,6 +207,7 @@ const actions: Record<string, string> = {
   'vnc.session': 'VNC session',
   'workspace.create': 'Created a workspace',
   'workspace.update': 'Changed a workspace',
+  'workspace.bmc_actions': 'Changed BMC power actions and virtual media',
   'workspace.delete': 'Deleted a workspace',
   'workspace.require_totp': 'Changed the two-factor requirement',
 };

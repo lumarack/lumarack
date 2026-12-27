@@ -103,6 +103,8 @@ export interface EndpointStatus {
   stale: boolean;
   /** Null before a first good poll. */
   snapshot: Snapshot | null;
+  /** The caller has power, but power actions and virtual media are off for the host (T219). */
+  actionsOff: boolean;
 }
 
 /** The server's bounds on BMC strings (T5.1a item 2). */
@@ -315,7 +317,7 @@ function endpointStatusOf(v: unknown): EndpointStatus | null {
     snapshot = snapshotOf(v.snapshot);
     if (!snapshot) return null;
   }
-  return { hostId: v.host_id, endpointId: v.endpoint_id, state: stateOf(v.state), collectedAt: at, stale: v.stale, snapshot };
+  return { hostId: v.host_id, endpointId: v.endpoint_id, state: stateOf(v.state), collectedAt: at, stale: v.stale, snapshot, actionsOff: v.actions_off === true };
 }
 
 const base = (ws: string) => `/api/workspaces/${enc(ws)}`;

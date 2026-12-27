@@ -411,7 +411,7 @@ func TestMediaLimits(t *testing.T) {
 	for i := range 12 {
 		h.w.add("A", "hA", fmt.Sprintf("e%d", i))
 	}
-	s := NewService(h.Collector, roles{"oper/A": powerPerms, "other/A": powerPerms})
+	s := newOnService(h.Collector, roles{"oper/A": powerPerms, "other/A": powerPerms})
 	s.EnableMedia(&fakeTokens{}, fakeHosts{})
 	m := &fakeMedia{w: h.w}
 	s.media = m
