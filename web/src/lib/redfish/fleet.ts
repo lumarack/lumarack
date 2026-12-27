@@ -1,6 +1,7 @@
 // The fleet status table's data (T5.2 Decision 3): the hosts of a folder's
 // subtree, a smart folder or Unfiled, read once, joined with the status
 // store's rows, then sorted and filtered on the client.
+import { byHostName } from '../sort';
 import type { Api, ApiResult } from '../api';
 import type { BmcSummary, HostSummary } from '../types';
 import { fleetLimit, listHosts, smartFolderHosts, subtreeHosts, type Host } from '../workspace/api';
@@ -68,7 +69,7 @@ function value(b: BmcSummary, key: Exclude<SortKey, 'name'>): number {
   }
 }
 
-const byName = (a: HostSummary, b: HostSummary) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+const byName = (a: HostSummary, b: HostSummary) => byHostName(a.name, b.name) || a.id.localeCompare(b.id);
 
 /** Sorts a copy; hosts without a BMC always come last, ties go by name. */
 export function sortFleet(rows: readonly HostSummary[], sort: Sort): HostSummary[] {

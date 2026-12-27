@@ -440,7 +440,12 @@
    * asks who the session belongs to.
    */
   async function recheckUser() {
-    if (document.visibilityState !== 'visible' || !session || desktop) return;
+    if (document.visibilityState !== 'visible' || !session) return;
+    if (desktop) {
+      // The app may have started a new session meanwhile: take its token.
+      if (vault === 'unsealed') void api.session();
+      return;
+    }
     const gen = generation;
     const res = await api.session();
     if (gen !== generation || !session) return;

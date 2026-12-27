@@ -173,6 +173,9 @@ function codeOf(body: unknown): string | undefined {
   return undefined;
 }
 
+/** A write refused only for its CSRF token: nothing of it was done. */
+const isStaleToken = (status: number, body: unknown) => status === 403 && codeOf(body) === 'csrf';
+
 /** An upload in flight: abort cancels it, and done settles once, with its answer. */
 export interface Upload<T> {
   abort: () => void;
@@ -280,6 +283,9 @@ export class Api {
   #onUnauthorized: (message?: string) => void;
   /** The current session's CSRF token, sent on every write; memory only. */
   #csrfToken: string | null = null;
+  /** Whose session the token belongs to. */
+  #userId: string | null = null;
+  #renewing: Promise<boolean> | null = null;
   /**
    * While an enrolment is confirmed the server replaces the session, so a
    * 401 to a request made with the old one says nothing about the new one.
@@ -312,29 +318,68 @@ export class Api {
   ): Promise<ApiResult<T>> {
     // The API never redirects; refusing redirects keeps a password from
     // being re-sent to another host by a misconfigured proxy.
-    const init: RequestInit = {
-      method,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'error',
-      ...(timed ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-    };
-    if (method !== 'GET') {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (this.#csrfToken !== null) headers['X-CSRF-Token'] = this.#csrfToken;
-      init.headers = headers;
-      init.body = JSON.stringify(body ?? {});
-    }
     const since = this.#replaced;
-    let res: Response;
+    const call = () => {
+      const init: RequestInit = {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        ...(timed ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      };
+      if (method !== 'GET') {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (this.#csrfToken !== null) headers['X-CSRF-Token'] = this.#csrfToken;
+        init.headers = headers;
+        init.body = JSON.stringify(body ?? {});
+      }
+      return this.#fetch(apiHref(path), init);
+    };
+    let answer: { res: Response; data: unknown };
     try {
-      res = await this.#fetch(apiHref(path), init);
+      answer = await this.#again(call);
     } catch {
       return { ok: false, kind: 'error', status: 0, message: unreachable };
     }
-    const data = await readJSON(res);
+    const { res, data } = answer;
     seen?.(data);
     return this.#result<T>(res.status, data, res.headers.get('Retry-After'), needsSession, since);
+  }
+
+  /**
+   * Sends a write, and once more when the server refused its CSRF token and
+   * the session still belongs to the same user (R0.19): the desktop app starts
+   * a new session after an idle hour, and the page has the old one's token.
+   */
+  async #again(call: () => Promise<Response>): Promise<{ res: Response; data: unknown }> {
+    const [token, user] = [this.#csrfToken, this.#userId];
+    const res = await call();
+    const data = await readJSON(res);
+    if (!isStaleToken(res.status, data) || !(await this.#renewed(token, user))) return { res, data };
+    const next = await call();
+    return { res: next, data: await readJSON(next) };
+  }
+
+  /**
+   * Whether a write that was refused with token may be sent again: the page has
+   * a newer token of the same user, or reads one now. A session of somebody else
+   * is not taken: nothing is ever repeated in another user's name.
+   */
+  async #renewed(token: string | null, user: string | null): Promise<boolean> {
+    if (token === null || user === null) return false;
+    if (this.#csrfToken === token) {
+      this.#renewing ??= this.#renew(user).finally(() => (this.#renewing = null));
+      if (!(await this.#renewing)) return false;
+    }
+    return this.#csrfToken !== null && this.#csrfToken !== token && this.#userId === user;
+  }
+
+  async #renew(user: string): Promise<boolean> {
+    const at = this.#signOuts;
+    const res = await this.#request<unknown>('GET', '/api/session', undefined, false);
+    if (!res.ok || !isSession(res.data) || res.data.user.id !== user || this.#userId !== user || at !== this.#signOuts) return false;
+    this.#csrfToken = res.data.csrfToken;
+    return true;
   }
 
   /** Whether the session was replaced, or is being, since a request that started at. */
@@ -381,6 +426,7 @@ export class Api {
     if (!isSession(res.data)) return { ok: false, kind: 'error', status: res.status, message: malformed };
     const { csrfToken, ...session } = res.data;
     this.#csrfToken = csrfToken;
+    this.#userId = session.user.id;
     return { ...res, data: session };
   }
 
@@ -446,22 +492,24 @@ export class Api {
     if (this.#csrfToken === null) return { ok: false, kind: 'error', status: 0, message: 'Log in again to send the file.', body: undefined };
     const since = this.#replaced;
     if (desktopPage() && file.size > maxDesktopFile) return { ok: false, kind: 'error', status: 0, message: desktopTooLarge, body: undefined };
-    let res: Response;
+    let answer: { res: Response; data: unknown };
     try {
       const body = desktopPage() ? await file.arrayBuffer() : file;
-      res = await this.#fetch(apiHref(path), {
-        method,
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': this.#csrfToken },
-        body,
-      });
+      answer = await this.#again(() =>
+        this.#fetch(apiHref(path), {
+          method,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': this.#csrfToken ?? '' },
+          body,
+        }),
+      );
     } catch {
       return { ok: false, kind: 'error', status: 0, message: unreachable, body: undefined };
     }
-    const data = await readJSON(res);
+    const { res, data } = answer;
     const out = this.#result<unknown>(res.status, data, res.headers.get('Retry-After'), true, since);
     if (!out.ok) return { ...out, body: data };
     if (isValid && !isValid(out.data)) return { ok: false, kind: 'error', status: out.status, message: malformed, body: undefined };
@@ -677,46 +725,67 @@ export class Api {
       const done = Promise.resolve<ApiResult<T>>({ ok: false, kind: 'error', status: 0, message: 'Log in again to upload.' });
       return { abort: () => {}, done };
     }
-    const xhr = new XMLHttpRequest();
+    let xhr = new XMLHttpRequest();
+    let aborted = false;
     const since = this.#replaced;
     const sent = new URL(apiHref(path), location.href);
+    let start!: (again: boolean) => void;
     let failed!: (message: string, code?: string) => void;
+    const send = (x: XMLHttpRequest) => {
+      if (!desktopPage()) x.send(file);
+      else if (file.size > maxDesktopFile) failed(desktopTooLarge);
+      else
+        void file.arrayBuffer().then(
+          (bytes) => (aborted ? failed(cancelled, 'cancelled') : x.send(bytes)),
+          () => failed('The file could not be read.'),
+        );
+    };
     const done = new Promise<ApiResult<T>>((resolve) => {
       const fail = (message: string, code?: string) => resolve({ ok: false, kind: 'error', status: 0, message, code });
       failed = fail;
-      xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
-      xhr.onerror = () => fail(unreachable);
-      xhr.ontimeout = () => fail(unreachable);
-      xhr.onabort = () => fail(cancelled, 'cancelled');
-      xhr.onload = () => {
-        // XMLHttpRequest follows redirects and has no way to refuse them; the
-        // API never redirects, so an answer from anywhere else is not used.
-        if (xhr.responseURL && xhr.responseURL !== sent.href) {
-          fail(malformed);
-          return;
-        }
-        let data: unknown;
-        if (xhr.getResponseHeader('Content-Type')?.includes('application/json')) {
-          try {
-            data = JSON.parse(xhr.responseText);
-          } catch {
-            data = undefined;
+      start = (again) => {
+        const token = this.#csrfToken;
+        const user = this.#userId;
+        xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
+        xhr.onerror = () => fail(unreachable);
+        xhr.ontimeout = () => fail(unreachable);
+        xhr.onabort = () => fail(cancelled, 'cancelled');
+        xhr.onload = () => {
+          // XMLHttpRequest follows redirects and has no way to refuse them; the
+          // API never redirects, so an answer from anywhere else is not used.
+          if (xhr.responseURL && xhr.responseURL !== sent.href) {
+            fail(malformed);
+            return;
           }
-        }
-        resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true, since));
+          let data: unknown;
+          if (xhr.getResponseHeader('Content-Type')?.includes('application/json')) {
+            try {
+              data = JSON.parse(xhr.responseText);
+            } catch {
+              data = undefined;
+            }
+          }
+          const settle = () => resolve(this.#result<T>(xhr.status, data, xhr.getResponseHeader('Retry-After'), true, since));
+          if (again || !isStaleToken(xhr.status, data)) {
+            settle();
+            return;
+          }
+          void this.#renewed(token, user).then((ok) => {
+            if (aborted) fail(cancelled, 'cancelled');
+            else if (!ok) settle();
+            else {
+              xhr = new XMLHttpRequest();
+              start(true);
+            }
+          });
+        };
+        xhr.open('PUT', apiHref(path));
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-CSRF-Token', token ?? '');
+        send(xhr);
       };
     });
-    xhr.open('PUT', apiHref(path));
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-CSRF-Token', this.#csrfToken);
-    let aborted = false;
-    if (!desktopPage()) xhr.send(file);
-    else if (file.size > maxDesktopFile) failed(desktopTooLarge);
-    else
-      void file.arrayBuffer().then(
-        (bytes) => (aborted ? failed(cancelled, 'cancelled') : xhr.send(bytes)),
-        () => failed('The file could not be read.'),
-      );
+    start(false);
     return {
       abort: () => {
         aborted = true;

@@ -374,7 +374,7 @@ func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.Han
 		if !safeMethod(r.Method) {
 			if reason := csrfCheck(r, token); reason != "" {
 				rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-				writeError(w, http.StatusForbidden, csrfRejectedMsg)
+				refuseCSRF(w)
 				return
 			}
 		}
@@ -595,7 +595,7 @@ func (rt *router) upgradable(w http.ResponseWriter, r *http.Request, a access) (
 	}
 	if reason := csrfProtocolCheck(r, token); reason != "" {
 		rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-		writeError(w, http.StatusForbidden, csrfRejectedMsg)
+		refuseCSRF(w)
 		return auth.Session{}, "", false
 	}
 	// A socket ticket belongs to the session it was issued to.

@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { byHostName } from '../sort';
   import Activity from '@lucide/svelte/icons/activity';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Wrench from '@lucide/svelte/icons/wrench';
@@ -218,7 +219,7 @@
   const loadedHosts = $derived.by(() => {
     const seen = new Map<string, string>();
     for (const list of Object.values(model.lists)) for (const h of list.hosts) seen.set(h.id, h.name);
-    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => byHostName(a.name, b.name));
   });
 
   async function load() {

@@ -587,7 +587,7 @@ func (s *Service) SudoHosts(ctx context.Context, actorID, workspaceID string) ([
 	}
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT h.id, h.name, s.allowed_at FROM sudo_hosts s
 		JOIN hosts h ON h.id = s.host_id AND h.workspace_id = s.workspace_id
-		WHERE s.workspace_id = ? ORDER BY h.name COLLATE NOCASE LIMIT ?`, workspaceID, maxSudoHosts)
+		WHERE s.workspace_id = ? ORDER BY host_order(h.name) LIMIT ?`, workspaceID, maxSudoHosts)
 	if err != nil {
 		return nil, fmt.Errorf("listing the hosts with sudo: %w", err)
 	}

@@ -114,6 +114,13 @@ describe('the host page', () => {
     await screen.findByRole('heading', { name: 'Updates' });
   });
 
+  it('keeps the strip of open hosts at the top of All hosts without any tab', async () => {
+    await openPage({ [`POST ${base}`]: ok(overview()) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'All hosts' }));
+    await settle();
+    expect(screen.getByRole('region', { name: 'Tabs' })).toHaveClass('open');
+  });
+
   it('keeps a terminal connected through sections, hosts and views, and forgets sudo on the way out', async () => {
     const { server } = await openPage({ [`POST ${base}`]: ok(overview({ seconds: 200 })) });
     await screen.findByText('Sudo on');

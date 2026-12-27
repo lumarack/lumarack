@@ -520,7 +520,7 @@ func (s *Service) chosen(ctx context.Context, ws string) ([]host, error) {
 			SELECT f.id, s.depth + 1 FROM folders f JOIN sub s ON f.parent_id = s.id WHERE f.workspace_id = ?1 AND s.depth < ?2)
 		SELECT h.id, h.name FROM hosts h WHERE h.workspace_id = ?1 AND (h.folder_id IN (SELECT id FROM sub)
 			OR h.id IN (SELECT host_id FROM alert_targets WHERE workspace_id = ?1 AND host_id IS NOT NULL))
-		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?3`, ws, org.MaxDepth+1, MaxHosts+1)
+		ORDER BY host_order(h.name), h.id LIMIT ?3`, ws, org.MaxDepth+1, MaxHosts+1)
 	if err != nil {
 		return nil, fmt.Errorf("listing the hosts to check: %w", err)
 	}

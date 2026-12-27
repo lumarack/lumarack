@@ -149,8 +149,8 @@ func hostsQuery(extra string) string {
 		FROM hosts h LEFT JOIN tree t ON t.id = h.folder_id
 		WHERE h.workspace_id = ?1 AND (?3 = '' OR h.folder_id = ?3) AND (?7 = 0 OR h.folder_id IS NULL)
 			AND (?8 = 1 OR coalesce(t.visible, 0) = 1)
-			AND (?4 IS NULL OR h.name > ?4 COLLATE NOCASE OR (h.name = ?4 COLLATE NOCASE AND h.id > ?5))` + extra + `
-		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?6`
+			AND (?4 IS NULL OR (host_order(h.name), h.id) > (host_order(?4), ?5))` + extra + `
+		ORDER BY host_order(h.name), h.id LIMIT ?6`
 }
 
 // grantedSQL is true for a folder row f that the member was granted
@@ -169,7 +169,7 @@ func visibleArgs(vis rbac.VisibleSet) (all int, roots string) {
 }
 
 // Hosts returns a page of the hosts of vis's workspace that vis shows,
-// ordered by name ignoring ASCII case, with their resolved environment and
+// in the order of store.HostOrder, with their resolved environment and
 // effective tags. The sources of inherited values carry the folder ID but
 // no path; Host gives the path. The zero VisibleSet lists nothing.
 func (s *Service) Hosts(ctx context.Context, vis rbac.VisibleSet, q HostQuery) (HostPage, error) {

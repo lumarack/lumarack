@@ -162,7 +162,7 @@ func planKnown(ctx context.Context, q querier, workspaceID string, file []byte) 
 	rows, err := q.QueryContext(ctx, `SELECT h.id, h.name, e.id, e.address, e.port, k.pinned_type, k.pinned_key, k.pinned_fingerprint,
 		k.pending_type, k.pending_key, k.pending_fingerprint
 		FROM endpoints e JOIN hosts h ON h.id = e.host_id LEFT JOIN ssh_host_keys k ON k.endpoint_id = e.id
-		WHERE h.workspace_id = ? AND e.kind = 'ssh' ORDER BY h.name, h.id, e.id LIMIT ?`, workspaceID, maxKnownHosts)
+		WHERE h.workspace_id = ? AND e.kind = 'ssh' ORDER BY host_order(h.name), h.id, e.id LIMIT ?`, workspaceID, maxKnownHosts)
 	if err != nil {
 		return KnownPlan{}, fmt.Errorf("reading endpoints: %w", err)
 	}

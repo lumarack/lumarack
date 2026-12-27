@@ -59,6 +59,7 @@
   import { dialogShown, question } from '../components/question';
   import FirstWorkspace from './FirstWorkspace.svelte';
   import HostFinder from './HostFinder.svelte';
+  import { byHostName } from '../sort';
   import PaneSeparator from './PaneSeparator.svelte';
   import { getShell, storeCollapsed, otherScheme, storedCollapsed, themeSwitchLabel, toggleTheme, type PaneSide } from '../shell';
   import { SvelteMap } from 'svelte/reactivity';
@@ -995,7 +996,7 @@
           for (const h of page.data.hosts) out.set(h.id, { id: h.id, name: h.name, environment: h.environment });
         }
       }
-      return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+      return { hosts: [...out.values()].sort((a, b) => byHostName(a.name, b.name)), complete };
     } catch {
       return { hosts: [], complete: false };
     }
@@ -1023,7 +1024,7 @@
             }
           }
         }
-        return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+        return { hosts: [...out.values()].sort((a, b) => byHostName(a.name, b.name)), complete };
       } catch {
         return { hosts: [], complete: false };
       }
@@ -1977,7 +1978,7 @@
   const loadedHosts = $derived.by(() => {
     const seen = new Map<string, string>();
     for (const list of Object.values(model?.lists ?? {})) for (const h of list.hosts) seen.set(h.id, h.name);
-    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => byHostName(a.name, b.name));
   });
 
   /** Raised when the tree was read again. */
@@ -2458,6 +2459,12 @@
   }
 
   /** A palette host: open its folder (or Unfiled) and select it there. */
+  /** A host's row under its folder, also while the tree does not show it. */
+  function rowOf(h: Host): Row {
+    const group = h.folderId ? folderKey(h.folderId) : unfiledKey;
+    return { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
+  }
+
   async function goToHost(h: Host, focus = true) {
     if (!model) return;
     const m = model;
@@ -2467,7 +2474,7 @@
     await m.showHosts(group);
     if (model !== m || gen !== selectGen) return;
     // A host beyond the folder's first page is not in the tree; its detail still opens.
-    const row: Row = { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
+    const row = rowOf(h);
     await selectInTree(m, row.key, row, focus);
   }
 
@@ -2669,7 +2676,7 @@
       {:else if model}
         {#key model}
           {@const openOnClick = settings.hostClick === 'terminal'}
-          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
+          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} onMenu={(h, at) => openMenu(rowOf(h), at)} revision={treeReads} {openOnClick}>
             <Tree
               {model}
               selected={selected?.key ?? null}
@@ -2719,7 +2726,7 @@
     </section>
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
-  <section class="pane tabs" class:hp={pageTabs} class:open={tabs.tabs.length > 0 || pageTabs} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
+  <section class="pane tabs" class:hp={pageTabs} class:open={tabs.tabs.length > 0 || pageTabs || hostPages.list.length > 0} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
     {#if !hostPage && hostPages.list.length}<OpenHosts pages={hostPages} onAdd={() => (choosingHost = 'open')} />{/if}
     {#if pageTabs && hostPage}{@render tabSection(hostPage)}{/if}
     {#if notice}
