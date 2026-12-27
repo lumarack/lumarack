@@ -15,6 +15,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/sshx/knownkeys"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -58,7 +59,7 @@ var (
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
 	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, ErrKeyLocked, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
+	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, knownkeys.ErrFormat, knownkeys.ErrTooLarge, ErrKeyLocked, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
 	ErrKeyProd, ErrKeyLoginChanged, ErrKeyProfile, ErrKeyHome, ErrKeyUnsafe, ErrKeyFileTooLarge, ErrKeyWrite, ErrKeyUnverified, ErrKeyTooSlow,
 	rbac.ErrForbidden, rbac.ErrNotMember}
 

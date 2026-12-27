@@ -81,7 +81,7 @@ export interface DesktopSetup {
 }
 
 /** The query keys a terminal socket may carry besides cols and rows: a serial terminal's (T10.5b) and the prompt's (R0.12). */
-export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm', 'prompt', 'promptDefault'] as const;
+export const socketQueryKeys = ['baud', 'data_bits', 'parity', 'stop_bits', 'flow', 'host', 'confirm', 'prompt', 'promptDefault', 'promptRoot'] as const;
 
 /** code is the server's constant error code, where it sends one (SFTP and terminal refusals). */
 export type ApiError =

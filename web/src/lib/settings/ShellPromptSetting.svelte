@@ -90,6 +90,24 @@
       setup may replace it.
     </p>
   </div>
+  <div class="group">
+    <label class="check body" for="{uid}-root">
+      <input
+        id="{uid}-root"
+        type="checkbox"
+        checked={prefs.root}
+        disabled={prefs.style === 'off'}
+        aria-describedby="{uid}-root-help"
+        onchange={(e) => save({ root: e.currentTarget.checked })}
+      />
+      <span>Keep it, in red, after <code>sudo -i</code>, <code>sudo -s</code> and <code>sudo su -</code></span>
+    </label>
+    <p id="{uid}-root-help" class="lr-field__help">
+      On SSH hosts that show the prompt, where you and root use bash. This changes the command that sudo runs: sudo’s log then
+      shows a long line with the prompt’s setup in it, and a check before it. Nothing is written on the host by Lumarack, and
+      where sudo’s rules do not allow the longer command, exactly what you typed runs. Every other use of sudo stays as it is.
+    </p>
+  </div>
   <p class="small muted" role="status">{saved}</p>
 </section>
 

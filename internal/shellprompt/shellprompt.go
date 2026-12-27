@@ -9,6 +9,7 @@
 package shellprompt
 
 import (
+	"encoding/base64"
 	"regexp"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ func ParseStyle(s string) (Style, bool) {
 type Look struct {
 	Style Style
 	Env   string
+	// Root gives the root shells of "sudo -i", "sudo -s" and "sudo su -" the
+	// prompt too (R0.19, T224). Only a bash on an SSH host can do that.
+	Root bool
 }
 
 // env returns the environment's background colour and word. The colours are
@@ -119,6 +123,79 @@ func filled(bg int) string { return sgr(0, 7, bg-10) }
 // files a login shell would, then sets the prompt, unless the user already
 // runs a prompt framework.
 func BashRC(l Look) string {
+	if l.Root {
+		return bashRC(l, loginFiles, sudoFunc(l))
+	}
+	return bashRC(l, loginFiles, "")
+}
+
+// loginFiles are what a login bash reads.
+const loginFiles = `[ -r /etc/profile ] && . /etc/profile
+for __lr_f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [ -r "$__lr_f" ]; then . "$__lr_f"; break; fi
+done
+unset __lr_f
+`
+
+// rootFiles are loginFiles, or what "sudo -s" reads: the user's own .bashrc.
+const rootFiles = `if [ -n "${__lr_nologin-}" ]; then
+  [ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+else
+` + loginFiles + `fi
+unset __lr_nologin
+`
+
+// sudoFunc is a function that starts the root shell of three exact commands
+// with the prompt, and hands every other use of sudo on as it is (T224).
+//
+// The setup travels as an argument in base64: sudo puts a backslash before
+// every other character, which would lose a new line, and leaves a $ to the
+// next shell. Nothing is written on the host. sudo is asked first whether its
+// rules allow the longer command; where they do not, or where this cannot be
+// done, exactly what was typed runs. Its password is asked by sudo itself.
+func sudoFunc(l Look) string {
+	rc := base64.StdEncoding.EncodeToString([]byte(bashRC(Look{Style: l.Style, Env: l.Env}, rootFiles, "")))
+	return `if ! declare -F sudo >/dev/null 2>&1; then
+function sudo {
+  local IFS=' '
+  local sh= how="$#:$*" start why
+  local -a run=() check=()
+  if [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && type -P base64 >/dev/null; then
+    case $how in
+      1:-i | '2:su -') sh=$(getent passwd root 2>/dev/null) sh=${sh##*:} ;;
+      1:-s) sh=${SHELL-} ;;
+    esac
+  fi
+  if [[ $sh =~ ^(/[A-Za-z0-9._-]+)*/bash$ ]]; then
+    start="exec $sh --rcfile <(echo ` + rc + ` | base64 -d) -i"
+    case $how in
+      1:-i) run=(-i "$sh" -c "$start") check=("$sh" -c "$start") ;;
+      1:-s) run=(-s "$sh" -c "__lr_nologin=1 $start") check=("$sh" -c "__lr_nologin=1 $start") ;;
+      *)
+        case $(su --help 2>&1) in
+          *--session-command*) run=(su - --session-command "$start") check=("${run[@]}") ;;
+        esac ;;
+    esac
+  fi
+  if [ "${#run[@]}" -gt 0 ]; then
+    if ! why=$(LC_ALL=C command sudo -n -l "${check[@]}" 2>&1 >/dev/null); then
+      case $why in
+        *password*required* | *authentication*required*)
+          command sudo -v || return
+          command sudo -n -l "${check[@]}" >/dev/null 2>&1 || run=() ;;
+        *) run=() ;;
+      esac
+    fi
+  fi
+  if [ "${#run[@]}" -gt 0 ]; then command sudo "${run[@]}"; else command sudo "$@"; fi
+}
+fi
+`
+}
+
+// bashRC reads files, sets the prompt and then runs more, unless the user
+// already runs a prompt framework.
+func bashRC(l Look, files, more string) string {
 	bg, word := l.env()
 	who := "${__lr_who}"
 	if word != "" {
@@ -162,12 +239,7 @@ func BashRC(l Look) string {
 	if l.Style == Powerline {
 		glyphs = `case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in *[Uu][Tt][Ff]*) __lr_sep=$'\xee\x82\xb0' __lr_mark=$'\xee\x82\xa0 ';; esac` + "\n"
 	}
-	return `[ -r /etc/profile ] && . /etc/profile
-for __lr_f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-  if [ -r "$__lr_f" ]; then . "$__lr_f"; break; fi
-done
-unset __lr_f
-__lr_sep= __lr_mark=
+	return files + `__lr_sep= __lr_mark=
 __lr_user=${USER:-${LOGNAME:-${USERNAME:-$(id -un 2>/dev/null)}}}
 ` + glyphs + `__lr_clean() { printf -v "$1" '%s' "${2//[^[:print:]]/?}"; }
 __lr_gitinfo() {
@@ -224,7 +296,7 @@ if [ -z "${STARSHIP_SHELL-}" ] && [ -z "${OSH-}" ] && ! declare -F starship_prec
   shopt -s promptvars
   PS1=` + quote(ps1.String()) + `
   PROMPT_COMMAND="__lr_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-fi
+` + more + `fi
 `
 }
 

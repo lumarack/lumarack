@@ -623,7 +623,11 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 	if code == "internal" {
 		h.logger.Error("serving server tools", "err", err)
 	}
-	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+	out := map[string]string{"error": msg, "code": code}
+	if id, name := lockedKeyOf(err); id != "" {
+		out["profileId"], out["profile"] = id, name
+	}
+	writeJSON(w, status, out)
 }
 
 // seconds rounds up, so that 0 means over.

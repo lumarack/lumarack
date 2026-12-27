@@ -49,7 +49,7 @@ func TestStyles(t *testing.T) {
 	}
 	for _, s := range []Style{Powerline, Blocks, Plain} {
 		for _, env := range []string{"", "prod", "staging", "lab", "x'; id #"} {
-			c := Command("/bin/bash", "bash", Look{s, env})
+			c := Command("/bin/bash", "bash", Look{Style: s, Env: env})
 			if c == "" || strings.Contains(c, "id #") {
 				t.Errorf("%s %q: %q", s, env, c)
 			}
@@ -77,7 +77,7 @@ func TestBashPromptWithHostileNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []Style{Powerline, Blocks, Plain} {
-		script := BashRC(Look{s, "prod"}) + "\ncd \"$1\"\n__lr_prompt >/dev/null\nprintf '%s' \"${PS1@P}\"\n"
+		script := BashRC(Look{Style: s, Env: "prod"}) + "\ncd \"$1\"\n__lr_prompt >/dev/null\nprintf '%s' \"${PS1@P}\"\n"
 		cmd := exec.CommandContext(t.Context(), bash, "--norc", "--noprofile", "-c", script, "bash", dir) // #nosec G204 -- the test's own script
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "USER=u"}
@@ -143,7 +143,7 @@ func TestBashPromptGitFile(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte(tc.file), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		script := BashRC(Look{Plain, ""}) + "\ncd \"$1\"\n__lr_prompt >/dev/null\nprintf '%s' \"${PS1@P}\"\n"
+		script := BashRC(Look{Style: Plain, Env: ""}) + "\ncd \"$1\"\n__lr_prompt >/dev/null\nprintf '%s' \"${PS1@P}\"\n"
 		cmd := exec.CommandContext(t.Context(), bash, "--norc", "--noprofile", "-c", script, "bash", dir) // #nosec G204 -- the test's own script
 		cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "USER=u"}
 		out, err := cmd.Output()
@@ -176,7 +176,7 @@ func TestZshPromptWithHostileNames(t *testing.T) {
 	for _, s := range []Style{Powerline, Blocks, Plain} {
 		run := func(in string) string {
 			cmd := exec.CommandContext(t.Context(), zsh, "-f", "-o", "promptsubst", "-c", `cd -- "$1"; (exit 7); print -rn -- "${(%%)PS1}"`, "zsh", in) // #nosec G204 -- the test's own script
-			cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "TERM=xterm-256color", "PS1=" + ZshPrompt(Look{s, "prod"})}
+			cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "TERM=xterm-256color", "PS1=" + ZshPrompt(Look{Style: s, Env: "prod"})}
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%s: %v: %s", s, err, out)

@@ -278,7 +278,7 @@
               </button>
             </td>
             <td>{kindText(p.kind)}</td>
-            <td>{typeText(p.secretType)}</td>
+            <td>{typeText(p.secretType)}{p.keyLocked ? ', asks for its passphrase' : ''}</td>
             <td class="mono-small">{p.username}</td>
             <td>{@render when(p.createdAt, 'Unknown')}</td>
             <td>{@render when(p.rotatedAt, 'Never')}</td>

@@ -496,7 +496,7 @@ func queryPrompt(r *http.Request) sshx.Prompt {
 	if !ok {
 		return sshx.Prompt{}
 	}
-	return sshx.Prompt{Style: style, ByDefault: q.Get("promptDefault") == "1"}
+	return sshx.Prompt{Style: style, ByDefault: q.Get("promptDefault") == "1", Root: q.Get("promptRoot") == "1"}
 }
 
 // terminalRefusal maps an OpenTerminal error to a code and a constant

@@ -21,9 +21,11 @@ export interface PromptPrefs {
   local: boolean;
   /** SSH hosts that neither they nor a folder set; never a prod one. */
   ssh: boolean;
+  /** The root shells of `sudo -i`, `sudo -s` and `sudo su -` on SSH hosts (R0.19). */
+  root: boolean;
 }
 
-export const defaultPromptPrefs: PromptPrefs = { style: 'powerline', local: true, ssh: false };
+export const defaultPromptPrefs: PromptPrefs = { style: 'powerline', local: true, ssh: false, root: false };
 
 /** A team window keeps a choice of its own: what is chosen for this computer's hosts is not chosen for a server's. */
 export const promptKey = teamId ? `lumarack-shell-prompt.${teamId}` : 'lumarack-shell-prompt';
@@ -45,6 +47,7 @@ export function loadPromptPrefs(storage: Pick<Storage, 'getItem'> | null = safeS
       style: (promptStyles as readonly unknown[]).includes(v?.style) ? (v.style as PromptStyle) : defaultPromptPrefs.style,
       local: typeof v?.local === 'boolean' ? v.local : defaultPromptPrefs.local,
       ssh: typeof v?.ssh === 'boolean' ? v.ssh : defaultPromptPrefs.ssh,
+      root: v?.root === true,
     };
   } catch {
     return { ...defaultPromptPrefs };
@@ -71,7 +74,7 @@ export function forgetPromptPrefs(storage: Pick<Storage, 'removeItem'> | null = 
 /** An SSH terminal socket's query. A style alone applies where the host's setting is on. */
 export function sshPromptQuery(p: PromptPrefs = loadPromptPrefs()): Record<string, string> | undefined {
   if (p.style === 'off') return undefined;
-  return p.ssh ? { prompt: p.style, promptDefault: '1' } : { prompt: p.style };
+  return { prompt: p.style, ...(p.ssh && { promptDefault: '1' }), ...(p.root && { promptRoot: '1' }) };
 }
 
 /** A local terminal socket's query; the server takes no promptDefault there. */

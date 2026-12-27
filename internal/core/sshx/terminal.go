@@ -141,6 +141,8 @@ type Prompt struct {
 	// ByDefault applies the style where the host's shell_prompt setting is
 	// unset and the host is not prod.
 	ByDefault bool
+	// Root sets up the root shells that sudo starts too (R0.19).
+	Root bool
 }
 
 // probeCommand asks a host for its login shell; the fixed command is the
@@ -179,7 +181,7 @@ func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID stri
 	if !ok {
 		return "", true
 	}
-	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env}), true
+	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env, Root: p.Root}), true
 }
 
 // OpenTerminal opens a shell with a PTY of the given size on an endpoint
@@ -226,6 +228,9 @@ func (s *Service) openTerminal(ctx context.Context, actorID, workspaceID, hostID
 	switch {
 	case command != "":
 		ev.Details["prompt"] = string(prompt[0].Style)
+		if prompt[0].Root {
+			ev.Details["prompt_root"] = true
+		}
 	case probed:
 		ev.Details["prompt"] = "not set up"
 	}

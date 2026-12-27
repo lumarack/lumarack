@@ -13,7 +13,7 @@ describe('shell prompt settings', () => {
     expect(ssh).not.toBeChecked();
     await fireEvent.click(ssh);
     await fireEvent.change(screen.getByLabelText('Prompt style'), { target: { value: 'plain' } });
-    expect(loadPromptPrefs()).toEqual({ style: 'plain', local: true, ssh: true });
+    expect(loadPromptPrefs()).toEqual({ style: 'plain', local: true, ssh: true, root: false });
     expect(screen.getByRole('img', { name: 'Preview of the Plain prompt' })).toBeInTheDocument();
   });
 

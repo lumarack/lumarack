@@ -13,6 +13,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
+	"github.com/lumarack/lumarack/internal/core/sshx/knownkeys"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -24,6 +25,8 @@ type HostKeys interface {
 	ResetHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 	ScanHostKey(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (sshx.ScanResult, error)
 	TestConnection(ctx context.Context, actorID, workspaceID string, req sshx.TestRequest) (sshx.TestResult, error)
+	PlanKnownHosts(ctx context.Context, actorID, workspaceID string, file []byte) (sshx.KnownPlan, error)
+	ConfirmKnownHosts(ctx context.Context, actorID, workspaceID string, file []byte, chosen []sshx.KnownChoice) (int, error)
 }
 
 // Fetch key limits: each fetch dials, and through a jump chain
@@ -73,6 +76,8 @@ func (h *hostKeyHandlers) register(rt *router) {
 	rt.handle("POST "+base+"/confirm", trust, h.with(h.confirm))
 	rt.handle("DELETE "+base, trust, h.with(h.reset))
 	rt.handle("POST "+base+"/scan", workspace(rbac.PermConnect), h.with(h.scan))
+	rt.handle("POST /api/workspaces/{workspace}/host-keys/import/preview", trust, h.with(h.planKnown))
+	rt.handle("POST /api/workspaces/{workspace}/host-keys/import", trust, h.with(h.confirmKnown))
 	// The service also requires connect (T107).
 	rt.handle("POST /api/workspaces/{workspace}/connection-test", workspace(rbac.PermEdit), h.with(h.testConnection))
 }
@@ -351,6 +356,83 @@ func (h *hostKeyHandlers) logNotAudited(doing string, err error) {
 	}
 }
 
+// maxKnownBody bounds a file of host keys in base64 and the choice of up to a
+// few thousand hosts.
+const maxKnownBody = 8 << 20
+
+type knownHostJSON struct {
+	HostID           string `json:"hostId"`
+	HostName         string `json:"hostName"`
+	EndpointID       string `json:"endpointId"`
+	Address          string `json:"address"`
+	Port             int    `json:"port"`
+	Via              string `json:"via"`
+	State            string `json:"state"`
+	Type             string `json:"type"`
+	Fingerprint      string `json:"fingerprint"`
+	OtherFingerprint string `json:"otherFingerprint"`
+}
+
+// planKnown shows which hosts a file has keys for (T223).
+func (h *hostKeyHandlers) planKnown(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var body struct {
+		File []byte `json:"file"`
+	}
+	if !decodeJSONMax(w, r, &body, maxKnownBody) || h.importLimited(w, r) {
+		return
+	}
+	p, err := h.keys.PlanKnownHosts(r.Context(), actor(r), ws, body.File)
+	if err != nil {
+		h.keyError(w, "reading a file of host keys", err)
+		return
+	}
+	hosts := make([]knownHostJSON, 0, len(p.Hosts))
+	for _, k := range p.Hosts {
+		hosts = append(hosts, knownHostJSON{HostID: k.HostID, HostName: k.HostName, EndpointID: k.EndpointID, Address: k.Address,
+			Port: k.Port, Via: k.Via, State: k.State, Type: k.Type, Fingerprint: k.Fingerprint, OtherFingerprint: k.OtherFingerprint})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"format": p.Format, "keys": p.Keys, "skipped": p.Skipped, "unmatched": p.Unmatched, "hosts": hosts})
+}
+
+// confirmKnown confirms the keys of a file that an admin chose.
+func (h *hostKeyHandlers) confirmKnown(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var body struct {
+		File   []byte `json:"file"`
+		Chosen []struct {
+			EndpointID  string `json:"endpointId"`
+			Fingerprint string `json:"fingerprint"`
+		} `json:"chosen"`
+	}
+	if !decodeJSONMax(w, r, &body, maxKnownBody) || h.importLimited(w, r) {
+		return
+	}
+	if len(body.Chosen) == 0 {
+		writeError(w, http.StatusBadRequest, "Choose at least one host.")
+		return
+	}
+	chosen := make([]sshx.KnownChoice, 0, len(body.Chosen))
+	for _, c := range body.Chosen {
+		chosen = append(chosen, sshx.KnownChoice(c))
+	}
+	n, err := h.keys.ConfirmKnownHosts(r.Context(), actor(r), ws, body.File, chosen)
+	if err != nil {
+		h.keyError(w, "confirming the host keys of a file", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"confirmed": n})
+}
+
+func (h *hostKeyHandlers) importLimited(w http.ResponseWriter, r *http.Request) bool {
+	ok, wait := h.perUser.take(actor(r))
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait a minute and try again.")
+	}
+	return !ok
+}
+
 // keyError answers a refusal with its status and a constant message, and
 // anything else with 500. No message quotes server output or a submitted
 // value.
@@ -363,6 +445,10 @@ func (h *hostKeyHandlers) keyError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusForbidden, "You do not have permission to do this.")
 	case errors.Is(err, vault.ErrSealed):
 		writeError(w, http.StatusServiceUnavailable, "The vault is sealed.")
+	case errors.Is(err, knownkeys.ErrFormat):
+		writeError(w, http.StatusBadRequest, "No host keys were found in this file. Choose a known_hosts file, an export of PuTTY's SshHostKeys, or MobaXterm.ini.")
+	case errors.Is(err, knownkeys.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "The file is too large: at most 2 MiB and 20,000 keys.")
 	case errors.Is(err, sshx.ErrNoPendingKey):
 		writeError(w, http.StatusConflict, msgNoPending)
 	case errors.Is(err, sshx.ErrFingerprintMismatch):
@@ -379,6 +465,9 @@ func (h *hostKeyHandlers) keyError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusConflict, msgJumpChain)
 	case errors.Is(err, credential.ErrNewAddress):
 		writeErrorCode(w, http.StatusConflict, "new_address", msgNewAddress)
+	case errors.Is(err, sshx.ErrKeyLocked):
+		code, msg := terminalRefusal(err)
+		writeErrorCode(w, http.StatusConflict, code, msg)
 	case errors.Is(err, sshx.ErrNoCredential):
 		writeError(w, http.StatusConflict, msgNoJumpCred)
 	case errors.Is(err, sshx.ErrAuthFailed):
