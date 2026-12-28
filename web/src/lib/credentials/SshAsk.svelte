@@ -46,7 +46,7 @@
   let error = $state('');
   let busy = $state(false);
   let form = $state<HTMLFormElement>();
-  const asksLogin = $derived(code === 'no_credential' || code === 'login_refused' || code === 'login_ticket');
+  const asksLogin = $derived(code === 'no_credential' || code === 'login_refused' || code === 'login_ticket' || code === 'login_method');
   const waiting = $derived(hostKey?.state === 'pending' && !hostKey.chainChanged ? hostKey.pending : null);
 
   // Many panes may wait for one key: whoever is asked first opens it for all.

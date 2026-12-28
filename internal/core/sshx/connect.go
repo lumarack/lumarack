@@ -525,8 +525,9 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		if h.typed != nil {
 			secretType = h.typed.SecretType
 		}
+		a.key = secretType == credential.SecretPrivateKey
 		var b banner
-		cfg := &ssh.ClientConfig{User: h.user, Auth: a.methods(secretType), HostKeyCallback: kc.callback,
+		cfg := &ssh.ClientConfig{User: h.user, AuthCallback: a.next, Auth: a.methods(secretType), HostKeyCallback: kc.callback,
 			HostKeyAlgorithms: hostKeyAlgorithms(p.pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
 		// The handshake's own error is not returned: it may hold server text.
 		// Closing a channel through a jump host does not stop a read
@@ -540,7 +541,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		a.clear()
 		h.used = a.used
 		if a.done != nil {
-			a.done(herr == nil, herr != nil && errors.Is(a.failure(kc), ErrAuthFailed))
+			a.done(herr == nil, herr != nil && errors.Is(a.failure(kc, herr), ErrAuthFailed))
 		}
 		h.unclear = herr != nil && a.used && !refusedLogin(herr)
 		if kc.seen != nil {
@@ -551,7 +552,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		if herr != nil {
 			_ = conn.Close()
-			return fail(i, kc, a.failure(kc))
+			return fail(i, kc, a.failure(kc, herr))
 		}
 		if h.missing {
 			// A device that lets anybody in: under which name is the user's say.
@@ -585,6 +586,7 @@ type hopAuth struct {
 	profile                                    string // its name
 	typed                                      *credential.Credential
 	missing                                    bool
+	key                                        bool // it offers a key, not a password
 	kc                                         *keyCheck
 	address                                    string
 	port                                       int
@@ -602,6 +604,41 @@ func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
 		return []ssh.AuthMethod{ssh.PublicKeysCallback(a.signers)}
 	}
 	return []ssh.AuthMethod{ssh.PasswordCallback(a.password)}
+}
+
+// next picks the method instead of the order in methods only for a server that
+// takes a password in answer to a question and in no other way, as PAM setups
+// do. A password that was sent once is never sent again this way.
+func (a *hopAuth) next(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	if a.key || a.used || a.err != nil || len(c.PartialSuccessMethods) > 0 ||
+		slices.Contains(c.AllowedMethods, "password") || !slices.Contains(c.AllowedMethods, "keyboard-interactive") {
+		return nil, nil
+	}
+	return ssh.KeyboardInteractive(a.interactive), nil
+}
+
+// interactive answers one hidden question with the password. Anything else,
+// such as a question for a code as well, gets no answer.
+func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]string, error) {
+	if len(questions) == 0 {
+		return nil, nil // only a text to show
+	}
+	if a.used {
+		return nil, errAuthOnce
+	}
+	if a.missing {
+		a.err = ErrNoCredential
+		return nil, a.err
+	}
+	if len(questions) != 1 || echos[0] {
+		a.err = ErrNoPassword
+		return nil, a.err
+	}
+	p, err := a.password()
+	if err != nil {
+		return nil, err
+	}
+	return []string{p}, nil
 }
 
 // credential returns the hop's credential, at most once per handshake.
@@ -721,17 +758,35 @@ func refusedLogin(err error) bool {
 // clear overwrites a parsed Ed25519 key; the signer shares its bytes.
 func (a *hopAuth) clear() { clear(a.edKey) }
 
-// failure maps a failed handshake to a constant error.
-func (a *hopAuth) failure(kc *keyCheck) error {
+// failure maps a failed handshake, which ended with err, to a constant error.
+func (a *hopAuth) failure(kc *keyCheck, err error) error {
 	switch {
 	case kc.seen == nil:
-		return ErrHandshake
+		return early(err)
 	case kc.result != nil:
 		return kc.result
 	case a.err != nil:
 		return a.err
 	case a.used:
 		return ErrAuthFailed
+	case a.missing:
+		// The server does not even take the kind of login that stood in for
+		// the missing one, such as a server that wants a key.
+		return ErrNoCredential
+	case err != nil && strings.Contains(err.Error(), "unable to authenticate"):
+		if a.key {
+			return ErrNoKeyLogin
+		}
+		return ErrNoPassword
+	}
+	return ErrHandshake
+}
+
+// early is the constant error of a handshake that ended before the server
+// showed its key.
+func early(err error) error {
+	if _, ok := errors.AsType[*ssh.AlgorithmNegotiationError](err); ok {
+		return ErrAlgorithms
 	}
 	return ErrHandshake
 }

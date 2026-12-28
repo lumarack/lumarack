@@ -115,7 +115,7 @@ func (s *Service) testConnection(ctx context.Context, actorID, workspaceID strin
 	}
 	kc := s.probe(ctx, conn, target, nil, also...)
 	if kc.seen == nil {
-		return TestResult{}, ErrHandshake
+		return TestResult{}, early(kc.ended)
 	}
 	if errors.Is(kc.result, ErrHostKeyType) {
 		return TestResult{}, ErrHostKeyType

@@ -413,7 +413,9 @@ var errLoginTicket = errors.New("the typed login is no longer waiting")
 // errLoginRefused is a refusal of a typed login, errLoginLimit too many.
 var (
 	errLoginRefused = errors.New("the host refused the typed login")
-	errLoginLimit   = errors.New("too many refused logins on this host")
+	// errLoginMethod: the host takes no login of that kind. It was not sent.
+	errLoginMethod = errors.New("the host does not take this kind of login")
+	errLoginLimit  = errors.New("too many refused logins on this host")
 )
 
 // typedTries counts typed logins that a host refused together with the tests
@@ -438,6 +440,9 @@ func tryTyped(tries typedTries, ws, ep string, login *credential.Credential, ope
 	done(err)
 	if refusedTest(err) {
 		return errors.Join(errLoginRefused, err)
+	}
+	if errors.Is(err, sshx.ErrNoPassword) || errors.Is(err, sshx.ErrNoKeyLogin) {
+		return errors.Join(errLoginMethod, err)
 	}
 	return err
 }

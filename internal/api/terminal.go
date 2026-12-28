@@ -513,6 +513,8 @@ func terminalRefusal(err error) (code, msg string) {
 		return "login_stored", "Somebody saved a login for this host meanwhile. What you typed was not used. Connect again to use the saved one."
 	case errors.Is(err, errLoginRefused):
 		return "login_refused", "The host refused this login."
+	case errors.Is(err, errLoginMethod):
+		return "login_method", loginMethod(err)
 	case errors.Is(err, errLoginLimit):
 		return "login_limit", "This host refused several logins. Wait 15 minutes: more wrong ones can lock the account."
 	case errors.Is(err, errLoginTicket):
@@ -531,6 +533,10 @@ func terminalRefusal(err error) (code, msg string) {
 		return "denied_address", msgDenied
 	case errors.Is(err, sshx.ErrUnreachable):
 		return "unreachable", "The host or a jump host cannot be reached."
+	case errors.Is(err, sshx.ErrNoPassword), errors.Is(err, sshx.ErrNoKeyLogin):
+		return "auth_method", loginMethod(err)
+	case errors.Is(err, sshx.ErrAlgorithms):
+		return "algorithms", msgAlgorithms
 	case errors.Is(err, sshx.ErrHandshake):
 		return "handshake", msgHandshake
 	case errors.Is(err, sshx.ErrAuthFailed):
@@ -553,6 +559,15 @@ func terminalRefusal(err error) (code, msg string) {
 		return "timeout", "Connecting took too long."
 	}
 	return "internal", "Something went wrong on the server. Check the server log."
+}
+
+// loginMethod says which kind of login a host, or a jump host in front of it,
+// wants instead.
+func loginMethod(err error) string {
+	if errors.Is(err, sshx.ErrNoKeyLogin) {
+		return "The host, or a jump host in front of it, does not accept SSH keys. Use a password."
+	}
+	return "The host, or a jump host in front of it, does not accept a password alone. Use an SSH key."
 }
 
 // liveTerminal is one open terminal in the registry.

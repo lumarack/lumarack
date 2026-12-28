@@ -56,9 +56,16 @@ var (
 	ErrNotAudited = errors.New("failure event not written")
 )
 
+// Why a handshake failed, where that is known. Each is an ErrHandshake.
+var (
+	ErrAlgorithms = fmt.Errorf("%w: no common encryption", ErrHandshake)
+	ErrNoPassword = fmt.Errorf("%w: the server takes no password", ErrHandshake)
+	ErrNoKeyLogin = fmt.Errorf("%w: the server takes no key", ErrHandshake)
+)
+
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
-	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
+	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrAlgorithms, ErrNoPassword, ErrNoKeyLogin, ErrHandshake, ErrEndpointChanged,
 	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, knownkeys.ErrFormat, ErrLoginStored, knownkeys.ErrTooLarge, ErrKeyLocked, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
 	ErrKeyProd, ErrKeyLoginChanged, ErrKeyProfile, ErrKeyHome, ErrKeyUnsafe, ErrKeyFileTooLarge, ErrKeyWrite, ErrKeyUnverified, ErrKeyTooSlow,
 	rbac.ErrForbidden, rbac.ErrNotMember}

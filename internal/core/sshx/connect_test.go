@@ -66,6 +66,13 @@ type device struct {
 	// drop ends the connection when a password arrives, and second takes
 	// the right one as the first of two factors.
 	drop, second bool
+	// only is the one kind of login the server takes, "password",
+	// "publickey" or "question", which asks questions (default one, for the
+	// password); old makes it know outdated encryption only.
+	only      string
+	questions []string
+	visible   bool
+	old       bool
 	// files, when set, serves the "sftp" subsystem from it, starting in
 	// home.
 	files *sftp.Handlers
@@ -133,6 +140,36 @@ func (d *device) serve(raw net.Conn) {
 			}
 			return nil, errors.New("denied")
 		},
+	}
+	switch d.only {
+	case "password":
+		cfg.PublicKeyCallback = nil
+	case "publickey":
+		cfg.PasswordCallback = nil
+	case "question":
+		password := cfg.PasswordCallback
+		cfg.PasswordCallback, cfg.PublicKeyCallback = nil, nil
+		cfg.KeyboardInteractiveCallback = func(m ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			q := d.questions
+			if q == nil {
+				q = []string{"Password: "}
+			}
+			if _, err := ask("", "Welcome", nil, nil); err != nil {
+				return nil, err
+			}
+			echos := make([]bool, len(q))
+			for i := range echos {
+				echos[i] = d.visible
+			}
+			answers, err := ask("", "", q, echos)
+			if err != nil {
+				return nil, err
+			}
+			return password(m, []byte(answers[0]))
+		}
+	}
+	if d.old {
+		cfg.Ciphers = []string{"aes128-cbc"}
 	}
 	cfg.AddHostKey(d.key)
 	hc := &holeConn{Conn: raw, closed: make(chan struct{})}

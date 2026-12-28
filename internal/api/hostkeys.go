@@ -46,7 +46,8 @@ const (
 	msgNoJumpCred = "A jump host has no usable SSH credential profile." //nolint:gosec // a message, not a credential
 	msgJumpAuth   = "A jump host refused its credential."
 	msgNoReach    = "The endpoint cannot be reached."
-	msgHandshake  = "The SSH handshake failed."
+	msgHandshake  = "The SSH handshake failed: the host ended the connection before the login, or did not answer in time."
+	msgAlgorithms = "The host knows only outdated SSH encryption, which Lumarack does not use."
 	msgChain      = "The key was fetched through other jump hosts than the host now uses. Fetch the key again."
 	msgJumpHop    = "A jump host could not be reached, failed the handshake, or offered no accepted host key."
 )
@@ -474,6 +475,8 @@ func (h *hostKeyHandlers) keyError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusBadGateway, msgJumpAuth)
 	case errors.Is(err, sshx.ErrUnreachable):
 		writeError(w, http.StatusBadGateway, msgNoReach)
+	case errors.Is(err, sshx.ErrAlgorithms):
+		writeError(w, http.StatusBadGateway, msgAlgorithms)
 	case errors.Is(err, sshx.ErrHandshake):
 		writeError(w, http.StatusBadGateway, msgHandshake)
 	default:

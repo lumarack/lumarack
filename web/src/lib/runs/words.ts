@@ -37,6 +37,8 @@ const reasons: Record<string, string> = {
   denied_address: 'The address is not allowed.',
   unreachable: 'The host could not be reached.',
   handshake: 'The SSH handshake failed.',
+  auth_method: 'The host does not accept this kind of login: it wants a key instead of a password, or the other way round.',
+  algorithms: 'The host knows only outdated SSH encryption.',
   endpoint_changed: 'The endpoint changed during the run.',
   chain_changed: 'The jump host chain changed during the run.',
   exec_refused: 'The host refused to run the command.',

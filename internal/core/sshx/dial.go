@@ -83,6 +83,8 @@ type keyCheck struct {
 	onMatch error
 	seen    ssh.PublicKey
 	result  error
+	// ended is why a probe's handshake ended.
+	ended error
 }
 
 func (kc *keyCheck) callback(_ string, _ net.Addr, k ssh.PublicKey) error {
@@ -315,7 +317,7 @@ func (s *Service) scan(ctx context.Context, actorID, workspaceID, hostID, endpoi
 	o.kc = s.probe(ctx, conn, addr, p.pinned, also...)
 	switch {
 	case o.kc.seen == nil:
-		return o, ErrHandshake
+		return o, early(o.kc.ended)
 	case o.kc.result != nil:
 		return o, o.kc.result
 	}
@@ -334,7 +336,8 @@ func (s *Service) probe(ctx context.Context, conn net.Conn, addr string, pinned 
 	cfg := &ssh.ClientConfig{User: "lumarack", HostKeyCallback: kc.callback,
 		HostKeyAlgorithms: hostKeyAlgorithms(pinned), BannerCallback: b.callback, ClientVersion: clientVersion}
 	// The handshake's own error is not returned: it may hold server text.
-	c, _ := handshake(ctx, conn, addr, cfg, also...)
+	var c *ssh.Client
+	c, kc.ended = handshake(ctx, conn, addr, cfg, also...)
 	if c != nil {
 		// The callback stops every handshake; this is unreachable.
 		_ = c.Close()

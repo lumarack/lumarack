@@ -106,3 +106,78 @@ func TestLockedKeyOnTheWay(t *testing.T) {
 		t.Fatal("not open")
 	}
 }
+
+// TestLoginKinds: a server that does not take the kind of login there is says
+// so, and one without a stored login is asked for it whatever it takes.
+func TestLoginKinds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, only string
+		typed      bool
+		want       error
+	}{
+		{"nothing stored, wants a key", "publickey", false, ErrNoCredential},
+		{"nothing stored, wants a password", "password", false, ErrNoCredential},
+		{"a password, wants a key", "publickey", true, ErrNoPassword},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", password: "typed-pw", only: tc.only})
+			if err := e.asked(t, nil); !errors.Is(err, ErrHostKeyUnconfirmed) {
+				t.Fatal(err)
+			}
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			var login *credential.Credential
+			if tc.typed {
+				login = typedLogin(t, "root", "typed-pw")
+			}
+			if err := e.asked(t, login); !errors.Is(err, tc.want) || d.authTries() != 0 {
+				t.Fatalf("%v, %d tries, want %v", err, d.authTries(), tc.want)
+			}
+		})
+	}
+	t.Run("outdated encryption", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		e.at(epAddr+":22", &device{key: edKey(t), old: true})
+		if err := e.asked(t, nil); !errors.Is(err, ErrAlgorithms) || !errors.Is(err, ErrHandshake) {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestPasswordByQuestion: a server that asks for the password as a question
+// gets it once, and no other question is answered.
+func TestPasswordByQuestion(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		password  string
+		questions []string
+		echo      bool
+		want      error
+		tries     int
+	}{
+		"right":             {"typed-pw", nil, false, nil, 1},
+		"wrong":             {"other", nil, false, ErrAuthFailed, 1},
+		"visible":           {"typed-pw", nil, true, ErrNoPassword, 0},
+		"password and code": {"typed-pw", []string{"Password: ", "Code: "}, false, ErrNoPassword, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", password: "typed-pw", only: "question", questions: tc.questions, visible: tc.echo})
+			login := typedLogin(t, "root", tc.password)
+			if err := e.asked(t, login); !errors.Is(err, ErrHostKeyUnconfirmed) || d.authTries() != 0 {
+				t.Fatalf("unconfirmed: %v, %d tries", err, d.authTries())
+			}
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			if err := e.asked(t, nil); !errors.Is(err, ErrNoCredential) || d.authTries() != 0 {
+				t.Fatalf("no login: %v, %d tries", err, d.authTries())
+			}
+			if err := e.asked(t, login); !errors.Is(err, tc.want) || d.authTries() != tc.tries {
+				t.Fatalf("%v, %d tries", err, d.authTries())
+			}
+		})
+	}
+}
