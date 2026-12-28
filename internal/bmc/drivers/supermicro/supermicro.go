@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -28,6 +29,7 @@ const (
 	pathLogin    = "/cgi/login.cgi"
 	pathLogout   = "/cgi/logout.cgi"
 	pathRedirect = "/cgi/url_redirect.cgi"
+	pathData     = "/cgi/xml_dispatcher.cgi"
 	pageMenu     = "topmenu"
 	pageMain     = "mainmenu"
 	pageConsole  = "man_ikvm_html5_bootstrap"
@@ -63,7 +65,10 @@ var toStart = regexp.MustCompile(`location(?:\.href)?\s*=\s*["']/?["']`)
 // Driver implements drivers.Driver.
 type Driver struct{}
 
-var _ drivers.Driver = Driver{}
+var (
+	_ drivers.Driver        = Driver{}
+	_ drivers.HeaderTrimmer = Driver{}
+)
 
 // New returns the driver.
 func New() Driver { return Driver{} }
@@ -102,9 +107,61 @@ func (Driver) Detect(ctx context.Context, c *http.Client, t drivers.Target) (dri
 func page(name string) string { return pathRedirect + "?url_name=" + name }
 
 // referer is what the card's own pages would send. Older X11 firmware
-// refuses requests without one, and Lumarack's pages send none.
+// refuses requests without one. Its host is written as in the Host header,
+// without the port 443, as browsers do: a board that compares the two refuses
+// the menu's requests otherwise.
 func referer(t drivers.Target) http.Header {
-	return http.Header{"Referer": {strings.TrimSuffix(t.BaseURL.String(), "/") + page(pageMenu)}}
+	return http.Header{"Referer": {origin(t) + page(pageMenu)}}
+}
+
+func origin(t drivers.Target) string { return "https://" + t.Host }
+
+// panelHeaders are the headers of a for the panel's own requests: its pages
+// send the Redfish token to Redfish only.
+func panelHeaders(a *drivers.Auth) http.Header {
+	h := a.Headers.Clone()
+	h.Del(authHeader)
+	return h
+}
+
+// TrimHeaders implements drivers.HeaderTrimmer.
+func (Driver) TrimHeaders(r *http.Request) {
+	if !strings.HasPrefix(drivers.Path(r), "/redfish/") {
+		r.Header.Del(authHeader)
+	}
+}
+
+var (
+	// errNoPoll: the board does not know the request of poll.
+	errNoPoll = errors.New("no such request on this board")
+	// errNoData: it answered with something else than data. A busy board may
+	// do so once, so this alone is no sign of a lost session.
+	errNoData = fmt.Errorf("%w: an answer without data", drivers.ErrBMC)
+)
+
+// poll asks what the menu of newer firmware asks every ten seconds. The menu
+// says that the session has timed out when the answer is no XML.
+func poll(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
+	h := panelHeaders(a)
+	h.Set("Origin", origin(t))
+	h.Set("X-Requested-With", "XMLHttpRequest")
+	h.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathData, h, []byte("op=Get_PlatformCap.XML&r=(0%2C0)"))
+	switch {
+	case err != nil:
+		return err
+	case r.Status == http.StatusUnauthorized, r.Status >= 300 && r.Status < 400:
+		return drivers.ErrSessionGone
+	case r.Status == http.StatusNotFound:
+		return errNoPoll
+	case r.Status != http.StatusOK:
+		return drivers.ErrBMC
+	case strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "xml"):
+		return nil
+	case toStart.Match(r.Body):
+		return drivers.ErrSessionGone
+	}
+	return errNoData
 }
 
 // redfishLogin opens the Redfish session of newer firmware. It returns nil
@@ -195,7 +252,7 @@ func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cred
 		field = "?name="
 	}
 	form := []byte(field + b64([]byte(cred.Username)) + "&pwd=" + b64(cred.Secret) + "&check=00")
-	h := a.Headers.Clone()
+	h := panelHeaders(a)
 	h.Set("Content-Type", "application/x-www-form-urlencoded")
 	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathLogin, h, form)
 	switch {
@@ -208,7 +265,7 @@ func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cred
 		// Another page may stand for a session that cannot be used.
 		return !bytes.Contains(r.Body, []byte(pathLogin)), drivers.ErrBadCredentials
 	}
-	menu, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), a.Headers, nil)
+	menu, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), panelHeaders(a), nil)
 	if err != nil {
 		return true, err
 	}
@@ -220,15 +277,41 @@ func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cred
 		// Under the page's own name, letter by letter: Set would change it.
 		a.Headers[string(m[2])] = []string{string(m[3])}
 	}
+	// A menu whose requests the board refuses would only say that the session
+	// has timed out. Better to say here that the login failed.
+	if a.Ref != "" {
+		if err := poll(ctx, c, t, a); errors.Is(err, drivers.ErrSessionGone) || errors.Is(err, errNoData) {
+			return true, drivers.ErrBMC
+		}
+	}
 	return false, nil
 }
 
 // KeepAlive implements drivers.Driver. Assumed: without a session the menu
 // is refused, redirected or holds the way back to the login. Any other
-// answer is an error and no sign of a lost session. The Redfish session is
-// used as well: the panel gives up as soon as that one is gone.
+// answer is an error and no sign of a lost session. Newer firmware is asked as
+// its own menu does, and the Redfish session is used as well: the panel gives
+// up as soon as that one is gone.
 func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
-	r, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), a.Headers, nil)
+	if a.Ref == "" {
+		return askMenu(ctx, c, t, a)
+	}
+	err := poll(ctx, c, t, a)
+	if errors.Is(err, errNoPoll) {
+		err = askMenu(ctx, c, t, a)
+	}
+	if err != nil {
+		return err
+	}
+	r, err := drivers.Call(ctx, c, t, http.MethodGet, pathSessions+"/"+a.Ref, a.Headers, nil)
+	if err == nil && r.Status == http.StatusUnauthorized {
+		err = drivers.ErrSessionGone
+	}
+	return err
+}
+
+func askMenu(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
+	r, err := drivers.Call(ctx, c, t, http.MethodGet, page(pageMenu), panelHeaders(a), nil)
 	switch {
 	case err != nil:
 		return err
@@ -237,15 +320,6 @@ func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a
 		return drivers.ErrSessionGone
 	case r.Status != http.StatusOK, len(a.Headers["CSRF_TOKEN"])+len(a.Headers["CSRF-TOKEN"]) > 0 && !token.Match(r.Body): //nolint:staticcheck // SA1008: stored under the page's own spelling
 		return drivers.ErrBMC
-	}
-	if a.Ref == "" {
-		return nil
-	}
-	if r, err = drivers.Call(ctx, c, t, http.MethodGet, pathSessions+"/"+a.Ref, a.Headers, nil); err != nil {
-		return err
-	}
-	if r.Status == http.StatusUnauthorized {
-		return drivers.ErrSessionGone
 	}
 	return nil
 }
@@ -257,7 +331,7 @@ func (Driver) Logout(ctx context.Context, c *http.Client, t drivers.Target, a *d
 }
 
 func endPanel(ctx context.Context, c *http.Client, t drivers.Target, a *drivers.Auth) error {
-	h := a.Headers
+	h := panelHeaders(a)
 	if h.Get("Referer") == "" { // after a login that did not finish
 		h = referer(t)
 	}

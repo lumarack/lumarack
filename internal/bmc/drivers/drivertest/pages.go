@@ -143,7 +143,11 @@ document.getElementById('f').onsubmit = async (e) => {
 
 const smcMenu = `<!doctype html><title>loading</title><button id="out">Log out</button><script>
 ` + smcRedfish + `
-function SmcCsrfInsert(name, value) { window.csrf = value; }
+function SmcCsrfInsert(name, value) {
+  const p = XMLHttpRequest.prototype, open = p.open, send = p.send;
+  p.open = function (m, u, a, n, w) { open.apply(this, arguments); };
+  p.send = function (d) { this.setRequestHeader(name, value); send.apply(this, arguments); };
+}
 SmcCsrfInsert ("CSRF_TOKEN", "TOKEN_HERE");
 const auth = sessionStorage.getItem('_x_auth');
 let leaving = true;
@@ -152,8 +156,12 @@ window.addEventListener('unload', () => { if (leaving) navigator.sendBeacon('/cg
   if (!auth) { document.title = 'timed out'; return; }
   const r = redfish('GET', '/redfish/v1//Managers/1', null, auth);
   if (!r || r.status === 401) { document.title = 'timed out'; return; }
-  const p = await fetch('/cgi/op.cgi', {method: 'POST', body: 'op=x', headers: {CSRF_TOKEN: window.csrf}});
-  document.title = r.status === 200 && (await p.text()) === 'page' ? 'dashboard' : 'broken';
+  const p = new XMLHttpRequest();
+  p.open('POST', '/cgi/xml_dispatcher.cgi', false);
+  p.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+  p.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+  p.send('op=Get_PlatformCap.XML&r=(0%2C0)');
+  document.title = r.status === 200 && p.responseXML && p.responseXML.documentElement ? 'dashboard' : 'broken';
 })();
 document.getElementById('out').onclick = async () => {
   leaving = false;

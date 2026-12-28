@@ -143,6 +143,14 @@ const (
 	maxDetected = 64
 )
 
+// HeaderTrimmer is a Driver whose card gets some of the session's headers on
+// some requests only, as its own pages send them.
+type HeaderTrimmer interface {
+	// TrimHeaders removes from r, which is about to be sent, the session's
+	// headers that do not belong there. It adds none.
+	TrimHeaders(r *http.Request)
+}
+
 // Detection is what an unauthenticated look at a BMC found. Model and
 // Firmware come from the BMC, which may be hostile (X4): they are for
 // audit only, and Clean bounds them.

@@ -57,7 +57,7 @@ var cards = []cardCase{
 		alive: "/cgi/url_redirect.cgi?url_name=servh_sensor", leak: "/cgi/url_redirect.cgi?url_name=leak",
 		login: [3]string{"POST", "/cgi/login.cgi", "url_name=topmenu"}, logout: [2]string{"GET", "/cgi/logout.cgi"},
 		first: "/", viewer: "/cgi/url_redirect.cgi?url_name=x&URL_NAME=Man_IKVM_html5_bootstrap",
-		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
+		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error", "data": "bmc_error"}},
 }
 
 func newCardProxy(t *testing.T, driver string, card http.Handler) *proxyEnv {
@@ -254,8 +254,8 @@ func TestCardRefusals(t *testing.T) {
 				}
 				e.ask(t, e.redeem(t, e.Admin), "GET", tc.alive, "") // backs off
 				logins, _, open := card.Counts()
-				if logins != 1 || open != 0 {
-					t.Errorf("%d logins, %d sessions left", logins, open)
+				if logins != 1 || open != 0 || card.RedfishOpen() != 0 {
+					t.Errorf("%d logins, %d and %d sessions left", logins, open, card.RedfishOpen())
 				}
 				if got := e.logins(t, "failure"); len(got) != 2 || got[0]["reason"] != reason || got[1]["reason"] != "backoff" {
 					t.Errorf("events = %v", got)
@@ -409,6 +409,11 @@ func TestCardDetails(t *testing.T) {
 		if rec := e.ask(t, a, "POST", "/cgi/op.cgi", "op=x", "CSRF_TOKEN", "lumarack"); rec.Body.String() != "page" {
 			t.Errorf("post = %d %s", rec.Code, rec.Body)
 		}
+		// What the menu asks, byte by byte as a browser sends it to the card.
+		if rec := e.ask(t, a, "POST", "/cgi/xml_dispatcher.cgi", "op=x", "CSRF_TOKEN", "lumarack"); !strings.Contains(rec.Body.String(), "<?xml") {
+			t.Errorf("the menu's request = %d %s", rec.Code, rec.Body)
+		}
+		asBrowsersDo(t, e.Wire())
 		h := http.Header{"CSRF-TOKEN": {"lumarack"}, "Csrf_token": {"lumarack"}, "X-Other": {"1"}}
 		putHeaders(h, &drivers.Auth{Headers: http.Header{"CSRF_TOKEN": {"real"}}})
 		if len(h) != 2 || len(h["CSRF_TOKEN"]) != 1 || h["CSRF_TOKEN"][0] != "real" { //nolint:staticcheck // SA1008: the exact spelling is the point

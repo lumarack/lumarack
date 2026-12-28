@@ -40,7 +40,8 @@ type CardRequest struct {
 }
 
 // Refuse makes the card answer logins as in the case how: "password",
-// "full", "change" or "gone" (404).
+// "full", "change" or "gone" (404). With "data", a Supermicro takes the login
+// and then refuses what its menu asks.
 func (c *Card) Refuse(how string) { c.mu.Lock(); defer c.mu.Unlock(); c.refuse = how }
 
 // Counts returns the login requests, the logouts and the open sessions.
@@ -92,7 +93,7 @@ func (c *Card) open() (cookie, token string) {
 func (c *Card) login(user, password string) string {
 	c.logins++
 	switch {
-	case c.refuse != "":
+	case c.refuse != "" && c.refuse != "data":
 		return c.refuse
 	case user != c.user || password != c.password:
 		return "password"
@@ -419,7 +420,7 @@ func Supermicro(redfish string) *Card {
 			return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=topmenu"</script>`)
 		case !strings.HasPrefix(r.URL.Path, "/cgi/"):
 			return false
-		case !ok || r.Header.Get("Referer") == "":
+		case !ok || !strings.HasPrefix(r.Header.Get("Referer"), "https://"+r.Host+"/"), r.Header.Get("X-Auth-Token") != "":
 			// Some firmware says it inside the page only.
 			return write(w, 200, "text/html", `<script>top.location="/"</script>`)
 		case r.URL.Path == "/cgi/logout.cgi":
@@ -428,6 +429,8 @@ func Supermicro(redfish string) *Card {
 			return write(w, 200, "text/html", "")
 		case r.Method == http.MethodPost && r.Header.Get("CSRF_TOKEN") != c.sessions[id]:
 			return write(w, 200, "text/html", "refused")
+		case r.Method == http.MethodPost && r.URL.Path == "/cgi/xml_dispatcher.cgi" && c.refuse != "data":
+			return write(w, 200, "application/xml; charset=UTF-8", `<?xml version="1.0"?><IPMI><Platform Cap="0"/></IPMI>`)
 		case strings.EqualFold(r.URL.Query().Get("url_name"), "topmenu"):
 			return write(w, 200, "text/html", strings.Replace(menu, "TOKEN_HERE", c.sessions[id], 1))
 		case r.URL.Query().Get("url_name") == "mainmenu":

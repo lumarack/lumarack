@@ -230,6 +230,30 @@ func (e *proxyEnv) ticket(t *testing.T) string {
 	return raw
 }
 
+// asBrowsersDo checks the bytes that a Supermicro got from its own menu: names
+// and values as a browser sends them to the card itself.
+func asBrowsersDo(t *testing.T, wire string) {
+	t.Helper()
+	posts := 0
+	for _, r := range strings.Split(wire, "\r\n\r\n") {
+		if strings.Contains(r, ":443/") {
+			t.Errorf("a port that browsers leave out: %q", r)
+		}
+		i := strings.Index(r, "POST /cgi/xml_dispatcher.cgi")
+		if i < 0 {
+			continue
+		}
+		posts++
+		if r = r[i:]; strings.Count(r, "\r\nCSRF_TOKEN: ") != 1 || strings.Contains(r, "X-Auth-Token") ||
+			!strings.Contains(r, "\r\nReferer: https://"+drivertest.Addr+"/cgi/url_redirect.cgi?url_name=topmenu") {
+			t.Errorf("not what a browser sends: %q", r)
+		}
+	}
+	if posts == 0 {
+		t.Error("the menu asked nothing")
+	}
+}
+
 // TestInBrowser logs in to every fake card in Chrome: by hand, and by
 // Lumarack; then a refused login, which says why and still leads to the form.
 func TestInBrowser(t *testing.T) {
@@ -282,6 +306,9 @@ func TestInBrowser(t *testing.T) {
 				p.eval("document.getElementById('kvm').click()")
 				p.wait("console")
 			}
+			if name == "supermicro" {
+				asBrowsersDo(t, e.Wire())
+			}
 			p.eval("document.getElementById('out').click()")
 			none(t, card)
 			// Nothing of it is left for the next time.
@@ -306,6 +333,9 @@ func TestInBrowser(t *testing.T) {
 				if strings.Contains(p.eval(everything), s) {
 					t.Error("the browser holds the card's session")
 				}
+			}
+			if name == "supermicro" {
+				asBrowsersDo(t, e.Wire())
 			}
 			// Longer than loginCheck, then the first page once more.
 			e.clock.add(2 * loginCheck)

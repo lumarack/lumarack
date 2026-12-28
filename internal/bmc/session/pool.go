@@ -779,6 +779,7 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		return nil, proxy.ErrUpstreamEnded
 	}
 	putHeaders(r.Header, auth)
+	u.trim(r)
 	if err := u.putKey(r, auth); err != nil {
 		return nil, err
 	}
@@ -796,6 +797,14 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		u.guard(r, resp)
 	}
 	return resp, nil
+}
+
+// trim lets the driver take off headers that its card's pages do not send with
+// such a request.
+func (u *upstream) trim(r *http.Request) {
+	if d, ok := u.e.drv.(drivers.HeaderTrimmer); ok {
+		d.TrimHeaders(r)
+	}
 }
 
 // confirmDropped asks the BMC, with KeepAlive on the pool's own client,
@@ -858,6 +867,7 @@ func (u *upstream) DialWebSocket(ctx context.Context, r *http.Request) (*websock
 	}
 	h := r.Header.Clone()
 	putHeaders(h, auth)
+	u.trim(&http.Request{Method: r.Method, URL: r.URL, Header: h})
 	protocols := proxy.OfferedProtocols(h)
 	h.Del("Sec-WebSocket-Protocol")
 	c, resp, err := websocket.Dial(ctx, r.URL.String(), &websocket.DialOptions{HTTPClient: u.c, HTTPHeader: h,
