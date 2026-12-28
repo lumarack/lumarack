@@ -1,14 +1,15 @@
 <!--
   Beside "Open BMC panel" (R0.19): the quiet way past Lumarack, and what went
   wrong when Lumarack last logged in to the card by itself. A failed login is
-  never silent: it says why, and what to do.
+  never silent: it says why, and what to do. Where Lumarack could log in but
+  the switch is off, it says that too, since a stored login alone does nothing.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { getApi } from '../api';
+  import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import { teamId } from '../team/team';
-  import { bmcLogin, type BmcLogin, type Endpoint, type Workspace } from './api';
+  import { bmcLogin, loginDrivers, turnOnBmcLogin, type BmcLogin, type Endpoint, type Workspace } from './api';
   import { loginProblem } from './bmc-login';
 
   interface Props {
@@ -18,9 +19,11 @@
     endpoint: Endpoint;
     onOpenPanel?: () => void;
     onOpenDirect: () => void;
+    /** The switch was turned on here. */
+    onChanged?: (e: Endpoint) => void;
     visible?: boolean;
   }
-  let { workspace, hostId, hostName, endpoint, onOpenPanel, onOpenDirect, visible = true }: Props = $props();
+  let { workspace, hostId, hostName, endpoint, onOpenPanel, onOpenDirect, onChanged, visible = true }: Props = $props();
   const api = getApi();
 
   let login = $state.raw<BmcLogin | null>(null);
@@ -39,6 +42,20 @@
     if (visible) untrack(() => void load());
   });
 
+  const byHand = $derived(!!onOpenPanel && endpoint.kind === 'bmc' && !endpoint.experimentalLogin && Object.hasOwn(loginDrivers, endpoint.driver ?? ''));
+  let busy = $state(false);
+  let error = $state('');
+
+  async function turnOn() {
+    if (busy) return;
+    busy = true;
+    error = '';
+    const res = await turnOnBmcLogin(api, workspace.id, hostId, endpoint.id);
+    busy = false;
+    if (res.ok) onChanged?.(res.data);
+    else error = errorText(res);
+  }
+
   const problem = $derived(login ? loginProblem(login) : null);
   const clock = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 </script>
@@ -53,6 +70,17 @@
     </p>
     {#if onOpenPanel}<div><Button onclick={onOpenPanel}>Try again</Button></div>{/if}
   </div>
+{/if}
+{#if byHand}
+  <div class="direct">
+    {#if workspace.role === 'admin' && onChanged}
+      <Button disabled={busy} onclick={() => void turnOn()}>Log in by itself</Button>
+      <span class="small muted">Off now: you log in on the card's page yourself. When on, Lumarack logs in with the stored BMC login (experimental).</span>
+    {:else}
+      <span class="small muted">You log in on the card's page yourself. An admin can let Lumarack log in with the stored BMC login.</span>
+    {/if}
+  </div>
+  {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
 {/if}
 {#if !teamId}
   <div class="direct">

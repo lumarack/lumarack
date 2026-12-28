@@ -47,6 +47,36 @@ describe('BmcAccess', () => {
     expect(second.server.calls).toHaveLength(0);
   });
 
+  const patch = (reply: Reply, role: 'admin' | 'operator' = 'admin') => {
+    const server = fakeServer({ [`PATCH ${ep}`]: reply });
+    const onChanged = vi.fn();
+    render(BmcAccess, {
+      context: apiContext(new Api(() => {})),
+      props: { workspace: { ...workspace, role }, hostId: 'h1', hostName: 'db-01', endpoint: endpoint(false), onOpenPanel: vi.fn(), onOpenDirect: vi.fn(), onChanged },
+    });
+    return { server, onChanged };
+  };
+
+  it('says that the login by itself is off, and turns only that on', async () => {
+    const { server, onChanged } = patch({ status: 200, body: { id: 'e1', hostId: 'h1', kind: 'bmc', address: '192.0.2.10', port: 443, driver: 'idrac', experimentalLogin: true } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log in by itself' }));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ id: 'e1', experimentalLogin: true })));
+    expect(server.bodyOf('PATCH', ep)).toEqual({ experimentalLogin: true });
+  });
+
+  it('says why it could not be turned on', async () => {
+    const { onChanged } = patch({ status: 403, body: { error: 'Only an admin can change this.' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log in by itself' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('sends an operator to an admin', () => {
+    patch({ status: 200 }, 'operator');
+    expect(screen.queryByRole('button', { name: 'Log in by itself' })).toBeNull();
+    expect(screen.getByText(/An admin can let Lumarack log in/)).toBeInTheDocument();
+  });
+
   it('offers Open directly and says that Lumarack is not in between', async () => {
     const { onOpenDirect } = show(null, false);
     expect(screen.getByText(/without Lumarack\. You log in there yourself/)).toBeInTheDocument();

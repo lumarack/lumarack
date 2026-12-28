@@ -552,6 +552,10 @@
                       endpoint={e}
                       onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
                       onOpenDirect={() => onOpenDirect(e, environment)}
+                      onChanged={(n) => {
+                        if (host) host.endpoints = host.endpoints.map((x) => (x.id === n.id ? n : x));
+                        onChanged();
+                      }}
                     />
                   {/if}
                   {#if onOpenPanel && e.experimentalLogin}

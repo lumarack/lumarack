@@ -198,10 +198,9 @@
             Log in to the panel by itself (experimental)
           </label>
           <p id="{uid}-auto-help" class="lr-field__help">
-            Meant for {loginDrivers[driver]}. This was written from published descriptions and has not been tried with a real
-            card: parts of the panel or its console may not work. Each time a panel opens, the stored BMC login is sent once, after
-            the certificate check. If that fails, you get the card's own login page, as with this turned off. If the card still
-            shows its login page while you are logged in, type anything there: it is not sent.
+            Meant for {loginDrivers[driver]}. When a panel opens, Lumarack logs in with the stored BMC login, after the
+            certificate check. If that fails, it says why and offers the card's own login page. Experimental: parts of a panel or
+            its console may not work.
             {#if !isAdmin}Only an admin can change this.{/if}
           </p>
         </div>

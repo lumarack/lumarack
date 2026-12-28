@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -56,7 +57,7 @@ func (s *Service) precheck(w http.ResponseWriter, r *http.Request, endpoint stri
 	switch {
 	case !strings.HasPrefix(r.RequestURI, "/"):
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
-	case strings.HasPrefix(r.URL.Path, "/.lumarack/"):
+	case strings.HasPrefix(r.URL.Path, "/.lumarack/") && (r.URL.Path != shimPath || r.Method != http.MethodGet):
 		s.page(w, http.StatusNotFound, msgNotFound, "")
 	case !oneOf(r.Header, "Sec-Fetch-Site", "same-origin") && !oneOf(r.Header, "Sec-Fetch-Site", "none"):
 		s.page(w, http.StatusForbidden, msgFetchSite, "")
@@ -198,6 +199,12 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 			s.page(w, http.StatusBadGateway, msgDriver, "")
 			return
 		}
+		if takesShim(r, resp) {
+			if out, err = io.ReadAll(&shimmed{r: bytes.NewReader(out)}); err != nil {
+				s.page(w, http.StatusBadGateway, msgDriver, "")
+				return
+			}
+		}
 		for _, k := range []string{"Accept-Ranges", "Content-Range", "Etag", "Last-Modified"} {
 			hd.Del(k)
 		}
@@ -210,6 +217,13 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		_, _ = w.Write(out)
 		return
 	}
+	var down io.Reader = resp.Body
+	if takesShim(r, resp) {
+		down = &shimmed{r: resp.Body, gz: hd.Get("Content-Encoding") == "gzip"}
+		for _, k := range []string{"Content-Encoding", "Content-Length", "Accept-Ranges", "Etag", "Last-Modified"} {
+			hd.Del(k)
+		}
+	}
 	for k, v := range hd {
 		w.Header()[k] = v
 	}
@@ -217,7 +231,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, err = x.copy(io.LimitReader(resp.Body, s.bounds.response+1), s.bounds.response, &ps.bytesDown)
+	_, err = x.copy(io.LimitReader(down, s.bounds.response+1), s.bounds.response, &ps.bytesDown)
 	// A body that ended after the exchange was cut (stall, time limit,
 	// session end) may read as a clean end: never pass it as whole.
 	if err != nil && !errors.Is(err, io.EOF) || x.ctx.Err() != nil {
@@ -477,6 +491,7 @@ type upBody struct {
 var (
 	errUploadTooLarge   = errors.New("the upload is too large")
 	errResponseTooLarge = errors.New("the response is too large")
+	errResponseCoding   = errors.New("the response is not packed as it says")
 )
 
 // bounds are a service's limits on proxied requests: the constants, or

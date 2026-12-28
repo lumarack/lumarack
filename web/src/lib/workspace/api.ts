@@ -685,6 +685,12 @@ export async function updateEndpoint(api: Api, ws: string, host: string, id: str
   return mapped(await api.send('PATCH', path, input, single(endpointOf)), (d) => endpointOf(d)!);
 }
 
+/** Lets Lumarack log in to a BMC by itself, and changes nothing else. */
+export async function turnOnBmcLogin(api: Api, ws: string, host: string, id: string) {
+  const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`;
+  return mapped(await api.send('PATCH', path, { experimentalLogin: true }, single(endpointOf)), (d) => endpointOf(d)!);
+}
+
 export function deleteEndpoint(api: Api, ws: string, host: string, id: string) {
   return api.send<undefined>('DELETE', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`);
 }

@@ -23,7 +23,7 @@ document.getElementById('f').onsubmit = async (e) => {
 };
 </script>`
 
-const idrac9Panel = `<!doctype html><title>loading</title><button id="out">Log out</button><script>
+const idrac9Panel = `<!doctype html><title>loading</title><button id="out">Log out</button><button id="kvm">Console</button><script>
 const token = location.search.slice(1);
 (async () => {
   const a = await fetch('/sysmgmt/2015/server/privileges', {headers: {'XSRF-TOKEN': token}});
@@ -35,6 +35,21 @@ document.getElementById('out').onclick = async () => {
   const r = await fetch('/sysmgmt/2015/bmc/session', {method: 'DELETE', headers: {'XSRF-TOKEN': token}});
   document.title = r.ok ? 'logged out' : 'broken';
 };
+// The console opens at the address the card names, which is its own.
+document.getElementById('kvm').onclick = async () => {
+  const r = await fetch('/sysmgmt/2015/server/vconsole', {headers: {'XSRF-TOKEN': token}});
+  const w = window.open((await r.json()).Location);
+  if (!w) { document.title = 'no window'; return; }
+  setInterval(() => { try { if (w.document.title === 'console') document.title = 'console'; } catch (e) { document.title = 'elsewhere'; } }, 50);
+};
+</script>`
+
+// The viewer connects to the address and port in its own address.
+const idrac9Viewer = `<!doctype html><title>connecting</title><script>
+const q = new URLSearchParams(location.search);
+const ws = new WebSocket('wss://' + q.get('ip') + ':' + q.get('kvmport') + '/console');
+ws.onopen = () => { document.title = 'console'; };
+ws.onerror = () => { document.title = 'no console'; };
 </script>`
 
 const idrac8Login = `<!doctype html><title>Integrated Dell Remote Access Controller 8 - Login</title>` + form + `<script>
@@ -86,39 +101,63 @@ document.getElementById('out').onclick = async () => {
 show();
 </script>`
 
-// The Supermicro's page logs in to Redfish first, then sends a real form.
-const smcLogin = `<!doctype html><title>login</title><!-- ATEN International -->` + form + `
-<form id="real" action="/cgi/login.cgi" method="post"><input type="hidden" name="name"><input type="hidden" name="pwd"><input type="hidden" name="check" value="00"></form><script>
+// The Supermicro's page logs in to Redfish first, then to the panel. As on the
+// card, every Redfish request goes to https on the page's own host, whatever
+// the page came by; a login that gets no answer says nothing, and only the menu
+// notices; and a page that is left logs out behind the user's back.
+// #nosec G101 -- a header's name in a page for tests
+const smcRedfish = `const redfish = (method, path, body, token) => {
+  const x = new XMLHttpRequest();
+  try {
+    x.open(method, 'https://' + location.host + path, false);
+    x.setRequestHeader('Content-Type', 'application/json');
+    if (token) x.setRequestHeader('X-Auth-Token', token);
+    x.send(body ? JSON.stringify(body) : null);
+  } catch (e) { return null; }
+  return x;
+};
+`
+
+const smcLogin = `<!doctype html><title>login</title><!-- ATEN International, /cgi/login.cgi -->` + form + `<script>
+` + smcRedfish + `
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const v = (id) => document.getElementById(id).value;
-  const r = await fetch('/redfish/v1/SessionService/Sessions', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({UserName: v('u'), Password: v('p')})});
-  if (r.status !== 201) { document.title = 'refused'; return; }
-  const token = r.headers.get('X-Auth-Token'), id = (await r.json()).Id;
-  if (token) {
-    sessionStorage.setItem('_x_auth', token); sessionStorage.setItem('_sess_idx', id);
-    localStorage.setItem('auth', token); localStorage.setItem('idx', id);
+  if (redfish('GET', '/redfish/v1')) {
+    const r = redfish('POST', '/redfish/v1/SessionService/Sessions', {UserName: v('u'), Password: v('p')});
+    if (r && r.status === 401) { document.title = 'refused'; return; }
+    const token = r && r.getResponseHeader('X-Auth-Token');
+    if (token) {
+      const id = JSON.parse(r.responseText).Id;
+      sessionStorage.setItem('_x_auth', token); sessionStorage.setItem('_sess_idx', id);
+      localStorage.setItem('auth', token); localStorage.setItem('idx', id);
+    }
   }
-  const f = document.getElementById('real');
-  f.name.value = btoa(v('u')); f.pwd.value = btoa(v('p')); f.submit();
+  const b = (s) => btoa(s).replace(/\+/g, '%2b');
+  const a = await fetch('/cgi/login.cgi', {method: 'POST', body: '?name=' + b(v('u')) + '&pwd=' + b(v('p')) + '&check=00',
+    headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'}});
+  const to = /url_name=(\w+)/.exec(await a.text());
+  if (to) location.href = '/cgi/url_redirect.cgi?url_name=' + to[1];
 };
 </script>`
 
 const smcMenu = `<!doctype html><title>loading</title><button id="out">Log out</button><script>
+` + smcRedfish + `
 function SmcCsrfInsert(name, value) { window.csrf = value; }
 SmcCsrfInsert ("CSRF_TOKEN", "TOKEN_HERE");
 const auth = sessionStorage.getItem('_x_auth');
+let leaving = true;
+window.addEventListener('unload', () => { if (leaving) navigator.sendBeacon('/cgi/logout.cgi'); });
 (async () => {
   if (!auth) { document.title = 'timed out'; return; }
-  const r = await fetch('/redfish/v1//Managers/1', {headers: {'X-Auth-Token': auth}});
-  if (r.status === 401) { document.title = 'timed out'; return; }
+  const r = redfish('GET', '/redfish/v1//Managers/1', null, auth);
+  if (!r || r.status === 401) { document.title = 'timed out'; return; }
   const p = await fetch('/cgi/op.cgi', {method: 'POST', body: 'op=x', headers: {CSRF_TOKEN: window.csrf}});
-  document.title = r.ok && (await p.text()) === 'page' ? 'dashboard' : 'broken';
+  document.title = r.status === 200 && (await p.text()) === 'page' ? 'dashboard' : 'broken';
 })();
 document.getElementById('out').onclick = async () => {
-  await fetch('/redfish/v1/SessionService/Sessions/' + sessionStorage.getItem('_sess_idx'),
-    {method: 'DELETE', headers: {'X-Auth-Token': auth}});
+  leaving = false;
+  redfish('DELETE', '/redfish/v1/SessionService/Sessions/' + sessionStorage.getItem('_sess_idx'), null, auth);
   location.href = '/cgi/logout.cgi';
 };
 </script>`

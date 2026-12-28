@@ -91,6 +91,7 @@
           endpoint={e}
           onOpenPanel={() => onOpenPanel(e)}
           onOpenDirect={() => onOpenDirect(e)}
+          onChanged={() => void load()}
         />
       {/if}
       {#if connect && e.experimentalLogin}

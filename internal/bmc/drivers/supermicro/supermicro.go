@@ -188,7 +188,13 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 // whether a session of the panel may be open after an error.
 func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred credential.Credential, a *drivers.Auth) (web bool, err error) {
 	b64 := func(b []byte) string { return url.QueryEscape(base64.StdEncoding.EncodeToString(b)) }
-	form := []byte("name=" + b64([]byte(cred.Username)) + "&pwd=" + b64(cred.Secret) + "&check=00")
+	// The page of firmware with a Redfish login has the question mark in the
+	// field's name, seen in the recording.
+	field := "name="
+	if a.Headers.Get(authHeader) != "" {
+		field = "?name="
+	}
+	form := []byte(field + b64([]byte(cred.Username)) + "&pwd=" + b64(cred.Secret) + "&check=00")
 	h := a.Headers.Clone()
 	h.Set("Content-Type", "application/x-www-form-urlencoded")
 	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathLogin, h, form)
@@ -278,7 +284,7 @@ func endRedfish(ctx context.Context, c *http.Client, t drivers.Target, a *driver
 // users of the host share (T47).
 func (Driver) LogoutRequest(r *http.Request) bool {
 	p := drivers.Path(r)
-	return p == pathLogout || r.Method == http.MethodDelete && strings.HasPrefix(p, strings.ToLower(pathSessions)+"/")
+	return p == pathLogout && r.Method != http.MethodPost || r.Method == http.MethodDelete && strings.HasPrefix(p, strings.ToLower(pathSessions)+"/")
 }
 
 // shows reports whether r may ask for the page name: which of several
@@ -332,6 +338,10 @@ func (Driver) Dropped(r *http.Request, resp *http.Response) bool {
 func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
 	p := drivers.Path(r)
 	switch {
+	case p == pathLogout && r.Method == http.MethodPost:
+		// The menu says goodbye behind the user's back whenever it is left,
+		// also to be loaded again. That is no logout.
+		return drivers.Answer{Status: http.StatusOK, ContentType: "text/plain"}, true
 	case p == pathLogin, (p == "/" || p == "/index.html") && r.Method == http.MethodGet:
 		return drivers.Answer{Status: http.StatusOK, ContentType: "text/html; charset=utf-8", Body: []byte(start)}, true
 	case p == strings.ToLower(pathSessions) && r.Method == http.MethodPost:

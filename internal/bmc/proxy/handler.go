@@ -81,6 +81,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if navigation(r) && !s.stillAllowed(w, r, ps) {
 		return
 	}
+	if r.URL.Path == shimPath { // only by GET, says precheck
+		s.shim(w, ps)
+		return
+	}
 	s.forward(w, r, ps)
 }
 

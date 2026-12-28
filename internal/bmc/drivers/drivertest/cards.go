@@ -181,6 +181,8 @@ func IDRAC9() *Card {
 			return write(w, 200, "text/html", idrac9Login)
 		case r.URL.Path == "/restgui/index.html":
 			return write(w, 200, "text/html", idrac9Panel)
+		case r.URL.Path == "/restgui/vconsole/index.html":
+			return write(w, 200, "text/html", idrac9Viewer)
 		case r.URL.Path == "/sysmgmt/2015/bmc/info":
 			// It answers without a session, so it proves nothing.
 			return write(w, 200, "application/json", `{"Attributes":{"iDRACName":"idrac-test"}}`)
@@ -220,7 +222,7 @@ func IDRAC9() *Card {
 			c.logouts++
 			return write(w, 200, "application/json", `{}`)
 		case r.URL.Path == "/sysmgmt/2015/server/vconsole":
-			return write(w, 200, "application/json", `{"Location":"/restgui/vconsole/index.html?ip=`+Addr+`&kvmport=443&title=a%20b&VCSID=1"}`)
+			return write(w, 200, "application/json", `{"Location":"https://`+Addr+`/restgui/vconsole/index.html?ip=`+Addr+`&kvmport=443&title=a%20b&VCSID=1"}`)
 		case r.URL.Path == "/sysmgmt/leak":
 			return write(w, 200, "text/plain", "before "+id+" after")
 		}
@@ -306,7 +308,7 @@ func ILO(generation string) *Card {
 			return write(w, 403, "application/x-javascript", `{"message":"JS_ERR_LOST_SESSION","details":"Invalid session."}`)
 		}
 		switch {
-		case r.URL.Path == "/redfish/v1/":
+		case strings.TrimSuffix(r.URL.Path, "/") == "/redfish/v1":
 			oem := "Hpe"
 			if generation == "iLO 4" {
 				oem = "Hp"
@@ -393,7 +395,11 @@ func Supermicro(redfish string) *Card {
 			return write(w, 200, "text/html", loginPage)
 		case r.URL.Path == "/cgi/login.cgi":
 			f := formOf(body)
-			user, _ := base64.StdEncoding.DecodeString(f["name"])
+			name := f["name"]
+			if redfish != "" {
+				name = f["?name"] // so its own page sends it
+			}
+			user, _ := base64.StdEncoding.DecodeString(name)
 			pw, _ := base64.StdEncoding.DecodeString(f["pwd"])
 			how := c.login(string(user), string(pw))
 			if f["check"] != "00" && how == "" {

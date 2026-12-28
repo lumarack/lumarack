@@ -278,6 +278,10 @@ func TestInBrowser(t *testing.T) {
 			if logins, _, open := card.Counts(); logins != 1 || open != 1 {
 				t.Errorf("%d logins, %d open", logins, open)
 			}
+			if name == "idrac9" {
+				p.eval("document.getElementById('kvm').click()")
+				p.wait("console")
+			}
 			p.eval("document.getElementById('out').click()")
 			none(t, card)
 			// Nothing of it is left for the next time.
@@ -312,6 +316,10 @@ func TestInBrowser(t *testing.T) {
 			}
 			if st, ok := e.svc.LoginState(e.WS, e.Host.ID, e.Endpoint.ID); !ok || st.Reason != "" {
 				t.Errorf("state = %+v", st)
+			}
+			if name == "idrac9" {
+				p.eval("document.getElementById('kvm').click()")
+				p.wait("console")
 			}
 			if name != "ilo5" { // its logout is answered like a login
 				p.eval("document.getElementById('out').click()")
