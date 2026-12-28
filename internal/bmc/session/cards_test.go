@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -348,9 +347,15 @@ func TestCardDetails(t *testing.T) {
 		t.Parallel()
 		e := newCardProxy(t, "idrac", drivertest.IDRAC9())
 		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/sysmgmt/2015/server/vconsole", "")
-		body, _ := url.QueryUnescape(rec.Body.String())
-		if rec.Code != 200 || strings.Contains(body, drivertest.Addr) || !strings.Contains(body, "ip="+e.host()) || !strings.Contains(body, "VCSID=1") {
-			t.Errorf("%d %s", rec.Code, body)
+		// As the card sends it, packed or not; the page's script does the rest
+		// (TestInBrowser).
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "ip="+drivertest.Addr+"&kvmport=443") {
+			t.Errorf("%d %v %s", rec.Code, rec.Header(), rec.Body)
+		}
+		// One that holds the session is cut, packed as it is.
+		if rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/sysmgmt/packed-leak", ""); strings.Contains(rec.Body.String(), "after") ||
+			!strings.Contains(e.logs.String(), "holds its session") {
+			t.Errorf("packed leak: %d %s", rec.Code, rec.Body)
 		}
 	})
 	t.Run("idrac8 packed page", func(t *testing.T) {

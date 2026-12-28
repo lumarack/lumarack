@@ -34,6 +34,19 @@ func TestGuarded(t *testing.T) {
 	}
 }
 
+func TestEscaped(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]string{
+		"0123456789abcdef": "",
+		"abc/def+gh==":     `abc%2Fdef%2Bgh%3D%3D abc%2Fdef+gh== abc\/def+gh==`,
+		"abc&def<g":        `abc%26def%3Cg abc&def%3Cg abc\u0026def\u003cg`,
+	} {
+		if got := strings.Join(escaped(v), " "); got != want {
+			t.Errorf("%s: %s, want %s", v, got, want)
+		}
+	}
+}
+
 func FuzzGuarded(f *testing.F) {
 	f.Add("aabaabaac", 3, "x aabaabaac y")
 	f.Fuzz(func(t *testing.T, secret string, size int, in string) {

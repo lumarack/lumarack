@@ -3,10 +3,13 @@ package session
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,11 +86,15 @@ func (u *upstream) guardedValues() [][]byte {
 	u.p.mu.Lock()
 	auth := u.e.auth
 	u.p.mu.Unlock()
-	var out [][]byte
+	var out, others [][]byte
 	add := func(vs []string) {
 		for _, v := range vs {
-			if len(v) >= minEcho && len(out) < maxGuarded {
-				out = append(out, []byte(v[:min(len(v), maxGuardedLen)]))
+			if len(v) < minEcho {
+				continue
+			}
+			out = append(out, []byte(v[:min(len(v), maxGuardedLen)]))
+			for _, o := range escaped(v) {
+				others = append(others, []byte(o[:min(len(o), maxGuardedLen)]))
 			}
 		}
 	}
@@ -101,7 +108,19 @@ func (u *upstream) guardedValues() [][]byte {
 	}
 	add(u.e.jar.ValuesOf(u.e.protected))
 	add(u.e.lastCookies())
-	return out
+	// The values themselves come first, if there are too many.
+	out = append(out, others...)
+	return out[:min(len(out), maxGuarded)]
+}
+
+// escaped are the other spellings of v in JSON and in an address.
+func escaped(v string) []string {
+	forms := []string{strings.ReplaceAll(v, "/", `\/`), url.QueryEscape(v), url.PathEscape(v)}
+	if b, err := json.Marshal(v); err == nil {
+		forms = append(forms, string(b[1:len(b)-1]))
+	}
+	slices.Sort(forms)
+	return slices.DeleteFunc(slices.Compact(forms), func(f string) bool { return f == v })
 }
 
 // unpacked reads a gzip body, so that it can be searched. It starts with

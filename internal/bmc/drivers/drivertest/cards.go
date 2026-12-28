@@ -156,6 +156,15 @@ func newCard(proto func(*Card, http.ResponseWriter, *http.Request, []byte) bool)
 	return &Card{user: "root", password: Password, proto: proto, sessions: map[string]string{}, redfish: map[string]string{}}
 }
 
+func writePacked(w http.ResponseWriter, contentType, body string) bool {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Encoding", "gzip")
+	z := gzip.NewWriter(w)
+	_, _ = io.WriteString(z, body)
+	_ = z.Close()
+	return true
+}
+
 func write(w http.ResponseWriter, status int, contentType, body string) bool {
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
@@ -223,7 +232,10 @@ func IDRAC9() *Card {
 			c.logouts++
 			return write(w, 200, "application/json", `{}`)
 		case r.URL.Path == "/sysmgmt/2015/server/vconsole":
-			return write(w, 200, "application/json", `{"Location":"https://`+Addr+`/restgui/vconsole/index.html?ip=`+Addr+`&kvmport=443&title=a%20b&VCSID=1"}`)
+			// Packed whether or not it was asked for, as the card's pages are.
+			return writePacked(w, "application/json", `{"Location":"https://`+Addr+`/restgui/vconsole/index.html?ip=`+Addr+`&kvmport=443&title=a%20b&VCSID=1"}`)
+		case r.URL.Path == "/sysmgmt/packed-leak":
+			return writePacked(w, "application/json", `{"Location":"/x?VCSID=`+id+`&title=after"}`)
 		case r.URL.Path == "/sysmgmt/leak":
 			return write(w, 200, "text/plain", "before "+id+" after")
 		}

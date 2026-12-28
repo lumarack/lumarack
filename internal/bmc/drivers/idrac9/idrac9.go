@@ -22,11 +22,10 @@ const (
 	pathSession = "/sysmgmt/2015/bmc/session"
 	// pathAlive answers 200 with a session only. The panel never reads the
 	// session resource, which answers 401 even to a live session.
-	pathAlive   = "/sysmgmt/2015/server/privileges"
-	pathStart   = "/restgui/start.html"
-	pathPanel   = "/restgui/index.html"
-	pathConsole = "/sysmgmt/2015/server/vconsole"
-	pathViewer  = "/restgui/vconsole/index.html"
+	pathAlive  = "/sysmgmt/2015/server/privileges"
+	pathStart  = "/restgui/start.html"
+	pathPanel  = "/restgui/index.html"
+	pathViewer = "/restgui/vconsole/index.html"
 	// The card wants one token under two names: the first for /sysmgmt/ and
 	// /capconsole/, the second for /redfish/.
 	tokenHeader   = "XSRF-TOKEN"   // #nosec G101 -- a header name
@@ -204,41 +203,12 @@ func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
 		Header: http.Header{tokenHeader: {placeholder}}}, true
 }
 
-// Rewrites implements drivers.Driver.
-func (Driver) Rewrites(r *http.Request) bool { return drivers.Path(r) == pathConsole }
+// Rewrites implements drivers.Driver. The console's launch address passes as
+// the card sends it: the proxy's own script in the page turns it into an
+// address of the panel (T225), as for a login by hand.
+func (Driver) Rewrites(*http.Request) bool { return false }
 
-// RewriteResponse puts Lumarack's address in place of the card's in the
-// console's launch address, from which the viewer builds its connection.
+// RewriteResponse implements drivers.Driver.
 func (Driver) RewriteResponse(_ *http.Request, in drivers.Rewrite) ([]byte, error) {
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(in.Body, &body); err != nil {
-		return nil, drivers.ErrBMC
-	}
-	var loc string
-	if raw, ok := body["Location"]; !ok || json.Unmarshal(raw, &loc) != nil {
-		return in.Body, nil
-	}
-	u, err := url.Parse(loc)
-	if err != nil || u.Opaque != "" || strings.HasPrefix(u.Path, "//") {
-		return nil, drivers.ErrBMC
-	}
-	port := in.Origin.Port()
-	if port == "" {
-		port = "443"
-	}
-	q := strings.Split(u.RawQuery, "&")
-	for i, kv := range q {
-		switch k, _, _ := strings.Cut(kv, "="); strings.ToLower(k) {
-		case "ip":
-			q[i] = k + "=" + url.QueryEscape(in.Origin.Hostname())
-		case "kvmport":
-			q[i] = k + "=" + port
-		}
-	}
-	// Relative to Lumarack, whatever host the card named.
-	u.Scheme, u.Host, u.User, u.RawQuery = "", "", nil, strings.Join(q, "&")
-	if body["Location"], err = json.Marshal(u.String()); err != nil {
-		return nil, drivers.ErrBMC
-	}
-	return json.Marshal(body)
+	return in.Body, nil
 }

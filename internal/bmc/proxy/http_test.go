@@ -806,6 +806,17 @@ func TestJar(t *testing.T) {
 	if j.Cookies(other) != nil {
 		t.Fatal("another host")
 	}
+	// Quotes go back as they came: a card may compare them.
+	quoted, err := http.ParseSetCookie(`q="v 1"; Path=/quoted`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SetCookies(own, []*http.Cookie{quoted})
+	if got := j.Cookies(own.JoinPath("/../../quoted")); !slices.ContainsFunc(got, func(c *http.Cookie) bool { return c.String() == `q="v 1"` }) {
+		t.Fatalf("quoted: %v", got)
+	}
+	quoted.MaxAge = -1
+	j.SetCookies(own, []*http.Cookie{quoted})
 	j.SetCookies(own, []*http.Cookie{ck("a", "", "/", "", -1)})
 	if got := names(root); got != "c" {
 		t.Fatalf("deleted: %s", got)

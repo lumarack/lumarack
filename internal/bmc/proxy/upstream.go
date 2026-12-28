@@ -359,7 +359,7 @@ func (j *Jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if c.MaxAge > 0 {
 			exp = now.Add(time.Duration(c.MaxAge) * time.Second)
 		}
-		j.cookies[key] = &http.Cookie{Name: c.Name, Value: c.Value, Path: p, Expires: exp} // #nosec G124 -- server-side jar, never sent to a browser
+		j.cookies[key] = &http.Cookie{Name: c.Name, Value: c.Value, Quoted: c.Quoted, Path: p, Expires: exp} // #nosec G124 -- server-side jar, never sent to a browser
 	}
 }
 
@@ -378,7 +378,8 @@ func (j *Jar) Cookies(u *url.URL) []*http.Cookie {
 			continue
 		}
 		if pathMatch(u.Path, c.Path) {
-			out = append(out, &http.Cookie{Name: c.Name, Value: c.Value}) // #nosec G124 -- request side, to the BMC
+			// With the quotes it came in, as a browser does.
+			out = append(out, &http.Cookie{Name: c.Name, Value: c.Value, Quoted: c.Quoted}) // #nosec G124 -- request side, to the BMC
 		}
 	}
 	return out
