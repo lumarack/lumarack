@@ -96,8 +96,11 @@
 </div>
 {#if mayHave}
   <div class="lr-field">
-    <label class="lr-field__label" for="{uid}-pass">Passphrase of the key{once ? ', if it has one' : ''}</label>
-    <input {...noManager} id="{uid}-pass" class="lr-input" type="password" autocomplete="off" bind:value={draft.passphrase} />
+    <label class="lr-field__label" for="{uid}-pass">Passphrase of the key{once ? ', if it has one' : draft.keepLocked ? ' (optional)' : ''}</label>
+    <input {...noManager} id="{uid}-pass" class="lr-input" type="password" autocomplete="off" bind:value={draft.passphrase} aria-describedby={!once && draft.keepLocked ? `${uid}-pass-help` : undefined} />
+    {#if !once && draft.keepLocked}
+      <p id="{uid}-pass-help" class="lr-field__help">You can leave it empty: Lumarack asks for it at the first connection. If you type it now, Lumarack checks that it fits.</p>
+    {/if}
   </div>
 {/if}
 {#if mayHave && !once}

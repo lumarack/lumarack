@@ -34,6 +34,9 @@ type Profile struct {
 	// KeyLocked: the key is stored locked with its own passphrase, which is
 	// asked for once in a session (T221).
 	KeyLocked bool
+	// KeyUnproven: it was stored without its passphrase and never opened, so
+	// its public half is only what the file says (T221).
+	KeyUnproven bool
 	// Revision counts the changes of the user name or secret.
 	Revision int
 	// Previous is the login before the last change while it can still be
@@ -265,8 +268,11 @@ func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in 
 		if err != nil {
 			return err
 		}
-		p.KeyLocked = in.KeepLocked
+		p.KeyLocked, p.KeyUnproven = in.KeepLocked, in.KeepLocked && len(in.Passphrase) == 0
 		details["key_locked"] = p.KeyLocked
+		if p.KeyUnproven {
+			details["key_unproven"] = true
+		}
 	} else if secret, err = checkSecret(in.SecretType, in.Secret, nil); err != nil {
 		return err
 	}
@@ -303,9 +309,9 @@ func (s *Service) createProfile(ctx context.Context, tx *sql.Tx, p *Profile, in 
 		return fmt.Errorf("storing secret: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO credential_profiles
-		(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment, key_locked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment, p.KeyLocked); err != nil {
+		(id, workspace_id, name, kind, secret_type, username, secret_ref, key_comment, key_locked, key_unproven)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, workspaceID, p.Name, string(p.Kind), string(p.SecretType), p.Username, secretID, p.Comment, p.KeyLocked, p.KeyUnproven); err != nil {
 		return fmt.Errorf("creating profile: %w", err)
 	}
 	*p, err = profile(ctx, tx, workspaceID, p.ID)
@@ -380,7 +386,8 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 					return err
 				}
 			}
-			if kept && u.KeepLocked && keyErr == nil && cur.SecretType == SecretPrivateKey {
+			// Of an unproven one it is not known: its first opening does this.
+			if kept && u.KeepLocked && len(u.Passphrase) > 0 && keyErr == nil && cur.SecretType == SecretPrivateKey {
 				// The same key without its passphrase would stay beside it.
 				dropped, err := s.dropUnlockedCopy(ctx, tx, cur, key)
 				if err != nil {
@@ -396,8 +403,11 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 				if keyErr != nil {
 					return keyErr
 				}
-				cur.KeyLocked = u.KeepLocked
+				cur.KeyLocked, cur.KeyUnproven = u.KeepLocked, u.KeepLocked && len(u.Passphrase) == 0
 				ev.Details["key_locked"] = cur.KeyLocked
+				if cur.KeyUnproven {
+					ev.Details["key_unproven"] = true
+				}
 			} else if secret, err = checkSecret(cur.SecretType, u.Secret, nil); err != nil {
 				return err
 			}
@@ -423,7 +433,7 @@ func (s *Service) UpdateProfile(ctx context.Context, actorID, workspaceID, profi
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET name = ?, username = ?, secret_ref = ?, key_comment = ?,
-			revision = ?, key_locked = ? WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, cur.Revision, cur.KeyLocked,
+			revision = ?, key_locked = ?, key_unproven = ? WHERE workspace_id = ? AND id = ?`, cur.Name, cur.Username, secretRef, cur.Comment, cur.Revision, cur.KeyLocked, cur.KeyUnproven,
 			workspaceID, cur.ID); err != nil {
 			return fmt.Errorf("updating profile: %w", err)
 		}
@@ -523,7 +533,7 @@ type queryRower interface {
 // is joined for created_at and rotated_at only; ciphertext and nonce stay
 // with the vault.
 const profileSelect = `SELECT p.id, p.name, p.kind, p.secret_type, p.username, p.secret_ref,
-	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision, p.key_locked,
+	coalesce(s.created_at, ''), s.rotated_at, p.last_used_at, p.key_comment, p.revision, p.key_locked, p.key_unproven,
 	o.username, o.replaced_at, o.expires_at, coalesce(o.restored, 0)
 	FROM credential_profiles p LEFT JOIN secrets s ON s.id = p.secret_ref
 	LEFT JOIN credential_previous o ON o.profile_id = p.id AND o.workspace_id = p.workspace_id
@@ -541,7 +551,7 @@ func scanProfile(row scanner, workspaceID string) (Profile, sql.NullString, erro
 		restored                  bool
 	)
 	if err := row.Scan(&p.ID, &p.Name, &kind, &secretType, &p.Username, &secretRef, &created, &rotated,
-		&used, &p.Comment, &p.Revision, &p.KeyLocked, &oldUser, &replaced, &expires, &restored); err != nil {
+		&used, &p.Comment, &p.Revision, &p.KeyLocked, &p.KeyUnproven, &oldUser, &replaced, &expires, &restored); err != nil {
 		return Profile{}, sql.NullString{}, err
 	}
 	p.Kind, p.SecretType = Kind(kind), SecretType(secretType)

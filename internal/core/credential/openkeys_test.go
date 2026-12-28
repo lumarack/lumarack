@@ -125,7 +125,7 @@ func TestLockedKeyStored(t *testing.T) {
 
 	for name, in := range map[string]NewProfile{
 		"wrong passphrase": {Secret: e.file, Passphrase: []byte("no"), KeepLocked: true},
-		"no passphrase":    {Secret: e.file, KeepLocked: true},
+		"no passphrase":    {Secret: e.file},
 		"not locked":       {Secret: got, KeepLocked: true},
 		"password":         {SecretType: SecretPassword, Secret: []byte("x"), KeepLocked: true},
 		"generated":        {Generate: GenerateEd25519, KeepLocked: true},
@@ -349,5 +349,51 @@ func TestNoUnlockedCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestUnprovenKey (T221): a locked key can be stored without its passphrase.
+// Its public half is not given out before the first opening proved it.
+func TestUnprovenKey(t *testing.T) {
+	t.Parallel()
+	e := newLockedEnv(t)
+	admin := e.member(t, e.ws, rbac.RoleAdmin)
+	open, err := e.s.CreateProfile(t.Context(), "actor", e.ws, NewProfile{Name: "open", Kind: KindSSH, SecretType: SecretPrivateKey,
+		Username: "ops", Secret: bytes.Clone(e.file), Passphrase: []byte(keyPass)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.s.UpdateProfile(t.Context(), "actor", e.ws, open.ID, ProfileUpdate{Secret: bytes.Clone(e.file), KeepLocked: true})
+	if err != nil || !p.KeyLocked || !p.KeyUnproven || p.Previous == nil {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if ev := e.wantEvent(t, ActionUpdate, "success"); ev.details["key_unproven"] != true {
+		t.Fatalf("event %s", ev.raw)
+	}
+	if _, err := e.s.PublicKey(t.Context(), admin, e.ws, p.ID); !errors.Is(err, ErrKeyUnproven) {
+		t.Fatalf("public key: %v", err)
+	}
+	mine := at(t, "s1", nil)
+	if err := e.s.OpenKey(mine, e.ops, e.ws, e.host, p.ID, []byte("wrong")); !errors.Is(err, ErrKeyPassphrase) {
+		t.Fatal(err)
+	}
+	if _, err := e.s.PublicKey(t.Context(), admin, e.ws, p.ID); !errors.Is(err, ErrKeyUnproven) {
+		t.Fatalf("after a wrong passphrase: %v", err)
+	}
+	if err := e.s.OpenKey(mine, e.ops, e.ws, e.host, p.ID, []byte(keyPass)); err != nil {
+		t.Fatal(err)
+	}
+	if !e.s.KeyOpen(mine, e.ops, p) {
+		t.Fatal("not open")
+	}
+	line, err := e.s.PublicKey(t.Context(), admin, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err != nil || ssh.FingerprintSHA256(pub) != e.fp {
+		t.Fatalf("%q, %v", line, err)
+	}
+	if p, err = e.s.Profile(t.Context(), e.ws, p.ID); err != nil || p.KeyUnproven || p.Previous != nil {
+		t.Fatalf("after opening: %+v, %v", p, err)
 	}
 }

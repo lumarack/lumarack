@@ -31,6 +31,9 @@ var (
 	ErrKeyTries = errors.New("too many wrong passphrases for this SSH key; wait a minute")
 	// ErrKeyNotLocked refuses to ask for the passphrase of a file without one.
 	ErrKeyNotLocked = errors.New("the key file has no passphrase that could be asked for")
+	// ErrKeyUnproven means that nobody opened the locked key yet, so its
+	// public half is not shown.
+	ErrKeyUnproven = errors.New("the locked key was never opened")
 )
 
 const (
@@ -322,6 +325,12 @@ func (s *Service) openKey(ctx context.Context, actorID, workspaceID, hostID, pro
 	if err != nil {
 		return p.Name, ErrUnreadable
 	}
+	if p.KeyUnproven {
+		if err := s.proveKey(ctx, p, secret); err != nil {
+			clear(stored)
+			return p.Name, err
+		}
+	}
 	// Kept only while the vault is open: sealing it meanwhile dropped every
 	// key, and this one would have come after.
 	seals := s.seals.Load()
@@ -339,6 +348,34 @@ func (s *Service) openKey(ctx context.Context, actorID, workspaceID, hostID, pro
 	}
 	s.keys.forget(actorID, p.ID)
 	return p.Name, nil
+}
+
+// proveKey notes that the locked key of p was opened, so that its public half
+// is known to be its own. The same key without a passphrase, if it is still
+// kept as the earlier login, goes now.
+func (s *Service) proveKey(ctx context.Context, p Profile, locked []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET key_unproven = 0
+		WHERE workspace_id = ? AND id = ? AND revision = ? AND key_unproven = 1`, p.WorkspaceID, p.ID, p.Revision)
+	if err != nil {
+		return fmt.Errorf("noting that a key was opened: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("noting that a key was opened: %w", err)
+	} else if n == 0 {
+		return nil // changed meanwhile, or opened by somebody else
+	}
+	if _, err := s.dropUnlockedCopy(ctx, tx, p, locked); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing: %w", err)
+	}
+	return nil
 }
 
 // EndKeySession drops the keys opened in a session that ended.

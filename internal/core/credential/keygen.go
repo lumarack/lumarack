@@ -105,6 +105,9 @@ func (s *Service) PublicKey(ctx context.Context, actorID, workspaceID, profileID
 		if p.SecretType != SecretPrivateKey {
 			return ErrWrongKind
 		}
+		if p.KeyUnproven {
+			return ErrKeyUnproven
+		}
 		secret, err := s.open(ctx, tx, p, secretRef)
 		if err != nil {
 			return err

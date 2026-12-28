@@ -117,8 +117,9 @@ func canonicalPrivateKey(data, passphrase []byte) ([]byte, error) {
 	return out, nil
 }
 
-// lockedPrivateKey proves that passphrase opens the key file and returns a
-// copy of the file, which stays locked with it (T221).
+// lockedPrivateKey returns a copy of a key file that stays locked with its
+// passphrase (T221). With the passphrase it proves that both fit; without one
+// the first opening does.
 func lockedPrivateKey(data, passphrase []byte) ([]byte, error) {
 	f, err := keyfile.Read(data)
 	if err != nil {
@@ -128,11 +129,13 @@ func lockedPrivateKey(data, passphrase []byte) ([]byte, error) {
 	if !f.Locked {
 		return nil, ErrKeyNotLocked
 	}
-	k, err := f.Open(passphrase)
-	if err != nil {
-		return nil, keyFileError(err)
+	if len(passphrase) > 0 {
+		k, err := f.Open(passphrase)
+		if err != nil {
+			return nil, keyFileError(err)
+		}
+		k.Clear()
 	}
-	k.Clear()
 	return bytes.Clone(data), nil
 }
 

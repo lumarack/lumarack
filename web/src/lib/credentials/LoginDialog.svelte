@@ -14,7 +14,7 @@
   import { getHost, getSettings, setHostLogin, testLogin, type HostDetail, type LoginChange, type LoginTest as Tried, type Settings } from '../workspace/api';
   import { listProfiles, profileUsage, updateProfile, type Kind, type Profile, type Usage } from './api';
   import HostsUsing from './HostsUsing.svelte';
-  import { consentHolds, draftError, emptyDraft, forgetSecret, generating, keyError, keyParts, loginInput, profileText, provenPath } from './login';
+  import { consentHolds, draftError, emptyDraft, forgetSecret, generating, keyError, keyParts, loginInput, noPassphrase, profileText, provenPath } from './login';
   import LoginFields from './LoginFields.svelte';
   import LoginTest from './LoginTest.svelte';
   import PublicKeyDialog from './PublicKeyDialog.svelte';
@@ -116,7 +116,7 @@
     if (!endpoint) return `This host has no ${kindText} endpoint to test on.`;
     const change = mode === 'change' && current;
     const d = change ? { ...draft, secretType: current.secretType, source: 'paste' as const } : draft;
-    const stop = draftError(kind, d);
+    const stop = draftError(kind, d) || noPassphrase(d);
     if (stop) return stop;
     return testLogin(api, workspace, hostId, endpoint.id, {
       kind,

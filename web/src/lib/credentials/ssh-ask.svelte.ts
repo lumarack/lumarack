@@ -6,10 +6,10 @@ import { SvelteMap } from 'svelte/reactivity';
 import { errorText, type Api } from '../api';
 import { setHostLogin, type LoginInput } from '../workspace/api';
 import { openKey, typedLogin } from './api';
-import { draftError, forgetSecret, loginInput, type LoginDraft } from './login';
+import { draftError, forgetSecret, loginInput, noPassphrase, type LoginDraft } from './login';
 
 /** Codes this can ask about; the pane shows its own text for any other. */
-export const askCodes = ['key_locked', 'no_credential', 'login_refused', 'login_ticket', 'host_key_unconfirmed'];
+export const askCodes = ['key_locked', 'no_credential', 'login_refused', 'login_ticket', 'login_method', 'host_key_unconfirmed'];
 
 /** How often each stored key was opened here: every pane that waits for one goes on at once. */
 const opened = new SvelteMap<string, number>();
@@ -47,7 +47,7 @@ export class SshAsk {
   /** Hands the typed login over for one connection. */
   async login(draft: LoginDraft, keep: Keep): Promise<{ ticket: string } | { error: string }> {
     const isKey = draft.secretType === 'private_key';
-    const stop = keep === 'once' && isKey ? (draft.username.trim() ? (draft.secret ? '' : 'Paste or load the private key.') : 'Enter the user name.') : draftError('ssh', draft);
+    const stop = keep === 'once' && isKey ? (draft.username.trim() ? (draft.secret ? '' : 'Paste or load the private key.') : 'Enter the user name.') : draftError('ssh', draft) || noPassphrase(draft);
     if (stop) return { error: stop };
     const { workspace, hostId, endpointId } = this.place;
     const input = keep === 'once' ? null : loginInput('ssh', draft, keep === 'folder');

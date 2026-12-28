@@ -14,7 +14,7 @@
   import HostsUsing from './HostsUsing.svelte';
   import LoginTest from './LoginTest.svelte';
   import KeyFields from './KeyFields.svelte';
-  import { emptyDraft, forgetSecret, keyError, keyParts, noManager } from './login';
+  import { emptyDraft, forgetSecret, keyError, keyParts, noPassphrase, noManager } from './login';
   import { createProfile, profileUsage, updateProfile, type Usage, type Generate, type Kind, type Profile, type SecretType } from './api';
 
   interface Props {
@@ -63,7 +63,7 @@
 
   function test() {
     if (!draft.secret) return `Enter the new ${isKey ? 'key' : 'password'} first.`;
-    if (isKey && keyError(draft)) return keyError(draft);
+    if (isKey && (keyError(draft) || noPassphrase(draft))) return keyError(draft) || noPassphrase(draft);
     // What was typed at the click is tried, or nothing: never half of what comes next.
     const at = { host: testHost, username, type, secret: draft.secret, ...(isKey && draft.file?.info?.locked ? { passphrase: draft.passphrase } : {}) };
     return (async () => {

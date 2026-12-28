@@ -419,6 +419,8 @@ func credentialRefusal(err error) (status int, msg string, ok bool) {
 		return http.StatusBadRequest, "The private key must be an Ed25519 key or an RSA key of 2048 to 8192 bits, as a PuTTY or OpenSSH file, with its passphrase if it has one.", true
 	case errors.Is(err, credential.ErrKeyNotLocked):
 		return http.StatusBadRequest, "Only a key file with a passphrase can keep it.", true
+	case errors.Is(err, credential.ErrKeyUnproven):
+		return http.StatusConflict, "Open this key once first: connect to a host that uses it and enter its passphrase. Then its public half is proved.", true
 	case errors.Is(err, credential.ErrInvalidGenerate):
 		return http.StatusBadRequest, "A key can be generated for an SSH profile only, as ed25519, rsa3072 or rsa4096, without a secret.", true
 	case errors.Is(err, credential.ErrInvalidComment):

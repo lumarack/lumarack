@@ -46,11 +46,16 @@ export function keyError(d: LoginDraft): string {
   if (d.secret === '') return 'Paste or load the private key.';
   if (!d.file || d.file.of !== d.secret) return 'Lumarack is still reading the key file. Look at its fingerprint, then try again.';
   if (!d.file.info) return d.file.error;
-  return d.file.info.locked && d.passphrase === '' ? 'Enter the passphrase of the key file.' : '';
+  // One that stays locked can wait for its passphrase until the first connection.
+  return d.keepLocked ? '' : noPassphrase(d);
 }
 
+/** Why a key cannot be used right now: it is locked, and no passphrase was typed. */
+export const noPassphrase = (d: LoginDraft) =>
+  d.secretType === 'private_key' && d.file?.of === d.secret && d.file.info?.locked && d.passphrase === '' ? 'Enter the passphrase of the key file.' : '';
+
 /** The passphrase of a locked key file, and how to store it. */
-export const keyParts = (d: LoginDraft) => (d.file?.info?.locked ? { passphrase: d.passphrase, keepLocked: d.keepLocked } : {});
+export const keyParts = (d: LoginDraft) => (d.file?.info?.locked ? { ...(d.passphrase ? { passphrase: d.passphrase } : {}), keepLocked: d.keepLocked } : {});
 
 /** What stops the draft, or ''. The server checks it fully. */
 export function draftError(kind: Kind, d: LoginDraft): string {

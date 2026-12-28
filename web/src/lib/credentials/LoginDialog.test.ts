@@ -206,11 +206,12 @@ describe('a key file', () => {
     await load(dialog, new File(['PuTTY-User-Key-File-3: ssh-ed25519'], 'ops.ppk'));
     expect(await within(dialog).findByText('SHA256:abc')).toBeInTheDocument();
     expect(within(dialog).getByText(/ops <i>key<\/i>/)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Ask for the passphrase once per start')).toBeChecked();
+    // Only the vault needs it now.
+    await fireEvent.click(within(dialog).getByLabelText('Let the vault protect it'));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
     expect(within(dialog).getByText('Enter the passphrase of the key file.')).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Ask for the passphrase once per start')).toBeChecked();
     await fireEvent.input(within(dialog).getByLabelText('Passphrase of the key'), { target: { value: 'pp-1' } });
-    await fireEvent.click(within(dialog).getByLabelText('Let the vault protect it'));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(server.bodyOf('PUT', `${ws}/hosts/h1/login`)).toEqual({
@@ -221,6 +222,19 @@ describe('a key file', () => {
       passphrase: 'pp-1',
       keepLocked: false,
     });
+  });
+
+  it('saves a locked key without its passphrase, but cannot test it then', async () => {
+    const { server, dialog, onDone } = await keyLogin({ [`POST ${inspect}`]: locked, [`PUT ${ws}/hosts/h1/login`]: settings() });
+    await load(dialog, new File(['PuTTY-User-Key-File-3: ssh-ed25519'], 'ops.ppk'));
+    expect(await within(dialog).findByText(/You can leave it empty/)).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Test login' }));
+    expect(await within(dialog).findByText('Enter the passphrase of the key file.')).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const body = server.bodyOf('PUT', `${ws}/hosts/h1/login`);
+    expect(body).toMatchObject({ keepLocked: true });
+    expect(body).not.toHaveProperty('passphrase');
   });
 
   it('says why a file cannot be used, and stores nothing', async () => {
