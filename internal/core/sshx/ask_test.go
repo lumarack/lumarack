@@ -164,6 +164,8 @@ func TestPasswordByQuestion(t *testing.T) {
 		"visible":           {"typed-pw", nil, true, false, ErrNoPassword, 0},
 		"password and code": {"typed-pw", []string{"Password: ", "Code: "}, false, false, ErrNoPassword, 0},
 		"only a code":       {"typed-pw", []string{"Verification code: "}, false, false, ErrNoPassword, 0},
+		"names the host":    {"typed-pw", []string{"Password for root@new-db:"}, false, false, nil, 1},
+		"a new password":    {"typed-pw", []string{"New password: "}, false, false, ErrNoPassword, 0},
 		"no question":       {"typed-pw", []string{}, false, false, ErrNoPassword, 0},
 		"refused at once":   {"typed-pw", nil, false, true, ErrNoPassword, 0},
 	} {

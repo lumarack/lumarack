@@ -624,6 +624,9 @@ func (a *hopAuth) next(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 // the password: a wrong answer would count as a refused login.
 var otherQuestion = regexp.MustCompile(`(?i)\b(code|token|otp|totp|one-time|verification|passcode|pin|new|retype)\b`)
 
+// loginName matches the user@host that some servers put into the question.
+var loginName = regexp.MustCompile(`\S+@\S+`)
+
 // interactive answers one hidden question with the password. Anything else,
 // such as a question for a code as well, gets no answer.
 func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]string, error) {
@@ -637,7 +640,7 @@ func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]
 		a.err = ErrNoCredential
 		return nil, a.err
 	}
-	if len(questions) != 1 || echos[0] || otherQuestion.MatchString(questions[0]) {
+	if len(questions) != 1 || echos[0] || otherQuestion.MatchString(loginName.ReplaceAllString(questions[0], "")) {
 		a.err = ErrNoPassword
 		return nil, a.err
 	}
