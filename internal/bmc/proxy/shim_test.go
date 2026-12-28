@@ -5,9 +5,12 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 )
 
 func TestPrologue(t *testing.T) {
@@ -30,6 +33,11 @@ func TestPrologue(t *testing.T) {
 			if err != nil || string(got) != want {
 				t.Errorf("%s: %q, %v, want %q", name, got, err, want)
 			}
+		}
+	}
+	for _, wide := range []string{"\xff\xfe<\x00h\x00", "\xfe\xff\x00<\x00h"} {
+		if got, err := io.ReadAll(&shimmed{r: iotest.OneByteReader(strings.NewReader(wide))}); err != nil || string(got) != wide {
+			t.Errorf("UTF-16: %q, %v", got, err)
 		}
 	}
 	long := "<!--" + strings.Repeat("x", 3*maxPrologue) + "--><p>"
@@ -55,10 +63,13 @@ func TestShim(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
 	const page = "<!doctype html><title>x</title>"
-	kind, coding := "text/html; charset=utf-8", ""
+	kind, coding, as := "text/html; charset=utf-8", "", ""
 	e.serve(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Etag", `"1"`)
+		if as != "" {
+			w.Header().Set("Content-Disposition", as)
+		}
 		if coding == "" {
 			_, _ = io.WriteString(w, page)
 			return
@@ -68,7 +79,7 @@ func TestShim(t *testing.T) {
 		_, _ = io.WriteString(z, page)
 		_ = z.Close()
 	})
-	_, c := e.open(t)
+	ps, c := e.open(t)
 	get := func(cookie, path, dest string) (int, http.Header, string) {
 		r := e.req(t, cookie, http.MethodGet, path, nil)
 		r.Header.Set("Sec-Fetch-Dest", dest)
@@ -89,12 +100,20 @@ func TestShim(t *testing.T) {
 	if _, h, b := get(c, "/", "document"); b != with || h.Get("Content-Encoding") != "" {
 		t.Errorf("packed: %v %q", h, b)
 	}
-	coding, kind = "", "text/plain"
+	coding, as = "", `attachment; filename="log.html"`
+	if _, _, b := get(c, "/", "document"); b != page {
+		t.Errorf("a download: %q", b)
+	}
+	as, kind = "", "text/html; charset=UTF-16LE"
+	if _, _, b := get(c, "/", "document"); b != page {
+		t.Errorf("UTF-16: %q", b)
+	}
+	kind = "text/plain"
 	if _, _, b := get(c, "/", "document"); b != page {
 		t.Errorf("text: %q", b)
 	}
 	n := len(e.requests())
-	if code, h, b := get(c, shimPath, "script"); code != 200 || !strings.Contains(b, `const card = "`+canonHost(e.ep.Address)+`"`) ||
+	if code, h, b := get(c, shimPath, "script"); code != 200 || !strings.Contains(b, `const cards = ["`+canonHost(e.ep.Address)+`"]`) ||
 		!strings.HasPrefix(h.Get("Content-Type"), "text/javascript") {
 		t.Errorf("script: %d %v", code, h)
 	}
@@ -103,5 +122,50 @@ func TestShim(t *testing.T) {
 	}
 	if len(e.requests()) != n {
 		t.Error("the card was asked for the script")
+	}
+	// A card known by a name is also known by the address that was dialled.
+	if d := ps.dialed.Load(); d == nil || *d != bmcAddr {
+		t.Fatalf("dialled %v", d)
+	}
+	named := &session{ready: tlslegacy.Ready{Address: "BMC-a.example"}}
+	ip := "2001:db8::5"
+	named.dialed.Store(&ip)
+	rec := httptest.NewRecorder()
+	e.svc.shim(rec, named)
+	if !strings.Contains(rec.Body.String(), `const cards = ["bmc-a.example","[2001:db8::5]"]`) {
+		t.Errorf("%.120s", rec.Body)
+	}
+}
+
+// TestShimBadPage: a page that is not packed as it says, is cut, or unpacks to
+// more than the limit never ends as a whole one.
+func TestShimBadPage(t *testing.T) {
+	t.Parallel()
+	var packed bytes.Buffer
+	z := gzip.NewWriter(&packed)
+	_, _ = z.Write(append([]byte("<html>"), bytes.Repeat([]byte("a"), 1<<20)...))
+	_ = z.Close()
+	for name, body := range map[string][]byte{"not packed": []byte("<html>plain"), "cut": packed.Bytes()[:packed.Len()/2], "too large": packed.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newBMCEnv(t)
+			if name == "too large" {
+				e.svc.bounds.response = 64 << 10
+			}
+			e.serve(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write(body)
+			})
+			_, c := e.open(t)
+			r := e.req(t, c, http.MethodGet, "/", nil)
+			r.Header.Set("Sec-Fetch-Dest", "document")
+			defer func() {
+				if v := recover(); v != http.ErrAbortHandler { //nolint:errorlint // a panic's value
+					t.Errorf("ended with %v", v)
+				}
+			}()
+			e.svc.ServeHTTP(httptest.NewRecorder(), r)
+		})
 	}
 }

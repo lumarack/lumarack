@@ -155,18 +155,22 @@ func TestPasswordByQuestion(t *testing.T) {
 		password  string
 		questions []string
 		echo      bool
+		mute      bool
 		want      error
 		tries     int
 	}{
-		"right":             {"typed-pw", nil, false, nil, 1},
-		"wrong":             {"other", nil, false, ErrAuthFailed, 1},
-		"visible":           {"typed-pw", nil, true, ErrNoPassword, 0},
-		"password and code": {"typed-pw", []string{"Password: ", "Code: "}, false, ErrNoPassword, 0},
+		"right":             {"typed-pw", nil, false, false, nil, 1},
+		"wrong":             {"other", nil, false, false, ErrAuthFailed, 1},
+		"visible":           {"typed-pw", nil, true, false, ErrNoPassword, 0},
+		"password and code": {"typed-pw", []string{"Password: ", "Code: "}, false, false, ErrNoPassword, 0},
+		"only a code":       {"typed-pw", []string{"Verification code: "}, false, false, ErrNoPassword, 0},
+		"no question":       {"typed-pw", []string{}, false, false, ErrNoPassword, 0},
+		"refused at once":   {"typed-pw", nil, false, true, ErrNoPassword, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", password: "typed-pw", only: "question", questions: tc.questions, visible: tc.echo})
+			d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", password: "typed-pw", only: "question", questions: tc.questions, visible: tc.echo, mute: tc.mute})
 			login := typedLogin(t, "root", tc.password)
 			if err := e.asked(t, login); !errors.Is(err, ErrHostKeyUnconfirmed) || d.authTries() != 0 {
 				t.Fatalf("unconfirmed: %v, %d tries", err, d.authTries())
@@ -175,8 +179,9 @@ func TestPasswordByQuestion(t *testing.T) {
 			if err := e.asked(t, nil); !errors.Is(err, ErrNoCredential) || d.authTries() != 0 {
 				t.Fatalf("no login: %v, %d tries", err, d.authTries())
 			}
-			if err := e.asked(t, login); !errors.Is(err, tc.want) || d.authTries() != tc.tries {
-				t.Fatalf("%v, %d tries", err, d.authTries())
+			before := d.timesAsked()
+			if err := e.asked(t, login); !errors.Is(err, tc.want) || d.authTries() != tc.tries || d.timesAsked() != before+1 {
+				t.Fatalf("%v, %d tries, asked %d times", err, d.authTries(), d.timesAsked()-before)
 			}
 		})
 	}

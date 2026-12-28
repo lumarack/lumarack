@@ -52,6 +52,13 @@ type pipeNet struct {
 	refuse func(net.Conn) // set: answers dials instead of the server
 }
 
+// tcpPipe has the address that was dialled, as a real connection does.
+type tcpPipe struct{ net.Conn }
+
+func (tcpPipe) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(net.JoinHostPort(bmcAddr, "443")))
+}
+
 func (n *pipeNet) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
 	return nil, errors.New("no DNS in tests")
 }
@@ -60,7 +67,8 @@ func (n *pipeNet) DialContext(_ context.Context, _, address string) (net.Conn, e
 	if address != net.JoinHostPort(bmcAddr, "443") {
 		return nil, errors.New("connection refused")
 	}
-	c, s := net.Pipe()
+	p, s := net.Pipe()
+	c := tcpPipe{p}
 	n.mu.Lock()
 	refuse := n.refuse
 	n.mu.Unlock()
@@ -570,9 +578,16 @@ func TestProxyPrecheck(t *testing.T) {
 		"sibling origin": func(r *http.Request) { r.Method = http.MethodPost; r.Header.Set("Origin", sibling) },
 		"no origin":      func(r *http.Request) { r.Method = http.MethodDelete },
 		"method":         func(r *http.Request) { r.Method = "PROPFIND" },
-		"reserved":       func(r *http.Request) { r.URL.Path = "/.lumarack/x" },
-		"absolute form":  func(r *http.Request) { r.RequestURI = "https://evil.example/" },
-		"upgrade":        func(r *http.Request) { r.Header.Set("Upgrade", "websocket") },
+		"script by post": func(r *http.Request) {
+			r.Method, r.URL.Path = http.MethodPost, shimPath
+			r.Header.Set("Origin", "https://"+r.Host)
+		},
+		"script by head":   func(r *http.Request) { r.Method, r.URL.Path = http.MethodHead, shimPath },
+		"script upgrade":   func(r *http.Request) { r.URL.Path = shimPath; r.Header.Set("Upgrade", "websocket") },
+		"script same-site": func(r *http.Request) { r.URL.Path = shimPath; r.Header.Set("Sec-Fetch-Site", "same-site") },
+		"reserved":         func(r *http.Request) { r.URL.Path = "/.lumarack/x" },
+		"absolute form":    func(r *http.Request) { r.RequestURI = "https://evil.example/" },
+		"upgrade":          func(r *http.Request) { r.Header.Set("Upgrade", "websocket") },
 	} {
 		ps.mu.Lock()
 		before := ps.requests

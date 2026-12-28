@@ -72,6 +72,8 @@ type device struct {
 	only      string
 	questions []string
 	visible   bool
+	mute      bool // it refuses before it asks
+	asked     int
 	old       bool
 	// files, when set, serves the "sftp" subsystem from it, starting in
 	// home.
@@ -106,6 +108,12 @@ func (d *device) authTries() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.tries
+}
+
+func (d *device) timesAsked() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked
 }
 
 func (d *device) forwarded() []string {
@@ -150,6 +158,12 @@ func (d *device) serve(raw net.Conn) {
 		password := cfg.PasswordCallback
 		cfg.PasswordCallback, cfg.PublicKeyCallback = nil, nil
 		cfg.KeyboardInteractiveCallback = func(m ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			d.mu.Lock()
+			d.asked++
+			d.mu.Unlock()
+			if d.mute {
+				return nil, errors.New("denied")
+			}
 			q := d.questions
 			if q == nil {
 				q = []string{"Password: "}
@@ -162,8 +176,8 @@ func (d *device) serve(raw net.Conn) {
 				echos[i] = d.visible
 			}
 			answers, err := ask("", "", q, echos)
-			if err != nil {
-				return nil, err
+			if err != nil || len(q) == 0 {
+				return nil, errors.New("denied")
 			}
 			return password(m, []byte(answers[0]))
 		}

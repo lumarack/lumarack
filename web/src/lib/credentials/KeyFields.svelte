@@ -89,7 +89,7 @@
     {#if info}
       <p class="lr-field__help">
         {typeText(info.type, info.bits)}{info.comment ? `, “${info.comment}”` : ''}{info.locked ? ', locked with a passphrase' : ''}<br />
-        <span class="mono-small print">{info.fingerprint}</span>
+        <span class="mono-small print">{info.fingerprint}</span>{#if info.locked}<br />So says the file. It is checked when the key is opened with its passphrase.{/if}
       </p>
     {:else if problem}<p class="lr-field__error">{problem}</p>{/if}
   </div>
@@ -99,7 +99,7 @@
     <label class="lr-field__label" for="{uid}-pass">Passphrase of the key{once ? ', if it has one' : draft.keepLocked ? ' (optional)' : ''}</label>
     <input {...noManager} id="{uid}-pass" class="lr-input" type="password" autocomplete="off" bind:value={draft.passphrase} aria-describedby={!once && draft.keepLocked ? `${uid}-pass-help` : undefined} />
     {#if !once && draft.keepLocked}
-      <p id="{uid}-pass-help" class="lr-field__help">You can leave it empty: Lumarack asks for it at the first connection. If you type it now, Lumarack checks that it fits.</p>
+      <p id="{uid}-pass-help" class="lr-field__help">You can leave it empty: Lumarack asks for it at the first connection. If you type it now, Lumarack checks that it fits. Without it, a key this one replaces can still be put back until the first connection, for 72 hours at most.</p>
     {/if}
   </div>
 {/if}

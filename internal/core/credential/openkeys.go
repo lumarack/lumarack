@@ -326,7 +326,7 @@ func (s *Service) openKey(ctx context.Context, actorID, workspaceID, hostID, pro
 		return p.Name, ErrUnreadable
 	}
 	if p.KeyUnproven {
-		if err := s.proveKey(ctx, p, secret); err != nil {
+		if err := s.proveKey(ctx, actorID, p, secret); err != nil {
 			clear(stored)
 			return p.Name, err
 		}
@@ -353,7 +353,7 @@ func (s *Service) openKey(ctx context.Context, actorID, workspaceID, hostID, pro
 // proveKey notes that the locked key of p was opened, so that its public half
 // is known to be its own. The same key without a passphrase, if it is still
 // kept as the earlier login, goes now.
-func (s *Service) proveKey(ctx context.Context, p Profile, locked []byte) error {
+func (s *Service) proveKey(ctx context.Context, actorID string, p Profile, locked []byte) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("starting transaction: %w", err)
@@ -369,8 +369,14 @@ func (s *Service) proveKey(ctx context.Context, p Profile, locked []byte) error 
 	} else if n == 0 {
 		return nil // changed meanwhile, or opened by somebody else
 	}
-	if _, err := s.dropUnlockedCopy(ctx, tx, p, locked); err != nil {
+	dropped, err := s.dropUnlockedCopy(ctx, tx, p, locked)
+	if err != nil {
 		return err
+	}
+	ev := newEvent(ActionUpdate, actorID, p.WorkspaceID, target(p.ID))
+	ev.Details["name"], ev.Details["changed"], ev.Details["previous_dropped"] = p.Name, []string{"key_proven"}, dropped
+	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
+		return fmt.Errorf("writing audit event: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing: %w", err)

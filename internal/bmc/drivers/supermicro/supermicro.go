@@ -284,7 +284,13 @@ func endRedfish(ctx context.Context, c *http.Client, t drivers.Target, a *driver
 // users of the host share (T47).
 func (Driver) LogoutRequest(r *http.Request) bool {
 	p := drivers.Path(r)
-	return p == pathLogout && r.Method != http.MethodPost || r.Method == http.MethodDelete && strings.HasPrefix(p, strings.ToLower(pathSessions)+"/")
+	return p == pathLogout && !goodbye(r) || r.Method == http.MethodDelete && strings.HasPrefix(p, strings.ToLower(pathSessions)+"/")
+}
+
+// goodbye reports whether r is what a page of the board sends in the
+// background when it is left (sendBeacon), and not a Log out button.
+func goodbye(r *http.Request) bool {
+	return r.Method == http.MethodPost && drivers.Path(r) == pathLogout && r.Header.Get("Sec-Fetch-Mode") == "no-cors"
 }
 
 // shows reports whether r may ask for the page name: which of several
@@ -338,7 +344,7 @@ func (Driver) Dropped(r *http.Request, resp *http.Response) bool {
 func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
 	p := drivers.Path(r)
 	switch {
-	case p == pathLogout && r.Method == http.MethodPost:
+	case goodbye(r):
 		// The menu says goodbye behind the user's back whenever it is left,
 		// also to be loaded again. That is no logout.
 		return drivers.Answer{Status: http.StatusOK, ContentType: "text/plain"}, true

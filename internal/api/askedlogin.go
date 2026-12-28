@@ -441,6 +441,10 @@ func tryTyped(tries typedTries, ws, ep string, login *credential.Credential, ope
 	if refusedTest(err) {
 		return errors.Join(errLoginRefused, err)
 	}
+	// A jump host's own login is not the typed one.
+	if _, jump := errors.AsType[*sshx.JumpHopError](err); jump {
+		return err
+	}
 	if errors.Is(err, sshx.ErrNoPassword) || errors.Is(err, sshx.ErrNoKeyLogin) {
 		return errors.Join(errLoginMethod, err)
 	}

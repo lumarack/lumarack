@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -440,11 +441,11 @@ func (s *Service) planned(ctx context.Context, actorID, workspaceID, forHostID, 
 	return hops, nil
 }
 
-// atHop marks a missing or refused login of a jump host, so that nobody is
+// atHop marks a missing, refused or unsuitable login of a jump host, so that nobody is
 // asked to change the login of the host behind it. Every hop of DialThrough
 // is a jump host.
 func atHop(err error, jump bool) error {
-	if jump && (errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrNoCredential)) {
+	if jump && (errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrNoCredential) || errors.Is(err, ErrNoPassword) || errors.Is(err, ErrNoKeyLogin)) {
 		return &JumpHopError{Err: err}
 	}
 	return err
@@ -587,6 +588,7 @@ type hopAuth struct {
 	typed                                      *credential.Credential
 	missing                                    bool
 	key                                        bool // it offers a key, not a password
+	asked                                      bool // the server was let ask for the password
 	kc                                         *keyCheck
 	address                                    string
 	port                                       int
@@ -608,14 +610,19 @@ func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
 
 // next picks the method instead of the order in methods only for a server that
 // takes a password in answer to a question and in no other way, as PAM setups
-// do. A password that was sent once is never sent again this way.
+// do. It is tried once, and a password that was sent is never sent again.
 func (a *hopAuth) next(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-	if a.key || a.used || a.err != nil || len(c.PartialSuccessMethods) > 0 ||
+	if a.key || a.used || a.asked || a.err != nil || len(c.PartialSuccessMethods) > 0 ||
 		slices.Contains(c.AllowedMethods, "password") || !slices.Contains(c.AllowedMethods, "keyboard-interactive") {
 		return nil, nil
 	}
+	a.asked = true
 	return ssh.KeyboardInteractive(a.interactive), nil
 }
+
+// otherQuestion matches a question that clearly asks for something else than
+// the password: a wrong answer would count as a refused login.
+var otherQuestion = regexp.MustCompile(`(?i)\b(code|token|otp|totp|one-time|verification|passcode|pin|new|retype)\b`)
 
 // interactive answers one hidden question with the password. Anything else,
 // such as a question for a code as well, gets no answer.
@@ -630,7 +637,7 @@ func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]
 		a.err = ErrNoCredential
 		return nil, a.err
 	}
-	if len(questions) != 1 || echos[0] {
+	if len(questions) != 1 || echos[0] || otherQuestion.MatchString(questions[0]) {
 		a.err = ErrNoPassword
 		return nil, a.err
 	}
@@ -773,6 +780,8 @@ func (a *hopAuth) failure(kc *keyCheck, err error) error {
 		// The server does not even take the kind of login that stood in for
 		// the missing one, such as a server that wants a key.
 		return ErrNoCredential
+	case a.asked:
+		return ErrNoPassword // it asked nothing, and refused
 	case err != nil && strings.Contains(err.Error(), "unable to authenticate"):
 		if a.key {
 			return ErrNoKeyLogin

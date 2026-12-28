@@ -383,6 +383,11 @@ func TestUnprovenKey(t *testing.T) {
 	if err := e.s.OpenKey(mine, e.ops, e.ws, e.host, p.ID, []byte(keyPass)); err != nil {
 		t.Fatal(err)
 	}
+	var events int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_events WHERE action = ? AND details LIKE '%key_proven%'
+		AND details LIKE '%"previous_dropped":true%'`, ActionUpdate).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("%d events, %v", events, err)
+	}
 	if !e.s.KeyOpen(mine, e.ops, p) {
 		t.Fatal("not open")
 	}

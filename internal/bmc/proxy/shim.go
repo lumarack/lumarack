@@ -3,10 +3,13 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
+	"net/netip"
 	"strings"
 )
 
@@ -14,25 +17,25 @@ import (
 // written for the card's own address: a script asks for https on the page's
 // host although the desktop app serves the page by http, or names the card's
 // address, as consoles do. The script sends both to this proxy host instead.
-// A card that is known by a name still calls itself by its IP address, which
-// Lumarack does not know, so then every IP address is taken for the card's.
+// A card that is known by a name still calls itself by its IP address, so the
+// script also knows the address that was dialled. Links to other devices stay
+// what they are.
 // It only saves calls that the page's policy would refuse: a script that goes
 // around it still reaches nothing but this host (T225).
 const shimPath = "/.lumarack/panel.js"
 
 const shimTag = `<script src="` + shimPath + `"></script>`
 
-// shimScript has the card's host in place of CARD, as a JSON string.
+// shimScript has the card's hosts in place of CARDS, as a JSON list.
 const shimScript = `(() => {
   'use strict';
-  const card = CARD, here = location, ws = here.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ip = (h) => /^(\d+(\.\d+){3}|\[.*\])$/.test(h), named = !ip(card);
+  const cards = CARDS, here = location, ws = here.protocol === 'https:' ? 'wss:' : 'ws:';
   const fix = (v) => {
     try {
       const s = String(v);
       if (!/^\s*((https?|wss?):|\/\/)/i.test(s)) return v;
       const u = new URL(s, here.href);
-      if (u.hostname !== here.hostname && u.hostname !== card && !(named && ip(u.hostname))) return v;
+      if (u.hostname !== here.hostname && !cards.includes(u.hostname)) return v;
       u.protocol = /^ws/.test(u.protocol) ? ws : here.protocol;
       u.hostname = here.hostname;
       u.port = here.port;
@@ -72,18 +75,23 @@ const shimScript = `(() => {
 
 // shim answers shimPath to a page of ps.
 func (s *Service) shim(w http.ResponseWriter, ps *session) {
-	host := canonHost(ps.ready.Address)
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
+	hosts := []string{canonHost(ps.ready.Address)}
+	if d := ps.dialed.Load(); d != nil && *d != hosts[0] {
+		hosts = append(hosts, *d)
 	}
-	card, err := json.Marshal(host)
+	for i, h := range hosts {
+		if strings.Contains(h, ":") {
+			hosts[i] = "[" + h + "]"
+		}
+	}
+	cards, err := json.Marshal(hosts)
 	if err != nil {
 		s.page(w, http.StatusInternalServerError, msgServerError, "")
 		return
 	}
 	securePanel(w.Header())
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, strings.Replace(shimScript, "CARD", string(card), 1)) // #nosec G705 -- a JSON string in our own script
+	_, _ = io.WriteString(w, strings.Replace(shimScript, "CARDS", string(cards), 1)) // #nosec G705 -- a JSON list in our own script
 }
 
 // takesShim says that the answer to r is a page of the panel, which gets the
@@ -95,8 +103,24 @@ func takesShim(r *http.Request, resp *http.Response) bool {
 	if d := r.Header.Values("Sec-Fetch-Dest"); len(d) != 1 || d[0] != "document" && d[0] != "iframe" && d[0] != "frame" {
 		return false
 	}
-	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return err == nil && mt == "text/html"
+	// A download is saved as the card sent it.
+	if d := resp.Header.Get("Content-Disposition"); d != "" {
+		if v, _, err := mime.ParseMediaType(d); err != nil || v != "inline" {
+			return false
+		}
+	}
+	mt, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return err == nil && mt == "text/html" && !strings.HasPrefix(strings.ToLower(params["charset"]), "utf-16")
+}
+
+// noteDialed keeps the address that a request's connection of ps goes to.
+func noteDialed(ctx context.Context, ps *session) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		if a, err := netip.ParseAddrPort(i.Conn.RemoteAddr().String()); err == nil {
+			ip := a.Addr().Unmap().String()
+			ps.dialed.Store(&ip)
+		}
+	}})
 }
 
 // maxPrologue bounds what is held back of a page to find the script's place.
@@ -124,7 +148,9 @@ func (p *shimmed) Read(b []byte) (int, error) {
 		n, err := p.r.Read(buf)
 		p.ready, p.err = append(p.ready, buf[:n]...), err
 		at, found := prologue(p.ready)
-		if found || err != nil || len(p.ready) > maxPrologue {
+		if wide := bytes.HasPrefix(p.ready, []byte("\xff\xfe")) || bytes.HasPrefix(p.ready, []byte("\xfe\xff")); wide {
+			p.done = true // UTF-16: the script would break it
+		} else if found || err != nil || len(p.ready) > maxPrologue {
 			p.ready = bytes.Join([][]byte{p.ready[:at], []byte(shimTag), p.ready[at:]}, nil)
 			p.done = true
 		}
@@ -145,6 +171,9 @@ func (p *shimmed) Read(b []byte) (int, error) {
 // the page keeps its mode. found is false while more of the page may move it.
 func prologue(page []byte) (at int, found bool) {
 	page = page[:min(len(page), maxPrologue)]
+	if len(page) == 1 && page[0] >= 0xfe {
+		return 0, false // half of a UTF-16 mark
+	}
 	bom := []byte("\xef\xbb\xbf")
 	if len(page) < len(bom) && bytes.HasPrefix(bom, page) {
 		return 0, false

@@ -62,6 +62,9 @@ type session struct {
 	ready                         tlslegacy.Ready
 	created                       time.Time
 
+	// dialed is the IP address the panel's connections go to.
+	dialed atomic.Pointer[string]
+
 	// bytesUp and bytesDown count body bytes to and from the BMC.
 	bytesUp, bytesDown atomic.Int64
 	// relays counts the WebSocket relays started (T4.2c).

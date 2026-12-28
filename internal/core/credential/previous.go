@@ -9,6 +9,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
 // KeepPrevious is how long the login before a change can be restored
@@ -115,8 +116,11 @@ func (s *Service) dropUnlockedCopy(ctx context.Context, tx *sql.Tx, p Profile, l
 		return false, fmt.Errorf("reading the earlier login: %w", err)
 	}
 	old, err := s.vault.BoundSecret(ctx, tx, ref, previousBinding(p))
+	if errors.Is(err, vault.ErrCorrupt) || errors.Is(err, vault.ErrNotFound) {
+		return false, nil // unreadable, so it is no copy either
+	}
 	if err != nil {
-		return false, nil //nolint:nilerr // unreadable, so it is no copy either
+		return false, fmt.Errorf("reading the earlier login: %w", err)
 	}
 	defer clear(old)
 	if isLocked(old) || !sameKey(old, locked) {

@@ -146,7 +146,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		body = &upBody{x: x, r: r.Body, left: s.bounds.upload, n: &ps.bytesUp}
 		out.Body = body
 	}
-	resp, err := up.RoundTrip(x.ctx, out)
+	resp, err := up.RoundTrip(noteDialed(x.ctx, ps), out)
 	if err != nil {
 		switch {
 		case body != nil && body.tooLarge.Load():
