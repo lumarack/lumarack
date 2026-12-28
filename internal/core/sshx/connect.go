@@ -441,6 +441,21 @@ func (s *Service) planned(ctx context.Context, actorID, workspaceID, forHostID, 
 	return hops, nil
 }
 
+// RefusedError is an ErrAuthFailed with what the user needs to compare: the
+// name, and the fingerprint of the key that was offered. It holds no secret
+// and nothing the server wrote.
+type RefusedError struct {
+	User, Key string
+	// SecondStep: the server took the login and wants another one as well.
+	SecondStep bool
+	// Lost: the connection ended before the server said yes or no.
+	Lost bool
+}
+
+func (e *RefusedError) Error() string { return ErrAuthFailed.Error() }
+
+func (e *RefusedError) Unwrap() error { return ErrAuthFailed }
+
 // atHop marks a missing, refused or unsuitable login of a jump host, so that nobody is
 // asked to change the login of the host behind it. Every hop of DialThrough
 // is a jump host.
@@ -518,7 +533,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, profile: h.profile.Name, typed: h.typed, missing: h.missing, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
+			profileID: h.profile.ID, profile: h.profile.Name, typed: h.typed, missing: h.missing, user: h.user, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
 		if i == 0 {
 			a.endpoint = h.ep.ID
 		}
@@ -550,6 +565,12 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		if p.pinned != nil {
 			details[i]["pinned_fingerprint"] = p.pinned.Fingerprint
+		}
+		if a.print != "" {
+			details[i]["login_key"] = a.print
+		}
+		if a.partial {
+			details[i]["second_step"] = true
 		}
 		if herr != nil {
 			_ = conn.Close()
@@ -589,6 +610,8 @@ type hopAuth struct {
 	missing                                    bool
 	key                                        bool // it offers a key, not a password
 	asked                                      bool // the server was let ask for the password
+	partial                                    bool // the server took the login and wants another one as well
+	user, print                                string
 	kc                                         *keyCheck
 	address                                    string
 	port                                       int
@@ -612,6 +635,7 @@ func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
 // takes a password in answer to a question and in no other way, as PAM setups
 // do. It is tried once, and a password that was sent is never sent again.
 func (a *hopAuth) next(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	a.partial = a.partial || len(c.PartialSuccessMethods) > 0
 	if a.key || a.used || a.asked || a.err != nil || len(c.PartialSuccessMethods) > 0 ||
 		slices.Contains(c.AllowedMethods, "password") || !slices.Contains(c.AllowedMethods, "keyboard-interactive") {
 		return nil, nil
@@ -748,6 +772,7 @@ func (a *hopAuth) signers() ([]ssh.Signer, error) {
 		a.err = ErrNoCredential
 		return nil, a.err
 	}
+	a.print = ssh.FingerprintSHA256(sg.PublicKey())
 	return []ssh.Signer{sg}, nil
 }
 
@@ -778,7 +803,7 @@ func (a *hopAuth) failure(kc *keyCheck, err error) error {
 	case a.err != nil:
 		return a.err
 	case a.used:
-		return ErrAuthFailed
+		return &RefusedError{User: a.user, Key: a.print, SecondStep: a.partial, Lost: err != nil && !a.partial && !refusedLogin(err)}
 	case a.missing:
 		// The server does not even take the kind of login that stood in for
 		// the missing one, such as a server that wants a key.

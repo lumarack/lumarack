@@ -512,7 +512,7 @@ func terminalRefusal(err error) (code, msg string) {
 	case errors.Is(err, sshx.ErrLoginStored):
 		return "login_stored", "Somebody saved a login for this host meanwhile. What you typed was not used. Connect again to use the saved one."
 	case errors.Is(err, errLoginRefused):
-		return "login_refused", "The host refused this login."
+		return "login_refused", "The host refused this login." + refusedWhy(err)
 	case errors.Is(err, errLoginMethod):
 		return "login_method", loginMethod(err)
 	case errors.Is(err, errLoginLimit):
@@ -540,7 +540,7 @@ func terminalRefusal(err error) (code, msg string) {
 	case errors.Is(err, sshx.ErrHandshake):
 		return "handshake", msgHandshake
 	case errors.Is(err, sshx.ErrAuthFailed):
-		return "auth_failed", "The host refused the stored login."
+		return "auth_failed", "The host refused the stored login." + refusedWhy(err)
 	case errors.Is(err, sshx.ErrJumpChain):
 		return "jump_chain", msgJumpChain
 	case errors.Is(err, credential.ErrNewAddress):
@@ -559,6 +559,23 @@ func terminalRefusal(err error) (code, msg string) {
 		return "timeout", "Connecting took too long."
 	}
 	return "internal", "Something went wrong on the server. Check the server log."
+}
+
+// refusedWhy adds what is known about a refused login: never a secret, and
+// nothing the host wrote.
+func refusedWhy(err error) string {
+	r, ok := errors.AsType[*sshx.RefusedError](err)
+	switch {
+	case !ok:
+		return ""
+	case r.SecondStep:
+		return " It accepted the first step but wants a second one, such as a code or a password as well. Lumarack cannot answer that yet."
+	case r.Lost:
+		return " It ended the connection after the login was sent."
+	case r.Key != "":
+		return " It does not accept the key " + r.Key + " for the user " + r.User + "."
+	}
+	return " The user name was " + r.User + "."
 }
 
 // loginMethod says which kind of login a host, or a jump host in front of it,

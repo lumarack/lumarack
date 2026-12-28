@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
 )
 
 // TestGoodbye: what the menu sends when it is left is answered here and ends
@@ -29,6 +31,20 @@ func TestGoodbye(t *testing.T) {
 		}
 		if _, answered := New().PanelLogin(r); answered != (tc.path == pathLogout && !tc.logout) {
 			t.Errorf("%s %s %q: answered %v", tc.method, tc.path, tc.mode, answered)
+		}
+	}
+}
+
+// TestTokenHidden: the page's token never reaches the browser, whichever name
+// the page gives it.
+func TestTokenHidden(t *testing.T) {
+	t.Parallel()
+	const secret = "0123456789abcdefghijABCDEFGHIJ-real"
+	for _, name := range []string{"CSRF_TOKEN", "CSRF-TOKEN"} {
+		page := `<script>SmcCsrfInsert ("` + name + `", "` + secret + `");</script>`
+		out, err := New().RewriteResponse(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), drivers.Rewrite{Body: []byte(page)})
+		if want := `<script>SmcCsrfInsert ("` + name + `", "` + placeholder + `");</script>`; err != nil || string(out) != want {
+			t.Errorf("%q, %v, want %q", out, err, want)
 		}
 	}
 }

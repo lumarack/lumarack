@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/credential/keyfile/keyfiletest"
@@ -184,6 +187,50 @@ func TestPasswordByQuestion(t *testing.T) {
 			before := d.timesAsked()
 			if err := e.asked(t, login); !errors.Is(err, tc.want) || d.authTries() != tc.tries || d.timesAsked() != before+1 {
 				t.Fatalf("%v, %d tries, asked %d times", err, d.authTries(), d.timesAsked()-before)
+			}
+		})
+	}
+}
+
+// TestRefusedWhy: a refusal says which key and user it was about, and that a
+// server took the login but wants a second step.
+func TestRefusedWhy(t *testing.T) {
+	t.Parallel()
+	signer := edKey(t)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		authKey   ssh.PublicKey
+		secondKey bool
+		want      RefusedError
+	}{
+		"another key": {signer.PublicKey(), false, RefusedError{User: "root", Key: ssh.FingerprintSHA256(mine)}},
+		"second step": {mine, true, RefusedError{User: "root", Key: ssh.FingerprintSHA256(mine), SecondStep: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.at(epAddr+":22", &device{key: edKey(t), user: "root", authKey: tc.authKey, secondKey: tc.secondKey})
+			login, err := credential.TypedLogin(credential.KindSSH, credential.SecretPrivateKey, "root", pem.EncodeToMemory(block), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = e.asked(t, nil)
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			err = e.asked(t, &login)
+			got, ok := errors.AsType[*RefusedError](err)
+			if !ok || *got != tc.want || !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("%+v, %v", got, err)
 			}
 		})
 	}

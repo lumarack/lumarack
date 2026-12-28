@@ -66,6 +66,7 @@ type device struct {
 	// drop ends the connection when a password arrives, and second takes
 	// the right one as the first of two factors.
 	drop, second bool
+	secondKey    bool // the same for the right key
 	// only is the one kind of login the server takes, "password",
 	// "publickey" or "question", which asks questions (default one, for the
 	// password); old makes it know outdated encryption only.
@@ -122,6 +123,15 @@ func (d *device) forwarded() []string {
 	return slices.Clone(d.forwards)
 }
 
+// lateConn hangs up a moment later, so that the other side reads what was
+// sent before the end.
+type lateConn struct{ net.Conn }
+
+func (c lateConn) Close() error {
+	time.AfterFunc(300*time.Millisecond, func() { _ = c.Conn.Close() })
+	return nil
+}
+
 func (d *device) serve(raw net.Conn) {
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
@@ -144,6 +154,12 @@ func (d *device) serve(raw net.Conn) {
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			d.tried()
 			if d.authKey != nil && m.User() == d.user && bytes.Equal(k.Marshal(), d.authKey.Marshal()) {
+				if d.secondKey {
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+						KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+							return nil, errors.New("denied")
+						}}}
+				}
 				return nil, nil
 			}
 			return nil, errors.New("denied")
@@ -183,6 +199,7 @@ func (d *device) serve(raw net.Conn) {
 		}
 	}
 	if d.old {
+		raw = lateConn{raw}
 		cfg.Ciphers = []string{"aes128-cbc"}
 	}
 	cfg.AddHostKey(d.key)

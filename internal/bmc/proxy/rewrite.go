@@ -47,6 +47,11 @@ var dropUpPrefix = []string{"X-Forwarded-", "Sec-", "Proxy-", "Cf-"}
 var passDown = []string{"Content-Type", "Content-Disposition", "Content-Range", "Content-Language",
 	"Accept-Ranges", "Etag", "Last-Modified", "Expires", "Vary"}
 
+// spelled are headers whose spelling a card minds, by the one Go gives them:
+// the page of a Supermicro sends its token under exactly these names, and Go
+// changes them on the way.
+var spelled = map[string]string{"Csrf_token": "CSRF_TOKEN", "Csrf-Token": "CSRF-TOKEN"}
+
 // upHeader rebuilds the browser's request headers for the BMC at
 // bmcOrigin (https://<address>[:port]); proxyOrigin is this proxy host's
 // origin. It reports false when the result is over the bounds.
@@ -68,6 +73,9 @@ func upHeader(in http.Header, proxyOrigin, bmcOrigin string) (http.Header, bool)
 		k = textproto.CanonicalMIMEHeaderKey(k)
 		if dropUp[k] || named[k] || hasPrefix(k, dropUpPrefix) {
 			continue
+		}
+		if s := spelled[k]; s != "" {
+			k = s
 		}
 		for _, v := range vs {
 			add(k, v)

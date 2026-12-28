@@ -54,7 +54,7 @@ var sessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // token finds the page's script value: "CSRF_TOKEN", "…", with either
 // spelling of the name.
-var token = regexp.MustCompile(`("CSRF[_-]TOKEN"\s*,\s*")([^"\\\x00-\x20\x7f-\xff]{8,128})(")`)
+var token = regexp.MustCompile(`("(CSRF[_-]TOKEN)"\s*,\s*")([^"\\\x00-\x20\x7f-\xff]{8,128})(")`)
 
 // toStart is a page's way back to the login, which some firmware answers
 // with instead of a redirect.
@@ -217,8 +217,8 @@ func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cred
 	}
 	// Firmware without a token has no header to send.
 	if m := token.FindSubmatch(menu.Body); m != nil {
-		a.Headers.Set("CSRF_TOKEN", string(m[2]))
-		a.Headers.Set("CSRF-TOKEN", string(m[2]))
+		// Under the page's own name, letter by letter: Set would change it.
+		a.Headers[string(m[2])] = []string{string(m[3])}
 	}
 	return false, nil
 }
@@ -235,7 +235,7 @@ func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a
 	case r.Status == http.StatusUnauthorized, r.Status >= 300 && r.Status < 400, bytes.Contains(r.Body, []byte(pathLogin)),
 		!token.Match(r.Body) && toStart.Match(r.Body):
 		return drivers.ErrSessionGone
-	case r.Status != http.StatusOK, a.Headers.Get("CSRF_TOKEN") != "" && !token.Match(r.Body):
+	case r.Status != http.StatusOK, len(a.Headers["CSRF_TOKEN"])+len(a.Headers["CSRF-TOKEN"]) > 0 && !token.Match(r.Body):
 		return drivers.ErrBMC
 	}
 	if a.Ref == "" {
@@ -363,5 +363,5 @@ func (Driver) Rewrites(r *http.Request) bool { return drivers.Path(r) == pathRed
 
 // RewriteResponse puts a placeholder in place of the page's token.
 func (Driver) RewriteResponse(_ *http.Request, in drivers.Rewrite) ([]byte, error) {
-	return token.ReplaceAll(in.Body, []byte("${1}"+placeholder+"${3}")), nil
+	return token.ReplaceAll(in.Body, []byte("${1}"+placeholder+"${4}")), nil
 }
