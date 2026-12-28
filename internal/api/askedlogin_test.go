@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/credential/keyfile/keyfiletest"
 	"github.com/lumarack/lumarack/internal/core/org"
+	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 )
 
@@ -42,7 +44,7 @@ func jsonOf(t *testing.T, v any) string {
 // wantNoSecret fails if an audit event holds one of the secrets.
 func (th terminalHarness) wantNoSecret(t *testing.T, secrets ...string) {
 	t.Helper()
-	for _, e := range th.events(t, credential.ActionKeyOpen, credential.ActionCreate, sshx.ActionConnect, sshx.ActionSession, sshx.ActionFiles) {
+	for _, e := range th.events(t, credential.ActionKeyOpen, credential.ActionPasswordHold, credential.ActionCreate, sshx.ActionConnect, sshx.ActionSession, sshx.ActionFiles) {
 		for _, s := range secrets {
 			if strings.Contains(e.details, s) {
 				t.Errorf("event %s holds a secret: %s", e.action, e.details)
@@ -127,6 +129,114 @@ func TestLockedKeyTerminal(t *testing.T) {
 		t.Fatal("still open after the logout")
 	}
 	th.wantNoSecret(t, askPass, "wrong one", "PuTTY")
+}
+
+// TestPasswordAfterKeyTerminal (T226): a host that wants a password after the
+// key says so, and gets the one that is typed.
+func TestPasswordAfterKeyTerminal(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := sg.PublicKey()
+	th.shell.pub.Store(&pub)
+	th.shell.passwordToo.Store(true)
+	block, err := ssh.MarshalPrivateKey(k, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := string(pem.EncodeToMemory(block))
+	p := th.mkProfile(t, th.root, th.a.ID, jsonOf(t, map[string]any{"name": "ops key", "kind": "ssh", "username": "root", "secretType": "private_key", "secret": file}))
+	th.assign(t, &p.ID)
+	wants := func(what, message string) {
+		t.Helper()
+		c, _, err := th.dial(t, th.opts(th.ops))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := refused(t, c); e.Code != "second_password" || e.ProfileID != p.ID || e.At != th.ep.ID || !strings.Contains(e.Message, message) {
+			t.Fatalf("%s: %+v", what, e)
+		}
+	}
+	hold := func(cookie, password string, want int) {
+		t.Helper()
+		rec := th.do(t, req{method: "POST", path: th.hostPath() + "/endpoints/" + th.ep.ID + "/ssh-password", cookie: cookie,
+			body: jsonOf(t, map[string]string{"profileId": p.ID, "password": password})})
+		if rec.Code != want {
+			t.Fatalf("hold: %d %s, want %d", rec.Code, rec.Body, want)
+		}
+	}
+	wants("nothing typed", "wants a password")
+	hold(th.viewer, "right-pw", http.StatusForbidden)
+	hold(th.ops, "", http.StatusBadRequest)
+	hold(th.ops, "wrong-pw-1", http.StatusNoContent)
+	wants("wrong", "not accept the password")
+	hold(th.ops, "right-pw", http.StatusNoContent)
+	th.open(t, th.ops)
+	th.open(t, th.ops)
+
+	// Typed together with a key that is not stored.
+	th.assign(t, nil)
+	body := map[string]string{"username": "root", "secretType": "private_key", "secret": file}
+	for _, c := range []struct{ password, code string }{{"", "login_second"}, {"wrong-pw-1", "login_refused"}, {"right-pw", ""}} {
+		if c.password != "" {
+			body["password"] = c.password
+		}
+		rec := th.do(t, req{method: "POST", path: th.hostPath() + "/endpoints/" + th.ep.ID + "/typed-login", cookie: th.ops, body: jsonOf(t, body)})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("typed login: %d %s", rec.Code, rec.Body)
+		}
+		conn, _, err := th.dial(t, th.withLogin(th.ops, decodeInto[struct{ Ticket string }](t, rec.Body.Bytes()).Ticket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.code == "" {
+			if _, b := read(t, conn); !strings.Contains(string(b), `"connected"`) {
+				t.Fatalf("answer %s", b)
+			}
+		} else if e := refused(t, conn); e.Code != c.code || e.ProfileID != "" {
+			t.Fatalf("%q: %+v", c.password, e)
+		}
+	}
+	th.wantNoSecret(t, "right-pw", "wrong-pw-1", "PRIVATE KEY")
+}
+
+// TestPasswordHiddenHost: a folder-scoped member gets the answer of a missing
+// host for one outside their folder.
+func TestPasswordHiddenHost(t *testing.T) {
+	t.Parallel()
+	th := newTerminalHarness(t)
+	ctx := t.Context()
+	f, err := th.org.CreateFolder(ctx, "u-root", th.a.ID, org.NewFolder{Name: "FS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := th.db.ExecContext(ctx, `INSERT INTO users (id, username) VALUES ('u-scoped', 'scoped')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := th.rbac.SetScopedMembership(ctx, "u-root", "u-scoped", th.a.ID, rbac.RoleNone); err != nil {
+		t.Fatal(err)
+	}
+	if err := th.rbac.SetGrant(ctx, "u-root", "u-scoped", th.a.ID, f.ID, rbac.RoleOperator, false); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := th.auth.newSession("scoped", false)
+	send := func(host string) (int, string) {
+		rec := th.do(t, req{method: "POST", path: "/api/workspaces/" + th.a.ID + "/hosts/" + host + "/endpoints/" + th.ep.ID + "/ssh-password", cookie: tok,
+			body: `{"profileId":"p1","password":"login-pw"}`})
+		return rec.Code, rec.Body.String()
+	}
+	code, body := send(th.host.ID)
+	missing, same := send("no-such-host")
+	if code != http.StatusNotFound || missing != code || same != body {
+		t.Fatalf("hidden: %d %s, missing: %d %s", code, body, missing, same)
+	}
 }
 
 func (th terminalHarness) typed(t *testing.T, cookie, password string) string {

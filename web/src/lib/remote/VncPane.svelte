@@ -354,8 +354,8 @@
   {:else if failure}
     <div class="ended"><Button onclick={onReconnect}>Reconnect</Button></div>
   {:else if session?.phase === 'closed' && session.ended}
-    {#if session.ended.code === 'key_locked' && session.ended.key}
-      <SshAskForm {ask} code="key_locked" message={session.ended.message} key_={session.ended.key} onRetry={onReconnect} />
+    {#if (session.ended.code === 'key_locked' || session.ended.code === 'second_password') && session.ended.key}
+      <SshAskForm {ask} code={session.ended.code} message={session.ended.message} key_={session.ended.key} onRetry={onReconnect} />
     {/if}
     <div class="ended">
       <p class="small" role="alert">{session.ended.message}</p>

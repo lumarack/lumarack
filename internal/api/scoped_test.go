@@ -110,6 +110,7 @@ var scopedRoutes = map[string]string{
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach": "workspace(connect).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/typed-login":    "workspace(connect).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/ssh-key/open":                        "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/ssh-password":   "workspace(connect).scoped(host {host})",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/list":      "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",
 	"PUT /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/sftp/file":       "workspace(connect).scoped(host {host})",

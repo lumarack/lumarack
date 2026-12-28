@@ -11,6 +11,8 @@ export interface LoginDraft {
   secret: string;
   /** Of the key file, if it has one. */
   passphrase: string;
+  /** The password that a server wants after the key. Never stored. */
+  second: string;
   /** Store the key still locked, and ask for the passphrase once per start. */
   keepLocked: boolean;
   /** What the server read in the key file `of`, or why it could not. */
@@ -24,6 +26,7 @@ export const emptyDraft = (username = ''): LoginDraft => ({
   generate: 'ed25519',
   secret: '',
   passphrase: '',
+  second: '',
   keepLocked: true,
   file: null,
 });
@@ -32,6 +35,7 @@ export const emptyDraft = (username = ''): LoginDraft => ({
 export function forgetSecret(d: LoginDraft) {
   d.secret = '';
   d.passphrase = '';
+  d.second = '';
   d.file = null;
 }
 

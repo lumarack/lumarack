@@ -466,7 +466,7 @@ func (h *hostKeyHandlers) keyError(w http.ResponseWriter, doing string, err erro
 		writeError(w, http.StatusConflict, msgJumpChain)
 	case errors.Is(err, credential.ErrNewAddress):
 		writeErrorCode(w, http.StatusConflict, "new_address", msgNewAddress)
-	case errors.Is(err, sshx.ErrKeyLocked):
+	case errors.Is(err, sshx.ErrKeyLocked), errors.Is(err, sshx.ErrPasswordNeeded):
 		code, msg := terminalRefusal(err)
 		writeErrorCode(w, http.StatusConflict, code, msg)
 	case errors.Is(err, sshx.ErrNoCredential):

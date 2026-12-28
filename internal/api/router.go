@@ -418,7 +418,7 @@ func (rt *router) live(token string) liveSession {
 // it runs unlocked.
 func withKeySession(ctx context.Context, live liveSession) context.Context {
 	if live.desktop {
-		return credential.WithKeySession(ctx, credential.KeySession{ID: desktopKeySession})
+		return credential.WithKeySession(ctx, credential.KeySession{ID: desktopKeySession, OneUser: true})
 	}
 	return credential.WithKeySession(ctx, credential.KeySession{ID: live.key, Alive: func(ctx context.Context) bool {
 		_, err := live.check(ctx, false)

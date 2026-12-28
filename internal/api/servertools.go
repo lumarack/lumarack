@@ -624,8 +624,8 @@ func (h *serverToolHandlers) fail(w http.ResponseWriter, err error) {
 		h.logger.Error("serving server tools", "err", err)
 	}
 	out := map[string]string{"error": msg, "code": code}
-	if id, name := lockedKeyOf(err); id != "" {
-		out["profileId"], out["profile"] = id, name
+	if id, name, at := lockedKeyOf(err); id != "" {
+		out["profileId"], out["profile"], out["at"] = id, name, at
 	}
 	writeJSON(w, status, out)
 }

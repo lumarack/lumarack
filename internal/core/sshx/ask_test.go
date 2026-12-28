@@ -235,3 +235,208 @@ func TestRefusedWhy(t *testing.T) {
 		})
 	}
 }
+
+// keyLogin is a stored login with a key that the servers of the test take.
+func (e *env) keyLogin(t *testing.T) (id string, pub ssh.PublicKey, file []byte) {
+	t.Helper()
+	pub, file = ed25519PEM(t)
+	return e.profile(t, "key", "root", credential.SecretPrivateKey, file), pub, file
+}
+
+// TestPasswordAfterKey (T226): a server that takes the key and wants a
+// password as well gets the one that was typed, once, and nothing else does.
+func TestPasswordAfterKey(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id, pub, _ := e.keyLogin(t)
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &id})
+	d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", authKey: pub, afterKey: "password", password: "login-pw"})
+	ctx := credential.WithKeySession(t.Context(), credential.KeySession{ID: "s1", OneUser: true})
+	connect := func(ctx context.Context) error {
+		c, err := e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+		if c != nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	wants := func(what string, refused bool, err error) {
+		t.Helper()
+		got, ok := errors.AsType[*SecondPasswordError](err)
+		if !ok || !errors.Is(err, ErrPasswordNeeded) || errors.Is(err, ErrAuthFailed) || got.ProfileID != id || got.EndpointID != e.ep.ID || got.Refused != refused {
+			t.Fatalf("%s: %+v, %v", what, got, err)
+		}
+	}
+	hold := func(password string) {
+		t.Helper()
+		if err := e.s.HoldPassword(ctx, e.oper, e.ws, e.host.ID, e.ep.ID, id, []byte(password)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = connect(ctx)
+	e.confirmPending(t, e.host.ID, e.ep.ID)
+	wants("nothing typed", false, connect(ctx))
+	if err := e.s.HoldPassword(ctx, e.viewer, e.ws, e.host.ID, e.ep.ID, id, []byte("x")); !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	other, otherEP := e.mkHost(t, e.ws, "other", "198.51.100.22")
+	for _, at := range [][2]string{{other.ID, otherEP.ID}, {e.host.ID, otherEP.ID}} {
+		if err := e.s.HoldPassword(ctx, e.oper, e.ws, at[0], at[1], id, []byte("x")); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("not its login: %v", err)
+		}
+	}
+	hold("wrong-pw")
+	wants("wrong", true, connect(ctx))
+	wants("a refused one is forgotten", false, connect(ctx))
+	if got := d.sentPasswords(); len(got) != 1 {
+		t.Fatalf("sent %q", got)
+	}
+	hold("login-pw")
+	for range 2 {
+		if err := connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wants("another session", false, connect(credential.WithKeySession(t.Context(), credential.KeySession{ID: "s2"})))
+	wants("no session", false, connect(t.Context()))
+	if err := connect(credential.WithAnyOpenKey(t.Context())); err != nil {
+		t.Fatalf("a schedule: %v", err)
+	}
+	if err := e.db.QueryRowContext(t.Context(), `SELECT 1 FROM audit_events WHERE details LIKE '%login-pw%' OR details LIKE '%wrong-pw%'`).Scan(new(int)); err == nil {
+		t.Fatal("an event holds the password")
+	}
+}
+
+// TestPasswordAfterKeyQuestions: a server that asks for it as a question gets
+// it, and no other question is answered.
+func TestPasswordAfterKeyQuestions(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		after     string
+		questions []string
+		second    bool
+		password  string
+		sent      int
+		want      *RefusedError // nil: it connects
+	}{
+		"question":       {"question", []string{"Password: "}, false, "login-pw", 1, nil},
+		"wrong":          {"question", []string{"Password: "}, false, "wrong-pw", 1, &RefusedError{Password: true}},
+		"wrong plain":    {"password", nil, false, "wrong-pw", 1, &RefusedError{Password: true}},
+		"a code":         {"question", []string{"Verification code: "}, false, "login-pw", 0, &RefusedError{SecondStep: true}},
+		"then a code":    {"question", []string{"Password: ", "Verification code: "}, false, "login-pw", 0, &RefusedError{SecondStep: true}},
+		"asked twice":    {"question", []string{"Password: ", "Password: "}, false, "login-pw", 0, &RefusedError{SecondStep: true}},
+		"yet a third":    {"password", nil, true, "login-pw", 1, &RefusedError{SecondStep: true}},
+		"right password": {"password", nil, false, "login-pw", 1, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			pub, file := ed25519PEM(t)
+			d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", authKey: pub, afterKey: tc.after, questions: tc.questions, second: tc.second, password: "login-pw"})
+			key, err := credential.TypedLogin(credential.KindSSH, credential.SecretPrivateKey, "root", file, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			login, err := key.WithSecond([]byte(tc.password))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = e.asked(t, nil)
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			err = e.asked(t, &login)
+			got, _ := errors.AsType[*RefusedError](err)
+			if (err == nil) != (tc.want == nil) || tc.want != nil && (got == nil || got.SecondStep != tc.want.SecondStep || got.Password != tc.want.Password || got.Lost) {
+				t.Fatalf("%+v, %v", got, err)
+			}
+			if sent := d.sentPasswords(); len(sent) != tc.sent {
+				t.Fatalf("sent %q", sent)
+			}
+		})
+	}
+}
+
+// TestPasswordAtJumpHost: the jump host that wants the password is named, and
+// it is typed for that one.
+func TestPasswordAtJumpHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id, pub, _ := e.keyLogin(t)
+	own := e.profile(t, "own", "root", credential.SecretPassword, []byte("pw"))
+	j, jep := e.mkHost(t, e.ws, "jump", "198.51.100.21")
+	e.override(t, j.ID, org.Settings{SSHCredentialProfile: &id})
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &own, JumpHost: &j.ID})
+	e.at("198.51.100.21:22", &device{key: edKey(t), user: "root", authKey: pub, afterKey: "password", password: "login-pw"})
+	ctx := credential.WithKeySession(t.Context(), credential.KeySession{ID: "s1"})
+	_, _ = e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+	e.confirmPending(t, j.ID, jep.ID)
+	_, err := e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+	got, ok := errors.AsType[*SecondPasswordError](err)
+	if !ok || got.ProfileID != id || got.EndpointID != jep.ID {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if err := e.s.HoldPassword(ctx, e.oper, e.ws, e.host.ID, got.EndpointID, id, []byte("login-pw")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID); errors.Is(err, ErrPasswordNeeded) || err == nil {
+		t.Fatalf("past the jump host: %v", err)
+	}
+}
+
+// TestPasswordAfterKeyWrong: however a server turns a wrong password down, it
+// is sent once, forgotten and asked for again.
+func TestPasswordAfterKeyWrong(t *testing.T) {
+	t.Parallel()
+	for name, d := range map[string]*device{
+		"lists the key again": {afterKey: "password", relist: true},
+		"hangs up":            {afterKey: "password", hangUp: true},
+		"by question":         {afterKey: "question", questions: []string{"Password: "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			id, pub, _ := e.keyLogin(t)
+			e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &id})
+			d.key, d.user, d.authKey, d.password = edKey(t), "root", pub, "login-pw"
+			e.at(epAddr+":22", d)
+			ctx := credential.WithKeySession(t.Context(), credential.KeySession{ID: "s1", OneUser: true})
+			_, _ = e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+			e.confirmPending(t, e.host.ID, e.ep.ID)
+			if err := e.s.HoldPassword(ctx, e.oper, e.ws, e.host.ID, e.ep.ID, id, []byte("wrong-pw")); err != nil {
+				t.Fatal(err)
+			}
+			for _, refused := range []bool{true, false} {
+				_, err := e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+				if got, ok := errors.AsType[*SecondPasswordError](err); !ok || got.Refused != refused {
+					t.Fatalf("%+v, %v", got, err)
+				}
+			}
+			if got := d.sentPasswords(); len(got) != 1 {
+				t.Fatalf("sent %q", got)
+			}
+		})
+	}
+}
+
+// TestPasswordAfterKeyTaken: a right password stays when the server then wants
+// a code as well.
+func TestPasswordAfterKeyTaken(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id, pub, _ := e.keyLogin(t)
+	e.override(t, e.host.ID, org.Settings{SSHCredentialProfile: &id})
+	d := e.at(epAddr+":22", &device{key: edKey(t), user: "root", authKey: pub, afterKey: "password", password: "login-pw", second: true})
+	ctx := credential.WithKeySession(t.Context(), credential.KeySession{ID: "s1"})
+	_, _ = e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+	e.confirmPending(t, e.host.ID, e.ep.ID)
+	if err := e.s.HoldPassword(ctx, e.oper, e.ws, e.host.ID, e.ep.ID, id, []byte("login-pw")); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		_, err := e.s.Connect(ctx, e.oper, e.ws, e.host.ID, e.ep.ID)
+		if got, ok := errors.AsType[*RefusedError](err); !ok || !got.SecondStep {
+			t.Fatalf("%+v, %v", got, err)
+		}
+	}
+	if got := d.sentPasswords(); len(got) != 4 {
+		t.Fatalf("sent %q", got)
+	}
+}

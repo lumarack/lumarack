@@ -90,6 +90,7 @@ var codes = []struct {
 	{sshx.ErrHostKeyType, "jump_host_key_type"},
 	{sshx.ErrJumpChain, "jump_chain"},
 	{sshx.ErrKeyLocked, "jump_key_locked"},
+	{sshx.ErrPasswordNeeded, "jump_second_password"},
 	{sshx.ErrNoCredential, "jump_no_credential"},
 	{credential.ErrNewAddress, "jump_new_address"},
 	{sshx.ErrAuthFailed, "jump_auth_failed"},

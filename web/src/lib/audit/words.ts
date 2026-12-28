@@ -61,6 +61,7 @@ const actions: Record<string, string> = {
   'credential.update': 'Changed a credential',
   'credential.delete': 'Deleted a credential',
   'credential.key.open': 'Opened a locked SSH key',
+  'credential.password.hold': 'Typed the password a server wants after the SSH key',
   'credential.reveal': 'Viewed a credential secret',
   'credential.restore': 'Put back an earlier login',
   'credential.previous.expire': 'Earlier login expired',

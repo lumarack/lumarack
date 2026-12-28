@@ -199,11 +199,17 @@ const hostBase = (ws: string, host: string) => `/api/workspaces/${enc(ws)}/hosts
 export const openKey = (api: Api, ws: string, host: string, profileId: string, passphrase: string) =>
   api.send<undefined>('POST', `${hostBase(ws, host)}/ssh-key/open`, { profileId, passphrase });
 
+/** Keeps the password that a server wants after the key, until the app closes, is locked or the user logs out. */
+export const holdPassword = (api: Api, ws: string, host: string, endpoint: string, profileId: string, password: string) =>
+  api.send<undefined>('POST', `${hostBase(ws, host)}/endpoints/${enc(endpoint)}/ssh-password`, { profileId, password });
+
 export interface TypedLogin {
   username: string;
   secretType: SecretType;
   secret: string;
   passphrase?: string;
+  /** What the server wants after the key. */
+  password?: string;
 }
 
 /** Hands over a login for one connection; the answer is the ticket that connection names. */

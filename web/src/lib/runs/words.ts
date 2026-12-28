@@ -32,6 +32,7 @@ const reasons: Record<string, string> = {
   new_address: 'An admin must confirm first that the saved password may go to this address.',
   no_profile: 'No credential profile applies to the endpoint.',
   key_locked: 'The SSH key is locked, so the host was not asked. Open a terminal on a host that uses it, enter the passphrase, then run again.',
+  second_password: 'The host wants a password after the SSH key. Open a terminal on it, enter the password once, then run again.',
   auth_failed: 'The host refused the credential.',
   jump_chain: 'The jump host chain failed.',
   denied_address: 'The address is not allowed.',

@@ -126,6 +126,7 @@ var teamForwarded = []string{
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/login-test",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/typed-login",
 	"POST /api/workspaces/{workspace}/hosts/{host}/ssh-key/open",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/ssh-password",
 	// Installing a public key on a host (R0.14): the team server does it.
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/key-install",
 	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/key-install",

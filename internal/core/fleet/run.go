@@ -681,7 +681,7 @@ func failReason(err error) string {
 	}{
 		{sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrHostKeyChanged, "host_key_changed"},
 		{sshx.ErrHostKeyType, "host_key_type"}, {sshx.ErrAuthFailed, "auth_failed"},
-		{sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
+		{sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrPasswordNeeded, "second_password"}, {sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"},
 		{sshx.ErrNoPassword, "auth_method"}, {sshx.ErrNoKeyLogin, "auth_method"}, {sshx.ErrAlgorithms, "algorithms"}, {sshx.ErrHandshake, "handshake"}, {sshx.ErrEndpointChanged, "endpoint_changed"},
 		{sshx.ErrChainChanged, "chain_changed"}, {sshx.ErrNotFound, "not_found"},

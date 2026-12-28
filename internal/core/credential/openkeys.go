@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -53,6 +54,9 @@ type KeySession struct {
 	ID string
 	// Alive reports whether it goes on; nil means as long as Lumarack runs.
 	Alive func(ctx context.Context) bool
+	// OneUser: an app that only one person uses, so that a password typed for
+	// a login serves every host with it (T226).
+	OneUser bool
 	// any stands for every session of the user (WithAnyOpenKey).
 	any bool
 }
@@ -85,12 +89,18 @@ type openKeys struct {
 	mu       sync.Mutex
 	sessions map[string]*keyHolder
 	tries    map[[2]string][]time.Time // by user and profile
+	refusals map[[2]string][]time.Time // of second passwords, the same way
+	// running are the tries of second passwords that never worked.
+	running map[[2]string][]chan struct{}
 }
 
 type keyHolder struct {
 	userID string
 	alive  func(ctx context.Context) bool
 	keys   map[string]openKey // by profile
+	// passwords are what servers want after a key (secondpassword.go).
+	passwords map[string]*heldPassword
+	oneUser   bool
 }
 
 type openKey struct {
@@ -99,7 +109,7 @@ type openKey struct {
 }
 
 func newOpenKeys() *openKeys {
-	return &openKeys{sessions: map[string]*keyHolder{}, tries: map[[2]string][]time.Time{}}
+	return &openKeys{sessions: map[string]*keyHolder{}, tries: map[[2]string][]time.Time{}, refusals: map[[2]string][]time.Time{}, running: map[[2]string][]chan struct{}{}}
 }
 
 func (o *openKeys) String() string   { return "credential.openKeys" }
@@ -108,29 +118,7 @@ func (o *openKeys) GoString() string { return o.String() }
 // find returns a copy of the opened key of profileID for userID. The context
 // names the session, or any of the user's (WithAnyOpenKey).
 func (o *openKeys) find(ctx context.Context, userID, profileID string, revision int) ([]byte, bool) {
-	at, _ := ctx.Value(keySessionKey{}).(KeySession)
-	if !at.any {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		h := o.sessions[at.ID]
-		if at.ID == "" || h == nil || h.userID != userID {
-			return nil, false
-		}
-		return h.copyOf(profileID, revision)
-	}
-	o.mu.Lock()
-	var holders []*keyHolder
-	for _, h := range o.sessions {
-		if h.userID == userID {
-			holders = append(holders, h)
-		}
-	}
-	o.mu.Unlock()
-	for _, h := range holders {
-		// Asked without the lock: it reads the database.
-		if h.alive != nil && !h.alive(ctx) {
-			continue
-		}
+	for _, h := range o.holders(ctx, userID) {
 		o.mu.Lock()
 		b, ok := h.copyOf(profileID, revision)
 		o.mu.Unlock()
@@ -139,6 +127,43 @@ func (o *openKeys) find(ctx context.Context, userID, profileID string, revision 
 		}
 	}
 	return nil, false
+}
+
+// holders returns what userID has open in the session that ctx names, or in
+// each of their living sessions (WithAnyOpenKey).
+func (o *openKeys) holders(ctx context.Context, userID string) []*keyHolder {
+	at, _ := ctx.Value(keySessionKey{}).(KeySession)
+	o.mu.Lock()
+	var all []*keyHolder
+	alive := map[*keyHolder]func(context.Context) bool{}
+	for id, h := range o.sessions {
+		if h.userID == userID && (at.any || at.ID != "" && id == at.ID) {
+			all = append(all, h)
+			alive[h] = h.alive
+		}
+	}
+	o.mu.Unlock()
+	if !at.any {
+		return all
+	}
+	// Asked without the lock: it reads the database.
+	return slices.DeleteFunc(all, func(h *keyHolder) bool { return alive[h] != nil && !alive[h](ctx) })
+}
+
+// holder returns the holder of the session at, for userID. It is called with
+// the lock held.
+func (o *openKeys) holder(at KeySession, userID string) *keyHolder {
+	h := o.sessions[at.ID]
+	if h != nil && h.userID != userID {
+		h.drop()
+		h = nil
+	}
+	if h == nil {
+		h = &keyHolder{userID: userID, keys: map[string]openKey{}, passwords: map[string]*heldPassword{}}
+		o.sessions[at.ID] = h
+	}
+	h.alive, h.oneUser = at.Alive, at.OneUser
+	return h
 }
 
 // copyOf is called with the lock held. The key of an ended session was
@@ -154,16 +179,7 @@ func (h *keyHolder) copyOf(profileID string, revision int) ([]byte, bool) {
 func (o *openKeys) put(at KeySession, userID, profileID string, k openKey) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	h := o.sessions[at.ID]
-	if h != nil && h.userID != userID {
-		h.drop()
-		h = nil
-	}
-	if h == nil {
-		h = &keyHolder{userID: userID, keys: map[string]openKey{}}
-		o.sessions[at.ID] = h
-	}
-	h.alive = at.Alive
+	h := o.holder(at, userID)
 	old, have := h.keys[profileID]
 	if !have && len(h.keys) >= maxOpenKeys {
 		return ErrTooMany
@@ -177,6 +193,10 @@ func (h *keyHolder) drop() {
 	for id, k := range h.keys {
 		clear(k.pem)
 		delete(h.keys, id)
+	}
+	for id, p := range h.passwords {
+		p.drop()
+		delete(h.passwords, id)
 	}
 }
 
@@ -213,6 +233,11 @@ func (o *openKeys) sweep(ctx context.Context, now time.Time) {
 			delete(o.tries, k)
 		}
 	}
+	for k, at := range o.refusals {
+		if len(recent(at, now, passwordTriesEvery)) == 0 {
+			delete(o.refusals, k)
+		}
+	}
 	o.mu.Unlock()
 	for id, ok := range alive {
 		if !ok(ctx) && ctx.Err() == nil {
@@ -226,12 +251,7 @@ func (o *openKeys) try(userID, profileID string, now time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	k := [2]string{userID, profileID}
-	kept := o.tries[k][:0]
-	for _, at := range o.tries[k] {
-		if now.Sub(at) < keyTriesEvery {
-			kept = append(kept, at)
-		}
-	}
+	kept := recent(o.tries[k], now, keyTriesEvery)
 	if len(kept) >= keyTries {
 		o.tries[k] = kept
 		return ErrKeyTries

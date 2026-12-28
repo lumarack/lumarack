@@ -48,7 +48,7 @@
   {:else}
     <p class="small">Ask a workspace admin to turn them on.</p>
   {/if}
-{:else if failure?.code === 'key_locked' && failure.key}
+{:else if (failure?.code === 'key_locked' || failure?.code === 'second_password') && failure.key}
   <SshAskForm {ask} code={failure.code} message={failure.message} key_={failure.key} onRetry={() => void tools.connect()} />
 {:else if failure}
   <p class="lr-field__error" role="alert">{failure.message}</p>

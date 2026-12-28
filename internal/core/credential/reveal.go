@@ -82,12 +82,18 @@ type Credential struct {
 	Username   string
 	SecretType SecretType
 	Secret     []byte
+	// Second is the password that a server wants after the key, where it was
+	// typed together with it.
+	Second []byte
 	// Revision is the profile's when the secret was read (MarkUsed).
 	Revision int
 }
 
 // Clear overwrites the secret.
-func (c *Credential) Clear() { clear(c.Secret) }
+func (c *Credential) Clear() {
+	clear(c.Secret)
+	clear(c.Second)
+}
 
 func (c Credential) String() string {
 	return fmt.Sprintf("credential.Credential{ProfileID:%s Username:%q SecretType:%s Secret:%s}",

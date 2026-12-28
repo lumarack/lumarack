@@ -50,6 +50,8 @@ type shellServer struct {
 
 	// pub, when set, logs root in too.
 	pub atomic.Pointer[ssh.PublicKey]
+	// passwordToo wants the password after that key.
+	passwordToo atomic.Bool
 
 	mu          sync.Mutex
 	conns, open int
@@ -94,13 +96,17 @@ func newShellServer(t *testing.T) *shellServer {
 	hangs := make(chan struct{}, 16)
 	files.FileGet = hostileReader{FileReader: files.FileGet, hangs: hangs}
 	s := &shellServer{ln: ln, key: sg, files: files, hangs: hangs}
-	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
+	password := func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if m.User() == "root" && string(p) == "right-pw" {
 			return nil, nil
 		}
 		return nil, errors.New("denied")
-	}, PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+	}
+	cfg := &ssh.ServerConfig{PasswordCallback: password, PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 		if p := s.pub.Load(); p != nil && m.User() == "root" && bytes.Equal((*p).Marshal(), k.Marshal()) {
+			if s.passwordToo.Load() {
+				return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{PasswordCallback: password}}
+			}
 			return nil, nil
 		}
 		return nil, errors.New("denied")

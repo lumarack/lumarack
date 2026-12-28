@@ -47,6 +47,7 @@ const reasons: Record<string, string> = {
   login_stopped: 'this saved login was refused on several hosts, so it is not used any more until it changes, or an admin chooses “Try again”.',
   no_login: 'the host has no saved login.',
   key_locked: 'the SSH key is locked: its passphrase was not entered since the start, or belongs to a session on the server. No login was tried.',
+  second_password: 'the host wants a password after the SSH key. Open a terminal on it and enter the password once. On a server, checks use it only while that session lasts.',
   jump_chain: 'the chain of jump hosts cannot be used.',
   jump_unreachable: 'the jump host does not answer.',
   denied_address: 'this address is not allowed.',

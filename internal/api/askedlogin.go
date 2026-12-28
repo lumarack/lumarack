@@ -52,6 +52,7 @@ const (
 // again and audits every attempt.
 type SSHAsks interface {
 	OpenKey(ctx context.Context, actorID, workspaceID, hostID, profileID string, passphrase []byte) error
+	HoldPassword(ctx context.Context, actorID, workspaceID, hostID, endpointID, profileID string, password []byte) error
 }
 
 // askedLogin is a login that was typed for one connection.
@@ -170,6 +171,8 @@ func askedTicket(r *http.Request) (v string, offered, ok bool) {
 type passphraseBody struct {
 	ProfileID  string `json:"profileId"`
 	Passphrase string `json:"passphrase"`
+	// Password is what a server wants after the key (ssh-password).
+	Password string `json:"password"`
 }
 
 // String keeps a stray format verb from printing the passphrase (T10).
@@ -192,6 +195,8 @@ type typedLoginBody struct {
 	SecretType string  `json:"secretType"`
 	Secret     string  `json:"secret"`
 	Passphrase *string `json:"passphrase"`
+	// Password is what a server wants after the key.
+	Password *string `json:"password"`
 }
 
 // String keeps a stray format verb from printing the secret (T10).
@@ -222,6 +227,7 @@ func (h *askHandlers) register(rt *router) {
 	const host = "/api/workspaces/{workspace}/hosts/{host}"
 	connect := workspace(rbac.PermConnect).scopedHost("host")
 	rt.handle("POST "+host+"/ssh-key/open", connect, h.openKey)
+	rt.handle("POST "+host+"/endpoints/{endpoint}/ssh-password", connect, h.holdPassword)
 	rt.handle("POST "+host+"/endpoints/{endpoint}/typed-login", connect, h.typedLogin)
 	rt.handle("POST /api/workspaces/{workspace}/credential-profiles/inspect-key", workspace(rbac.PermManageCredentials), h.inspect)
 }
@@ -284,6 +290,51 @@ func (h *askHandlers) openKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// holdPassword keeps the password that a server wants after the key, for this
+// session (T226). The endpoint may be a jump host's.
+func (h *askHandlers) holdPassword(w http.ResponseWriter, r *http.Request) {
+	ws, hostID, epID, ok := keyPath(w, r)
+	if !ok {
+		return
+	}
+	var body passphraseBody
+	if !decodeJSONMax(w, r, &body, maxCredentialBody) {
+		return
+	}
+	if body.ProfileID == "" || len(body.ProfileID) > maxPathID {
+		writeError(w, http.StatusNotFound, msgNoProfile)
+		return
+	}
+	if h.ssh == nil {
+		h.internal(w, "keeping a second password", errors.New("no sshx service configured"))
+		return
+	}
+	if h.limited(w, r) {
+		return
+	}
+	password := []byte(body.Password)
+	defer clear(password)
+	err := h.ssh.HoldPassword(r.Context(), actor(r), ws, hostID, epID, body.ProfileID, password)
+	if errors.Is(err, credential.ErrNotAudited) || errors.Is(err, sshx.ErrNotAudited) {
+		h.logger.Error("writing audit event", "doing", "keeping a second password", "err", err)
+	}
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, credential.ErrPasswordTries):
+		w.Header().Set("Retry-After", "900")
+		writeErrorCode(w, http.StatusTooManyRequests, "rate", "Hosts refused several passwords for this login. Wait 15 minutes: more wrong ones can lock the account.")
+	case errors.Is(err, sshx.ErrNotFound):
+		writeError(w, http.StatusNotFound, msgNoProfile)
+	default:
+		if status, msg, ok := credentialRefusal(err); ok {
+			writeError(w, status, msg)
+			return
+		}
+		h.internal(w, "keeping a second password", err)
+	}
+}
+
 // typedLogin keeps a typed login for the one connection that names its ticket.
 func (h *askHandlers) typedLogin(w http.ResponseWriter, r *http.Request) {
 	ws, hostID, epID, ok := keyPath(w, r)
@@ -298,9 +349,17 @@ func (h *askHandlers) typedLogin(w http.ResponseWriter, r *http.Request) {
 		body.SecretType = string(credential.SecretPassword)
 	}
 	secret, passphrase := []byte(body.Secret), secretBytes(body.Passphrase)
+	second := secretBytes(body.Password)
 	defer clear(secret)
 	defer clear(passphrase)
+	defer clear(second)
 	c, err := credential.TypedLogin(credential.KindSSH, credential.SecretType(body.SecretType), body.Username, secret, passphrase)
+	if err == nil {
+		key := c
+		if c, err = c.WithSecond(second); err != nil {
+			key.Clear()
+		}
+	}
 	if err != nil {
 		h.keyRefused(w, "reading a typed login", err)
 		return

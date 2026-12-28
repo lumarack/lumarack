@@ -60,6 +60,21 @@ func TypedLogin(k Kind, t SecretType, username string, secret, passphrase []byte
 	return Credential{Username: username, SecretType: t, Secret: checked}, nil
 }
 
+// WithSecond adds the password that a server wants after the key.
+func (c Credential) WithSecond(password []byte) (Credential, error) {
+	if len(password) == 0 {
+		return c, nil
+	}
+	if c.SecretType != SecretPrivateKey {
+		return Credential{}, ErrInvalidKind
+	}
+	if !validPassword(password) {
+		return Credential{}, ErrInvalidPassword
+	}
+	c.Second = bytes.Clone(password)
+	return c, nil
+}
+
 // checkSecret validates a secret of type t. Its errors are constants that
 // never quote the secret. It returns the form to store: a password as
 // given, a private key re-encoded canonically (see canonicalPrivateKey).

@@ -60,7 +60,7 @@ async function show(code: string, routes: Record<string, Reply | Reply[]> = {}, 
   asks.forEach((ask, i) =>
     render(Harness, {
       context: apiContext(api),
-      props: { admin, ask, code, message: 'The host refused this login.', key_: code === 'key_locked' ? { id: `p1-${code}`, name: 'ops <b>key</b>' } : undefined, onRetry: retries[i] },
+      props: { admin, ask, code, message: 'The host refused this login.', key_: code === 'key_locked' || code === 'second_password' ? { id: `p1-${code}`, name: 'ops <b>key</b>', ...(code === 'second_password' ? { at: 'jump-ep' } : {}) } : undefined, onRetry: retries[i] },
     }),
   );
   return { server, asks, retries };
@@ -82,6 +82,45 @@ describe('a locked key', () => {
     await waitFor(() => retries.forEach((r) => expect(r).toHaveBeenCalledTimes(1)));
     expect(server.bodyOf('POST', open)).toEqual({ profileId: 'p1-key_locked', passphrase: 'right-pass' });
     expect(document.body.innerHTML).not.toContain('right-pass');
+  });
+});
+
+describe('a password after the key', () => {
+  it('is typed once for every pane, for the endpoint that asked', async () => {
+    const hold = `${ws}/hosts/h1/endpoints/jump-ep/ssh-password`;
+    const { server, retries } = await show('second_password', { [`POST ${hold}`]: { status: 204 } }, { panes: 2 });
+    await click('Connect');
+    expect(await screen.findByText('Enter the password.')).toBeInTheDocument();
+    await input('Password after the key “ops <b>key</b>”', 'login-pw');
+    await click('Connect');
+    await waitFor(() => retries.forEach((r) => expect(r).toHaveBeenCalledTimes(1)));
+    expect(server.bodyOf('POST', hold)).toEqual({ profileId: 'p1-second_password', password: 'login-pw' });
+    expect(server.writes()).toHaveLength(1);
+    expect(document.body.innerHTML).not.toContain('login-pw');
+  });
+
+  it('goes with a typed key, and is kept but not stored when that is saved', async () => {
+    const login = `${ws}/hosts/h1/login`;
+    const hold = `${ws}/hosts/h1/endpoints/e1/ssh-password`;
+    const inspect = `${ws}/credential-profiles/inspect-key`;
+    const { server, asks, retries } = await show('login_second', {
+      [`POST ${inspect}`]: { status: 200, body: { format: 'openssh', type: 'ssh-ed25519', bits: 256, fingerprint: 'SHA256:k', comment: '', locked: false, opened: true } },
+      [`POST ${typed}`]: { status: 200, body: { ticket } },
+      [`PUT ${login}`]: saved,
+      [`POST ${hold}`]: { status: 204 },
+    });
+    await input('User name', 'root');
+    await fireEvent.change(screen.getByLabelText('Log in with'), { target: { value: 'paste' } });
+    await fireEvent.click(screen.getByLabelText('Save for this host'));
+    await input('Private key', 'KEY');
+    await screen.findByText(/SHA256:k/);
+    await input('Password after the key, if the server wants one', 'login-pw');
+    await click('Connect');
+    await waitFor(() => expect(retries[0]).toHaveBeenCalledWith(ticket));
+    expect(server.bodyOf('POST', typed)).toEqual({ username: 'root', secretType: 'private_key', secret: 'KEY', password: 'login-pw' });
+    expect(await asks[0].connected()).toBe('The login is saved for web-01.');
+    expect(JSON.stringify(server.bodyOf('PUT', login))).not.toContain('login-pw');
+    expect(server.bodyOf('POST', hold)).toEqual({ profileId: 'p9', password: 'login-pw' });
   });
 });
 

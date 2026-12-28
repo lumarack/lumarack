@@ -568,8 +568,8 @@ func (h *sftpHandlers) fail(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "60")
 	}
 	out := map[string]string{"error": msg, "code": code}
-	if id, name := lockedKeyOf(err); id != "" {
-		out["profileId"], out["profile"] = id, name
+	if id, name, at := lockedKeyOf(err); id != "" {
+		out["profileId"], out["profile"], out["at"] = id, name, at
 	}
 	writeJSON(w, status, out)
 }
@@ -644,7 +644,7 @@ func sftpRefusal(err error) (status int, code, msg string) {
 	}
 	code, msg = terminalRefusal(err)
 	switch code {
-	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential", "jump_no_credential", "new_address", "key_locked", "login_ticket", "login_stored":
+	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential", "jump_no_credential", "new_address", "key_locked", "second_password", "login_second", "login_ticket", "login_stored":
 		return http.StatusConflict, code, msg
 	case "unreachable", "handshake", "auth_method", "login_method", "algorithms", "auth_failed", "jump_auth_failed", "login_refused":
 		return http.StatusBadGateway, code, msg

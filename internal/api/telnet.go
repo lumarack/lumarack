@@ -260,6 +260,8 @@ func telnetRefusal(err error) (status int, code, msg string) {
 		return http.StatusConflict, code, msgJumpChain
 	case "jump_key_locked":
 		return http.StatusConflict, code, "The jump host's SSH key is locked. Open a terminal on the jump host and enter the passphrase once."
+	case "jump_second_password":
+		return http.StatusConflict, code, "The jump host wants a password after the SSH key. Open a terminal on the jump host and enter it once."
 	case "jump_no_credential":
 		return http.StatusConflict, code, msgNoJumpCred
 	case "jump_new_address":

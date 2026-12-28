@@ -1,8 +1,9 @@
 <!--
   Asks, in the pane that connects, for what the connection lacks (R0.19): the
-  passphrase of a locked key, a login, or a look at a host key nobody has
+  passphrase of a locked key, the password a server wants after the key, a
+  login, or a look at a host key nobody has
   confirmed. It never connects by itself except after another pane opened the
-  same key.
+  same key or typed that password.
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
@@ -18,7 +19,7 @@
     ask: SshAsk;
     code: string;
     message: string;
-    /** The locked key, for key_locked. */
+    /** The key, for key_locked and second_password. */
     key_?: LockedKey;
     /** The pane is in front and has the keyboard. */
     focused?: boolean;
@@ -38,6 +39,7 @@
   const admin = untrack(() => getChangeLogin()?.can(place.workspace) ?? false);
 
   let passphrase = $state('');
+  let password = $state('');
   let draft = $state(emptyDraft());
   let keep = $state<Keep>('once');
   let inFolder = $state(false);
@@ -46,7 +48,7 @@
   let error = $state('');
   let busy = $state(false);
   let form = $state<HTMLFormElement>();
-  const asksLogin = $derived(code === 'no_credential' || code === 'login_refused' || code === 'login_ticket' || code === 'login_method');
+  const asksLogin = $derived(code === 'no_credential' || code === 'login_second' || code === 'login_refused' || code === 'login_ticket' || code === 'login_method');
   const waiting = $derived(hostKey?.state === 'pending' && !hostKey.chainChanged ? hostKey.pending : null);
 
   // Many panes may wait for one key: whoever is asked first opens it for all.
@@ -63,6 +65,7 @@
     if (code === 'host_key_unconfirmed') void readKey();
     return () => {
       passphrase = '';
+      password = '';
       forgetSecret(draft);
     };
   });
@@ -89,6 +92,17 @@
       const typed = passphrase;
       passphrase = '';
       return ask.open(key_.id, typed);
+    });
+  };
+
+  const second = (e: SubmitEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      if (!key_) return '';
+      if (!password) return 'Enter the password.';
+      const typed = password;
+      password = '';
+      return ask.hold(key_.id, key_.at ?? place.endpointId, typed);
     });
   };
 
@@ -129,6 +143,23 @@
         <Button onclick={() => onRetry()}>{again}</Button>
       </div>
     </form>
+  {:else if code === 'second_password' && key_}
+    <form bind:this={form} class="lr-dialog__form" onsubmit={second}>
+      <p class="small" role="alert">{message}</p>
+      <div class="lr-field">
+        <label class="lr-field__label" for="{uid}-second">Password after the key “{key_.name}”</label>
+        <input {...noManager} id="{uid}-second" class="lr-input" type="password" autocomplete="off" aria-describedby="{uid}-second-help" bind:value={password} />
+        <p id="{uid}-second-help" class="lr-field__help">
+          It is the password of your user on the server, not the passphrase of the key. Lumarack remembers it until you lock or close it, or log out, and
+          never stores it.
+        </p>
+      </div>
+      {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+      <div class="row">
+        <Button type="submit" variant="primary" disabled={busy}>Connect</Button>
+        <Button onclick={() => onRetry()}>{again}</Button>
+      </div>
+    </form>
   {:else if code === 'host_key_unconfirmed'}
     <p class="small" role="alert">
       {waiting ? `Lumarack has not connected to ${place.hostName} before. Nothing was sent to it yet.` : message}
@@ -164,6 +195,12 @@
         {code === 'no_credential' ? `No SSH login is stored for ${place.hostName}. Its host key is the confirmed one.` : message}
       </p>
       <LoginFields workspace={place.workspace} kind="ssh" bind:draft once={keep === 'once'} />
+      {#if draft.secretType === 'private_key'}
+        <div class="lr-field">
+          <label class="lr-field__label" for="{uid}-after">Password after the key, if the server wants one</label>
+          <input {...noManager} id="{uid}-after" class="lr-input" type="password" autocomplete="off" bind:value={draft.second} />
+        </div>
+      {/if}
       {#if admin}
         <fieldset>
           <legend class="lr-field__label">Use it</legend>

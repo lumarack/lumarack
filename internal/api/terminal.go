@@ -64,17 +64,23 @@ type terminalError struct {
 	Type    string `json:"type"` // "error"
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// The key whose passphrase is asked for (key_locked).
+	// The login whose passphrase (key_locked) or second password
+	// (second_password) is asked for, and for the latter the endpoint.
 	ProfileID string `json:"profileId,omitempty"`
 	Profile   string `json:"profile,omitempty"`
+	At        string `json:"at,omitempty"`
 }
 
-// lockedKeyOf names the key whose passphrase err asks for.
-func lockedKeyOf(err error) (profileID, name string) {
+// lockedKeyOf names the login that err asks something for: the passphrase of
+// its key, or the password that the server of endpoint at wants after it.
+func lockedKeyOf(err error) (profileID, name, at string) {
 	if e, ok := errors.AsType[*sshx.KeyLockedError](err); ok {
-		return e.ProfileID, e.Name
+		return e.ProfileID, e.Name, ""
 	}
-	return "", ""
+	if e, ok := errors.AsType[*sshx.SecondPasswordError](err); ok && e.ProfileID != "" {
+		return e.ProfileID, e.Name, e.EndpointID
+	}
+	return "", "", ""
 }
 
 var errTerminalLimit = errors.New("terminal limit")
@@ -282,7 +288,7 @@ func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, cod
 // refuseFor is refuse, naming the locked key that err asks for.
 func (h *terminalHandlers) refuseFor(ctx context.Context, conn *websocket.Conn, code, msg string, err error) {
 	e := terminalError{Code: code, Message: msg}
-	e.ProfileID, e.Profile = lockedKeyOf(err)
+	e.ProfileID, e.Profile, e.At = lockedKeyOf(err)
 	h.refuseWith(ctx, conn, e)
 }
 
@@ -509,6 +515,8 @@ func terminalRefusal(err error) (code, msg string) {
 	switch {
 	case errors.Is(err, sshx.ErrKeyLocked):
 		return "key_locked", "The SSH key for this host, or for a jump host in front of it, is locked. Enter its passphrase once in a terminal of this host."
+	case errors.Is(err, sshx.ErrPasswordNeeded):
+		return passwordNeeded(err)
 	case errors.Is(err, sshx.ErrLoginStored):
 		return "login_stored", "Somebody saved a login for this host meanwhile. What you typed was not used. Connect again to use the saved one."
 	case errors.Is(err, errLoginRefused):
@@ -561,6 +569,18 @@ func terminalRefusal(err error) (code, msg string) {
 	return "internal", "Something went wrong on the server. Check the server log."
 }
 
+// passwordNeeded says which password a server wants after the key.
+func passwordNeeded(err error) (code, msg string) {
+	e, ok := errors.AsType[*sshx.SecondPasswordError](err)
+	switch {
+	case ok && e.ProfileID == "":
+		return "login_second", "The host took the key and wants a password as well. Enter both."
+	case ok && e.Refused:
+		return "second_password", "The host took the key but did not accept the password."
+	}
+	return "second_password", "The host, or a jump host in front of it, took the key and wants a password as well."
+}
+
 // refusedWhy adds what is known about a refused login: never a secret, and
 // nothing the host wrote.
 func refusedWhy(err error) string {
@@ -569,7 +589,9 @@ func refusedWhy(err error) string {
 	case !ok:
 		return ""
 	case r.SecondStep:
-		return " It accepted the first step but wants a second one, such as a code or a password as well. Lumarack cannot answer that yet."
+		return " It accepted the first step but wants something else as well, such as a code. Lumarack cannot answer that yet."
+	case r.Password:
+		return " It took the key but refused the password."
 	case r.Lost:
 		return " It ended the connection after the login was sent."
 	case r.Key != "":

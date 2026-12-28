@@ -873,6 +873,7 @@ var uncheckedWords = map[string]string{
 	"login_stopped":        "the host is not checked: its saved login was refused on other hosts",
 	"no_login":             "the host could not be checked: it has no saved login",
 	"key_locked":           "the host could not be checked: nobody has entered the passphrase of its SSH key",
+	"second_password":      "the host could not be checked: it wants a password after the SSH key, and nobody has entered it",
 	"jump_chain":           "the host could not be checked: its chain of jump hosts cannot be used",
 	"jump_unreachable":     "the host could not be checked: its jump host does not answer",
 	"denied_address":       "the host could not be checked: its address is not allowed",
@@ -892,7 +893,7 @@ func whyNot(err error) string {
 		word string
 	}{
 		{sshx.ErrHostKeyChanged, "host_key_changed"}, {sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrCheckKey, "host_key_changed"},
-		{credential.ErrNewAddress, "new_address"}, {sshx.ErrAuthFailed, "login_refused"}, {sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrNoCredential, "no_login"}, {sshx.ErrJumpChain, "jump_chain"},
+		{credential.ErrNewAddress, "new_address"}, {sshx.ErrAuthFailed, "login_refused"}, {sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrPasswordNeeded, "second_password"}, {sshx.ErrNoCredential, "no_login"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"}, {sshx.ErrHandshake, "handshake"}, {sshx.ErrSealed, "sealed"},
 		{sshx.ErrPinRevoked, "host_key_unconfirmed"}, {sshx.ErrNotFound, "not_allowed"}, {rbac.ErrForbidden, "not_allowed"}, {rbac.ErrNotMember, "not_allowed"},
 		{sshx.ErrExecTimeout, "timeout"}, {context.DeadlineExceeded, "timeout"}, {sshx.ErrToolOutput, "not_understood"}, {sshx.ErrExecTooLarge, "not_understood"},

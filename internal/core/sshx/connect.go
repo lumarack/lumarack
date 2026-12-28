@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -448,6 +449,8 @@ type RefusedError struct {
 	User, Key string
 	// SecondStep: the server took the login and wants another one as well.
 	SecondStep bool
+	// Password: it took the key, but refused the password after it.
+	Password bool
 	// Lost: the connection ended before the server said yes or no.
 	Lost bool
 }
@@ -533,7 +536,7 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		}
 		kc := &keyCheck{pinned: p.pinned}
 		a := &hopAuth{s: s, ctx: ctx, actorID: actorID, workspaceID: workspaceID, forHostID: forHostID,
-			profileID: h.profile.ID, profile: h.profile.Name, typed: h.typed, missing: h.missing, user: h.user, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
+			profileID: h.profile.ID, profile: h.profile.Name, typed: h.typed, missing: h.missing, user: h.user, hopEndpoint: h.ep.ID, saved: h.profile, kc: kc, address: h.ep.Address, port: h.ep.Port, turn: h.turn, login: h.account()}
 		if i == 0 {
 			a.endpoint = h.ep.ID
 		}
@@ -553,9 +556,13 @@ func (s *Service) dialChain(ctx context.Context, actorID, workspaceID, forHostID
 		if i > 0 {
 			stuck = append(stuck, clients[0])
 		}
+		a.until = time.Now().Add(HandshakeTimeout)
 		c, herr := handshake(ctx, conn, dialed, cfg, stuck...)
 		a.clear()
 		h.used = a.used
+		if a.secondDone != nil {
+			a.secondKept = a.secondDone(herr == nil || a.secondTaken, a.passwordRefused(herr))
+		}
 		if a.done != nil {
 			a.done(herr == nil, herr != nil && errors.Is(a.failure(kc, herr), ErrAuthFailed))
 		}
@@ -612,6 +619,15 @@ type hopAuth struct {
 	asked                                      bool // the server was let ask for the password
 	partial                                    bool // the server took the login and wants another one as well
 	user, print                                string
+	hopEndpoint                                string // the endpoint's ID, also behind a jump host
+	saved                                      credential.Profile
+	second                                     bool // it was let ask for a password after the key
+	more                                       bool // and then wants yet another step
+	secondDone                                 func(accepted, refused bool) (kept bool)
+	secondKept                                 bool // the password is still held
+	secondRefused                              bool
+	secondTaken                                bool      // the server took it, and wants more
+	until                                      time.Time // the handshake's end
 	kc                                         *keyCheck
 	address                                    string
 	port                                       int
@@ -635,8 +651,11 @@ func (a *hopAuth) methods(t credential.SecretType) []ssh.AuthMethod {
 // takes a password in answer to a question and in no other way, as PAM setups
 // do. It is tried once, and a password that was sent is never sent again.
 func (a *hopAuth) next(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-	a.partial = a.partial || len(c.PartialSuccessMethods) > 0
-	if a.key || a.used || a.asked || a.err != nil || len(c.PartialSuccessMethods) > 0 ||
+	if len(c.PartialSuccessMethods) > 0 {
+		a.partial = true
+		return a.nextAfterKey(c)
+	}
+	if a.key || a.used || a.asked || a.err != nil ||
 		slices.Contains(c.AllowedMethods, "password") || !slices.Contains(c.AllowedMethods, "keyboard-interactive") {
 		return nil, nil
 	}
@@ -651,6 +670,94 @@ var otherQuestion = regexp.MustCompile(`(?i)\b(code|token|otp|totp|one-time|veri
 // loginName matches the user@host that some servers put into the question.
 var loginName = regexp.MustCompile(`\S+@\S+`)
 
+// nextAfterKey answers a server that took the key and wants a password as
+// well (T226): one that was typed, once.
+func (a *hopAuth) nextAfterKey(c *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	plain := slices.Contains(c.AllowedMethods, "password")
+	if len(c.PartialSuccessMethods) > 1 {
+		a.more, a.secondTaken = true, a.secondDone != nil
+	}
+	if a.second && !a.more {
+		// It asks again. A server may list the key again as well, which is not
+		// to be offered twice.
+		a.secondRefused = a.secondDone != nil
+		return nil, errAuthOnce
+	}
+	if !a.key || a.second || a.err != nil || len(c.PartialSuccessMethods) > 1 ||
+		!plain && !slices.Contains(c.AllowedMethods, "keyboard-interactive") {
+		return nil, nil
+	}
+	a.second = true
+	if plain {
+		p, err := a.secondPassword()
+		if err != nil {
+			return nil, err
+		}
+		return ssh.Password(p), nil
+	}
+	return ssh.KeyboardInteractive(func(_, _ string, questions []string, echos []bool) ([]string, error) {
+		switch {
+		case len(questions) == 0:
+			return nil, nil
+		case a.secondDone != nil || !asksPassword(questions, echos):
+			a.more = true
+			return nil, errAuthOnce // a code, say: nothing Lumarack has
+		}
+		p, err := a.secondPassword()
+		if err != nil {
+			return nil, err
+		}
+		return []string{p}, nil
+	}), nil
+}
+
+// secondPassword returns the password to send after the key.
+func (a *hopAuth) secondPassword() (string, error) {
+	if a.kc.seen == nil || a.kc.result != nil {
+		a.err = ErrHostKeyUnconfirmed
+		return "", a.err
+	}
+	if a.typed != nil {
+		if len(a.typed.Second) == 0 {
+			a.err = a.needsPassword(false)
+			return "", a.err
+		}
+		a.secondDone = func(bool, bool) bool { return false }
+		return string(a.typed.Second), nil
+	}
+	// It may wait for another connection that tries the same password first.
+	ctx, cancel := context.WithDeadline(a.ctx, a.until)
+	defer cancel()
+	b, done, ok := a.s.creds.SecondPassword(ctx, a.actorID, a.saved,
+		credential.PasswordPlace{User: a.user, Confirmed: a.kc.pinned.At, Address: credential.Address{Host: a.address, Port: a.port, Key: ssh.FingerprintSHA256(a.kc.seen), Endpoint: a.hopEndpoint}})
+	if !ok && ctx.Err() != nil {
+		a.err = ErrHandshake // the time is up, perhaps while another one tried it
+		return "", a.err
+	}
+	if !ok {
+		a.err = a.needsPassword(false)
+		return "", a.err
+	}
+	a.secondDone = done
+	defer clear(b)
+	return string(b), nil
+}
+
+// passwordRefused says that the server refused the password after the key.
+func (a *hopAuth) passwordRefused(err error) bool {
+	return a.secondDone != nil && !a.more && err != nil && (a.secondRefused || refusedLogin(err))
+}
+
+func (a *hopAuth) needsPassword(refused bool) error {
+	return &SecondPasswordError{ProfileID: a.profileID, Name: a.profile, EndpointID: a.hopEndpoint, Refused: refused}
+}
+
+// asksPassword says that a server asks one hidden question, and not clearly
+// for something else than the password.
+func asksPassword(questions []string, echos []bool) bool {
+	return len(questions) == 1 && !echos[0] && !otherQuestion.MatchString(loginName.ReplaceAllString(questions[0], ""))
+}
+
 // interactive answers one hidden question with the password. Anything else,
 // such as a question for a code as well, gets no answer.
 func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]string, error) {
@@ -664,7 +771,7 @@ func (a *hopAuth) interactive(_, _ string, questions []string, echos []bool) ([]
 		a.err = ErrNoCredential
 		return nil, a.err
 	}
-	if len(questions) != 1 || echos[0] || otherQuestion.MatchString(loginName.ReplaceAllString(questions[0], "")) {
+	if !asksPassword(questions, echos) {
 		a.err = ErrNoPassword
 		return nil, a.err
 	}
@@ -698,7 +805,7 @@ func (a *hopAuth) credential() (credential.Credential, error) {
 	if a.typed != nil {
 		// A copy: the caller clears what the handshake used.
 		c := *a.typed
-		c.Secret = bytes.Clone(c.Secret)
+		c.Secret, c.Second = bytes.Clone(c.Secret), nil
 		return c, nil
 	}
 	c, err := a.s.creds.UseForHost(a.ctx, a.actorID, a.workspaceID, a.forHostID, a.profileID, credential.KindSSH,
@@ -802,8 +909,11 @@ func (a *hopAuth) failure(kc *keyCheck, err error) error {
 		return kc.result
 	case a.err != nil:
 		return a.err
+	case a.typed == nil && a.secondDone != nil && !a.more && !a.secondKept:
+		return a.needsPassword(true)
 	case a.used:
-		return &RefusedError{User: a.user, Key: a.print, SecondStep: a.partial, Lost: err != nil && !a.partial && !refusedLogin(err)}
+		step := a.partial && (a.secondDone == nil || a.more)
+		return &RefusedError{User: a.user, Key: a.print, SecondStep: step, Password: a.passwordRefused(err), Lost: err != nil && !step && !a.passwordRefused(err) && !refusedLogin(err)}
 	case a.missing:
 		// The server does not even take the kind of login that stood in for
 		// the missing one, such as a server that wants a key.

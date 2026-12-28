@@ -5,13 +5,13 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { errorText, type Api } from '../api';
 import { setHostLogin, type LoginInput } from '../workspace/api';
-import { openKey, typedLogin } from './api';
+import { holdPassword, openKey, typedLogin } from './api';
 import { draftError, forgetSecret, loginInput, noPassphrase, type LoginDraft } from './login';
 
 /** Codes this can ask about; the pane shows its own text for any other. */
-export const askCodes = ['key_locked', 'no_credential', 'login_refused', 'login_ticket', 'login_method', 'host_key_unconfirmed'];
+export const askCodes = ['key_locked', 'second_password', 'no_credential', 'login_second', 'login_refused', 'login_ticket', 'login_method', 'host_key_unconfirmed'];
 
-/** How often each stored key was opened here: every pane that waits for one goes on at once. */
+/** How often each stored key was opened, or the password after it typed, here: every pane that waits for one goes on at once. */
 const opened = new SvelteMap<string, number>();
 export const openings = (profileId: string) => opened.get(profileId) ?? 0;
 
@@ -28,7 +28,7 @@ export class SshAsk {
   #api: Api;
   readonly place: AskPlace;
   /** Waits until the login worked. Held in memory only, and forgotten either way. */
-  #save: { input: LoginInput; keep: Keep } | null = null;
+  #save: { input: LoginInput; keep: Keep; second: string } | null = null;
 
   constructor(api: Api, place: AskPlace) {
     this.#api = api;
@@ -39,6 +39,15 @@ export class SshAsk {
   async open(profileId: string, passphrase: string): Promise<string> {
     const { workspace, hostId } = this.place;
     const res = await openKey(this.#api, workspace, hostId, profileId, passphrase);
+    if (!res.ok) return errorText(res);
+    opened.set(profileId, openings(profileId) + 1);
+    return '';
+  }
+
+  /** Keeps the password that the server at endpoint at wants after the key; the answer is why not. */
+  async hold(profileId: string, at: string, password: string): Promise<string> {
+    const { workspace, hostId } = this.place;
+    const res = await holdPassword(this.#api, workspace, hostId, at, profileId, password);
     if (!res.ok) return errorText(res);
     opened.set(profileId, openings(profileId) + 1);
     return '';
@@ -56,9 +65,10 @@ export class SshAsk {
       secretType: draft.secretType,
       secret: draft.secret,
       ...(isKey && draft.passphrase ? { passphrase: draft.passphrase } : {}),
+      ...(isKey && draft.second ? { password: draft.second } : {}),
     });
     if (!res.ok) return { error: errorText(res) };
-    this.#save = input && { input, keep };
+    this.#save = input && { input, keep, second: isKey ? draft.second : '' };
     forgetSecret(draft);
     return { ticket: res.data };
   }
@@ -79,6 +89,7 @@ export class SshAsk {
     const id = res.data.resolved.ssh_credential_profile?.value;
     // The passphrase was typed a moment ago: it is not asked for again.
     if (save.input.keepLocked && save.input.passphrase && typeof id === 'string') await this.open(id, save.input.passphrase);
+    if (save.second && typeof id === 'string') await this.hold(id, this.place.endpointId, save.second);
     return save.keep === 'folder' ? 'The login is saved for the folder.' : `The login is saved for ${hostName}.`;
   }
 }

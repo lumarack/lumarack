@@ -355,6 +355,8 @@ func testResult(err error) (loginTestJSON, bool) {
 	switch {
 	case err == nil:
 		return loginTestJSON{loginAccepted, "The login works."}, true
+	case errors.Is(err, sshx.ErrPasswordNeeded):
+		return loginTestJSON{loginAccepted, "The host takes the key, and wants a password as well. Lumarack asks for it when you connect."}, true
 	case refusedTest(err):
 		return loginTestJSON{loginRefused, "The device refused this login. It was tried once."}, true
 	case errors.Is(err, sshx.ErrUnasked), errors.Is(err, redfish.ErrUnasked), errors.Is(err, remotex.ErrUnasked):

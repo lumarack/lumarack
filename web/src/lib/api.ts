@@ -89,16 +89,19 @@ export type ApiError =
   | { kind: 'throttled'; status: 429; message: string; code?: string; retryAfter: number | null }
   | { kind: 'error'; status: number; message: string; code?: string; line?: number; column?: number; key?: LockedKey };
 
-/** The stored SSH key whose passphrase a connection asks for (key_locked). */
+/** The stored SSH key whose passphrase (key_locked), or the password after it (second_password), a connection asks for. */
 export interface LockedKey {
   id: string;
   name: string;
+  /** The endpoint that wants the password: the host's, or a jump host's. */
+  at?: string;
 }
 
 export function lockedKeyOf(data: unknown): LockedKey | undefined {
   if (!data || typeof data !== 'object') return undefined;
-  const { profileId, profile } = data as { profileId?: unknown; profile?: unknown };
-  return typeof profileId === 'string' && profileId && typeof profile === 'string' ? { id: profileId.slice(0, 64), name: profile.slice(0, 128) } : undefined;
+  const { profileId, profile, at } = data as { profileId?: unknown; profile?: unknown; at?: unknown };
+  if (typeof profileId !== 'string' || !profileId || typeof profile !== 'string') return undefined;
+  return { id: profileId.slice(0, 64), name: profile.slice(0, 128), ...(typeof at === 'string' && at ? { at: at.slice(0, 64) } : {}) };
 }
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | ({ ok: false } & ApiError);
