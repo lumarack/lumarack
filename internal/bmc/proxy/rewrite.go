@@ -50,7 +50,7 @@ var passDown = []string{"Content-Type", "Content-Disposition", "Content-Range", 
 // spelled are headers whose spelling a card minds, by the one Go gives them:
 // the page of a Supermicro sends its token under exactly these names, and Go
 // changes them on the way.
-var spelled = map[string]string{"Csrf_token": "CSRF_TOKEN", "Csrf-Token": "CSRF-TOKEN"}
+var spelled = map[string]string{"Csrf_token": "CSRF_TOKEN", "Csrf-Token": "CSRF-TOKEN"} // #nosec G101 -- header names
 
 // upHeader rebuilds the browser's request headers for the BMC at
 // bmcOrigin (https://<address>[:port]); proxyOrigin is this proxy host's

@@ -752,6 +752,23 @@ func (u *upstream) usable() (*drivers.Auth, bool) {
 	return u.e.auth, true
 }
 
+// putHeaders puts the session's headers in place of what the browser sent under
+// the same name. A name with the other of "-" and "_" is the same one: many
+// cards do not tell them apart, and would read the placeholder.
+func putHeaders(h http.Header, auth *drivers.Auth) {
+	same := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "-")) }
+	for k := range auth.Headers {
+		for sent := range h {
+			if same(sent) == same(k) {
+				delete(h, sent)
+			}
+		}
+	}
+	for k, v := range auth.Headers {
+		h[k] = append([]string(nil), v...)
+	}
+}
+
 // RoundTrip implements proxy.Upstream.
 func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
 	auth, ok := u.usable()
@@ -761,9 +778,7 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		}
 		return nil, proxy.ErrUpstreamEnded
 	}
-	for k, v := range auth.Headers {
-		r.Header[k] = append([]string(nil), v...)
-	}
+	putHeaders(r.Header, auth)
 	if err := u.putKey(r, auth); err != nil {
 		return nil, err
 	}
@@ -842,9 +857,7 @@ func (u *upstream) DialWebSocket(ctx context.Context, r *http.Request) (*websock
 		return nil, nil, proxy.ErrUpstreamEnded
 	}
 	h := r.Header.Clone()
-	for k, v := range auth.Headers {
-		h[k] = append([]string(nil), v...)
-	}
+	putHeaders(h, auth)
 	protocols := proxy.OfferedProtocols(h)
 	h.Del("Sec-WebSocket-Protocol")
 	c, resp, err := websocket.Dial(ctx, r.URL.String(), &websocket.DialOptions{HTTPClient: u.c, HTTPHeader: h,

@@ -409,6 +409,11 @@ func TestCardDetails(t *testing.T) {
 		if rec := e.ask(t, a, "POST", "/cgi/op.cgi", "op=x", "CSRF_TOKEN", "lumarack"); rec.Body.String() != "page" {
 			t.Errorf("post = %d %s", rec.Code, rec.Body)
 		}
+		h := http.Header{"CSRF-TOKEN": {"lumarack"}, "Csrf_token": {"lumarack"}, "X-Other": {"1"}}
+		putHeaders(h, &drivers.Auth{Headers: http.Header{"CSRF_TOKEN": {"real"}}})
+		if len(h) != 2 || len(h["CSRF_TOKEN"]) != 1 || h["CSRF_TOKEN"][0] != "real" { //nolint:staticcheck // SA1008: the exact spelling is the point
+			t.Errorf("headers %v", h)
+		}
 	})
 }
 

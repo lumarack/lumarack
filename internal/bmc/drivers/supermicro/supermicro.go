@@ -235,7 +235,7 @@ func (Driver) KeepAlive(ctx context.Context, c *http.Client, t drivers.Target, a
 	case r.Status == http.StatusUnauthorized, r.Status >= 300 && r.Status < 400, bytes.Contains(r.Body, []byte(pathLogin)),
 		!token.Match(r.Body) && toStart.Match(r.Body):
 		return drivers.ErrSessionGone
-	case r.Status != http.StatusOK, len(a.Headers["CSRF_TOKEN"])+len(a.Headers["CSRF-TOKEN"]) > 0 && !token.Match(r.Body):
+	case r.Status != http.StatusOK, len(a.Headers["CSRF_TOKEN"])+len(a.Headers["CSRF-TOKEN"]) > 0 && !token.Match(r.Body): //nolint:staticcheck // SA1008: stored under the page's own spelling
 		return drivers.ErrBMC
 	}
 	if a.Ref == "" {
