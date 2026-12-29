@@ -102,7 +102,7 @@
       ticket = res.data;
     }
     if (gone || !screen) return;
-    session = new VncSession(api.vncSocket(path, confirmProd, ticket, stored), screen, RFB);
+    session = new VncSession(api.vncSocket(path, confirmProd, ticket, stored ? 'password=stored' : ''), screen, RFB);
   }
 
   const failed = () => {

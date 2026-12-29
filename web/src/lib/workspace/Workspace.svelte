@@ -604,14 +604,14 @@
   function openRdp(hostId: string, endpointId: string) {
     if (current && canConnect) rdp = { ws: current.id, hostId, endpointId };
   }
-  /** A VNC pane or the Remote Desktop dialog, from the detail panel or the palette. */
+  /** A VNC or Remote Desktop pane, or the dialog of this computer's own client when that is the setting (R0.20A). */
   function openRemote(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
-    if (e.kind === 'vnc') openTerminal(h, environment, e, 'vnc');
-    else if (e.kind === 'rdp') openRdp(h.id, e.id);
+    if (e.kind === 'rdp' && settings.rdpOpen === 'client') openRdp(h.id, e.id);
+    else if (isRemoteKind(e.kind)) openTerminal(h, environment, e, e.kind);
   }
-  /** A VNC screen cannot move: it closes here and opens, disconnected, in another window. */
+  /** A VNC or RDP screen cannot move: it closes here and opens, disconnected, in another window. */
   async function vncWindow(p: Pane) {
-    const saved = [{ root: { pane: { host: p.hostId, endpoint: p.endpointId, kind: 'vnc' as const } } }];
+    const saved = [{ root: { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind === 'rdp' ? ('rdp' as const) : ('vnc' as const) } } }];
     const opened = await (desktop
       ? (windows as DesktopWindows).openRestored(p.workspace, saved)
       : (windows as MainWindows).openRestored(p.workspace, saved));
@@ -747,7 +747,7 @@
     tabs.notice = '';
     const refs = h.endpoints ?? [];
     const onlyRemote = !refs.some((e) => e.kind === 'ssh' || isPanelKind(e.kind));
-    const pane = wish ? undefined : (paneOf(h.id) ?? (onlyRemote ? paneOf(h.id, 'vnc') : undefined));
+    const pane = wish ? undefined : (paneOf(h.id) ?? (onlyRemote ? (paneOf(h.id, 'vnc') ?? paneOf(h.id, 'rdp')) : undefined));
     if (pane) {
       wanted = '';
       return showPane(pane);
@@ -806,8 +806,8 @@
       return;
     }
     drop();
-    if (kind === 'rdp') openRdp(h.id, e.id);
-    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'vnc' || kind === 'tools' ? kind : 'terminal');
+    if (isRemoteKind(e.kind)) openRemote({ id: h.id, name: host.name }, environment, e);
+    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'tools' ? kind : 'terminal');
   }
 
   /** What opens a host by itself, of the endpoints it has. */
@@ -1236,7 +1236,7 @@
     };
     const open = new Map<string, Host>();
     for (const p of tabs.panes) {
-      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'tools' && p.kind !== 'vnc')) continue;
+      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'tools' && p.kind !== 'vnc' && p.kind !== 'rdp')) continue;
       const h = known.get(p.hostId) ?? ({ id: p.hostId, name: p.hostName, folderId: null } as Host);
       // The pane read the environment when it opened: newer than the tree's row.
       open.set(h.id, { ...h, environment: p.environment } as Host);
@@ -1301,7 +1301,7 @@
     for (const q of tabs.panes) if (q.workspace === workspace && q.hostId === hostId) q.environment = now;
     // A Telnet pane names a Telnet target, which the server checks when it connects.
     if (kind === 'telnet') return { ...target, hostName: name, environment: now, kind };
-    const e = detail.data.endpoints.find((x) => x.id === endpointId && x.kind === (kind === 'vnc' ? 'vnc' : 'ssh'));
+    const e = detail.data.endpoints.find((x) => x.id === endpointId && x.kind === (kind === 'vnc' || kind === 'rdp' ? kind : 'ssh'));
     if (!e) return `That endpoint of ${name} is gone.`;
     return { ...target, hostName: name, environment: now, endpoint: addr(e), kind };
   }
@@ -1448,10 +1448,10 @@
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
     // An empty pane has no host to split onto (R0.10).
     if (p.kind === 'serial' || p.kind === 'empty') return;
-    // A split of a VNC pane opens the same screen again (R0.11); the new pane
+    // A split of a VNC or RDP pane opens the same screen again (R0.11); the new pane
     // reads the environment and asks on prod itself.
-    if (p.kind === 'vnc') {
-      tabs.split(p.id, edge, p, 'vnc');
+    if (p.kind === 'vnc' || p.kind === 'rdp') {
+      tabs.split(p.id, edge, p, p.kind);
       return;
     }
     // A split of a local pane opens the same shell of this computer again (R0.11).
@@ -2776,6 +2776,7 @@
         onReconnectSerial={(p) => void reconnectSerial(p)}
         onReconnectLocal={(p) => void reconnectLocal(p)}
         onVncWindow={windows && !teamId ? (p) => void vncWindow(p) : undefined}
+        onRdpClient={(p) => p.workspace === current?.id && openRdp(p.hostId, p.endpointId)}
         localItems={shellsHere ? localItems : undefined}
         newTabItems={canConnect || shellsHere ? newTabItems : undefined}
         onDuplicate={(id) => void duplicateTab(id)}

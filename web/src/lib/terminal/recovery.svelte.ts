@@ -228,7 +228,7 @@ export class Recovery {
           const t = targets.ok ? targets.data.find((x) => x.id === p.endpoint) : undefined;
           return t ? { ...base, endpointId: t.id, endpoint: telnetAddr(t) } : { gone: `${name}: its Telnet target is gone.` };
         }
-        const wanted = p.kind === 'vnc' ? 'vnc' : 'ssh';
+        const wanted = p.kind === 'vnc' || p.kind === 'rdp' ? p.kind : 'ssh';
         const e = detail!.endpoints.find((x) => x.id === p.endpoint && x.kind === wanted);
         return e
           ? { ...base, endpointId: e.id, endpoint: addr(e.address, e.port) }
@@ -258,8 +258,8 @@ export class Recovery {
         offer.panes.push({ name: got.hostName, environment: null, local: true, detail: 'local terminal, waits for Open again' });
       } else {
         const waits = (got.kind === 'telnet' || got.kind === 'serial') && got.environment === 'prod';
-        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', tools: 'server tools', empty: '' }[got.kind];
-        const wait = got.kind === 'vnc' ? ', waits for Connect' : waits ? ', waits for Reconnect' : '';
+        const what = { terminal: 'terminal', sftp: 'files', telnet: 'Telnet', serial: 'serial', local: 'local terminal', vnc: 'VNC', rdp: 'Remote Desktop', tools: 'server tools', empty: '' }[got.kind];
+        const wait = got.kind === 'vnc' || got.kind === 'rdp' ? ', waits for Connect' : waits ? ', waits for Reconnect' : '';
         offer.panes.push({ name: got.hostName, environment: got.environment, detail: `${what} ${got.endpoint}${wait}` });
       }
     }

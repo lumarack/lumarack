@@ -63,7 +63,7 @@
       VNC is not encrypted by itself: a direct connection can be read on the network.
     {/if}
     {#if kind === 'rdp' && !desktop}
-      An .rdp file cannot go through SSH or a jump host: such a target opens in the desktop app only.
+      An .rdp file cannot go through SSH or a jump host; inside Lumarack such a target opens as well.
     {/if}
   </p>
 </div>
@@ -77,12 +77,11 @@
     <label class="lr-field__label" for="{uid}-domain">Domain</label>
     <input id="{uid}-domain" class="lr-input lr-input--mono" autocomplete="off" spellcheck="false" bind:value={domain} />
     <p class="lr-field__help">
-      Windows asks for the password; Lumarack never stores or passes it.
+      Both are filled in when you log in. The password is typed for each connection and never stored.
       {#if desktop}
-        Through SSH or a jump host, Windows will warn about the certificate name, because it connects to a local tunnel address.
+        In Windows’ own client, through SSH or a jump host, Windows will warn about the certificate name, because it connects to a local tunnel address.
         Check that the certificate is the one you expect.
       {/if}
-      The audit log records that a client was started or a file downloaded, not that the session succeeded.
     </p>
   </div>
   <fieldset class="share">

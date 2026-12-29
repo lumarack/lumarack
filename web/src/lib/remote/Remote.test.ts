@@ -32,7 +32,7 @@ const shown = {
 };
 
 async function openDialog(options: Options) {
-  const started = await start(options);
+  const started = await start({ rdpOpen: 'client', ...options });
   await openUnfiled();
   await fireEvent.click(hostRow('db-01'));
   const button = await within(detailPane()).findByRole('button', { name: 'Open Remote Desktop on 10.0.0.1:3389' });
@@ -48,6 +48,25 @@ describe('Remote Desktop', () => {
     expect(rdpFileName('…')).toBe('_.rdp');
     expect(rdpFileName(' . ')).toBe('remote-desktop.rdp');
     expect(rdpFileName('a'.repeat(81))).toBe('remote-desktop.rdp');
+  });
+
+  it('opens inside Lumarack unless the user chose their own client (R0.20A)', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    await start({
+      hostClick: 'details',
+      more: { ...host(), [`POST ${h1}/endpoints/r1/rdp-check`]: { status: 502, body: { error: 'The target cannot be reached.', code: 'unreachable' } } },
+    });
+    await openUnfiled();
+    await fireEvent.click(hostRow('db-01'));
+    await fireEvent.click(await within(detailPane()).findByRole('button', { name: 'Open Remote Desktop on 10.0.0.1:3389' }));
+    const pane = within(await screen.findByRole('region', { name: 'Remote Desktop of db-01' }));
+    expect(await pane.findByRole('alert')).toHaveTextContent('The target cannot be reached.');
+    // The other way stays one click away.
+    await fireEvent.click(pane.getByRole('button', { name: 'Use this computer’s Remote Desktop' }));
+    expect(await screen.findByRole('dialog', { name: /^Remote Desktop/ })).toBeInTheDocument();
   });
 
   it('downloads the .rdp file on the web, with no desktop wording', async () => {

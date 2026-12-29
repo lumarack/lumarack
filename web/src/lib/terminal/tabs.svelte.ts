@@ -53,10 +53,11 @@ export interface TerminalTarget {
  * moves, server-side MultiExec or host statistics.
  * A VNC pane (R0.11) shows a screen: endpointId is the VNC endpoint's ID,
  * and it has no terminal, so none of MultiExec, moves or statistics apply.
+ * An RDP pane (R0.20A) is the same for a Remote Desktop inside Lumarack.
  * A tools pane (R0.15) is the host's server tools over SSH; it has no terminal
  * either, and saved layouts and the last session leave it out.
  */
-export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc' | 'tools' | 'empty';
+export type PaneKind = 'terminal' | 'sftp' | 'telnet' | 'serial' | 'local' | 'vnc' | 'rdp' | 'tools' | 'empty';
 
 export interface Pane extends TerminalTarget {
   id: number;
@@ -441,10 +442,10 @@ export class TerminalTabs {
    * Opens a terminal on target at the edge of pane `at`, which takes the
    * focus. Refused (null) past maxPanes. kind is 'telnet' only for a split
    * of a Telnet pane, whose target is a Telnet target (T9.7), 'local' for a
-   * shell of this computer, 'vnc' for a VNC screen (R0.11) and 'tools' for
+   * shell of this computer, 'vnc' and 'rdp' for a screen (R0.11, R0.20A) and 'tools' for
    * server tools beside their terminal (R0.15).
    */
-  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' | 'local' | 'vnc' | 'tools' = 'terminal', as: OpenAs = {}): Pane | null {
+  split(at: number, edge: Edge, target: TerminalTarget, kind: 'terminal' | 'telnet' | 'local' | 'vnc' | 'rdp' | 'tools' = 'terminal', as: OpenAs = {}): Pane | null {
     const tab = this.tabOf(at);
     if (!tab || !this.canSplit(tab)) return null;
     // A split always opens a terminal, also beside a files pane.

@@ -10,5 +10,7 @@ export interface ChangeLogin {
 }
 
 const key = Symbol('change-login');
+/** The context entry on its own, for a test. */
+export const changeLoginContext = (c: ChangeLogin): Map<symbol, ChangeLogin> => new Map([[key, c]]);
 export const setChangeLogin = (c: ChangeLogin): ChangeLogin => setContext(key, c);
 export const getChangeLogin = (): ChangeLogin | undefined => getContext(key);

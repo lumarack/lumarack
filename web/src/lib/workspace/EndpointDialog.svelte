@@ -167,7 +167,7 @@
           Another device may answer here.
           {start?.credential ? 'The stored password is not carried over by itself.' : 'Nothing stored is sent to it.'}
         {:else if kind === 'rdp'}
-          Another device may answer here. Remote Desktop asks for the password and checks the server itself.
+          Another device may answer here. An admin confirms its certificate again before a login can be typed.
         {:else}
           Another device may answer here, so the confirmed {kind === 'ssh' ? 'host key' : 'certificate'} is removed. The login stays
           assigned, but it is not sent until an admin confirms the {kind === 'ssh' ? 'host key' : 'certificate'} at the new address.

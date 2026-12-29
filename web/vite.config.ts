@@ -3,12 +3,14 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
 import { connectSrc } from './csp.ts';
+import { rdpPlugin } from './rdp-plugin.ts';
 
 // The Go server, started by `make dev`.
 const api = 'http://127.0.0.1:8443';
 
 export default defineConfig({
   plugins: [
+    rdpPlugin(),
     sveltekit({
       // The root page is prerendered to index.html; every other path falls
       // back to 200.html and is routed in the browser.
@@ -25,7 +27,9 @@ export default defineConfig({
         mode: 'hash',
         directives: {
           'default-src': ['self'],
-          'script-src': ['self'],
+          // Compiled modules, for the Remote Desktop viewer (T229); never
+          // 'unsafe-eval', which would let text become script.
+          'script-src': ['self', 'wasm-unsafe-eval'],
           'style-src': ['self'],
           'img-src': ['self'],
           'font-src': ['self'],
@@ -53,7 +57,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.ts', 'csp.test.ts'],
+    include: ['src/**/*.test.ts', 'csp.test.ts', 'rdp-plugin.test.ts'],
     setupFiles: ['./vitest-setup.ts'],
   },
 });

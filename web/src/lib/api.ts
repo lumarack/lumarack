@@ -683,12 +683,12 @@ export class Api {
    * confirmation and, with stored, that the server is to answer with the
    * endpoint's stored password (R0.12). Null without a session token.
    */
-  vncSocket(path: string, confirmProd: boolean, ticket?: SocketTicket, stored = false): WebSocket | null {
+  vncSocket(path: string, confirmProd: boolean, ticket?: SocketTicket, extra: '' | 'password=stored' | 'plain=ok' = ''): WebSocket | null {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('vncSocket: not an API path');
     if (this.#csrfToken === null) return null;
     const url = new URL(socketHref(path), ticket?.base ?? location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.search = [confirmProd ? 'confirm=prod' : '', stored ? 'password=stored' : ''].filter(Boolean).join('&');
+    url.search = [confirmProd ? 'confirm=prod' : '', extra].filter(Boolean).join('&');
     const protocols = ['lumarack.terminal.v1', `lumarack.csrf.${this.#csrfToken}`];
     if (ticket !== undefined) protocols.push(`lumarack.desktop.${ticket.ticket}`);
     const socket = new WebSocket(url, protocols);

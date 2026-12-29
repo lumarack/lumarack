@@ -84,12 +84,12 @@ describe('the endpoint dialog', () => {
     expect(screen.getByText(/a direct connection can be read on the network/)).toBeInTheDocument();
   });
 
-  it('has RDP’s sharing off, and says the password is Windows’ business', async () => {
+  it('has RDP’s sharing off, and says the password is never stored', async () => {
     render(EndpointDialog, { hostName: 'kvm', endpoint: null, busy: false, error: '', onSave: () => {}, onClose: () => {} });
     await fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'rdp' } });
     for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
     expect(screen.getAllByRole('checkbox')).toHaveLength(3);
-    expect(screen.getByText(/never stores or passes it/)).toBeInTheDocument();
+    expect(screen.getByText(/typed for each connection and never stored/)).toBeInTheDocument();
     // The web never shows the desktop's tunnel wording.
     expect(screen.queryByText(/local tunnel/)).not.toBeInTheDocument();
   });

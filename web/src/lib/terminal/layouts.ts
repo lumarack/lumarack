@@ -49,7 +49,7 @@ const maxCoord = 100_000;
 
 const refPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const layoutIdPattern = /^[0-9a-f]{16}$/;
-const kinds: PaneKind[] = ['terminal', 'sftp', 'vnc'];
+const kinds: PaneKind[] = ['terminal', 'sftp', 'vnc', 'rdp'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** v has exactly these keys, so nothing else (a ticket, say) rides along. */
 const exactKeys = (v: Record<string, unknown>, ...keys: string[]) =>
@@ -193,7 +193,7 @@ async function resolveHosts(api: Api, workspace: string, saved: SavedTab[]): Pro
         if (!detail.ok || !settings.ok) return;
         const endpoints = new Map(
           detail.data.endpoints
-            .filter((e) => e.kind === 'ssh' || e.kind === 'vnc')
+            .filter((e) => e.kind === 'ssh' || e.kind === 'vnc' || e.kind === 'rdp')
             .map((e) => [e.id, { kind: e.kind, addr: addr(e.address, e.port) }]),
         );
         out.set(id, {
@@ -253,8 +253,8 @@ export async function restoreTabs(api: Api, tabs: TerminalTabs, workspace: strin
       }
       const h = hosts.get(n.pane.host);
       const found = h?.endpoints.get(n.pane.endpoint);
-      // A terminal or files pane needs an SSH endpoint, a screen a VNC one.
-      const endpoint = found && found.kind === (n.pane.kind === 'vnc' ? 'vnc' : 'ssh') ? found.addr : undefined;
+      // A terminal or files pane needs an SSH endpoint, a screen a VNC or RDP one.
+      const endpoint = found && found.kind === (n.pane.kind === 'vnc' || n.pane.kind === 'rdp' ? n.pane.kind : 'ssh') ? found.addr : undefined;
       if (!h || !endpoint) {
         dropped++;
         return null;

@@ -12,6 +12,8 @@ const endpointPath = (ws: string, host: string, ep: string) =>
   `/api/workspaces/${enc(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}`;
 
 export const vncPath = (ws: string, host: string, ep: string) => `${endpointPath(ws, host, ep)}/vnc`;
+/** The socket of a Remote Desktop inside Lumarack (R0.20A). */
+export const rdpScreenPath = (ws: string, host: string, ep: string) => `${endpointPath(ws, host, ep)}/rdp`;
 export const rdpFilePath = (ws: string, host: string, ep: string, confirmProd: boolean) =>
   `${endpointPath(ws, host, ep)}/rdp-file${confirmProd ? '?confirm=prod' : ''}`;
 
@@ -50,6 +52,48 @@ export function rdpLaunch(api: Api, ws: string, host: string, ep: Endpoint, conf
   };
   return api.send('POST', `${endpointPath(ws, host, ep.id)}/rdp-launch`, { ...(confirmProd ? { confirm: 'prod' } : {}), shown }, ok);
 }
+
+/** A server's certificate as people compare it; the name is the server's own word. */
+export interface RdpCert {
+  fingerprint: string;
+  name: string;
+  notAfter: string;
+  confirmedAt?: string;
+}
+export interface RdpCheck {
+  path: 'direct' | 'jump' | 'ssh';
+  state: 'new' | 'changed' | 'confirmed';
+  /** The server asks for the login before its screen; without it the login passes through Lumarack's memory. */
+  nla: boolean;
+  seen: RdpCert;
+  confirmed: RdpCert | null;
+}
+
+const isCert = (v: unknown): v is RdpCert =>
+  isObj(v) &&
+  typeof v.fingerprint === 'string' &&
+  /^[0-9A-F]{64}$/.test(v.fingerprint) &&
+  typeof v.name === 'string' &&
+  v.name.length <= 256 &&
+  typeof v.notAfter === 'string' &&
+  (v.confirmedAt === undefined || typeof v.confirmedAt === 'string');
+
+const isCheck = (v: unknown): v is RdpCheck =>
+  isObj(v) &&
+  (v.path === 'direct' || v.path === 'jump' || v.path === 'ssh') &&
+  (v.state === 'new' || v.state === 'changed' || v.state === 'confirmed') &&
+  typeof v.nla === 'boolean' &&
+  isCert(v.seen) &&
+  (v.state === 'new' ? v.confirmed === null : isCert(v.confirmed));
+
+/** Reads the certificate the server shows, before any login (T227). */
+export const rdpCheck = (api: Api, ws: string, host: string, ep: string, confirmProd: boolean) =>
+  api.send('POST', `${endpointPath(ws, host, ep)}/rdp-check`, confirmProd ? { confirm: 'prod' } : {}, isCheck);
+/** Confirms the certificate that was shown; admins only. */
+export const confirmRdpCert = (api: Api, ws: string, host: string, ep: string, fingerprint: string) =>
+  api.send('POST', `${endpointPath(ws, host, ep)}/rdp-cert`, { fingerprint });
+export const forgetRdpCert = (api: Api, ws: string, host: string, ep: string) =>
+  api.send('DELETE', `${endpointPath(ws, host, ep)}/rdp-cert`);
 
 /** An .rdp file is a few lines; anything larger is not one. */
 const maxRdpFile = 64 << 10;
