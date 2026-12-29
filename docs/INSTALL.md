@@ -184,6 +184,7 @@ If you use another proxy (Caddy, HAProxy, Traefik, a load balancer), it must do 
 5. **Stream, do not buffer**, request and response bodies (SFTP uploads and downloads, backups), and set no body size limit of its own; Lumarack bounds requests itself.
 6. **Leave cookies, caching and headers alone:** set or rewrite no cookies, cache nothing, add no CORS headers, and add no `Strict-Transport-Security` with `includeSubDomains` for a domain Lumarack does not own. Lumarack sends its own security headers.
 7. **Keep the hop to Lumarack private:** plain HTTP from proxy to Lumarack only on loopback or a network nothing else can reach, and set `trusted_proxies` to the proxy's address only. Never list client networks.
+8. **Do not log request headers or bodies.** A login typed on a BMC's own page passes through the proxy. If you must log headers for `*.<bmc domain>`, mask `Authorization`, `X-Lumarack-Authorization`, `Password`, `X-Auth-Token` and `XSRF-TOKEN`.
 
 ### Why BMC names must not share cookies with the app
 

@@ -110,6 +110,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	}
 	// Driver matchers compare one spelling of a path (T47).
 	foldSlashes(r)
+	if v, ok := typedLogin(r, up); ok {
+		h.Set("Authorization", v)
+	}
 	if driverMatched(up) && !canonicalPath(r) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return

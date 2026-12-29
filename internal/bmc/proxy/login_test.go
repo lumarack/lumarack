@@ -246,3 +246,53 @@ func TestLoginByHandEnds(t *testing.T) {
 		})
 	}
 }
+
+// TestTypedLogin: an iDRAC 9's page sends what was typed in the Authorization
+// header, which the script in the page gives another name. It reaches the card
+// with the login only; what the browser adds by itself never does (T28).
+func TestTypedLogin(t *testing.T) {
+	t.Parallel()
+	const login, typed = "/sysmgmt/2015/bmc/session", "Basic dHlwZWQ6eA=="
+	for name, tc := range map[string]struct {
+		method, path string
+		own          string // Authorization, as the browser or a proxy adds it
+		sent         []string
+		want         string
+	}{
+		"the login":                {http.MethodPost, login, "", []string{typed}, typed},
+		"behind a proxy's login":   {http.MethodPost, login, "Bearer front", []string{typed}, typed},
+		"a proxy's Basic":          {http.MethodPost, login, "Basic ZnJvbnQ6eA==", nil, ""},
+		"a proxy's Digest":         {http.MethodPost, login, `Digest username="front", nc=00000002`, nil, ""},
+		"a proxy's Negotiate":      {http.MethodPost, login, "Negotiate YII=", nil, ""},
+		"another method":           {http.MethodDelete, login, "", []string{typed}, ""},
+		"another path":             {http.MethodPost, "/redfish/v1/SessionService/Sessions", "", []string{typed}, ""},
+		"a path below":             {http.MethodPost, login + "/x", "", []string{typed}, ""},
+		"an escaped path":          {http.MethodPost, "/sysmgmt/2015/bmc%2Fsession", "", []string{typed}, ""},
+		"two of them":              {http.MethodPost, login, "", []string{typed, typed}, ""},
+		"one that is far too long": {http.MethodPost, login, "", []string{"Basic " + strings.Repeat("a", maxAuthorization)}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newBMCEnv(t)
+			_, cookie := e.open(t)
+			r := e.req(t, cookie, tc.method, tc.path, nil)
+			if tc.own != "" {
+				r.Header.Set("Authorization", tc.own)
+			}
+			for _, v := range tc.sent {
+				r.Header.Add(typedHeader, v)
+			}
+			e.do(r)
+			got := e.requests()
+			if len(got) != 1 {
+				t.Fatalf("%d requests", len(got))
+			}
+			if v := got[0].Header.Values("Authorization"); strings.Join(v, "|") != tc.want {
+				t.Errorf("sent %q, want %q", v, tc.want)
+			}
+			if v := got[0].Header.Values(typedHeader); len(v) != 0 {
+				t.Errorf("Lumarack's own header reached the card: %q", v)
+			}
+		})
+	}
+}

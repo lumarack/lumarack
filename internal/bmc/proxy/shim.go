@@ -20,13 +20,16 @@ import (
 // A card that is known by a name still calls itself by its IP address, so the
 // script also knows the address that was dialled. Links to other devices stay
 // what they are.
+// It also gives an Authorization header that the page sets a name of its own,
+// so that typedLogin can tell it from one that the browser adds.
 // It only saves calls that the page's policy would refuse: a script that goes
 // around it still reaches nothing but this host (T225).
 const shimPath = "/.lumarack/panel.js"
 
 const shimTag = `<script src="` + shimPath + `"></script>`
 
-// shimScript has the card's hosts in place of CARDS, as a JSON list.
+// shimScript has the card's hosts in place of CARDS, as a JSON list, and
+// typedHeader in place of TYPED.
 const shimScript = `(() => {
   'use strict';
   const cards = CARDS, here = location, ws = here.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -50,10 +53,20 @@ const shimScript = `(() => {
   };
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (m, u, ...a) { return open.call(this, m, fix(u), ...a); };
+  const auth = 'authorization', typed = 'TYPED';
+  const set = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.setRequestHeader = function (n, ...a) { return set.call(this, String(n).toLowerCase() === auth ? typed : n, ...a); };
   const fetch_ = window.fetch;
-  window.fetch = function (r, ...a) {
-    if (r instanceof Request) return fetch_.call(window, fix(r.url) === r.url ? r : new Request(fix(r.url), r), ...a);
-    return fetch_.call(window, fix(r), ...a);
+  window.fetch = async function (r, i) {
+    if (!(r instanceof Request)) r = fix(r);
+    else if (fix(r.url) !== r.url) r = new Request(fix(r.url), r);
+    if (!(r instanceof Request) && !(i && i.headers)) return fetch_.call(window, r, i);
+    const q = new Request(r, i);
+    if (q.headers.has(auth)) {
+      q.headers.set(typed, q.headers.get(auth));
+      q.headers.delete(auth);
+    }
+    return fetch_.call(window, q);
   };
   for (const k of ['WebSocket', 'EventSource']) {
     window[k] = new Proxy(window[k], { construct: (t, a, n) => Reflect.construct(t, a.length ? [fix(a[0]), ...a.slice(1)] : a, n) });
@@ -91,7 +104,7 @@ func (s *Service) shim(w http.ResponseWriter, ps *session) {
 	}
 	securePanel(w.Header())
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, strings.Replace(shimScript, "CARDS", string(cards), 1)) // #nosec G705 -- a JSON list in our own script
+	_, _ = io.WriteString(w, strings.NewReplacer("CARDS", string(cards), "TYPED", typedHeader).Replace(shimScript)) // #nosec G705 -- a JSON list in our own script
 }
 
 // takesShim says that the answer to r is a page of the panel, which gets the

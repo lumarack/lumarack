@@ -206,9 +206,32 @@ const iloLogin = "/json/login_session"
 // hand. The token goes only to the page of whoever just typed the password,
 // in that one answer (G5, T217). Session cookies always stay here.
 var tokenLogins = map[string]string{
-	"/sysmgmt/2015/bmc/session":           "Xsrf-Token",   // iDRAC 9
+	idracLogin:                            "Xsrf-Token",   // iDRAC 9
 	"/redfish/v1/sessionservice/sessions": "X-Auth-Token", // Supermicro
 }
+
+// maxAuthorization bounds the header typedLogin passes.
+const maxAuthorization = 4 << 10
+
+// typedHeader is the name under which the script in a panel's page (shimScript)
+// sends an Authorization header that the page itself sets. What a browser, or
+// a proxy in front of Lumarack, adds by itself keeps its own name.
+const typedHeader = "X-Lumarack-Authorization"
+
+// typedLogin returns the Authorization header with which an iDRAC 9's page
+// sends what somebody typed into its login form. It passes with that one
+// request of a login by hand. Everywhere else both headers are dropped (T28).
+func typedLogin(r *http.Request, up Upstream) (string, bool) {
+	vs := r.Header.Values(typedHeader)
+	if _, byHand := up.(*directUpstream); !byHand || r.Method != http.MethodPost || loginPath(r) != idracLogin ||
+		len(vs) != 1 || vs[0] == "" || len(vs[0]) > maxAuthorization {
+		return "", false
+	}
+	return vs[0], true
+}
+
+// idracLogin is where an iDRAC 9's page logs in.
+const idracLogin = "/sysmgmt/2015/bmc/session"
 
 // loginPath is r's path in the one form the logins are compared in, or "" for
 // one with escapes, which a card may read as another.

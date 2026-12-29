@@ -7,16 +7,20 @@ package drivertest
 
 const form = `<form id="f"><input id="u"><input id="p" type="password"><button id="go">Log in</button></form>`
 
-// The iDRAC 9's login: the password in headers, the token from a header of
+// The iDRAC 9's login: the password in the Authorization header (likely, after
+// a trace of a real card without it), the token from a header of
 // the answer, one Redfish request with it, then the panel with the token in
 // its address.
 const idrac9Login = `<!doctype html><title>login</title>` + form + `<script>
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
-  const v = (id) => '"' + document.getElementById(id).value + '"';
-  const r = await fetch('/sysmgmt/2015/bmc/session', {method: 'POST', headers: {user: v('u'), password: v('p')}});
-  const token = r.headers.get('XSRF-TOKEN');
-  if (r.status !== 201 || (await r.json()).authResult !== 0) { document.title = 'refused'; return; }
+  const v = (id) => document.getElementById(id).value;
+  const r = new XMLHttpRequest();
+  r.open('POST', '/sysmgmt/2015/bmc/session');
+  r.setRequestHeader('Authorization', 'Basic ' + btoa(v('u') + ':' + v('p')));
+  await new Promise((done) => { r.onloadend = done; r.send(); });
+  const token = r.getResponseHeader('XSRF-TOKEN');
+  if (r.status !== 201 || JSON.parse(r.responseText).authResult !== 0) { document.title = 'refused'; return; }
   await fetch('/redfish/v1/Managers/iDRAC.Embedded.1/Attributes', {method: 'PATCH', body: '{}',
     headers: {'X-Auth-Token': token, 'Content-Type': 'application/json'}});
   location.href = '/restgui/index.html?' + token;

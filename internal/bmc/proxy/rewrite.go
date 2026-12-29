@@ -24,7 +24,8 @@ const proxyCSP = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; 
 
 // dropUp are request headers never sent to a BMC (T28): the browser's
 // cookies (the upstream adds the BMC's own), credentials, forwarding
-// headers, hop-by-hop headers and headers rebuilt from the endpoint.
+// headers, hop-by-hop headers and headers rebuilt from the endpoint. The one
+// exception is typedLogin.
 var dropUp = map[string]bool{
 	"Cookie": true, "Authorization": true, "Proxy-Authorization": true, "Forwarded": true, "X-Real-Ip": true,
 	"Via": true, "X-Csrf-Token": true, "Connection": true, "Keep-Alive": true, "Proxy-Connection": true,
@@ -34,7 +35,7 @@ var dropUp = map[string]bool{
 	"X-Cluster-Client-Ip": true, "X-Original-Forwarded-For": true, "Fastly-Client-Ip": true,
 	// A card that follows one would take a request for another than the
 	// driver matched (T47).
-	"X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
+	typedHeader: true, "X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
 }
 
 // dropUpPrefix are request header prefixes never sent to a BMC.

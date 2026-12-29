@@ -198,7 +198,14 @@ func IDRAC9() *Card {
 			return write(w, 200, "application/json", `{"Attributes":{"iDRACName":"idrac-test"}}`)
 		case r.URL.Path == session && r.Method == http.MethodPost:
 			unquote := func(h string) string { return strings.TrimSuffix(strings.TrimPrefix(r.Header.Get(h), `"`), `"`) }
-			switch c.login(unquote("user"), unquote("password")) {
+			user, password, basic := r.BasicAuth()
+			if !basic {
+				user, password = unquote("user"), unquote("password")
+			}
+			if user == "" && password == "" {
+				return write(w, 400, "text/html", `{"authResult":99}`)
+			}
+			switch c.login(user, password) {
 			case "":
 			case "password":
 				return write(w, 401, "application/json", `{"authResult":1,"blockingTime":0}`)

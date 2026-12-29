@@ -387,6 +387,67 @@ func TestInBrowser(t *testing.T) {
 	}
 }
 
+// TestPageAuthorization sets the Authorization header in every way a page can.
+// The card gets it with the login only, and each request keeps what else was
+// asked of it (T28).
+func TestPageAuthorization(t *testing.T) {
+	t.Parallel()
+	b := startBrowser(t)
+	card := drivertest.IDRAC9()
+	e := serve(t, newPoolEnv(t, drivertest.NewEnvWith(t, drivertest.EnvOptions{Driver: "idrac", Card: card}), registry))
+	e.AssignProfile(t, "")
+	p := b.open(t)
+	p.goTo(e.ticket(t))
+	p.wait("login")
+	p.eval(`(async () => {
+  const at = '/sysmgmt/2015/bmc/session?', method = 'POST', body = 'b', to = {method, body};
+  await fetch(at + 'object', {...to, headers: {authorization: 'typed', 'X-Other': 'kept'}});
+  await fetch(at + 'list', {...to, headers: [['Authorization', 'typed'], ['X-Other', 'kept']]});
+  await fetch(at + 'headers', {...to, headers: new Headers({Authorization: 'typed', 'X-Other': 'kept'})});
+  await fetch(new Request(at + 'request', {...to, headers: {Authorization: 'typed', 'X-Other': 'kept'}}));
+  await fetch(new Request(at + 'both', {method, headers: {Authorization: 'old'}}), {body, headers: {Authorization: 'typed', 'X-Other': 'kept'}});
+  await fetch(at + 'init', new Request('/x', {method, headers: {Authorization: 'typed', 'X-Other': 'kept'}})); // with a body, HTTP/1.1 cannot
+  await fetch(at + 'once', {...to, headers: new Map([['X-Other', 'kept']]).entries()});
+  await fetch(new Request(at + 'plain', {...to, headers: {'X-Other': 'kept'}}));
+  let late = '';
+  try { fetch(at, {headers: {'not a name': 'x'}}).catch(() => { late = 'yes'; }); } catch (e) { late = 'thrown'; }
+  await new Promise((done) => setTimeout(done, 20));
+  if (late !== 'yes') throw new Error('wrong headers: ' + late);
+  await new Promise((done) => {
+    const x = new XMLHttpRequest();
+    x.open(method, at + 'xhr');
+    x.setRequestHeader('AUTHORIZATION', 'typed');
+    x.setRequestHeader('X-Other', 'kept');
+    x.onloadend = done;
+    x.send(body);
+  });
+  await fetch('/sysmgmt/2015/other?elsewhere', {...to, headers: {Authorization: 'typed', 'X-Other': 'kept'}});
+  await fetch(at + 'without', {...to, headers: {'X-Other': 'kept'}});
+  document.title = 'sent';
+})().catch((e) => { document.title = String(e); })`)
+	p.wait("sent")
+	got := map[string]drivertest.CardRequest{}
+	for _, r := range card.Seen() {
+		if _, q, ok := strings.Cut(r.Target, "?"); ok {
+			got[q] = r
+		}
+	}
+	for name, want := range map[string]string{"object": "typed", "list": "typed", "headers": "typed", "request": "typed", "both": "typed",
+		"init": "typed", "once": "", "plain": "", "xhr": "typed", "elsewhere": "", "without": ""} {
+		r := got[name]
+		if v := strings.Join(r.Header.Values("Authorization"), "|"); v != want {
+			t.Errorf("%s: Authorization = %q, want %q", name, v, want)
+		}
+		body := "b"
+		if name == "init" {
+			body = ""
+		}
+		if r.Method != http.MethodPost || r.Body != body || r.Header.Get("X-Other") != "kept" || r.Header.Get("X-Lumarack-Authorization") != "" {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
 // attached lists the upstreams that use a session.
 func (p *Pool) attached() []*upstream {
 	p.mu.Lock()
