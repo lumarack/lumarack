@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -47,6 +48,21 @@ var dropUpPrefix = []string{"X-Forwarded-", "Sec-", "Proxy-", "Cf-"}
 // HSTS, CSP and session token headers included, is dropped.
 var passDown = []string{"Content-Type", "Content-Disposition", "Content-Range", "Content-Language",
 	"Accept-Ranges", "Etag", "Last-Modified", "Expires", "Vary"}
+
+// cardLanguage is the header with the language of an iDRAC 8, whose pages load
+// no texts without it. Only the language itself passes.
+const cardLanguage = "X_language"
+
+var aLanguage = regexp.MustCompile(`^[A-Za-z]{2}([-_][A-Za-z]{2,4})?\b`)
+
+// language is what passes of cardLanguage: English, which every card has, for
+// a value that is none.
+func language(v string) string {
+	if l := aLanguage.FindString(strings.TrimSpace(v)); l != "" {
+		return l
+	}
+	return "en"
+}
 
 // spelled are headers whose spelling a card minds, by the one Go gives them:
 // the page of a Supermicro sends its token under exactly these names, and Go
@@ -235,6 +251,9 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 		if vs := resp.Header.Values(k); len(vs) > 0 && k != "Set-Cookie" {
 			out[k] = append([]string(nil), vs...)
 		}
+	}
+	if vs := resp.Header.Values(cardLanguage); len(vs) > 0 {
+		out.Set(cardLanguage, language(vs[0]))
 	}
 	if vs := resp.Header.Values("Content-Encoding"); len(vs) == 1 && strings.EqualFold(strings.TrimSpace(vs[0]), "gzip") {
 		out.Set("Content-Encoding", "gzip")

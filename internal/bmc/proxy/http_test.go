@@ -407,6 +407,8 @@ func TestProxyResponseHeaders(t *testing.T) {
 		h.Set("X-Frame-Options", "ALLOWALL")
 		h.Set("Strict-Transport-Security", "max-age=1; includeSubDomains")
 		h.Set("X-Auth-Token", "bmc-session")
+		h["X_Language"] = []string{"en"}
+		h["X_Other"] = []string{"en"}
 		h.Set("Content-Type", "text/html")
 		h.Set("Etag", `"v1"`)
 		w.WriteHeader(http.StatusUnauthorized)
@@ -417,12 +419,12 @@ func TestProxyResponseHeaders(t *testing.T) {
 	}
 	h := rec.Header()
 	for _, k := range []string{"Set-Cookie", "Www-Authenticate", "Access-Control-Allow-Origin",
-		"Access-Control-Allow-Credentials", "Strict-Transport-Security", "X-Auth-Token"} {
+		"Access-Control-Allow-Credentials", "Strict-Transport-Security", "X-Auth-Token", "X_Other"} {
 		if v := h.Values(k); len(v) > 0 {
 			t.Errorf("%s reached the browser: %q", k, v)
 		}
 	}
-	for k, want := range map[string]string{"Content-Security-Policy": proxyCSP, "X-Frame-Options": "SAMEORIGIN",
+	for k, want := range map[string]string{"X_Language": "en", "Content-Security-Policy": proxyCSP, "X-Frame-Options": "SAMEORIGIN",
 		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "Content-Type": "text/html", "Etag": `"v1"`,
 		"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"} {
 		if v := h.Get(k); v != want {
@@ -993,5 +995,18 @@ func TestRedirectText(t *testing.T) {
 	if rec.Code != http.StatusFound || !strings.HasSuffix(rec.Header().Get("Location"), "/start.html") ||
 		rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "0" {
 		t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+// TestLanguage: of a card's language header only a language passes.
+func TestLanguage(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]string{
+		"en": "en", " de ": "de", "zh-cn": "zh-cn", "zh_CN": "zh_CN", "en-US,en;q=0.9": "en-US", "fr;x": "fr",
+		"": "en", "0123456789abcdef": "en", "ab%2Fcdefgh": "ab", "abcdefghijklmnop": "en", "de0123456789": "en", "en-abcdefghijkl": "en",
+	} {
+		if got := language(v); got != want {
+			t.Errorf("%q became %q, want %q", v, got, want)
+		}
 	}
 }

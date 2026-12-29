@@ -293,7 +293,7 @@ func TestInBrowser(t *testing.T) {
 			p.goTo(e.ticket(t))
 			p.eval("0")
 			if name == "idrac8" {
-				p.wait("Integrated Dell Remote Access Controller 8 - Login")
+				p.wait("Integrated Dell Remote Access Controller 8 - Login en")
 			} else {
 				p.wait("login")
 			}
@@ -314,7 +314,7 @@ func TestInBrowser(t *testing.T) {
 			// Nothing of it is left for the next time.
 			p.goTo(e.ticket(t))
 			if name == "idrac8" {
-				p.wait("Integrated Dell Remote Access Controller 8 - Login")
+				p.wait("Integrated Dell Remote Access Controller 8 - Login en")
 			} else {
 				p.wait("login")
 			}
@@ -377,7 +377,7 @@ func TestInBrowser(t *testing.T) {
 			card.Refuse("")
 			p.eval("document.querySelector('a[href$=manual]').click()")
 			if name == "idrac8" {
-				p.wait("Integrated Dell Remote Access Controller 8 - Login")
+				p.wait("Integrated Dell Remote Access Controller 8 - Login en")
 			} else {
 				p.wait("login")
 			}

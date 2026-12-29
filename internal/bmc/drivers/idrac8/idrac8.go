@@ -1,8 +1,8 @@
 // Package idrac8 logs in to the web panel of a Dell iDRAC8.
 //
 // It was written from published clients. On one real card the login
-// worked but its first page did not open; that was corrected in 0.19 and not
-// tried again since (docs/tasks/T4.7-idrac8.md lists the sources). What no source says is
+// works; what stopped its first page was corrected in 0.19 and not tried again
+// since (docs/tasks/T4.7-idrac8.md lists the sources). What no source says is
 // marked "assumed" below. The HTML5 console of this generation connects to
 // port 5900, which Lumarack does not pass on: only the panel works.
 package idrac8

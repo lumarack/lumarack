@@ -269,6 +269,9 @@ func IDRAC8() *Card {
 			w.Header().Set("Content-Encoding", "gzip")
 			return write(w, 200, "text/html", b.String())
 		}
+		// Its pages load their texts by it, and stop without a word if it is
+		// missing (R0.19).
+		w.Header()["X_language"] = []string{"en"}
 		id, ok := c.session(r, cookie, "ST2")
 		answer := func(result, forward string) bool {
 			return write(w, 200, "text/xml", `<?xml version="1.0" encoding="UTF-8"?> <root> <status>ok</status> <authResult>`+result+
@@ -321,6 +324,8 @@ func IDRAC8() *Card {
 				return answer("0", "defaultcred.html")
 			}
 			return write(w, 404, "text/html", "gone")
+		case r.URL.Path == "/session":
+			return write(w, 200, "application/json", `{"aimGetIntProp":{"scl_int_enabled":0},"status":"OK"}`)
 		case !strings.HasPrefix(r.URL.Path, "/data"):
 			return false
 		case !ok && r.URL.Path != "/data/logout":

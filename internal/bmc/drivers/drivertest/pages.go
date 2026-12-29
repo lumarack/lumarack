@@ -59,10 +59,12 @@ ws.onerror = () => { document.title = 'no console'; };
 // The iDRAC8's login has its title from a script, and stops without another one
 // that the card sends as text/html.
 const idrac8Login = `<!doctype html><title></title><script src="/ImageLoader.jsesp"></script>` + form + `<script>
-document.title = 'Integrated Dell Remote Access Controller 8 - ' + preloadSysSummary();
+const lang = async () => (await fetch('/session?aimGetIntProp=x')).headers.get('X_Language').substring(0, 2);
+(async () => { document.title = 'Integrated Dell Remote Access Controller 8 - ' + preloadSysSummary() + ' ' + await lang(); })();
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const v = (id) => encodeURIComponent(document.getElementById(id).value);
+  await fetch('/data/logout', {method: 'POST'}); // as the card's own page does first
   const r = await fetch('/data/login', {method: 'POST', body: 'user=' + v('u') + '&password=' + v('p'),
     headers: {'Content-Type': 'application/x-www-form-urlencoded'}});
   const x = new DOMParser().parseFromString(await r.text(), 'text/xml');
@@ -74,6 +76,7 @@ document.getElementById('f').onsubmit = async (e) => {
 const idrac8Panel = `<!doctype html><title>loading</title><button id="out">Log out</button><script>
 const st2 = (/ST2=([0-9a-zA-Z]+)/.exec(location.search) || [])[1] || '';
 (async () => {
+  (await fetch('/session?getSsnVar=username', {headers: {ST2: st2}})).headers.get('X_Language').substring(0, 2);
   const r = await fetch('/data?get=pwState', {headers: {ST2: st2}});
   document.title = r.ok ? 'dashboard' : 'login';
   if (r.status === 401) location.href = '/login.html';
