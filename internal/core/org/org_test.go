@@ -517,6 +517,7 @@ func TestWorkspaceContentsCoversSchema(t *testing.T) {
 		"credential_previous":   "goes with its credential profile",
 		"host_tags":             "goes with its host",
 		"remote_endpoints":      "likewise",
+		"rdp_certs":             "goes with its endpoint",
 		"telnet_endpoints":      "likewise",
 		"macro_revisions":       "goes with its macro",
 		"runbook_files":         "goes with its runbook",

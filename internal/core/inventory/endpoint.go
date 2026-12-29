@@ -298,6 +298,23 @@ func (s *Service) createEndpoint(ctx context.Context, tx *sql.Tx, actorID, works
 	return nil
 }
 
+// readPins reads what the other packages keep for an endpoint.
+func (s *Service) readPins(ctx context.Context, tx *sql.Tx, endpointID string) (pinned, pending []string, err error) {
+	for _, read := range s.pins {
+		p, q, err := read(ctx, tx, endpointID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading pins: %w", err)
+		}
+		if p != "" {
+			pinned = append(pinned, p)
+		}
+		if q != "" {
+			pending = append(pending, q)
+		}
+	}
+	return pinned, pending, nil
+}
+
 // UpdateEndpoint changes an endpoint's address, port or driver. A new
 // address or port clears the pinned fingerprint, so that the device behind
 // it needs a confirmed first pin before credentials are sent (G7, T44).
@@ -361,7 +378,22 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			if e.Address != oldAddress || e.Port != oldPort {
 				ev.Details["old_address"], ev.Details["old_port"] = oldAddress, oldPort
 			}
-			return updateRemote(ctx, tx, workspaceID, e)
+			// Read before the update: its trigger removes the certificate
+			// of an RDP endpoint (T44), which the event names (T18).
+			removed, pending, err := s.readPins(ctx, tx, e.ID)
+			if err != nil {
+				return err
+			}
+			if err := updateRemote(ctx, tx, workspaceID, e); err != nil || !moved {
+				return err
+			}
+			if len(removed) > 0 {
+				ev.Details["removed_pins"] = removed
+			}
+			if len(pending) > 0 {
+				ev.Details["removed_pending"] = pending
+			}
+			return nil
 		}
 		if u.Via != nil || u.Username != nil || u.Domain != nil || u.Share != nil || u.Credential != nil ||
 			u.CredentialUnverified != nil {
@@ -419,17 +451,8 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actorID, workspaceID, host
 			ev.Details["old_address"], ev.Details["old_port"] = oldAddress, oldPort
 			// Read before the update: its triggers remove the SSH host keys
 			// and the TLS pin (T44), which the event names (T18).
-			for _, read := range s.pins {
-				p, q, err := read(ctx, tx, e.ID)
-				if err != nil {
-					return fmt.Errorf("reading pins: %w", err)
-				}
-				if p != "" {
-					removed = append(removed, p)
-				}
-				if q != "" {
-					pending = append(pending, q)
-				}
+			if removed, pending, err = s.readPins(ctx, tx, e.ID); err != nil {
+				return err
 			}
 			e.TLSFingerprint = ""
 			// The cached Redfish state is the old device's.

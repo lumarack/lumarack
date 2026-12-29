@@ -36,6 +36,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/remotex"
 	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/servertools"
@@ -210,7 +211,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		compose.PurgeSessions(bg, users, authz, logger)
 	}()
 
-	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
+	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx, remotex.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
 	vlt.OnSeal(creds.DropOpenKeys)
 	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
@@ -330,7 +331,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	a.closers = append(a.closers, stopUnattended)
-	remote := compose.Remote(telnetCfg, auditLog)
+	remote := compose.Remote(db.DB, telnetCfg, auditLog)
 	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
 		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
 	a.closers = append(a.closers, rdp.CloseAll)

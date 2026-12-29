@@ -67,3 +67,31 @@ func TestEndpointMoveNamesRemovedPins(t *testing.T) {
 		t.Fatalf("refused move applied: %+v %v", list, err)
 	}
 }
+
+// Moving an RDP endpoint names the certificate its trigger removes (T18).
+func TestMoveRemoteEndpointReportsPins(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ws := e.workspace(t, "ops")
+	e.s = New(e.db.DB, audit.New(e.db.DB), admins{"actor": true, "u": true},
+		WithPinReaders(func(context.Context, *sql.Tx, string) (string, string, error) { return "PINNED", "PENDING", nil }))
+	h := e.host(t, ws, "", "win-01")
+	ep, err := e.s.CreateEndpoint(t.Context(), "u", ws, h.ID, NewEndpoint{Kind: KindRDP, Address: "10.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		u     EndpointUpdate
+		named bool
+	}{{EndpointUpdate{Username: ptr("ada")}, false}, {EndpointUpdate{Port: ptr(3390)}, true}} {
+		if _, err := e.s.UpdateEndpoint(t.Context(), "u", ws, h.ID, ep.ID, c.u); err != nil {
+			t.Fatal(err)
+		}
+		ev := e.wantEvent(t, ActionEndpointUpdate, "success")
+		pins, _ := ev.details["removed_pins"].([]any)
+		pending, _ := ev.details["removed_pending"].([]any)
+		if (len(pins) == 1 && pins[0] == "PINNED" && len(pending) == 1 && pending[0] == "PENDING") != c.named {
+			t.Errorf("event %+v", ev.details)
+		}
+	}
+}

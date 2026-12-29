@@ -129,6 +129,8 @@ var scopedRoutes = map[string]string{
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet":                               "workspace(view).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal":             "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/vnc":             "workspace(connect).scoped(host {host})",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp":             "workspace(connect).scoped(host {host})",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp-check":      "workspace(connect).scoped(host {host})",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp-file":        "workspace(connect).scoped(host {host})",
 	// T10.1b2b: BMC and Redfish. The router checks the host with the route's
 	// permission; rbac.CheckHost in the BMC proxy, the pin service, the

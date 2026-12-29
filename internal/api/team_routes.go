@@ -249,6 +249,9 @@ var teamForwarded = []string{
 	"GET /api/workspaces/{workspace}/bmc-actions",
 	"PUT /api/workspaces/{workspace}/bmc-actions",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-login",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp-check",
+	"POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp-cert",
+	"DELETE /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp-cert",
 	"GET /api/workspaces/{workspace}/telnet-policy",
 	"PUT /api/workspaces/{workspace}/telnet-policy",
 	"GET /api/workspaces/{workspace}/transfers",
@@ -262,6 +265,7 @@ var teamSockets = []string{
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/terminal/attach",
 	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/vnc",
+	"GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/rdp",
 	"GET /api/workspaces/{workspace}/hosts/{host}/telnet/{target}/terminal",
 }
 

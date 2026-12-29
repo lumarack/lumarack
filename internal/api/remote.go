@@ -31,6 +31,9 @@ type Remote interface {
 	Open(ctx context.Context, req remotex.Request) (*remotex.Session, error)
 	Record(ctx context.Context, ev audit.Event) error
 	Refuse(ctx context.Context, action string, t remotex.Target, reason string)
+	CheckRDP(ctx context.Context, req remotex.Request, timeout time.Duration) (remotex.CertCheck, error)
+	ConfirmRDPCert(ctx context.Context, actorID, workspaceID, hostID, endpointID, fingerprint string) error
+	ForgetRDPCert(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
 }
 
 // RDPClient starts this computer's own Remote Desktop client (desktop
@@ -53,6 +56,11 @@ const (
 	vncHandshakeTimeout = 10 * time.Second
 	// vncIdleTimeout ends a relay without traffic either way.
 	vncIdleTimeout = 30 * time.Minute
+	// maxRDPClientMessage is the largest message from the RDP viewer.
+	maxRDPClientMessage = 1 << 20
+	// rdpHandshakeTimeout bounds the wait for the viewer's first message, and
+	// again the server's greeting and TLS handshake.
+	rdpHandshakeTimeout = 15 * time.Second
 )
 
 // rfbVersion is the first line of each side of an RFB (VNC) connection.
@@ -85,6 +93,11 @@ func (h *remoteHandlers) register(rt *router, desktopMode bool) {
 	connect := workspace(rbac.PermConnect).scopedHost("host")
 	const base = "/api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}"
 	rt.websocket("GET "+base+"/vnc", connect, h.vnc)
+	rt.websocket("GET "+base+"/rdp", connect, h.rdpScreen)
+	rt.handle("POST "+base+"/rdp-check", connect, h.rdpCheck)
+	trust := workspace(rbac.PermTrustHostKeys)
+	rt.handle("POST "+base+"/rdp-cert", trust, h.rdpConfirm)
+	rt.handle("DELETE "+base+"/rdp-cert", trust, h.rdpForget)
 	rt.handle("GET "+base+"/rdp-file", connect, h.rdpFile)
 	if desktopMode && h.rdp != nil {
 		rt.handle("POST "+base+"/rdp-launch", connect, h.rdpLaunch)
@@ -115,19 +128,20 @@ func queryConfirm(r *http.Request) (confirmed, ok bool) {
 	return confirmed, true
 }
 
-// queryVNC reads the relay's parameters: confirm=prod and password=stored.
-func queryVNC(r *http.Request) (stored, confirmed, ok bool) {
+// queryScreen reads a relay's parameters: confirm=prod, and one more that
+// the kind of screen has.
+func queryScreen(r *http.Request, key, value string) (more, confirmed, ok bool) {
 	for k, v := range r.URL.Query() {
 		switch {
 		case k == "confirm" && len(v) == 1 && v[0] == envProd:
 			confirmed = true
-		case k == "password" && len(v) == 1 && v[0] == "stored":
-			stored = true
+		case k == key && len(v) == 1 && v[0] == value:
+			more = true
 		default:
 			return false, false, false
 		}
 	}
-	return stored, confirmed, true
+	return more, confirmed, true
 }
 
 // vncRefusals are the constant messages of the stored-password path.
@@ -139,6 +153,21 @@ var vncRefusals = map[string]string{ // #nosec G101 -- messages, not secrets
 	"new_address":         msgNewAddress,
 	"credential_unusable": "The stored password could not be read. Check the endpoint's credential profile.",
 	"not_vnc":             "The target did not answer as a VNC server.",
+}
+
+// rdpRefusals are the constant messages of an RDP target opened inside
+// Lumarack.
+var rdpRefusals = map[string]string{
+	"cert_unconfirmed": "The server's certificate is not confirmed. A workspace admin must confirm it first.",
+	"cert_changed":     "The server shows another certificate than the confirmed one. Nothing was sent to it. A workspace admin must check the new one.",
+	"cert_stale":       "The certificate waiting for confirmation changed since it was shown. Check it again.",
+	"changed":          "This endpoint changed meanwhile. Try again.",
+	"cert_key":         "The server's certificate has no accepted key: RSA of 2048 bits or more, ECDSA P-256, P-384 or P-521, or Ed25519.",
+	"rdp_plain":        "The server now takes the login without Network Level Authentication, which it did not when it was checked. Nothing was sent to it. Try again to see what that means.",
+	"viewer":           "The Remote Desktop viewer sent something Lumarack does not know. Reload the page and try again.",
+	"rdp_tls":          "The encrypted connection to the server failed. A server that only knows TLS 1.0 or 1.1 cannot be opened inside Lumarack; use this computer's own Remote Desktop.",
+	"rdp_no_tls":       "The server refuses a connection with TLS, so it cannot be opened inside Lumarack.",
+	"not_rdp":          "The target did not answer as a Remote Desktop server.",
 }
 
 // remoteRefusal maps an error to a status, its constant code and a constant
@@ -163,6 +192,9 @@ func remoteRefusal(err error) (status int, code, msg string) {
 	if m, known := vncRefusals[code]; known {
 		return http.StatusConflict, code, m
 	}
+	if m, known := rdpRefusals[code]; known {
+		return http.StatusConflict, code, m
+	}
 	if c, m := terminalRefusal(err); c != "internal" {
 		return http.StatusBadGateway, c, m
 	}
@@ -183,7 +215,11 @@ func (h *remoteHandlers) fail(w http.ResponseWriter, doing string, err error) {
 	if code == "internal" {
 		h.logger.Error(doing, "err", err)
 	}
-	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+	out := map[string]string{"error": msg, "code": code}
+	if id, name, at := lockedKeyOf(err); id != "" {
+		out["profileId"], out["profile"], out["at"] = id, name, at
+	}
+	writeJSON(w, status, out)
 }
 
 // rdpFile downloads an .rdp file for a target the browser's computer can
@@ -332,7 +368,7 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 	if !h.ready(w) {
 		return
 	}
-	stored, confirmed, ok := queryVNC(r)
+	stored, confirmed, ok := queryScreen(r, "password", "stored")
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Unknown parameter.")
 		return
@@ -342,15 +378,28 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 		return
 	}
 	req.Stored = stored
+	h.screen(w, r, live, req, maxVNCClientMessage, h.beginVNC)
+}
+
+// beginning finishes what comes before the relay of bytes: it checks that
+// the target speaks the protocol and tells the viewer it is connected. It
+// returns why the session ends instead, or "".
+type beginning func(ctx context.Context, conn *websocket.Conn, s *remotex.Session, send sendFunc) sshx.EndReason
+
+type sendFunc func(kind websocket.MessageType, b []byte) error
+
+// screen relays a WebSocket to the VNC or RDP endpoint of req.
+func (h *remoteHandlers) screen(w http.ResponseWriter, r *http.Request, live liveSession, req remotex.Request,
+	readLimit int64, begin beginning) {
 	th := h.th
 	sess, _ := sessionFrom(r.Context())
 	conn, err := websocket.Accept(w, r, wsAcceptOptions(r, []string{terminalProtocol}))
 	if err != nil {
-		h.logger.Info("VNC upgrade failed", "user_id", sess.User.ID, "err", err)
+		h.logger.Info("screen upgrade failed", "kind", req.Kind, "user_id", sess.User.ID, "err", err)
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()
-	conn.SetReadLimit(maxVNCClientMessage)
+	conn.SetReadLimit(readLimit)
 	if conn.Subprotocol() != terminalProtocol {
 		_ = conn.Close(websocket.StatusPolicyViolation, "unsupported protocol")
 		return
@@ -375,15 +424,25 @@ func (h *remoteHandlers) vnc(w http.ResponseWriter, r *http.Request, live liveSe
 	if err != nil {
 		_, code, msg := remoteRefusal(err)
 		if code == "internal" {
-			h.logger.Error("opening VNC", "err", err)
+			h.logger.Error("opening a screen", "kind", req.Kind, "err", err)
 		}
 		th.refuseFor(ctx, conn, code, msg, err)
 		return
 	}
 	var fromTarget, toTarget atomic.Int64
-	reason := h.relay(ctx, conn, live, target, sess.ExpiresAt, lt, &fromTarget, &toTarget)
+	send := func(kind websocket.MessageType, b []byte) error {
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+		defer cancel()
+		return conn.Write(wctx, kind, b)
+	}
+	reason := begin(ctx, conn, target, send)
+	if reason == "" {
+		reason = h.relay(ctx, conn, live, target, sess.ExpiresAt, lt, send, &fromTarget, &toTarget)
+	} else if sr := lt.stopReason(); sr != "" {
+		reason = sr
+	}
 	if err := target.Close(string(reason), fromTarget.Load(), toTarget.Load()); err != nil {
-		h.logger.Error("closing VNC", "err", err)
+		h.logger.Error("closing a screen", "kind", req.Kind, "err", err)
 	}
 	if reason == sshx.EndError {
 		_ = conn.Close(websocket.StatusInternalError, string(reason))
@@ -398,7 +457,7 @@ const viewerVersion = "RFB 003.008\n"
 
 // greetViewer finishes the viewer's handshake: one security type, none, its
 // choice, and success. What it sends next (ClientInit) is relayed.
-func greetViewer(ctx context.Context, conn *websocket.Conn, send func(websocket.MessageType, []byte) error) bool {
+func greetViewer(ctx context.Context, conn *websocket.Conn, send sendFunc) bool {
 	if send(websocket.MessageBinary, []byte{1, 1}) != nil {
 		return false
 	}
@@ -423,15 +482,11 @@ func readVersion(c net.Conn) ([]byte, bool) {
 	return line, rfbVersion.Match(line)
 }
 
-func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live liveSession, s *remotex.Session,
-	expires time.Time, lt *liveTerminal, fromTarget, toTarget *atomic.Int64) sshx.EndReason {
+// beginVNC exchanges the version lines, and with a stored password the whole
+// handshake.
+func (h *remoteHandlers) beginVNC(ctx context.Context, conn *websocket.Conn, s *remotex.Session, send sendFunc) sshx.EndReason {
 	th := h.th
 	connCtx := context.WithoutCancel(ctx)
-	send := func(kind websocket.MessageType, b []byte) error {
-		wctx, cancel := context.WithTimeout(connCtx, terminalWriteTimeout)
-		defer cancel()
-		return conn.Write(wctx, kind, b)
-	}
 	version, ok := readVersion(s.Conn)
 	if !ok {
 		th.refuse(ctx, conn, "not_vnc", "The target did not answer as a VNC server.")
@@ -469,7 +524,14 @@ func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live l
 	} else if !greetViewer(connCtx, conn, send) {
 		return sshx.EndClientClosed
 	}
+	return ""
+}
 
+// relay passes the bytes both ways until one side ends or may not go on.
+func (h *remoteHandlers) relay(ctx context.Context, conn *websocket.Conn, live liveSession, s *remotex.Session,
+	expires time.Time, lt *liveTerminal, send sendFunc, fromTarget, toTarget *atomic.Int64) sshx.EndReason {
+	th := h.th
+	connCtx := context.WithoutCancel(ctx)
 	end := make(chan sshx.EndReason, 3)
 	report := func(r sshx.EndReason) {
 		select {
@@ -581,7 +643,7 @@ func (h *remoteHandlers) recheck(ctx context.Context, s *remotex.Session, live l
 	switch code := remotex.Code(err); {
 	case err == nil, ctx.Err() != nil:
 		return ""
-	case errors.Is(err, sshx.ErrPinRevoked):
+	case errors.Is(err, sshx.ErrPinRevoked), errors.Is(err, remotex.ErrCertChanged):
 		return sshx.EndPinRevoked
 	case errors.Is(err, remotex.ErrChanged):
 		return sshx.EndAccessRevoked
@@ -596,6 +658,6 @@ func (h *remoteHandlers) recheck(ctx context.Context, s *remotex.Session, live l
 	case code == "sealed":
 		return sshx.EndSealed
 	}
-	h.logger.Error("checking VNC access", "err", err)
+	h.logger.Error("checking access to a screen", "err", err)
 	return sshx.EndError
 }

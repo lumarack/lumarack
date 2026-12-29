@@ -54,6 +54,9 @@ const (
 	KindLocal = "local"
 	// KindVNC is a VNC screen (R0.11): a host and its VNC endpoint.
 	KindVNC = "vnc"
+	// KindRDP is a Remote Desktop inside Lumarack (R0.20A): a host and its
+	// RDP endpoint.
+	KindRDP = "rdp"
 )
 
 var (
@@ -79,7 +82,7 @@ type PaneRef struct {
 
 func (p PaneRef) valid() bool {
 	switch p.Kind {
-	case KindTerminal, KindFiles, KindVNC:
+	case KindTerminal, KindFiles, KindVNC, KindRDP:
 		return refPattern.MatchString(p.Host) && refPattern.MatchString(p.Endpoint) && p.Shell == ""
 	case KindLocal:
 		return p.Host == "" && p.Endpoint == "" && localShellPattern.MatchString(p.Shell)
