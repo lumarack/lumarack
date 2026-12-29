@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -312,11 +314,17 @@ type Jar struct {
 
 	mu      sync.Mutex
 	cookies map[string]*http.Cookie // by name and path
+	// made numbers the cookies in the order they first came, for Cookies.
+	made map[string]uint64
+	next uint64
+	// named are the names the card set or deleted until Protect, and first
+	// those of then: their cookies go before all others.
+	named, first map[string]bool
 }
 
 // NewJar returns an empty jar for a BMC's address.
 func NewJar(address string) *Jar {
-	return &Jar{host: canonHost(address), cookies: map[string]*http.Cookie{}}
+	return &Jar{host: canonHost(address), cookies: map[string]*http.Cookie{}, made: map[string]uint64{}, named: map[string]bool{}}
 }
 
 // canonHost lower-cases a name and normalizes an IP literal.
@@ -343,19 +351,31 @@ func (j *Jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if len(c.Name)+len(c.Value) > maxJarCookieSize {
 			continue
 		}
+		if j.first == nil && len(j.named) < 4*maxJarCookies {
+			j.named[c.Name] = true
+		}
 		p := c.Path
 		if !strings.HasPrefix(p, "/") {
 			p = defaultPath(u.Path)
 		}
 		key := c.Name + "\x00" + p
-		if c.MaxAge < 0 || (!c.Expires.IsZero() && !c.Expires.After(now)) {
-			delete(j.cookies, key)
-			continue
-		}
-		if _, ok := j.cookies[key]; !ok && len(j.cookies) >= maxJarCookies {
-			continue
-		}
 		exp := c.Expires
+		if exp.IsZero() && c.RawExpires != "" {
+			// Go reads two forms of a date, a browser reads nearly any.
+			exp = cookieDate(c.RawExpires)
+		}
+		if c.MaxAge < 0 || c.MaxAge == 0 && !exp.IsZero() && !exp.After(now) {
+			delete(j.cookies, key)
+			delete(j.made, key)
+			continue
+		}
+		if _, ok := j.cookies[key]; !ok {
+			if len(j.cookies) >= maxJarCookies {
+				continue
+			}
+			j.next++
+			j.made[key] = j.next
+		}
 		if c.MaxAge > 0 {
 			exp = now.Add(time.Duration(c.MaxAge) * time.Second)
 		}
@@ -363,7 +383,9 @@ func (j *Jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	}
 }
 
-// Cookies implements http.CookieJar.
+// Cookies implements http.CookieJar. As a browser does, it puts the longer
+// path first, then the older cookie: a card may read only the first. Those of
+// a shared login go before all others.
 func (j *Jar) Cookies(u *url.URL) []*http.Cookie {
 	if canonHost(u.Hostname()) != j.host {
 		return nil
@@ -371,18 +393,44 @@ func (j *Jar) Cookies(u *url.URL) []*http.Cookie {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := time.Now()
-	var out []*http.Cookie
+	var keys []string
 	for k, c := range j.cookies {
 		if !c.Expires.IsZero() && !c.Expires.After(now) {
 			delete(j.cookies, k)
+			delete(j.made, k)
 			continue
 		}
 		if pathMatch(u.Path, c.Path) {
-			// With the quotes it came in, as a browser does.
-			out = append(out, &http.Cookie{Name: c.Name, Value: c.Value, Quoted: c.Quoted}) // #nosec G124 -- request side, to the BMC
+			keys = append(keys, k)
 		}
 	}
+	later := func(key string) int {
+		if j.first[j.cookies[key].Name] {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		return cmp.Or(cmp.Compare(later(a), later(b)), cmp.Compare(len(j.cookies[b].Path), len(j.cookies[a].Path)), cmp.Compare(j.made[a], j.made[b]))
+	})
+	out := make([]*http.Cookie, 0, len(keys))
+	for _, k := range keys {
+		c := j.cookies[k]
+		// With the quotes it came in, as a browser does.
+		out = append(out, &http.Cookie{Name: c.Name, Value: c.Value, Quoted: c.Quoted}) // #nosec G124 -- request side, to the BMC
+	}
 	return out
+}
+
+// Protect ends the login that filled the jar: its cookies go before any that
+// come later. It returns the names the card set or deleted until now. A name
+// it deleted is the login's as well: set again, it could stand for another
+// login (T47).
+func (j *Jar) Protect() map[string]bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.first = maps.Clone(j.named)
+	return maps.Clone(j.first)
 }
 
 // Names returns the names of the cookies held.
@@ -412,14 +460,15 @@ func (j *Jar) Values() []string {
 func (j *Jar) copy() *Jar {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return &Jar{host: j.host, cookies: maps.Clone(j.cookies)}
+	return &Jar{host: j.host, cookies: maps.Clone(j.cookies), made: maps.Clone(j.made), next: j.next,
+		named: maps.Clone(j.named), first: maps.Clone(j.first)}
 }
 
 // Clear drops every cookie.
 func (j *Jar) Clear() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.cookies = map[string]*http.Cookie{}
+	j.cookies, j.made = map[string]*http.Cookie{}, map[string]uint64{}
 }
 
 // defaultPath is RFC 6265's default cookie path of a request path.

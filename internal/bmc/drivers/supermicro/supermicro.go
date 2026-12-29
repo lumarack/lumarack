@@ -116,6 +116,13 @@ func referer(t drivers.Target) http.Header {
 
 func origin(t drivers.Target) string { return "https://" + t.Host }
 
+// loginHeaders are what the login page's script sends: with some boards the
+// login page counts, so it is named, and not the menu.
+func loginHeaders(t drivers.Target, contentType string) http.Header {
+	return http.Header{"Referer": {origin(t) + "/"}, "Origin": {origin(t)}, "X-Requested-With": {"XMLHttpRequest"},
+		"Content-Type": {contentType}}
+}
+
 // panelHeaders are the headers of a for the panel's own requests: its pages
 // send the Redfish token to Redfish only.
 func panelHeaders(a *drivers.Auth) http.Header {
@@ -176,9 +183,7 @@ func redfishLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cr
 		return nil, drivers.ErrBMC
 	}
 	defer func() { clear(b.Bytes()) }()
-	h := referer(t)
-	h.Set("Content-Type", "application/json")
-	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathSessions, h, bytes.TrimRight(b.Bytes(), "\n"))
+	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathSessions, loginHeaders(t, "application/json"), bytes.TrimRight(b.Bytes(), "\n"))
 	switch {
 	case err != nil:
 		return nil, err
@@ -252,9 +257,7 @@ func panelLogin(ctx context.Context, c *http.Client, t drivers.Target, cred cred
 		field = "?name="
 	}
 	form := []byte(field + b64([]byte(cred.Username)) + "&pwd=" + b64(cred.Secret) + "&check=00")
-	h := panelHeaders(a)
-	h.Set("Content-Type", "application/x-www-form-urlencoded")
-	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathLogin, h, form)
+	r, err := drivers.Call(ctx, c, t, http.MethodPost, pathLogin, loginHeaders(t, "application/x-www-form-urlencoded; charset=UTF-8"), form)
 	switch {
 	case err != nil:
 		return true, err

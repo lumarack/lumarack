@@ -373,6 +373,11 @@ func Supermicro(redfish string) *Card {
 				rid = k
 			}
 		}
+		// Like a board that reads only the first cookie, and the first of a
+		// name: an empty one it had deleted must not come back.
+		if sent := r.Header.Get("Cookie"); redfish != "" && sent != "" && (!strings.HasPrefix(sent, cookie+"=") || strings.HasPrefix(sent, cookie+"=;")) {
+			ok, rid = false, ""
+		}
 		// The board takes two slashes for one.
 		path := strings.ReplaceAll(r.URL.Path, "//", "/")
 		switch {
@@ -394,6 +399,12 @@ func Supermicro(redfish string) *Card {
 			c.redfish[rid] = randHex()[:32]
 			w.Header().Set("X-Auth-Token", c.redfish[rid])
 			w.Header().Set("Location", sessions+"/"+rid)
+			// Seen on a real board: the panel's cookie comes here, and
+			// others are deleted with a date that Go does not read.
+			ck, _ := c.open()
+			w.Header().Add("Set-Cookie", cookie+"=; expires=Thursday,01-Jan-1970 00:00:00 GMT; ; Secure; HttpOnly")
+			w.Header().Add("Set-Cookie", cookie+"="+ck+"; path=/ ; ; Secure; HttpOnly")
+			w.Header().Add("Set-Cookie", "Token=; path=/; expires=Thursday,01-Jan-1970 00:00:00 GMT; ")
 			return write(w, 201, "application/json", `{"Id":"`+rid+`"}`)
 		case strings.HasPrefix(path, "/redfish/v1/") && redfish != "":
 			switch {
@@ -424,8 +435,10 @@ func Supermicro(redfish string) *Card {
 			if how != "" {
 				return write(w, 200, "text/html", loginPage)
 			}
-			ck, _ := c.open()
-			setCookie(w, cookie, ck)
+			if redfish == "" || !ok {
+				ck, _ := c.open()
+				setCookie(w, cookie, ck)
+			}
 			if redfish == "" {
 				return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=mainmenu"</script>`)
 			}

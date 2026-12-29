@@ -829,6 +829,78 @@ func TestJar(t *testing.T) {
 	}
 }
 
+// A Supermicro deletes cookies with a date that Go does not read. Kept, they
+// went to the board as empty ones, in front of the session's.
+func TestJarAsABrowser(t *testing.T) {
+	t.Parallel()
+	at, _ := url.Parse("https://198.51.100.10/redfish/v1/SessionService/Sessions")
+	below, _ := url.Parse("https://198.51.100.10/redfish/v1/SessionService/Sessions/7")
+	for range 50 { // the order must not depend on a map
+		j := NewJar("198.51.100.10")
+		j.SetCookies(at, (&http.Response{Header: http.Header{"Set-Cookie": {
+			"SID=; expires=Thursday,01-Jan-1970 00:00:00 GMT; ; Secure; HttpOnly",
+			"SID=abc; path=/ ; ; Secure; HttpOnly",
+			"Token=; path=/; expires=Thursday,01-Jan-1970 00:00:00 GMT; ",
+			"lang=en; path=/", "z=1; path=/redfish", "later=1; path=/; expires=Thursday,01-Jan-2099 00:00:00 GMT"}}}).Cookies())
+		var got []string
+		for _, c := range j.Cookies(below) {
+			got = append(got, c.String())
+		}
+		if s := strings.Join(got, "; "); s != "z=1; SID=abc; lang=en; later=1" {
+			t.Fatal(s)
+		}
+		// Set again, a cookie keeps its place.
+		j.SetCookies(at, []*http.Cookie{ck("SID", "new", "/", "", 0)})
+		if c := j.copy().Cookies(below); c[1].String() != "SID=new" {
+			t.Fatal(c)
+		}
+	}
+}
+
+// A shared login's cookies stay in front, and a name it deleted stays its own.
+func TestJarProtect(t *testing.T) {
+	t.Parallel()
+	at, _ := url.Parse("https://198.51.100.10/cgi/login")
+	j := NewJar("198.51.100.10")
+	j.SetCookies(at, []*http.Cookie{ck("SID", "abc", "/", "", 0), ck("Token", "", "/", "", -1)})
+	if names := j.Protect(); len(names) != 2 || !names["SID"] || !names["Token"] {
+		t.Fatal(names)
+	}
+	j.SetCookies(at, []*http.Cookie{ck("x", "1", "/cgi", "", 0)})
+	for _, c := range [][]*http.Cookie{j.Cookies(at), j.copy().Cookies(at)} {
+		if len(c) != 2 || c[0].Name != "SID" {
+			t.Fatal(c)
+		}
+	}
+	if names := j.Protect(); len(names) != 2 {
+		t.Fatalf("a later cookie counts as the login's: %v", names)
+	}
+}
+
+func TestCookieDate(t *testing.T) {
+	t.Parallel()
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	for s, want := range map[string]time.Time{
+		"Thursday,01-Jan-1970 00:00:00 GMT": epoch,
+		"Thu, 01 Jan 1970 00:00:00 GMT":     epoch,
+		"Thu Jan  1 00:00:00 1970":          epoch,
+		"Thursday, 01-Jan-70 00:00:00 GMT":  epoch,
+		"1 February 2031 1:2:3":             time.Date(2031, 2, 1, 1, 2, 3, 0, time.UTC),
+		"31 Feb 2031 00:00:00":              {},
+		"01 Jan 1600 00:00:00":              {},
+		"01 Jan 2031 24:00:00":              {},
+		"01 Jan 2031":                       {},
+		"anfeb 2031 01 00:00:00":            {},
+		"0":                                 {},
+		"":                                  {},
+		strings.Repeat("9", 1000):           {},
+	} {
+		if got := cookieDate(s); !got.Equal(want) {
+			t.Errorf("%.40q: %v", s, got)
+		}
+	}
+}
+
 // ck is a cookie as a BMC sets it, for the server-side jar.
 func ck(name, value, path, domain string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value, Path: path, Domain: domain, MaxAge: maxAge} // #nosec G124 -- a BMC's cookie, kept server-side

@@ -432,10 +432,7 @@ func (p *Pool) runLogin(ctx context.Context, s proxy.Session, k key, e *entry) {
 	}
 	// The login's cookies are the session: no user's request may
 	// replace or delete them (T47).
-	e.protected = map[string]bool{}
-	for _, n := range e.jar.Names() {
-		e.protected[n] = true
-	}
+	e.protected = e.jar.Protect()
 	e.auth, e.sc, e.state = auth, sc, stateLive
 	now := p.cfg.Now()
 	p.setStateLocked(k.state(), proxy.LoginState{At: now})
