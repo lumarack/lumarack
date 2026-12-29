@@ -169,3 +169,41 @@ func TestShimBadPage(t *testing.T) {
 		})
 	}
 }
+
+// TestMislabeledScript: an iDRAC8 calls a script of its login page text/html.
+// A browser takes it only without nosniff, which stays on everything else and
+// where the card asks for it (R0.19).
+func TestMislabeledScript(t *testing.T) {
+	t.Parallel()
+	e := newBMCEnv(t)
+	own := ""
+	e.serve(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if own != "" {
+			w.Header().Set("X-Content-Type-Options", own)
+		}
+		_, _ = io.WriteString(w, "var a = 1;")
+	})
+	_, cookie := e.open(t)
+	for _, tc := range []struct{ dest, own, want string }{
+		{"script", "", ""}, {"style", "", ""},
+		{"script", "nosniff", "nosniff"}, {"style", "nosniff", "nosniff"},
+		{"document", "", "nosniff"}, {"iframe", "", "nosniff"}, {"empty", "", "nosniff"}, {"worker", "", "nosniff"},
+		{"image", "", "nosniff"}, {"", "", "nosniff"},
+	} {
+		own = tc.own
+		r := e.req(t, cookie, http.MethodGet, "/a.jsesp", nil)
+		if tc.dest != "" {
+			r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		} else {
+			r.Header.Del("Sec-Fetch-Dest")
+		}
+		rec, _ := e.do(r)
+		if got := rec.Header().Get("X-Content-Type-Options"); rec.Code != http.StatusOK || got != tc.want {
+			t.Errorf("%q, card %q: %d, %q, want %q", tc.dest, tc.own, rec.Code, got, tc.want)
+		}
+		if rec.Header().Get("Content-Security-Policy") != proxyCSP {
+			t.Errorf("%q: no policy", tc.dest)
+		}
+	}
+}

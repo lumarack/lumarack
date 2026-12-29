@@ -189,6 +189,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
 		return
 	}
+	if mislabeled(r, resp) {
+		hd.Del("X-Content-Type-Options")
+	}
 	for _, vs := range hd {
 		if echoes(up, []byte(strings.Join(vs, "\n"))) {
 			s.page(w, http.StatusBadGateway, msgDriver, "")

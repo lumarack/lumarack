@@ -274,11 +274,18 @@ func IDRAC8() *Card {
 		case r.URL.Path == "/login.html":
 			return packed(idrac8Login)
 		case r.URL.Path == "/":
-			w.Header().Set("Location", "/login.html")
+			w.Header().Set("Location", "/start.html")
 			w.WriteHeader(http.StatusFound)
 			return true
+		case r.URL.Path == "/start.html":
+			return packed(`<!doctype html><title></title><script>location.href = '/login.html';</script>`)
+		case r.URL.Path == "/ImageLoader.jsesp":
+			// A script that the card calls a page (R0.19).
+			return packed(`function preloadSysSummary() { return 'Login'; }`)
 		case r.URL.Path == "/index.html":
 			return packed(idrac8Panel)
+		case r.URL.Path == "/data" && r.URL.RawQuery == "get=prodServerGen":
+			return write(w, 200, "text/xml", `<?xml version="1.0" encoding="UTF-8"?> <root> <prodServerGen>13G</prodServerGen> <status>ok</status> </root>`)
 		case r.URL.Path == "/data/login" && r.Method == http.MethodPost:
 			f := formOf(body)
 			switch c.login(f["user"], f["password"]) {

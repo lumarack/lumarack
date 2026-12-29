@@ -56,7 +56,10 @@ ws.onopen = () => { document.title = 'console'; };
 ws.onerror = () => { document.title = 'no console'; };
 </script>`
 
-const idrac8Login = `<!doctype html><title>Integrated Dell Remote Access Controller 8 - Login</title>` + form + `<script>
+// The iDRAC8's login has its title from a script, and stops without another one
+// that the card sends as text/html.
+const idrac8Login = `<!doctype html><title></title><script src="/ImageLoader.jsesp"></script>` + form + `<script>
+document.title = 'Integrated Dell Remote Access Controller 8 - ' + preloadSysSummary();
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const v = (id) => encodeURIComponent(document.getElementById(id).value);

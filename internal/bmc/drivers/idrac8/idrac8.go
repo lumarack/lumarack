@@ -1,6 +1,7 @@
 // Package idrac8 logs in to the web panel of a Dell iDRAC8.
 //
-// It was written from published clients and tried with no real card
+// It was written from published clients. On one real card its login failed
+// before a correction in 0.19, and was not tried again since
 // (docs/tasks/T4.7-idrac8.md lists the sources). What no source says is
 // marked "assumed" below. The HTML5 console of this generation connects to
 // port 5900, which Lumarack does not pass on: only the panel works.
@@ -24,6 +25,8 @@ const (
 	pathLogin  = "/data/login"
 	pathLogout = "/data/logout"
 	pathAlive  = "/data?get=pwState"
+	// pathServer says without a login which generation the server is.
+	pathServer = "/data?get=prodServerGen"
 	// placeholder is what the browser gets for both session tokens.
 	placeholder = "00000000000000000000000000000000"
 	landing     = "index.html?ST1=" + placeholder + ",ST2=" + placeholder
@@ -31,6 +34,7 @@ const (
 
 var (
 	title  = regexp.MustCompile(`(?i)<title>[^<]*(?:Integrated Dell Remote Access Controller 8|iDRAC8)`)
+	server = regexp.MustCompile(`<prodServerGen>\s*13G\s*</prodServerGen>`)
 	tokens = regexp.MustCompile(`[?,&]ST2=([0-9A-Za-z]{8,128})(?:[,&]|$)`)
 )
 
@@ -45,13 +49,24 @@ func New() Driver { return Driver{} }
 // Name implements drivers.Driver.
 func (Driver) Name() string { return "idrac" }
 
-// Detect implements drivers.Driver.
+// Detect implements drivers.Driver. The login page of many versions has its
+// title from a script, so the card is also asked for the server's generation:
+// 13G has an iDRAC8.
 func (Driver) Detect(ctx context.Context, c *http.Client, t drivers.Target) (drivers.Detection, error) {
 	r, err := drivers.Call(ctx, c, t, http.MethodGet, "/login.html", nil, nil)
 	if err != nil {
 		return drivers.Detection{}, err
 	}
-	return drivers.Detection{Match: r.Status == http.StatusOK && title.Match(r.Body)}, nil
+	if r.Status != http.StatusOK {
+		return drivers.Detection{}, nil
+	}
+	if title.Match(r.Body) {
+		return drivers.Detection{Match: true}, nil
+	}
+	if r, err = drivers.Call(ctx, c, t, http.MethodGet, pathServer, nil, nil); err != nil {
+		return drivers.Detection{}, err
+	}
+	return drivers.Detection{Match: r.Status == http.StatusOK && server.Match(r.Body)}, nil
 }
 
 // answer is the card's reply to a login.

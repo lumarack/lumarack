@@ -267,6 +267,16 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 	return out, true
 }
 
+// mislabeled says that resp may be a script or style sheet that the card calls
+// something else, as an iDRAC8 does with a script of its login page. With
+// nosniff the browser would refuse it, and does not where the card itself says
+// nothing. Only what the browser asked for as such is excepted: opened as a
+// page, the same answer keeps the header.
+func mislabeled(r *http.Request, resp *http.Response) bool {
+	return (oneOf(r.Header, "Sec-Fetch-Dest", "script") || oneOf(r.Header, "Sec-Fetch-Dest", "style")) &&
+		len(resp.Header.Values("X-Content-Type-Options")) == 0
+}
+
 // securePanel sets the proxy's security headers on a proxied response.
 func securePanel(h http.Header) {
 	h.Set("Content-Security-Policy", proxyCSP)
