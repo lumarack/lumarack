@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/shellprompt"
 )
 
@@ -140,6 +141,8 @@ type Prompt struct {
 	// ByDefault applies the style where the host's shell_prompt setting is
 	// unset and the host is not prod.
 	ByDefault bool
+	// Root sets up the root shells that sudo starts too (R0.19).
+	Root bool
 }
 
 // probeCommand asks a host for its login shell; the fixed command is the
@@ -178,7 +181,7 @@ func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID stri
 	if !ok {
 		return "", true
 	}
-	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env}), true
+	return shellprompt.Command(path, name, shellprompt.Look{Style: p.Style, Env: env, Root: p.Root}), true
 }
 
 // OpenTerminal opens a shell with a PTY of the given size on an endpoint
@@ -189,12 +192,24 @@ func (s *Service) promptCommand(ctx context.Context, c *Client, workspaceID stri
 // T18).
 func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
 	size TerminalSize, prompt ...Prompt) (*Terminal, error) {
+	return s.openTerminal(ctx, actorID, workspaceID, hostID, endpointID, opening{}, size, prompt...)
+}
+
+// OpenTerminalAsked is OpenTerminal for a person who can be asked, as
+// OpenFilesAsked is OpenFiles.
+func (s *Service) OpenTerminalAsked(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
+	login *credential.Credential, size TerminalSize, prompt ...Prompt) (*Terminal, error) {
+	return s.openTerminal(ctx, actorID, workspaceID, hostID, endpointID, opening{asking: true, typed: login}, size, prompt...)
+}
+
+func (s *Service) openTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string, how opening,
+	size TerminalSize, prompt ...Prompt) (*Terminal, error) {
 	if !size.Valid() {
 		return nil, ErrTerminalSize
 	}
 	cctx, cancel := context.WithTimeout(ctx, connectBudget)
 	defer cancel()
-	c, err := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+	c, err := s.connect(cctx, actorID, workspaceID, hostID, hostID, endpointID, how)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +228,9 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 	switch {
 	case command != "":
 		ev.Details["prompt"] = string(prompt[0].Style)
+		if prompt[0].Root {
+			ev.Details["prompt_root"] = true
+		}
 	case probed:
 		ev.Details["prompt"] = "not set up"
 	}
@@ -221,7 +239,7 @@ func (s *Service) OpenTerminal(ctx context.Context, actorID, workspaceID, hostID
 	// more, without asking.
 	if err != nil && probed && cctx.Err() == nil {
 		_ = c.Close()
-		c2, cerr := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+		c2, cerr := s.connect(cctx, actorID, workspaceID, hostID, hostID, endpointID, how)
 		if cerr != nil {
 			return nil, s.auditFailure(ctx, ev, cerr)
 		}

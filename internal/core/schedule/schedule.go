@@ -818,7 +818,7 @@ func (s *Service) AllowedHosts(ctx context.Context, actorID, ws string) ([]Allow
 		return nil, err // the names are not for folder members
 	}
 	rows, err := s.cfg.DB.QueryContext(ctx, `SELECT h.id, h.name FROM schedule_hosts s JOIN hosts h ON h.id = s.host_id AND h.workspace_id = s.workspace_id
-		WHERE s.workspace_id = ? ORDER BY h.name COLLATE NOCASE, h.id`, ws)
+		WHERE s.workspace_id = ? ORDER BY host_order(h.name), h.id`, ws)
 	if err != nil {
 		return nil, fmt.Errorf("listing the hosts for schedules: %w", err)
 	}

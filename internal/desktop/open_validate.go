@@ -32,6 +32,18 @@ func checkReleaseURL(u string) error {
 	return nil
 }
 
+// checkBMCURL accepts only the address of a management card itself, as
+// Lumarack builds it from the stored endpoint (R0.19, T218): https, a host,
+// perhaps a port, and nothing after it.
+func checkBMCURL(u string) error {
+	p, err := url.Parse(u)
+	if err != nil || checkLinkURL(u) != nil || p.Scheme != "https" || p.Path != "/" || p.RawQuery != "" || p.ForceQuery ||
+		p.Fragment != "" || p.Scheme+"://"+p.Host+"/" != u {
+		return errors.New("only the https address of a BMC is opened")
+	}
+	return nil
+}
+
 // maxLink bounds a link opened from a terminal.
 const maxLink = 2048
 

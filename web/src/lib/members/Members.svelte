@@ -34,7 +34,11 @@
   let members = $state<Member[] | null>(null);
   let listError = $state('');
   let actionError = $state('');
-  /** The username of the member being changed; one change at a time. */
+  /**
+   * The username of the member being changed; one change at a time. It stays
+   * set until the list was read again: that rebuilds the rows, and a click on
+   * a row being replaced would be lost.
+   */
   let busy = $state<string | null>(null);
   let removing = $state<Member | null>(null);
   let newName = $state('');
@@ -114,6 +118,16 @@
     if (ws) void open(ws);
   }
 
+  /** Ends a change: shows why it was refused, if it was, and reads the list again. Reports whether it was made. */
+  async function settle(at: number, refused: string | null) {
+    if (at === gen) {
+      actionError = refused ?? '';
+      await reload(at);
+    }
+    busy = null;
+    return at === gen && refused === null;
+  }
+
   /** Sends one change, then reads the list again: the server's answer is the truth. */
   async function change(username: string, role: MemberRole, fleet?: boolean, expect?: Member['role'] | null, scope?: 'workspace' | 'folders') {
     if (!current || busy) return false;
@@ -138,11 +152,7 @@
       return false;
     }
     const res = await setMember(api, current.id, username, role, fleet, scope);
-    busy = null;
-    if (at !== gen) return false;
-    if (!res.ok) actionError = errorText(res);
-    await reload(at);
-    return res.ok;
+    return settle(at, res.ok ? null : errorText(res));
   }
 
   /** One grant change for a scoped member, then the list again. */
@@ -152,11 +162,7 @@
     busy = m.username;
     actionError = '';
     const res = await call(current.id);
-    busy = null;
-    if (at !== gen) return false;
-    if (!res.ok) actionError = grantError(res);
-    await reload(at);
-    return res.ok;
+    return settle(at, res.ok ? null : grantError(res));
   }
 
   function openAccess(m: Member) {
@@ -207,11 +213,8 @@
     busy = m.username;
     actionError = '';
     const res = await removeMember(api, current.id, m.username);
-    busy = null;
     removing = null;
-    if (at !== gen) return;
-    if (!res.ok) actionError = errorText(res);
-    await reload(at);
+    await settle(at, res.ok ? null : errorText(res));
   }
 
   void start();

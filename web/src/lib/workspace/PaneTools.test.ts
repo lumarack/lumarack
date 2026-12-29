@@ -233,6 +233,23 @@ describe('find a host', () => {
     expect(within(detailPane()).getByRole('heading', { name: 'db-01' })).toBeInTheDocument();
   });
 
+  it('has the menu of the tree, by right click and by keyboard', async () => {
+    await ready({ more: { [search]: found } });
+    await press(hostRow('db-01'), 'F10', { shiftKey: true });
+    const inTree = within(screen.getByRole('menu')).getAllByRole('menuitem').map((i) => i.textContent);
+    await key('Escape');
+    await type('db');
+    const button = await match();
+    await fireEvent.contextMenu(button, { clientX: 5, clientY: 5 });
+    expect(within(screen.getByRole('menu', { name: 'Actions for db-01' })).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(inTree);
+    await key('Escape');
+    expect(document.activeElement).toBe(button);
+    await press(button, 'F10', { shiftKey: true });
+    await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Open terminal' }));
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+    expect(FakeSocket.all[0].url).toContain('/hosts/h1/endpoints/e1/terminal');
+  });
+
   it('only selects a match for a viewer, and says when nothing matches', async () => {
     await ready({ role: 'viewer', more: { [search]: [found, { status: 200, body: { hosts: [], next: null } }] } });
     await type('db');

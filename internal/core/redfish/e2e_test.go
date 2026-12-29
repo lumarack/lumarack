@@ -33,6 +33,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	rf.SetRand(c, func(int64) int64 { return 0 }) // the first poll is due at once
 	svc := rf.NewService(c, e.RBAC)
+	svc.UseSettings(e.Inventory)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

@@ -124,6 +124,9 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request, endpoint strin
 		return
 	}
 	// Driver matchers compare one spelling of a path (T47).
+	if driverMatched(up) {
+		foldSlashes(r)
+	}
 	if driverMatched(up) && !canonicalPath(r) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return

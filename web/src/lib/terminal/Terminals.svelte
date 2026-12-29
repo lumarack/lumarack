@@ -20,6 +20,7 @@
   import type { TabEntry } from '../tabstrip/entries';
   import RecordingMark from '../components/RecordingMark.svelte';
   import TabMark from '../components/TabMark.svelte';
+  import AppWindow from '@lucide/svelte/icons/app-window';
   import Cable from '@lucide/svelte/icons/cable';
   import Monitor from '@lucide/svelte/icons/monitor';
   import ScreenShare from '@lucide/svelte/icons/screen-share';
@@ -60,6 +61,7 @@
   import { loadPrefs, savePrefs, type BarPrefs } from './stats';
   import TerminalPane from './TerminalPane.svelte';
   import type { OwnTab } from './OwnTabButtons.svelte';
+  import RdpPane from '../remote/RdpPane.svelte';
   import VncPane from '../remote/VncPane.svelte';
 
   interface Props {
@@ -105,7 +107,9 @@
     newTabItems?: () => MenuItem[];
     /** Opens the same targets again in a new tab, through the checks of a normal open. */
     onDuplicate?: (tab: number) => void;
-    /** Moves a VNC pane to another window, where it waits disconnected (R0.11). */
+    /** Opens an RDP pane's target in this computer's own client (R0.19D); absent in pop-out windows. */
+    onRdpClient?: (pane: Pane) => void;
+    /** Moves a VNC or RDP pane to another window, where it waits disconnected (R0.11). */
     onVncWindow?: (pane: Pane) => void;
     /** Opens the server tools of a terminal pane's host (R0.15); absent in pop-out windows. */
     onTools?: (pane: Pane) => void;
@@ -123,7 +127,7 @@
     onExplain?: (pane: Pane, text: string) => void;
   }
 
-  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, onTools, onHostPage, only, hosts, tools, iconOf, onExplain }: Props =
+  let { shown = true, tabs, isShortcut, onShowHostKey, onSplit, dragHost = null, onDropHost, move, onMoved, canBroadcast = false, onReconnectTelnet, onReconnectSerial, onReconnectLocal, localItems, newTabItems, onDuplicate, onVncWindow, onRdpClient, onTools, onHostPage, only, hosts, tools, iconOf, onExplain }: Props =
     $props();
 
   /** A Telnet pane never reconnects on its own: the workspace asks first on prod (T9.7). */
@@ -346,7 +350,7 @@
   const entries = $derived(
     listed.map((t): TabEntry => {
       const panes = tabs.panesOf(t);
-      const kinds = [...new Set(panes.map((p) => ({ sftp: 'Files', tools: 'Server tools', telnet: 'Telnet, unencrypted', serial: 'Serial', vnc: 'VNC', local: 'This computer' })[p.kind as string]))];
+      const kinds = [...new Set(panes.map((p) => ({ sftp: 'Files', tools: 'Server tools', telnet: 'Telnet, unencrypted', serial: 'Serial', vnc: 'VNC', rdp: 'Remote Desktop', local: 'This computer' })[p.kind as string]))];
       const names = t.label ? [namesOf(t)] : [];
       return { id: t.id, label: t.label ?? namesOf(t), environments: envsOf(t), detail: [...names, ...kinds.filter(Boolean)].join(' · ') };
     }),
@@ -536,6 +540,9 @@
           {#if tabs.panesOf(t).some((p) => p.kind === 'vnc')}
             <TabMark icon={ScreenShare} name="VNC" />
           {/if}
+          {#if tabs.panesOf(t).some((p) => p.kind === 'rdp')}
+            <TabMark icon={AppWindow} name="Remote Desktop" short="RDP" />
+          {/if}
           {#if locals.length}
             <TabMark icon={Monitor} name="This computer" short="Local" />
             {#if locals.some(elevatedOf)}<Badge status="warn" label="Administrator" />{/if}
@@ -569,7 +576,7 @@
         <button
           type="button"
           class="close"
-          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen', tools: 'server tools' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
+          aria-label="Close {single ? ({ sftp: 'files', vnc: 'screen', rdp: 'screen', tools: 'server tools' } as Record<string, string>)[tabs.panesOf(t)[0]?.kind ?? ''] ?? 'terminal' : 'panes'} on {names}"
           title="Close"
           onclick={() => tabs.close(t.id)}
         >
@@ -625,13 +632,8 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
-          {#if tabs.maximized === p.id}
-            <div class="maxbar">
-              <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
-                {#snippet icon()}<Minimize />{/snippet}Exit full screen
-              </Button>
-              {#if screenMode.active}{@render screenButton()}{/if}
-            </div>
+          {#if tabs.maximized === p.id && p.kind !== 'rdp'}
+            <div class="maxbar">{@render exits()}</div>
           {/if}
           {#if p.kind === 'empty'}
             <EmptyPane
@@ -664,6 +666,25 @@
               ownTab={ownTab(p, tab)}
               onShowHostKey={() => onShowHostKey(p)}
               onHostPage={onHostPage ? () => onHostPage(p) : undefined}
+            />
+          {/key}
+          {:else if p.kind === 'rdp'}
+          {#key p.generation}
+            <RdpPane
+              pane={p}
+              {visible}
+              focused={multi && tab.focused === p.id}
+              focusAsk={tab.focused === p.id ? tabs.focusAsks : 0}
+              {isShortcut}
+              onSplit={onSplit && tabs.canSplit(tab) ? (edge) => onSplit(p, edge) : undefined}
+              onClose={multi ? () => tabs.closePane(p.id) : undefined}
+              ownTab={ownTab(p, tab)}
+              onReconnect={() => tabs.reconnect(p.id)}
+              onShowHostKey={() => onShowHostKey(p)}
+              exits={tabs.maximized === p.id ? exits : undefined}
+              onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
+              onNewWindow={onVncWindow ? () => onVncWindow(p) : undefined}
+              onClient={onRdpClient ? () => onRdpClient(p) : undefined}
             />
           {/key}
           {:else if p.kind === 'vnc'}
@@ -780,6 +801,13 @@
     onClose={() => (broadcast.picking = null)}
   />
 {/if}
+
+{#snippet exits()}
+  <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
+    {#snippet icon()}<Minimize />{/snippet}Exit full screen
+  </Button>
+  {#if screenMode.active}{@render screenButton()}{/if}
+{/snippet}
 
 {#snippet screenButton()}
   <Button variant="ghost" title={screenMode.active ? 'Exit window full screen' : 'Full screen window'} onclick={() => void screenMode.toggle()}>

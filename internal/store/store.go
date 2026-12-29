@@ -42,6 +42,9 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if strings.ContainsAny(path, "?#%") {
 		return nil, fmt.Errorf("database path %q: %w", path, ErrUnsafePath)
 	}
+	if err := registerHostOrder(); err != nil {
+		return nil, fmt.Errorf("preparing the host order: %w", err)
+	}
 	if err := createPrivateFile(path); err != nil {
 		return nil, err
 	}

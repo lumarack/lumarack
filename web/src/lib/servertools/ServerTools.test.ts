@@ -38,7 +38,7 @@ const overview = (over: object = {}) => ({
 const settings = (env: string) => ok({ settings: {}, resolved: { ...resolved, environment: { value: env, source: 'host' } } });
 const unset = { value: null, source: 'default' };
 const resolved = Object.fromEntries(
-  ['ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'host_stats', 'shell_prompt', 'default_tags'].map((k) => [
+  ['ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'host_stats', 'shell_prompt', 'bmc_actions', 'default_tags'].map((k) => [
     k,
     k.endsWith('profile') ? { ...unset, name: null } : unset,
   ]),

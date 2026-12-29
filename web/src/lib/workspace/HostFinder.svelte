@@ -3,6 +3,7 @@
   server's matches replace the tree (which stays as it was underneath). A
   click or Space on a match selects it; Enter or a double click also opens it,
   and so does a single click where the user's settings say so, as in the tree.
+  A right click, Shift+F10 or the menu key opens the menu it has in the tree.
   Down and Up move between the field and the matches, and Escape clears.
 -->
 <script lang="ts">
@@ -20,12 +21,16 @@
     onOpen: (host: Host) => void;
     /** Selects a match without opening it. */
     onPick: (host: Host) => void;
+    /** Opens a match's menu, the one it has in the tree. */
+    onMenu?: (host: Host, at: { x: number; y: number; right?: boolean }) => void;
+    /** Changes when hosts were changed: the search is asked again. */
+    revision?: number;
     openOnClick?: boolean;
     /** The tree, shown while nothing is searched. */
     children: Snippet;
   }
 
-  let { model, onOpen, onPick, openOnClick = false, children }: Props = $props();
+  let { model, onOpen, onPick, onMenu, revision = 0, openOnClick = false, children }: Props = $props();
 
   const api = getApi();
   const uid = $props.id();
@@ -36,6 +41,7 @@
   const search = $derived(new HostSearch(api, model.workspace));
 
   $effect(() => {
+    void revision;
     search.query(query);
     const s = search;
     return () => s.stop();
@@ -60,6 +66,17 @@
     else if (event.detail === 1) onPick(h);
   }
 
+  function menu(event: MouseEvent, h: Host) {
+    if (!onMenu) return;
+    event.preventDefault();
+    const row = event.currentTarget as HTMLElement;
+    // Focus comes back to the match when the menu closes.
+    row.focus();
+    // The menu key and Shift+F10 also arrive here, without a pointer.
+    const box = row.getBoundingClientRect();
+    onMenu(h, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.right, y: box.bottom, right: true });
+  }
+
   async function clear() {
     text = '';
     await tick();
@@ -77,6 +94,12 @@
     if (event.key === ' ' && at >= 0) {
       event.preventDefault();
       if (!event.repeat) onPick(found[at]);
+      return;
+    }
+    if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && at >= 0 && onMenu) {
+      event.preventDefault();
+      const box = (event.target as HTMLElement).getBoundingClientRect();
+      onMenu(found[at], { x: box.right, y: box.bottom, right: true });
       return;
     }
     // A held Enter opens once, not once per repeat.
@@ -104,7 +127,7 @@
     <ul bind:this={list} class="results" aria-label="Matching hosts">
       {#each found as h (h.id)}
         <li>
-          <button type="button" class="result" onclick={(e) => click(e, h)}>
+          <button type="button" class="result" aria-keyshortcuts={onMenu ? 'Shift+F10' : undefined} onclick={(e) => click(e, h)} oncontextmenu={(e) => menu(e, h)}>
             <HostIcon icon={h.icon} detected={h.detectedIcon} />
             <span class="mono-small name">{h.name}</span>
             <EnvironmentTag environment={h.environment} />

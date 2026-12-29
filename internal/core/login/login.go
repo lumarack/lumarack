@@ -258,6 +258,8 @@ type Typed struct {
 	SecretType credential.SecretType
 	Username   string
 	Secret     []byte
+	// Passphrase opens a key file that has one.
+	Passphrase []byte
 	// Unverified allows a VNC password on a path that does not prove who
 	// the server is.
 	Unverified bool
@@ -278,7 +280,7 @@ var ErrNoTester = errors.New("a login of this kind cannot be tested")
 // Test tries t on an endpoint once and saves nothing (T157). The services
 // check the rights, the pinned identity and the limits, and audit it.
 func (s *Service) Test(ctx context.Context, actorID, workspaceID, hostID, endpointID string, t Typed) error {
-	c, err := credential.TypedLogin(t.Kind, t.SecretType, t.Username, t.Secret)
+	c, err := credential.TypedLogin(t.Kind, t.SecretType, t.Username, t.Secret, t.Passphrase)
 	if err != nil {
 		return err
 	}

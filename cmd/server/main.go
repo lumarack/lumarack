@@ -37,6 +37,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/remotex"
 	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/servertools"
 	"github.com/lumarack/lumarack/internal/core/sshx"
@@ -203,12 +204,14 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	authz := rbac.New(db.DB, auditLog)
 	go compose.PurgeSessions(ctx, users, authz, logger)
 	// A moved endpoint's event names the SSH and TLS pins it loses (T18).
-	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
+	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx, remotex.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	vlt.OnSeal(creds.DropOpenKeys)
 	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
 	if err != nil {
 		return err
 	}
+	go creds.RunKeySweep(ctx)
 	go creds.RunExpiry(ctx, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds,
 		Vault: vlt})
@@ -226,6 +229,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 	// flight finish and are audited before the collector stops and the
 	// database closes (T18).
 	redfish := rf.NewService(collector, authz)
+	redfish.UseSettings(inv)
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rf.CloseTimeout)
 		defer cancel()
@@ -342,7 +346,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		return err
 	}
 	defer stopUnattended()
-	remote := compose.Remote(telnetCfg, auditLog)
+	remote := compose.Remote(db.DB, telnetCfg, auditLog)
 	var sso api.OIDC // nil interface: OIDC is off
 	dir := directory.New(directory.Deps{DB: db.DB, Accounts: users, Groups: authz, Vault: vlt, Audit: auditLog, Log: logger})
 	users.SetDirectoryVerifier(dir.Verify)
@@ -405,6 +409,7 @@ func run(ctx context.Context, cfg config, logger *slog.Logger, console io.Writer
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		SSHAsks:        ssh,
 		Version:        appVersion(),
 		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
 		LoginAddresses: addresses,

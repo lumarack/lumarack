@@ -15,6 +15,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/inventory"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/sshx/knownkeys"
 	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
@@ -55,10 +56,17 @@ var (
 	ErrNotAudited = errors.New("failure event not written")
 )
 
+// Why a handshake failed, where that is known. Each is an ErrHandshake.
+var (
+	ErrAlgorithms = fmt.Errorf("%w: no common encryption", ErrHandshake)
+	ErrNoPassword = fmt.Errorf("%w: the server takes no password", ErrHandshake)
+	ErrNoKeyLogin = fmt.Errorf("%w: the server takes no key", ErrHandshake)
+)
+
 // refusals are the errors audited with their text.
 var refusals = []error{ErrNotFound, ErrHostKeyUnconfirmed, ErrHostKeyChanged, ErrHostKeyType, ErrNoPendingKey,
-	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrHandshake, ErrEndpointChanged,
-	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
+	ErrFingerprintMismatch, ErrDeniedAddress, ErrUnreachable, ErrAlgorithms, ErrNoPassword, ErrNoKeyLogin, ErrHandshake, ErrEndpointChanged,
+	ErrChainChanged, ErrSessionRefused, ErrSFTPRefused, ErrAuthFailed, ErrJumpChain, ErrNoCredential, knownkeys.ErrFormat, ErrLoginStored, ErrPasswordNeeded, knownkeys.ErrTooLarge, ErrKeyLocked, credential.ErrNewAddress, ErrUnasked, ErrTestUnclear, vault.ErrSealed,
 	ErrKeyProd, ErrKeyLoginChanged, ErrKeyProfile, ErrKeyHome, ErrKeyUnsafe, ErrKeyFileTooLarge, ErrKeyWrite, ErrKeyUnverified, ErrKeyTooSlow,
 	rbac.ErrForbidden, rbac.ErrNotMember}
 
@@ -101,6 +109,14 @@ type Inventory interface {
 type Credentials interface {
 	Profile(ctx context.Context, workspaceID, profileID string) (credential.Profile, error)
 	UseForHost(ctx context.Context, actorID, workspaceID, hostID, profileID string, k credential.Kind, to credential.Address) (credential.Credential, error)
+	// KeyOpen reports whether a profile can be used now: its key is not locked,
+	// or open for actorID in ctx. OpenKey opens one.
+	KeyOpen(ctx context.Context, actorID string, p credential.Profile) bool
+	OpenKey(ctx context.Context, actorID, workspaceID, hostID, profileID string, passphrase []byte) error
+	// HoldPassword and SecondPassword are for servers that want a password
+	// after the key (T226).
+	HoldPassword(ctx context.Context, actorID, workspaceID, hostID, profileID string, at credential.PasswordPlace, password []byte) error
+	SecondPassword(ctx context.Context, actorID string, p credential.Profile, to credential.PasswordPlace) (password []byte, done func(accepted, refused bool) (kept bool), ok bool)
 	MarkUsed(ctx context.Context, workspaceID, profileID string, revision int, at time.Time) error
 }
 

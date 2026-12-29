@@ -1,5 +1,5 @@
 // Package remotex opens the connections behind a host's VNC and RDP
-// endpoints (R0.11, T119–T125): rbac and the prod confirmation first, then
+// endpoints (R0.11, R0.19D, T119–T125, T227–T230): rbac and the prod confirmation first, then
 // a TCP connection that is direct, through the host's jump host or through
 // the host's own SSH connection. The only credential it ever uses on a target
 // is a VNC endpoint's stored password, to answer the server's challenge
@@ -8,6 +8,7 @@ package remotex
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/netguard"
 	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/remotex/internal/rdpgate"
 	"github.com/lumarack/lumarack/internal/core/remotex/internal/vncauth"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 	"github.com/lumarack/lumarack/internal/core/vault"
@@ -95,6 +97,26 @@ func Code(err error) string {
 		return "not_asked"
 	case errors.Is(err, ErrTestUnclear):
 		return "no_answer"
+	case errors.Is(err, ErrCertUnconfirmed):
+		return "cert_unconfirmed"
+	case errors.Is(err, ErrCertChanged):
+		return "cert_changed"
+	case errors.Is(err, ErrCertStale):
+		return "cert_stale"
+	case errors.Is(err, ErrChanged):
+		return "changed"
+	case errors.Is(err, ErrCertKey):
+		return "cert_key"
+	case errors.Is(err, ErrPlainLogin):
+		return "rdp_plain"
+	case errors.Is(err, ErrTLS):
+		return "rdp_tls"
+	case errors.Is(err, rdpgate.ErrNoTLS):
+		return "rdp_no_tls"
+	case errors.Is(err, rdpgate.ErrNotRDP):
+		return "not_rdp"
+	case errors.Is(err, rdpgate.ErrRequest):
+		return "viewer"
 	case errors.Is(err, vncauth.ErrRejected):
 		return "password_rejected"
 	case errors.Is(err, vncauth.ErrUnsupported):
@@ -174,10 +196,13 @@ type Credentials interface {
 // Auditor appends audit events.
 type Auditor interface {
 	Append(ctx context.Context, e audit.Event) error
+	AppendTx(ctx context.Context, tx *sql.Tx, e audit.Event) error
 }
 
 // Config holds the service's dependencies.
 type Config struct {
+	// DB holds the confirmed certificates of RDP endpoints.
+	DB        *sql.DB
 	Inventory Inventory
 	Authz     Authorizer
 	Vault     VaultStatus
@@ -185,7 +210,10 @@ type Config struct {
 	SSH       SSH
 	Guard     netguard.Guard
 	Creds     Credentials
-	Now       func() time.Time
+	// TLS makes a TLS connection to an RDP server and returns the
+	// certificate it showed, unchecked (tlslegacy.ShownCertificate).
+	TLS func(ctx context.Context, raw net.Conn) (net.Conn, []byte, error)
+	Now func() time.Time
 }
 
 // Service opens remote desktop connections.
@@ -209,6 +237,9 @@ type Request struct {
 	ProdConfirmed bool
 	// Stored asks to answer a VNC server with the endpoint's stored password.
 	Stored bool
+	// PlainLogin says that the user was told that an RDP server takes the
+	// login without NLA (T228).
+	PlainLogin bool
 }
 
 // Target is an endpoint the user may connect to now.
@@ -404,37 +435,58 @@ func (s *Service) Refuse(ctx context.Context, action string, t Target, reason st
 	_ = s.Record(ctx, ev)
 }
 
-// Session is one VNC relay's connection and its record.
+// Session is one VNC or RDP relay's connection and its record.
 type Session struct {
 	ID     string
 	Target Target
 	Conn   net.Conn
 
-	s       *Service
+	s *Service
+	// raw is the connection itself, which Conn may wrap in TLS.
+	raw net.Conn
+	// cert is the fingerprint an RDP connection was opened with.
+	cert string
+	// check is what the server showed, also when it was refused.
+	check   CertCheck
 	tunnel  Tunnel
 	started time.Time
-	// failed says that the stored password was refused.
+	// failed says that the stored password, or the server, was refused.
 	failed bool
 	once   sync.Once
 }
 
-// Open connects to a VNC endpoint and audits the start. The caller checks
-// that the other side speaks RFB before it relays anything (T119).
+// Open connects to a VNC or RDP endpoint, and audits the start of a VNC one. The caller
+// checks that the other side speaks RFB, or calls Secure, before it relays
+// anything (T119, T230).
 func (s *Service) Open(ctx context.Context, req Request) (*Session, error) {
 	t, err := s.Target(ctx, req)
 	if err == nil {
 		x := &Session{ID: id.New(), Target: t, s: s, started: s.cfg.Now()}
 		if x.Conn, x.tunnel, err = s.Dial(ctx, t); err == nil {
-			ev := x.event("start")
-			if err := s.Record(ctx, ev); err != nil {
-				_ = x.Conn.Close()
-				return nil, err
+			x.raw = x.Conn
+			// An RDP session starts when its server has proved itself (Secure).
+			if req.Kind != inventory.KindRDP {
+				if err := x.begun(ctx); err != nil {
+					_ = x.Conn.Close()
+					return nil, err
+				}
 			}
 			return x, nil
 		}
 	}
-	s.Refuse(ctx, ActionVNC, t, Code(err))
+	s.Refuse(ctx, sessionAction(req.Kind), t, Code(err))
 	return nil, err
+}
+
+// begun records the start of x.
+func (x *Session) begun(ctx context.Context) error { return x.s.Record(ctx, x.event("start")) }
+
+// sessionAction is the audit action of a relay to a kind of endpoint.
+func sessionAction(kind string) string {
+	if kind == inventory.KindRDP {
+		return ActionRDP
+	}
+	return ActionVNC
 }
 
 // Authenticate answers the server's security handshake with the endpoint's
@@ -479,7 +531,12 @@ func tunnelKey(t Tunnel) string {
 func ThroughKey(fingerprint string) string { return "ssh:" + fingerprint }
 
 // Recheck is Service.Recheck for x.
-func (x *Session) Recheck(ctx context.Context) error { return x.s.Recheck(ctx, x.Target, x.tunnel) }
+func (x *Session) Recheck(ctx context.Context) error {
+	if err := x.s.Recheck(ctx, x.Target, x.tunnel); err != nil {
+		return err
+	}
+	return x.recheckCert(ctx)
+}
 
 // Encrypted says whether the leg from Lumarack to the target's host or jump
 // host is inside SSH.
@@ -489,9 +546,10 @@ func (x *Session) Encrypted() bool { return x.tunnel != nil }
 func (x *Session) Close(reason string, fromTarget, toTarget int64) error {
 	var err error
 	x.once.Do(func() {
-		_ = x.Conn.Close()
+		// Not Conn: the goodbye of TLS could wait for a stalled tunnel.
+		_ = x.raw.Close()
 		ev := x.event("end")
-		if x.failed {
+		if x.failed || x.Target.Kind == inventory.KindRDP && x.cert == "" {
 			ev.Result = "failure"
 		}
 		ev.Details["reason"] = reason
@@ -503,8 +561,9 @@ func (x *Session) Close(reason string, fromTarget, toTarget int64) error {
 }
 
 func (x *Session) event(phase string) audit.Event {
-	ev := Event(ActionVNC, x.Target)
+	ev := Event(sessionAction(x.Target.Kind), x.Target)
 	ev.Details["phase"], ev.Details["session"] = phase, x.ID
+	x.check.name(ev.Details)
 	if x.Target.Stored {
 		ev.Details["stored_password"], ev.Details["credential"] = true, auditID(x.Target.Endpoint.Credential)
 	}

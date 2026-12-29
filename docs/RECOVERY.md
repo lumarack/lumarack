@@ -110,6 +110,10 @@ The recovery key is optional. An instance admin creates it under **Administratio
 
 An encrypted backup that is restored with a new passphrase has no recovery key: create one again. With `--keep-unseal` the old one stays valid.
 
+## A forgotten passphrase of an SSH key
+
+A key stored with **Ask for the passphrase once per start** is still locked with its own passphrase, also in backups and after a new data key. Neither the vault's passphrase nor the recovery key opens it, and Lumarack cannot show or reset it. Install another key on the servers with a login that still works, for example with **Install SSH key…** and a password, and replace the stored key under **Credential profiles**. Five wrong passphrases in a minute make Lumarack wait a minute; nothing is locked for good.
+
 ## Changing the unseal passphrase
 
 **Administration**, **Vault** changes it with the current one, or with the recovery key. Hosts, stored credentials and sessions stay as they are, and the system keychain, key files and the recovery key keep working. **Backups made before still need the old passphrase**, so keep it as long as you keep them. If the old passphrase became known to someone, a copy of the database they already have can still be opened with it: change the stored passwords on your devices, too.

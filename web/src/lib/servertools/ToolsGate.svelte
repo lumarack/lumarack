@@ -7,6 +7,10 @@
   import type { Snippet } from 'svelte';
   import Button from '../components/Button.svelte';
   import { getChangeLogin } from '../credentials/change-login';
+  import SshAskForm from '../credentials/SshAsk.svelte';
+  import { SshAsk } from '../credentials/ssh-ask.svelte';
+  import { getApi } from '../api';
+  import { untrack } from 'svelte';
   import { credentialCodes, hostKeyButton, hostKeyCodes } from '../terminal/session.svelte';
   import type { ToolsConnection, ToolsPlace } from './connection.svelte';
   import type { LogPick, ToolsContext } from './context';
@@ -26,6 +30,7 @@
   let { tools, place, onShowHost, onScreen = true, askSudo, openLog, children }: Props = $props();
   const changeLogin = getChangeLogin();
   const failure = $derived(tools.failure);
+  const ask = untrack(() => new SshAsk(getApi(), place));
   const ctx = $derived(tools.context({ askSudo, openLog, onScreen }));
 </script>
 
@@ -43,6 +48,8 @@
   {:else}
     <p class="small">Ask a workspace admin to turn them on.</p>
   {/if}
+{:else if (failure?.code === 'key_locked' || failure?.code === 'second_password') && failure.key}
+  <SshAskForm {ask} code={failure.code} message={failure.message} key_={failure.key} onRetry={() => void tools.connect()} />
 {:else if failure}
   <p class="lr-field__error" role="alert">{failure.message}</p>
   <div class="st-bar">

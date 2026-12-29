@@ -10,7 +10,7 @@ export interface Change {
   label: string;
   from: string;
   to: string;
-  /** Whether the change is to a credential profile, which needs an admin (T45). */
+  /** Whether the change needs an admin: a credential profile (T45), or BMC actions (T219). */
   profile: boolean;
 }
 
@@ -28,6 +28,7 @@ const labels: Record<SettingKey, string> = {
   terminal_font_size: 'terminal font size',
   host_stats: 'host statistics',
   shell_prompt: 'shell prompt',
+  bmc_actions: 'BMC power and virtual media',
 };
 
 const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
@@ -44,8 +45,8 @@ function ownSetting(moved: Moved, r: ResolvedSetting): boolean {
  */
 export function describe(key: SettingKey, r: ResolvedSetting | null, hostName: (id: string) => string | undefined): string {
   const v = r?.value ?? null;
-  // Unset host statistics are off (T9.1 Decision 9).
-  if (key === 'host_stats') return v === true ? 'on' : 'off';
+  // Unset host statistics (T9.1 Decision 9) and BMC actions (T219) are off.
+  if (key === 'host_stats' || key === 'bmc_actions') return v === true ? 'on' : 'off';
   if (v === null) return 'not set';
   if (key === 'shell_prompt') return v === true ? 'on' : 'off';
   if (profileKeys.includes(key)) return r!.name ?? 'Unknown profile';
@@ -54,31 +55,36 @@ export function describe(key: SettingKey, r: ResolvedSetting | null, hostName: (
   return String(v);
 }
 
+const fromWorkspace: ResolvedSetting = { value: true, source: 'workspace', folderId: null, path: [], name: null };
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /**
  * Lists each inherited setting whose value differs after the move. item is
  * the moved item's resolved settings; dest is the destination folder's, or
- * null for the top level or outside any folder, where nothing is inherited.
+ * null for the top level or outside any folder, where only the workspace's
+ * own setting of BMC actions (workspaceActions) is inherited.
  */
 export function inheritedChanges(
   moved: Moved,
   item: ResolvedSettings,
   dest: ResolvedSettings | null,
   hostName: (id: string) => string | undefined = () => undefined,
+  workspaceActions = false,
 ): Change[] {
   const out: Change[] = [];
   for (const key of settingKeys) {
     const now = item[key];
     if (ownSetting(moved, now)) continue;
-    const next = dest ? dest[key] : null;
-    if (same(now.value, next?.value)) continue;
+    const next = dest ? dest[key] : key === 'bmc_actions' && workspaceActions ? fromWorkspace : null;
+    // Unset and off are the same for BMC actions, as the server compares them.
+    if (key === 'bmc_actions' ? (now.value === true) === (next?.value === true) : same(now.value, next?.value)) continue;
     out.push({
       key,
       label: labels[key],
       from: describe(key, now, hostName),
       to: describe(key, next, hostName),
-      profile: profileKeys.includes(key),
+      profile: profileKeys.includes(key) || key === 'bmc_actions',
     });
   }
   return out;

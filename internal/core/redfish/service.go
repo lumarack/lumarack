@@ -3,9 +3,13 @@ package redfish
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
+	"github.com/lumarack/lumarack/internal/core/audit"
+	"github.com/lumarack/lumarack/internal/core/inventory"
+	"github.com/lumarack/lumarack/internal/core/org"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
@@ -31,6 +35,8 @@ type Service struct {
 	tokens MediaTokens
 	hosts  Hosts
 	llim   *limits
+	// settings says where power actions and virtual media are on.
+	settings HostSettings
 
 	mu      sync.Mutex
 	closing bool
@@ -40,6 +46,50 @@ type Service struct {
 // NewService returns a Service reading c's cache.
 func NewService(c *Collector, authz Authorizer) *Service {
 	return &Service{c: c, authz: authz, lim: newLimits()}
+}
+
+// HostSettings resolves a host's settings. *inventory.Service implements it.
+type HostSettings interface {
+	HostSettings(ctx context.Context, workspaceID, hostID string) (org.Settings, org.ResolvedSettings, error)
+}
+
+// UseSettings gives the service the settings that turn power actions and
+// virtual media on. Without them everything stays off. Call it before the
+// service serves requests.
+func (s *Service) UseSettings(h HostSettings) { s.settings = h }
+
+// ErrActionsOff means that BMC power actions and virtual media are not
+// turned on for the host.
+var ErrActionsOff = errors.New("BMC power actions and virtual media are off for this host")
+
+// actionsOn is the one check of whether a host's BMC may be switched or
+// given media (R0.19, T219). It returns ErrActionsOff when not: also when
+// nothing says so, or nothing can be asked.
+func (s *Service) actionsOn(ctx context.Context, workspaceID, hostID string) error {
+	if s.settings == nil {
+		return ErrActionsOff
+	}
+	_, r, err := s.settings.HostSettings(ctx, workspaceID, hostID)
+	switch {
+	case errors.Is(err, inventory.ErrNotFound):
+		return ErrNotFound
+	case err != nil:
+		return fmt.Errorf("reading the host's settings: %w", err)
+	case !r.BMCActionsOn():
+		return ErrActionsOff
+	}
+	return nil
+}
+
+// refuseActions records why actionsOn said no.
+func (s *Service) refuseActions(ctx context.Context, ev audit.Event, err error) error {
+	switch {
+	case errors.Is(err, ErrActionsOff):
+		return s.refuse(ctx, ev, "actions_off", err)
+	case errors.Is(err, ErrNotFound):
+		return s.refuse(ctx, ev, "not_found", err)
+	}
+	return s.record(ctx, ev, "error", err)
 }
 
 // Statuses returns the compact cached status of the BMC endpoints of the
@@ -92,6 +142,13 @@ func (s *Service) Status(ctx context.Context, actorID, workspaceID, hostID, endp
 	power, err := s.canPower(ctx, actorID, workspaceID, hostID)
 	if err != nil {
 		return Status{}, err
+	}
+	if power {
+		err := s.actionsOn(ctx, workspaceID, hostID)
+		if err != nil && !errors.Is(err, ErrActionsOff) {
+			return Status{}, err
+		}
+		power, st.ActionsOff = err == nil, err != nil
 	}
 	if !power {
 		hideResetTypes(&st)

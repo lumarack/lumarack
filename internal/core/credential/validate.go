@@ -2,22 +2,12 @@ package credential
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rsa"
-	"encoding/pem"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/crypto/ssh"
-
+	"github.com/lumarack/lumarack/internal/core/credential/keyfile"
 	"github.com/lumarack/lumarack/internal/core/org"
-)
-
-// RSA key sizes accepted, in bits.
-const (
-	minRSABits = 2048
-	maxRSABits = 8192
 )
 
 func cleanName(name string) (string, error) {
@@ -52,15 +42,15 @@ func validUsername(k Kind, u string) bool {
 
 // TypedLogin checks a login that a user typed to try it (R0.13, T157), as
 // creating a profile would, and returns it for one connection. The secret is
-// a copy, a key in the form it would be stored in; the caller calls Clear.
-func TypedLogin(k Kind, t SecretType, username string, secret []byte) (Credential, error) {
+// a copy, a key without its passphrase; the caller calls Clear.
+func TypedLogin(k Kind, t SecretType, username string, secret, passphrase []byte) (Credential, error) {
 	if !validKind(k, t) {
 		return Credential{}, ErrInvalidKind
 	}
 	if !validUsername(k, username) {
 		return Credential{}, ErrInvalidUsername
 	}
-	checked, err := checkSecret(t, secret)
+	checked, err := checkSecret(t, secret, passphrase)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -70,12 +60,27 @@ func TypedLogin(k Kind, t SecretType, username string, secret []byte) (Credentia
 	return Credential{Username: username, SecretType: t, Secret: checked}, nil
 }
 
+// WithSecond adds the password that a server wants after the key.
+func (c Credential) WithSecond(password []byte) (Credential, error) {
+	if len(password) == 0 {
+		return c, nil
+	}
+	if c.SecretType != SecretPrivateKey {
+		return Credential{}, ErrInvalidKind
+	}
+	if !validPassword(password) {
+		return Credential{}, ErrInvalidPassword
+	}
+	c.Second = bytes.Clone(password)
+	return c, nil
+}
+
 // checkSecret validates a secret of type t. Its errors are constants that
 // never quote the secret. It returns the form to store: a password as
 // given, a private key re-encoded canonically (see canonicalPrivateKey).
 // A returned key is a new slice the caller clears; a password is secret
 // itself.
-func checkSecret(t SecretType, secret []byte) ([]byte, error) {
+func checkSecret(t SecretType, secret, passphrase []byte) ([]byte, error) {
 	switch t {
 	case SecretPassword:
 		if !validPassword(secret) {
@@ -83,11 +88,7 @@ func checkSecret(t SecretType, secret []byte) ([]byte, error) {
 		}
 		return secret, nil
 	case SecretPrivateKey:
-		key, ok := canonicalPrivateKey(secret)
-		if !ok {
-			return nil, ErrInvalidPrivateKey
-		}
-		return key, nil
+		return canonicalPrivateKey(secret, passphrase)
 	}
 	return nil, ErrInvalidKind
 }
@@ -108,47 +109,74 @@ func validPassword(p []byte) bool {
 	return true
 }
 
-// canonicalPrivateKey accepts exactly one unencrypted PEM private key,
-// starting the input and followed by nothing but white space, that x/crypto/ssh parses, of the
-// vetted types only (AGENTS.md): Ed25519, or RSA of minRSABits to
-// maxRSABits. It returns the key re-encoded in OpenSSH form without a
-// comment, so that nothing but the parsed key is stored. Parse errors are
-// dropped, since they may quote the key.
-func canonicalPrivateKey(data []byte) ([]byte, bool) {
-	if len(data) == 0 || len(data) > MaxPrivateKeyBytes {
-		return nil, false
-	}
-	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN ")) {
-		return nil, false
-	}
-	block, rest := pem.Decode(data)
-	if block == nil || len(bytes.TrimSpace(rest)) > 0 {
-		return nil, false
-	}
-	key, err := ssh.ParseRawPrivateKey(pem.EncodeToMemory(block))
+// canonicalPrivateKey reads a key file (keyfile) with its passphrase, if it
+// has one, and returns the key re-encoded in OpenSSH form without passphrase
+// and comment, so that nothing but the parsed key is stored. It accepts the
+// vetted types only (AGENTS.md): Ed25519, or RSA of 2048 to 8192 bits. The
+// caller clears the result.
+func canonicalPrivateKey(data, passphrase []byte) ([]byte, error) {
+	f, err := keyfile.Read(data)
 	if err != nil {
-		return nil, false
+		return nil, keyFileError(err)
 	}
-	switch k := key.(type) {
-	case ed25519.PrivateKey:
-		if len(k) != ed25519.PrivateKeySize {
-			return nil, false
-		}
-	case *ed25519.PrivateKey:
-		if k == nil || len(*k) != ed25519.PrivateKeySize {
-			return nil, false
-		}
-		key = *k
-	case *rsa.PrivateKey:
-		if bits := k.N.BitLen(); bits < minRSABits || bits > maxRSABits || k.Validate() != nil {
-			return nil, false
-		}
-	default:
-		return nil, false
-	}
-	out, err := ssh.MarshalPrivateKey(key, "")
+	defer f.Close()
+	k, err := f.Open(passphrase)
 	if err != nil {
-		return nil, false
+		return nil, keyFileError(err)
 	}
-	return pem.EncodeToMemory(out), true
+	defer k.Clear()
+	out, err := k.PEM()
+	if err != nil {
+		return nil, keyFileError(err)
+	}
+	return out, nil
+}
+
+// lockedPrivateKey returns a copy of a key file that stays locked with its
+// passphrase (T221). With the passphrase it proves that both fit; without one
+// the first opening does.
+func lockedPrivateKey(data, passphrase []byte) ([]byte, error) {
+	f, err := keyfile.Read(data)
+	if err != nil {
+		return nil, keyFileError(err)
+	}
+	defer f.Close()
+	if !f.Locked {
+		return nil, ErrKeyNotLocked
+	}
+	if len(passphrase) > 0 {
+		k, err := f.Open(passphrase)
+		if err != nil {
+			return nil, keyFileError(err)
+		}
+		k.Clear()
+	}
+	return bytes.Clone(data), nil
+}
+
+// isLocked says that a stored key is still locked with its passphrase.
+func isLocked(stored []byte) bool {
+	f, err := keyfile.Read(stored)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return f.Locked
+}
+
+// sameKey says that two stored keys have the same public half.
+func sameKey(a, b []byte) bool {
+	public := func(stored []byte) []byte {
+		f, err := keyfile.Read(stored)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		if f.Public() == nil {
+			return nil
+		}
+		return f.Public().Marshal()
+	}
+	k := public(a)
+	return k != nil && bytes.Equal(k, public(b))
 }

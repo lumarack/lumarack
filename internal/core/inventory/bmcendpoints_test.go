@@ -73,6 +73,11 @@ func TestBMCEndpointAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// While BMC actions are off no image is served, and no token is lost.
+	if _, err := e.s.BMCEndpointAddress(t.Context(), a, bmc.ID); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("actions off: %v", err)
+	}
+	e.exec(t, `UPDATE workspaces SET bmc_actions = 1 WHERE id = ?`, a)
 	if got, err := e.s.BMCEndpointAddress(t.Context(), a, bmc.ID); err != nil || got != "10.0.0.7" {
 		t.Fatalf("BMC endpoint: %q, %v", got, err)
 	}

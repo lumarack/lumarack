@@ -100,7 +100,7 @@ func (s *Service) DialThrough(ctx context.Context, actorID, workspaceID, forHost
 	if n != 1 {
 		return nil, ErrJumpChain
 	}
-	c, err := s.connect(ctx, actorID, workspaceID, forHostID, jumpHostID, endpointID)
+	c, err := s.connect(ctx, actorID, workspaceID, forHostID, jumpHostID, endpointID, opening{})
 	if err != nil {
 		return nil, err
 	}

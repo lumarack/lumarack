@@ -37,6 +37,9 @@ type UnattendedConfig struct {
 	// Ready, when set, gates all of it: the desktop runs nothing while locked.
 	Ready  func(context.Context) bool
 	Logger *slog.Logger
+	// OpenKeys lets the checks use SSH keys the user opened: on the desktop
+	// only, whose one user sits in front of it (T221).
+	OpenKeys bool
 }
 
 // Unattended is everything that runs by itself for a workspace (R0.17): checks
@@ -56,7 +59,7 @@ func StartUnattended(ctx context.Context, c UnattendedConfig) (*Unattended, func
 	}
 	u := &Unattended{Channels: notify.New(notify.Config{DB: c.DB, Audit: c.Audit, Authz: c.Authz, Vault: c.Vault, Guard: g, Logger: c.Logger, Ready: c.Ready})}
 	u.Alerts = alerts.New(alerts.Config{DB: c.DB, Audit: c.Audit, Authz: c.Authz, Users: c.Users, SSH: c.SSH, Inventory: c.Inventory, BMCs: c.Redfish,
-		Vault: c.Vault, Outbox: u.Channels, Logger: c.Logger, Ready: c.Ready})
+		Vault: c.Vault, Outbox: u.Channels, Logger: c.Logger, Ready: c.Ready, OpenKeys: c.OpenKeys})
 	u.Schedules = schedule.New(schedule.Config{DB: c.DB, Audit: c.Audit, Authz: c.Authz, Users: c.Users, Runs: c.Runs, Vault: c.Vault, Outbox: u.Channels,
 		Logger: c.Logger, Ready: c.Ready})
 	if err := u.Schedules.Recover(ctx); err != nil {

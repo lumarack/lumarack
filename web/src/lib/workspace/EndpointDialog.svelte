@@ -14,7 +14,7 @@
   import { isRemoteKind } from '../remote/remote';
   import RemoteFields from '../remote/RemoteFields.svelte';
   import VncCredential from '../remote/VncCredential.svelte';
-  import { bmcDrivers, endpointKinds, loginDrivers, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
+  import { bmcDrivers, endpointKinds, loginDrivers, loginTried, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
   import { defaultPorts } from './newhost';
 
   interface Props {
@@ -167,7 +167,7 @@
           Another device may answer here.
           {start?.credential ? 'The stored password is not carried over by itself.' : 'Nothing stored is sent to it.'}
         {:else if kind === 'rdp'}
-          Another device may answer here. Remote Desktop asks for the password and checks the server itself.
+          Another device may answer here. An admin confirms its certificate again before a login can be typed.
         {:else}
           Another device may answer here, so the confirmed {kind === 'ssh' ? 'host key' : 'certificate'} is removed. The login stays
           assigned, but it is not sent until an admin confirms the {kind === 'ssh' ? 'host key' : 'certificate'} at the new address.
@@ -198,10 +198,9 @@
             Log in to the panel by itself (experimental)
           </label>
           <p id="{uid}-auto-help" class="lr-field__help">
-            Meant for {loginDrivers[driver]}. This was written from published descriptions and has not been tried with a real
-            card: parts of the panel or its console may not work. Each time a panel opens, the stored BMC login is sent once, after
-            the certificate check. If that fails, you get the card's own login page, as with this turned off. If the card still
-            shows its login page while you are logged in, type anything there: it is not sent.
+            Meant for {loginDrivers[driver]}. When a panel opens, Lumarack logs in with the stored BMC login, after the
+            certificate check. If that fails, it says why and offers the card's own login page. Experimental: parts of a panel or
+            its console may not work. {loginTried[driver]}
             {#if !isAdmin}Only an admin can change this.{/if}
           </p>
         </div>

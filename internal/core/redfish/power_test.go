@@ -29,7 +29,7 @@ func powerHarness(t *testing.T) (*harness, *Service) {
 	h.w.add("B", "hB", "eB")
 	h.at(0)
 	h.at(time.Minute)
-	return h, NewService(h.Collector, roles{"viewer/A": viewPerms, "oper/A": powerPerms, "oper/B": powerPerms})
+	return h, newOnService(h.Collector, roles{"viewer/A": viewPerms, "oper/A": powerPerms, "oper/B": powerPerms})
 }
 
 // powerEvents returns the redfish.power events and checks each holds only
@@ -158,7 +158,7 @@ func TestPowerLimits(t *testing.T) {
 	for i := range 22 {
 		h.w.add("A", "hA", fmt.Sprintf("e%d", i))
 	}
-	s := NewService(h.Collector, roles{"oper/A": powerPerms, "other/A": powerPerms})
+	s := newOnService(h.Collector, roles{"oper/A": powerPerms, "other/A": powerPerms})
 	ctx := context.Background()
 	power := func(user, ep string) error { return s.Power(ctx, user, "A", "hA", ep, "S1", "On") }
 
@@ -449,7 +449,7 @@ func TestPowerClose(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s2 := NewService(h.Collector, roles{})
+	s2 := newOnService(h.Collector, roles{})
 	s2.wg.Add(1)
 	if err := s2.Close(ctx); err == nil {
 		t.Fatal("Close ignored its context")

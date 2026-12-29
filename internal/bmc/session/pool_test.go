@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -104,9 +105,17 @@ func (e *poolEnv) session(t *testing.T, user string) proxy.Session {
 		Ready: rd}
 }
 
+// open opens the BMC side for user, who chooses the card's own login form
+// when Lumarack cannot log in.
 func (e *poolEnv) open(t *testing.T, user string) proxy.Upstream {
 	t.Helper()
-	up, err := e.pool.Open(context.Background(), e.session(t, user))
+	s := e.session(t, user)
+	up, err := e.pool.Open(context.Background(), s)
+	var f *proxy.LoginFailure
+	if errors.As(err, &f) {
+		s.Manual = true
+		up, err = e.pool.Open(context.Background(), s)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,9 +667,11 @@ func TestLoginCookiesProtected(t *testing.T) {
 		if r.URL.Path == "/evil" {
 			http.SetCookie(w, &http.Cookie{Name: drivertest.CookieName, Value: "mallory", Path: "/"}) // #nosec G124 -- fake BMC
 			http.SetCookie(w, &http.Cookie{Name: "lang", Value: "de", Path: "/"})                     // #nosec G124 -- fake BMC
+			http.SetCookie(w, &http.Cookie{Name: "near", Value: "1", Path: "/app"})                   // #nosec G124 -- fake BMC
 		}
 		if r.URL.Path == "/expire" {
 			http.SetCookie(w, &http.Cookie{Name: drivertest.CookieName, Value: "", Path: "/", MaxAge: -1}) // #nosec G124 -- fake BMC
+			w.Header().Add("Set-Cookie", drivertest.CookieName+"=; path=/; expires=Thursday,01-Jan-1970 00:00:00 GMT")
 		}
 		_, _ = io.WriteString(w, "ok")
 	})
@@ -670,7 +681,7 @@ func TestLoginCookiesProtected(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := get(t, b, "/lang-check"); err != nil {
+	if _, err := get(t, b, "/app/lang-check"); err != nil {
 		t.Fatal(err)
 	}
 	reqs := e.BMC.Requests()
@@ -678,12 +689,20 @@ func TestLoginCookiesProtected(t *testing.T) {
 	if !last.Authenticated {
 		t.Fatalf("the login cookie was replaced: %+v", last)
 	}
+	// Nor does a cookie with a longer path stand in front of it, also for
+	// the driver's own requests.
+	for _, l := range e.pool.live {
+		got := l.jar.Cookies(&url.URL{Scheme: "https", Host: drivertest.Addr, Path: "/app/x"})
+		if len(got) != 3 || got[0].Name != drivertest.CookieName {
+			t.Fatalf("sent: %v", got)
+		}
+	}
 	if names := e.pool.live[func() key {
 		for k := range e.pool.live {
 			return k
 		}
 		return key{}
-	}()].jar.Names(); len(names) != 2 {
+	}()].jar.Names(); len(names) != 3 {
 		t.Fatalf("jar %v", names)
 	}
 }

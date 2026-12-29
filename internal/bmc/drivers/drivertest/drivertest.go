@@ -550,6 +550,7 @@ type Env struct {
 	certs       [2]tls.Certificate
 	mu          sync.Mutex
 	cert        int
+	wire        []byte
 }
 
 // Password is the fake BMC's password, stored in the profile.
@@ -617,12 +618,12 @@ func NewEnvWith(t testing.TB, o EnvOptions) *Env {
 	}
 	srv := &http.Server{Handler: o.Card, ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() {
-		_ = srv.Serve(tls.NewListener(n, &tls.Config{MinVersion: tls.VersionTLS12,
+		_ = srv.Serve(wireListener{e, tls.NewListener(n, &tls.Config{MinVersion: tls.VersionTLS12,
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 				e.mu.Lock()
 				defer e.mu.Unlock()
 				return &e.certs[e.cert], nil
-			}}))
+			}})})
 	}()
 	t.Cleanup(func() { close(n.done); _ = srv.Close() })
 
@@ -648,6 +649,38 @@ func NewEnvWith(t testing.TB, o EnvOptions) *Env {
 	e.AssignProfile(t, e.Profile.ID)
 	e.ConfirmPin(t)
 	return e
+}
+
+// Wire returns what the card read so far, byte by byte: net/http changes the
+// spelling of header names, and some cards mind it.
+func (e *Env) Wire() string { e.mu.Lock(); defer e.mu.Unlock(); return string(e.wire) }
+
+type wireListener struct {
+	e *Env
+	net.Listener
+}
+
+func (l wireListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return wireConn{l.e, c}, nil
+}
+
+type wireConn struct {
+	e *Env
+	net.Conn
+}
+
+func (c wireConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.e.mu.Lock()
+	defer c.e.mu.Unlock()
+	if len(c.e.wire) < 1<<20 {
+		c.e.wire = append(c.e.wire, p[:n]...)
+	}
+	return n, err
 }
 
 // SwitchLogin turns the endpoint's switch for untried drivers on or off.

@@ -115,7 +115,7 @@ func (s *Service) testConnection(ctx context.Context, actorID, workspaceID strin
 	}
 	kc := s.probe(ctx, conn, target, nil, also...)
 	if kc.seen == nil {
-		return TestResult{}, ErrHandshake
+		return TestResult{}, early(kc.ended)
 	}
 	if errors.Is(kc.result, ErrHostKeyType) {
 		return TestResult{}, ErrHostKeyType
@@ -147,7 +147,7 @@ func (s *Service) connectHost(ctx context.Context, actorID, workspaceID, hostID 
 	if n != 1 {
 		return nil, ErrJumpChain
 	}
-	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID)
+	return s.connect(ctx, actorID, workspaceID, hostID, hostID, endpointID, opening{})
 }
 
 // compareKey names the workspace's hosts whose confirmed key at address and
@@ -156,7 +156,7 @@ func (s *Service) compareKey(ctx context.Context, workspaceID, address string, p
 	rows, err := s.db.QueryContext(ctx, `SELECT h.name, k.pinned_key FROM ssh_host_keys k
 		JOIN endpoints e ON e.id = k.endpoint_id JOIN hosts h ON h.id = e.host_id
 		WHERE h.workspace_id = ? AND e.address = ? AND e.port = ? AND k.pinned_key IS NOT NULL
-		ORDER BY h.name LIMIT ?`, workspaceID, address, port, maxKnownPins)
+		ORDER BY host_order(h.name) LIMIT ?`, workspaceID, address, port, maxKnownPins)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading host keys: %w", err)
 	}

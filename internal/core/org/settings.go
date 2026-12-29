@@ -41,6 +41,9 @@ type Settings struct {
 	// (R0.12, T134). Unset leaves it to the user's own default, which never
 	// applies to prod.
 	ShellPrompt *bool `json:"shell_prompt,omitempty"`
+	// BMCActions turns BMC power actions and virtual media on or off
+	// (R0.19, T219). Off when no level sets it. Only an admin changes it.
+	BMCActions *bool `json:"bmc_actions,omitempty"`
 }
 
 // Bounds on settings.
@@ -186,6 +189,8 @@ const (
 	SourceDefault SourceKind = "default"
 	SourceFolder  SourceKind = "folder"
 	SourceHost    SourceKind = "host"
+	// SourceWorkspace is only a source of BMCActions.
+	SourceWorkspace SourceKind = "workspace"
 )
 
 // Source is where a resolved setting comes from. For SourceFolder,
@@ -216,6 +221,7 @@ type ResolvedSettings struct {
 	TerminalFontSize     Resolved[int]
 	HostStats            Resolved[bool]
 	ShellPrompt          Resolved[bool]
+	BMCActions           Resolved[bool]
 }
 
 func pick[T any](dst *Resolved[T], v *T, src Source) {
@@ -236,6 +242,7 @@ func (r *ResolvedSettings) apply(st Settings, src Source) {
 	pick(&r.TerminalFontSize, st.TerminalFontSize, src)
 	pick(&r.HostStats, st.HostStats, src)
 	pick(&r.ShellPrompt, st.ShellPrompt, src)
+	pick(&r.BMCActions, st.BMCActions, src)
 }
 
 // SetFolderSettings replaces a folder's own settings. Referenced
@@ -510,6 +517,9 @@ func (s *Service) FolderSettings(ctx context.Context, workspaceID, folderID stri
 		return Settings{}, ResolvedSettings{}, err
 	}
 	r, err := resolve(chain, Settings{})
+	if err == nil {
+		r, err = r.withWorkspace(ctx, s.db, workspaceID)
+	}
 	if err != nil {
 		return Settings{}, ResolvedSettings{}, err
 	}
@@ -538,7 +548,11 @@ func ResolveIn(ctx context.Context, q Querier, workspaceID, folderID string, ove
 			return ResolvedSettings{}, err
 		}
 	}
-	return resolve(chain, overrides)
+	r, err := resolve(chain, overrides)
+	if err != nil {
+		return ResolvedSettings{}, err
+	}
+	return r.withWorkspace(ctx, q, workspaceID)
 }
 
 // InheritedChanges compares the resolved settings of a folder or host
@@ -624,6 +638,8 @@ func (r ResolvedSettings) values() map[string]any {
 		"ssh_user": r.SSHUser.Value, "ssh_port": r.SSHPort.Value, "default_tags": r.DefaultTags.Value,
 		"terminal_font_size": r.TerminalFontSize.Value, "host_stats": r.HostStats.Value,
 		"shell_prompt": r.ShellPrompt.Value,
+		// Unset and off are the same, so a move between them changes nothing.
+		"bmc_actions": r.BMCActionsOn(),
 	}
 }
 
@@ -653,6 +669,7 @@ func resolve(chain []node, overrides Settings) (ResolvedSettings, error) {
 	setDefault(&r.TerminalFontSize, def)
 	setDefault(&r.HostStats, def)
 	setDefault(&r.ShellPrompt, def)
+	setDefault(&r.BMCActions, def)
 	return r, nil
 }
 

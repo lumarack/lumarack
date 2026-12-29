@@ -114,6 +114,13 @@ describe('the host page', () => {
     await screen.findByRole('heading', { name: 'Updates' });
   });
 
+  it('keeps the strip of open hosts at the top of All hosts without any tab', async () => {
+    await openPage({ [`POST ${base}`]: ok(overview()) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'All hosts' }));
+    await settle();
+    expect(screen.getByRole('region', { name: 'Tabs' })).toHaveClass('open');
+  });
+
   it('keeps a terminal connected through sections, hosts and views, and forgets sudo on the way out', async () => {
     const { server } = await openPage({ [`POST ${base}`]: ok(overview({ seconds: 200 })) });
     await screen.findByText('Sudo on');
@@ -154,7 +161,7 @@ describe('sudo', () => {
       [`POST ${base}/sudo`]: [no(403, 'sudo_wrong', 'sudo did not accept the password.'), ok({ seconds: 300 })],
       [`POST ${base}/services/change`]: { status: 204 },
       [`GET ${ws}/hosts/h1/settings`]: ok({ settings: {}, resolved: Object.fromEntries(
-        ['environment', 'ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'default_tags', 'host_stats', 'shell_prompt'].map((k) =>
+        ['environment', 'ssh_credential_profile', 'bmc_credential_profile', 'jump_host', 'ssh_user', 'ssh_port', 'terminal_font_size', 'default_tags', 'host_stats', 'shell_prompt', 'bmc_actions'].map((k) =>
           [k, { value: k === 'environment' ? 'prod' : null, source: 'host', ...(k.endsWith('profile') ? { name: null } : {}) }])) }),
     });
     await go('Services');

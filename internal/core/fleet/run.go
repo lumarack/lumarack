@@ -182,7 +182,8 @@ func (s *Service) start(ctx context.Context, c Caller, workspaceID, previewID st
 		prodConfirmed: cf.Environment == envProd, started: now, counts: map[string]int{}, done: map[int]bool{}, rb: rr}
 	// The run outlives the request: its context is its own (T9.3
 	// Decision 4). It exists before the slot, so Close can end it.
-	r.ctx, r.cancel = context.WithCancelCause(context.Background())
+	// The run may use the SSH keys that its starter's session has open.
+	r.ctx, r.cancel = context.WithCancelCause(credential.KeepKeySession(context.Background(), ctx))
 	if err := s.admit(r, now); err != nil {
 		r.cancel(nil)
 		reason := "running_limit"
@@ -680,9 +681,9 @@ func failReason(err error) string {
 	}{
 		{sshx.ErrHostKeyUnconfirmed, "host_key_unconfirmed"}, {sshx.ErrHostKeyChanged, "host_key_changed"},
 		{sshx.ErrHostKeyType, "host_key_type"}, {sshx.ErrAuthFailed, "auth_failed"},
-		{sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
+		{sshx.ErrKeyLocked, "key_locked"}, {sshx.ErrPasswordNeeded, "second_password"}, {sshx.ErrNoCredential, "no_profile"}, {credential.ErrNewAddress, "new_address"}, {sshx.ErrJumpChain, "jump_chain"},
 		{sshx.ErrDeniedAddress, "denied_address"}, {sshx.ErrUnreachable, "unreachable"},
-		{sshx.ErrHandshake, "handshake"}, {sshx.ErrEndpointChanged, "endpoint_changed"},
+		{sshx.ErrNoPassword, "auth_method"}, {sshx.ErrNoKeyLogin, "auth_method"}, {sshx.ErrAlgorithms, "algorithms"}, {sshx.ErrHandshake, "handshake"}, {sshx.ErrEndpointChanged, "endpoint_changed"},
 		{sshx.ErrChainChanged, "chain_changed"}, {sshx.ErrNotFound, "not_found"},
 		{sshx.ErrExecRefused, "exec_refused"}, {sshx.ErrPinRevoked, "pin_revoked"},
 		{vault.ErrSealed, "sealed"}, {rbac.ErrForbidden, "forbidden"}, {rbac.ErrNotMember, "forbidden"},

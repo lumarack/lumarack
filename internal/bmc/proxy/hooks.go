@@ -76,7 +76,7 @@ func echoes(up Upstream, b []byte) bool {
 // panelLogin answers the panel's own login request with the driver's
 // answer, after checking it, and reports whether r was one. The request
 // body is never read (T4.4 item 5).
-func (s *Service) panelLogin(w http.ResponseWriter, r *http.Request, up Upstream) bool {
+func (s *Service) panelLogin(w http.ResponseWriter, r *http.Request, ps *session, up Upstream) bool {
 	m, ok := up.(LoginAnswerer)
 	if !ok {
 		return false
@@ -84,6 +84,10 @@ func (s *Service) panelLogin(w http.ResponseWriter, r *http.Request, up Upstream
 	a, ok := m.PanelLogin(r)
 	if !ok {
 		return false
+	}
+	if r.Method == http.MethodGet && ps.bounced(s.cfg.Now()) {
+		s.loginFailed(w, ps, &LoginFailure{Reason: ReasonLoop})
+		return true
 	}
 	h, ok := answerHeader(a)
 	if !ok || echoes(up, a.Body) {

@@ -1,7 +1,7 @@
 // One host's server tools as a screen sees them (R0.15, R0.16): what the host
 // has, what the user may do, and whether sudo is on. The password itself is
 // only ever in the field it is typed into and in one request.
-import type { Api, ApiResult } from '../api';
+import type { Api, ApiResult, LockedKey } from '../api';
 import type { Environment } from '../types';
 import { getHost, listWorkspaces, resolvedSettings } from '../workspace/api';
 import { failureText, getOverview, leaveSudo, setToolsPolicy, turnOffSudo, turnOnSudo, type Overview, type SudoBlocked, type ToolsMode, type ToolsTarget } from './api';
@@ -19,6 +19,8 @@ export interface ToolsPlace {
 export interface Failure {
   message: string;
   code: string;
+  /** The key whose passphrase is asked for (key_locked). */
+  key?: LockedKey;
 }
 
 const minutes = (seconds: number) => {
@@ -107,7 +109,7 @@ export class ToolsConnection {
     this.overview = null;
     // Whether sudo is on is not known now, so #mayBeOn stays.
     this.#show(0);
-    this.failure = { message: failureText(res), code };
+    this.failure = { message: failureText(res), code, ...(res.kind === 'error' && res.key ? { key: res.key } : {}) };
   }
 
   /** Turns the tools on for the workspace, for an admin. */

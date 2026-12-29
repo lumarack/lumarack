@@ -411,12 +411,16 @@ func TestConsolePaths(t *testing.T) {
 	if _, _, err := e.wsDial(t, srv, a, "/console/ws", nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/console//ws", "/console/./ws", "/console/ws;a"} {
+	// Two slashes are one, for the matcher and for the card (R0.19).
+	if _, status, _ := e.wsDial(t, srv, b, "/console//ws", nil); status != http.StatusLocked {
+		t.Fatalf("two slashes: %d", status)
+	}
+	for _, p := range []string{"/console/./ws", "/console/ws;a", "/console%2F%2Fws"} {
 		if _, status, _ := e.wsDial(t, srv, b, p, nil); status != http.StatusBadRequest {
 			t.Fatalf("%s: %d", p, status)
 		}
 	}
-	if rec, _ := e.do(e.req(t, b, http.MethodGet, "/console//", nil)); rec.Code != http.StatusBadRequest {
+	if rec, _ := e.do(e.req(t, b, http.MethodGet, "/console/.//", nil)); rec.Code != http.StatusBadRequest {
 		t.Fatalf("page: %d", rec.Code)
 	}
 	if n := e.streams(); n != 1 {

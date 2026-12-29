@@ -9,6 +9,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/rbac"
+	"github.com/lumarack/lumarack/internal/core/vault"
 )
 
 // KeepPrevious is how long the login before a change can be restored
@@ -102,6 +103,32 @@ func (s *Service) dropPrevious(ctx context.Context, tx *sql.Tx, workspaceID, pro
 	return nil
 }
 
+// dropUnlockedCopy deletes p's kept login if it is the key of locked, without
+// a passphrase, and says whether it did (T221).
+func (s *Service) dropUnlockedCopy(ctx context.Context, tx *sql.Tx, p Profile, locked []byte) (bool, error) {
+	var ref string
+	err := tx.QueryRowContext(ctx, `SELECT secret_ref FROM credential_previous WHERE workspace_id = ? AND profile_id = ?`,
+		p.WorkspaceID, p.ID).Scan(&ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the earlier login: %w", err)
+	}
+	old, err := s.vault.BoundSecret(ctx, tx, ref, previousBinding(p))
+	if errors.Is(err, vault.ErrCorrupt) || errors.Is(err, vault.ErrNotFound) {
+		return false, nil // unreadable, so it is no copy either
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the earlier login: %w", err)
+	}
+	defer clear(old)
+	if isLocked(old) || !sameKey(old, locked) {
+		return false, nil
+	}
+	return true, s.dropPrevious(ctx, tx, p.WorkspaceID, p.ID)
+}
+
 // RestorePrevious puts back the login a profile had before its last change.
 // The login it replaces becomes the restorable one, so that this can be
 // undone too. revision is the one the user saw. It needs
@@ -158,8 +185,10 @@ func (s *Service) RestorePrevious(ctx context.Context, actorID, workspaceID, pro
 		if ev.Details["used_by_folders"], ev.Details["used_by_hosts"], err = references(ctx, tx, workspaceID, cur.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET username = ?, secret_ref = ?, revision = revision + 1
-			WHERE workspace_id = ? AND id = ?`, username, secretRef, workspaceID, cur.ID); err != nil {
+		// Whether a locked one was ever opened is not kept: it proves itself again.
+		locked := cur.SecretType == SecretPrivateKey && isLocked(old)
+		if _, err := tx.ExecContext(ctx, `UPDATE credential_profiles SET username = ?1, secret_ref = ?2, revision = revision + 1,
+			key_locked = ?3, key_unproven = ?3 WHERE workspace_id = ?4 AND id = ?5`, username, secretRef, locked, workspaceID, cur.ID); err != nil {
 			return fmt.Errorf("restoring the earlier login: %w", err)
 		}
 		p, err = profile(ctx, tx, workspaceID, cur.ID)

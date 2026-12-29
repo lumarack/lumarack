@@ -58,6 +58,8 @@ type hostLoginBody struct {
 	Username   string  `json:"username"`
 	SecretType string  `json:"secretType"`
 	Secret     *string `json:"secret"`
+	Passphrase *string `json:"passphrase"`
+	KeepLocked bool    `json:"keepLocked"`
 	Generate   string  `json:"generate"`
 	Comment    string  `json:"comment"`
 	ForFolder  bool    `json:"forFolder"`
@@ -84,6 +86,7 @@ type loginTestBody struct {
 	SecretType string  `json:"secretType"`
 	Username   string  `json:"username"`
 	Secret     *string `json:"secret"`
+	Passphrase *string `json:"passphrase"`
 	Unverified bool    `json:"unverified"`
 }
 
@@ -119,12 +122,13 @@ func (b hostLoginBody) login() login.Login {
 		return login.Login{ProfileID: b.ProfileID}
 	}
 	return login.Login{New: &credential.NewProfile{Name: b.Name, Kind: credential.Kind(b.Kind), SecretType: b.secretType(),
-		Username: b.Username, Secret: secretBytes(b.Secret), Generate: b.Generate, Comment: b.Comment}}
+		Username: b.Username, Secret: secretBytes(b.Secret), Generate: b.Generate, Comment: b.Comment,
+		Passphrase: secretBytes(b.Passphrase), KeepLocked: b.KeepLocked}}
 }
 
 // valid refuses what no login can be, before anything reads it.
 func (b hostLoginBody) valid() bool {
-	typed := b.Secret != nil || b.Generate != "" || b.Username != "" || b.Name != "" || b.Comment != ""
+	typed := b.Secret != nil || b.Generate != "" || b.Username != "" || b.Name != "" || b.Comment != "" || b.Passphrase != nil || b.KeepLocked
 	return len(b.ProfileID) <= maxPathID && (b.ProfileID == "" || !typed)
 }
 
@@ -244,8 +248,10 @@ func (h *loginHandlers) test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := login.Typed{Kind: credential.Kind(body.Kind), SecretType: credential.SecretType(body.SecretType),
-		Username: body.Username, Secret: secretBytes(body.Secret), Unverified: body.Unverified}
+		Username: body.Username, Secret: secretBytes(body.Secret), Unverified: body.Unverified,
+		Passphrase: secretBytes(body.Passphrase)}
 	defer clear(t.Secret)
+	defer clear(t.Passphrase)
 	var err error
 	defer func() { done(err) }()
 	err = h.logins.Test(r.Context(), actor(r), ws, hostID, epID, t)
@@ -265,8 +271,30 @@ func (h *loginHandlers) takeTest(w http.ResponseWriter, actorID, ws, epID, kind,
 		writeError(w, http.StatusTooManyRequests, "A login test for this endpoint is already running.")
 		return nil, false
 	}
-	// Counted before the try and given back only when the login worked or
-	// was never sent.
+	counted, ok, wait := h.count(key, kind, username)
+	if !ok {
+		h.end(key)
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests,
+			"This device refused several logins. Wait 15 minutes before the next test: more wrong ones can lock the account.")
+		return nil, false
+	}
+	return func(err error) {
+		counted(err)
+		h.end(key)
+	}, true
+}
+
+// takeTyped counts a login that is typed for a connection with the tests of
+// logins: they lock the same accounts (T222).
+func (h *loginHandlers) takeTyped(ws, epID, username string) (done func(error), ok bool) {
+	done, ok, _ = h.count(ws+"\x00"+epID, string(credential.KindSSH), username)
+	return done, ok
+}
+
+// count applies the limits on refused logins at an endpoint. A login is counted
+// before the try and given back only when it worked or was never sent.
+func (h *loginHandlers) count(key, kind, username string) (done func(error), ok bool, wait time.Duration) {
 	// Many devices ignore the case of a user name.
 	name := sha256.Sum256([]byte(kind + "\x00" + strings.ToLower(username)))
 	loginKey := key + "\x00" + string(name[:])
@@ -278,11 +306,7 @@ func (h *loginHandlers) takeTest(w http.ResponseWriter, actorID, ws, epID, kind,
 			if l.l == h.byEndpoint {
 				h.byLogin.refund(loginKey)
 			}
-			h.end(key)
-			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-			writeError(w, http.StatusTooManyRequests,
-				"This device refused several logins. Wait 15 minutes before the next test: more wrong ones can lock the account.")
-			return nil, false
+			return nil, false, wait
 		}
 	}
 	return func(err error) {
@@ -290,8 +314,7 @@ func (h *loginHandlers) takeTest(w http.ResponseWriter, actorID, ws, epID, kind,
 			h.byLogin.refund(loginKey)
 			h.byEndpoint.refund(key)
 		}
-		h.end(key)
-	}, true
+	}, true, 0
 }
 
 func (h *loginHandlers) start(key string) bool {
@@ -332,6 +355,8 @@ func testResult(err error) (loginTestJSON, bool) {
 	switch {
 	case err == nil:
 		return loginTestJSON{loginAccepted, "The login works."}, true
+	case errors.Is(err, sshx.ErrPasswordNeeded):
+		return loginTestJSON{loginAccepted, "The host takes the key, and wants a password as well. Lumarack asks for it when you connect."}, true
 	case refusedTest(err):
 		return loginTestJSON{loginRefused, "The device refused this login. It was tried once."}, true
 	case errors.Is(err, sshx.ErrUnasked), errors.Is(err, redfish.ErrUnasked), errors.Is(err, remotex.ErrUnasked):

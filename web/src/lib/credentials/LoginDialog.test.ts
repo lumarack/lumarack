@@ -188,3 +188,62 @@ describe('LoginDialog', () => {
     expect(server.bodyOf('POST', test).username).toBe('deploy');
   });
 });
+
+describe('a key file', () => {
+  const inspect = `${ws}/credential-profiles/inspect-key`;
+  const locked = { status: 200, body: { type: 'ssh-ed25519', bits: 256, fingerprint: 'SHA256:abc', comment: 'ops <i>key</i>', locked: true, opened: false } };
+  async function keyLogin(routes: Record<string, Reply | Reply[]>) {
+    const at = await show(routes);
+    await fireEvent.click(await within(at.dialog).findByLabelText('Enter another login for this host only'));
+    await fireEvent.input(within(at.dialog).getByLabelText('User name'), { target: { value: 'ops' } });
+    await fireEvent.change(within(at.dialog).getByLabelText('Log in with'), { target: { value: 'paste' } });
+    return at;
+  }
+  const load = (dialog: HTMLElement, file: File) => fireEvent.change(dialog.querySelector('input[type=file]')!, { target: { files: [file] } });
+
+  it('shows type and fingerprint first, and asks how a passphrase is kept', async () => {
+    const { server, dialog, onDone } = await keyLogin({ [`POST ${inspect}`]: locked, [`PUT ${ws}/hosts/h1/login`]: settings() });
+    await load(dialog, new File(['PuTTY-User-Key-File-3: ssh-ed25519'], 'ops.ppk'));
+    expect(await within(dialog).findByText('SHA256:abc')).toBeInTheDocument();
+    expect(within(dialog).getByText(/ops <i>key<\/i>/)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Ask for the passphrase once per start')).toBeChecked();
+    // Only the vault needs it now.
+    await fireEvent.click(within(dialog).getByLabelText('Let the vault protect it'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
+    expect(within(dialog).getByText('Enter the passphrase of the key file.')).toBeInTheDocument();
+    await fireEvent.input(within(dialog).getByLabelText('Passphrase of the key'), { target: { value: 'pp-1' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(server.bodyOf('PUT', `${ws}/hosts/h1/login`)).toEqual({
+      kind: 'ssh',
+      username: 'ops',
+      secretType: 'private_key',
+      secret: 'PuTTY-User-Key-File-3: ssh-ed25519',
+      passphrase: 'pp-1',
+      keepLocked: false,
+    });
+  });
+
+  it('saves a locked key without its passphrase, but cannot test it then', async () => {
+    const { server, dialog, onDone } = await keyLogin({ [`POST ${inspect}`]: locked, [`PUT ${ws}/hosts/h1/login`]: settings() });
+    await load(dialog, new File(['PuTTY-User-Key-File-3: ssh-ed25519'], 'ops.ppk'));
+    expect(await within(dialog).findByText(/You can leave it empty/)).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Test login' }));
+    expect(await within(dialog).findByText('Enter the passphrase of the key file.')).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const body = server.bodyOf('PUT', `${ws}/hosts/h1/login`);
+    expect(body).toMatchObject({ keepLocked: true });
+    expect(body).not.toHaveProperty('passphrase');
+  });
+
+  it('says why a file cannot be used, and stores nothing', async () => {
+    const { server, dialog } = await keyLogin({ [`POST ${inspect}`]: { status: 400, body: { error: 'This .ppk file uses Argon2d.' } } });
+    await load(dialog, new File([new Uint8Array([0xff, 0xfe, 0x00])], 'bad.ppk'));
+    expect(await within(dialog).findByText(/could not be read as text/)).toBeInTheDocument();
+    await load(dialog, new File(['PuTTY'], 'ops.ppk'));
+    expect(await within(dialog).findByText('This .ppk file uses Argon2d.')).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save login' }));
+    expect(server.writes().every((w) => w.path === inspect)).toBe(true);
+  });
+});

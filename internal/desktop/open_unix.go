@@ -65,6 +65,14 @@ func OpenLink(u string) error {
 	return openURL(u)
 }
 
+// OpenBMC opens a management card's own address in the default browser.
+func OpenBMC(u string) error {
+	if err := checkBMCURL(u); err != nil {
+		return err
+	}
+	return openURL(u)
+}
+
 // OpenFolder shows dir, a folder of this app, in the file manager. The path is
 // absolute, so it cannot be read as an option.
 func OpenFolder(dir string) error {

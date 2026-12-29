@@ -28,8 +28,7 @@ var (
 // Constant texts of the pool's refusals.
 const (
 	msgBMCEnded    = "The BMC session ended. Reload the page."
-	msgBMCLogin    = "Lumarack could not log in to this BMC. An administrator should check its credential profile."
-	msgBMCFull     = "The BMC has no free sessions. Close other sessions on it and try again."
+	msgBMCReopen   = "The BMC session ended. Opening the panel again…"
 	msgBMCSessions = "Too many BMC sessions are open. Try again shortly."
 	msgPanelLogout = "You left this BMC panel. Close this tab."
 )
@@ -98,14 +97,17 @@ func (ps *session) dropUpstream(up Upstream) {
 
 // poolFailed answers a refusal of the session pool and reports whether
 // err was one.
-func (s *Service) poolFailed(w http.ResponseWriter, err error) bool {
+func (s *Service) poolFailed(w http.ResponseWriter, ps *session, err error) bool {
+	var f *LoginFailure
 	switch {
+	case errors.As(err, &f):
+		s.loginFailed(w, ps, f)
 	case errors.Is(err, ErrUpstreamEnded):
 		s.page(w, http.StatusServiceUnavailable, msgBMCEnded, "")
 	case errors.Is(err, ErrBMCLogin):
-		s.page(w, http.StatusBadGateway, msgBMCLogin, "")
+		s.loginFailed(w, ps, &LoginFailure{})
 	case errors.Is(err, ErrBMCFull):
-		s.page(w, http.StatusServiceUnavailable, msgBMCFull, "")
+		s.loginFailed(w, ps, &LoginFailure{Reason: ReasonFull})
 	case errors.Is(err, ErrBMCSessions):
 		w.Header().Set("Retry-After", "5")
 		s.page(w, http.StatusServiceUnavailable, msgBMCSessions, "")
@@ -123,6 +125,7 @@ func (s *Service) panelLogout(ctx context.Context, w http.ResponseWriter, r *htt
 		return false
 	}
 	s.end(ctx, ps, endPanelLogout)
+	clearPanel(w)
 	s.page(w, http.StatusOK, msgPanelLogout, "")
 	return true
 }

@@ -210,7 +210,7 @@ func TestHostListPages(t *testing.T) {
 	e := newEnv(t)
 	ws := e.workspace(t, "A")
 	f := e.folder(t, ws, "", "F", org.Settings{})
-	for _, name := range []string{"b", "A", "c", "D", "e"} {
+	for _, name := range []string{"b", "10.0.0.10", "A", "2001:db8::1", "c", "10.0.0.2", "D", "e"} {
 		e.host(t, ws, "", name)
 	}
 	e.host(t, ws, f, "in-f")
@@ -218,7 +218,7 @@ func TestHostListPages(t *testing.T) {
 	q := HostQuery{Limit: 2}
 	for i := 0; ; i++ {
 		page, err := e.s.Hosts(t.Context(), e.all(t, ws), q)
-		if err != nil || len(page.Hosts) > 2 || i > 3 {
+		if err != nil || len(page.Hosts) > 2 || i > 5 {
 			t.Fatalf("page %d: %+v %v", i, page, err)
 		}
 		for _, v := range page.Hosts {
@@ -229,13 +229,13 @@ func TestHostListPages(t *testing.T) {
 		}
 		q.Cursor = page.Next
 	}
-	if strings.Join(names, ",") != "A,b,c,D,e,in-f" {
+	if strings.Join(names, ",") != "A,b,c,D,e,in-f,10.0.0.2,10.0.0.10,2001:db8::1" {
 		t.Fatalf("names %v", names)
 	}
 	if page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{FolderID: f}); err != nil || len(page.Hosts) != 1 || page.Hosts[0].Name != "in-f" {
 		t.Fatalf("folder %+v %v", page, err)
 	}
-	if page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{Unfiled: true}); err != nil || len(page.Hosts) != 5 || slices.ContainsFunc(page.Hosts, func(v HostView) bool { return v.FolderID != "" }) {
+	if page, err := e.s.Hosts(t.Context(), e.all(t, ws), HostQuery{Unfiled: true}); err != nil || len(page.Hosts) != 8 || slices.ContainsFunc(page.Hosts, func(v HostView) bool { return v.FolderID != "" }) {
 		t.Fatalf("unfiled %+v %v", page, err)
 	}
 	for _, q := range []HostQuery{{Cursor: "%%"}, {Cursor: "e30"}, {Cursor: strings.Repeat("A", 600)}, {Limit: -1}, {Limit: MaxPage + 1}, {FolderID: f, Unfiled: true}} {

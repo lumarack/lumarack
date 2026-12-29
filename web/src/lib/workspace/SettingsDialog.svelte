@@ -9,7 +9,7 @@
   import Button from '../components/Button.svelte';
   import Dialog from '../components/Dialog.svelte';
   import { settingKeys, type OwnSettings, type ProfileName, type SettingKey, type Settings } from './api';
-  import { defaultFontSize, hostStatsHelp, maxFontSize, minFontSize, formOf, ownOf, profileKeys, profileReason, settingLabels, shellPromptHelp, sourceText, valueText, type Subject } from './detail';
+  import { adminKeys, bmcActionsHelp, bmcActionsReason, defaultFontSize, hostStatsHelp, maxFontSize, minFontSize, formOf, ownOf, profileKeys, profileReason, settingLabels, shellPromptHelp, sourceText, valueText, type Subject } from './detail';
 
   interface Props {
     title: string;
@@ -28,14 +28,16 @@
     onClose: () => void;
     /** Opens at the SSH keys, in view and focused. */
     atSsh?: boolean;
+    /** Opens at the setting of BMC actions. */
+    atActions?: boolean;
   }
 
-  let { title, subject, settings, isAdmin, profiles, profilesError, hosts, hostName, busy, error, onSave, onClose, atSsh = false }: Props =
+  let { title, subject, settings, isAdmin, profiles, profilesError, hosts, hostName, busy, error, onSave, onClose, atSsh = false, atActions = false }: Props =
     $props();
 
   const uid = $props.id();
   const thing = $derived('host' in subject ? 'host' : 'folder');
-  const fixed = $derived(isAdmin ? [] : profileKeys);
+  const fixed = $derived(isAdmin ? [] : adminKeys);
   let form = $state(untrack(() => formOf(settings.own, settingKeys)));
   let localError = $state('');
 
@@ -63,6 +65,7 @@
     const own = 'host' in subject ? r.source === 'host' : r.source === 'folder' && r.folderId === subject.folder;
     if (own) return `Set on this ${thing} now; clearing it inherits from the folders above.`;
     if (r.source === 'default') return `No folder above this ${thing} sets it.`;
+    if (r.source === 'workspace') return `Inherited from the workspace settings: ${valueText(k, r, hostName)}.`;
     return `Inherited ${sourceText(r, subject).replace(/^From/, 'from')}: ${valueText(k, r, hostName)}.`;
   }
 
@@ -71,9 +74,9 @@
 
   // Runs after the dialog's own focus on its first field.
   onMount(() => {
-    if (!atSsh) return;
+    if (!atSsh && !atActions) return;
     // A member who may not set the login starts at the next SSH key.
-    const key = sshKeys.find((k) => !isFixed(k))!;
+    const key = atActions ? 'bmc_actions' : sshKeys.find((k) => !isFixed(k))!;
     const set = fields?.querySelector<HTMLElement>(`[data-setting="${key}"] input`);
     set?.focus({ preventScroll: true });
     set?.closest('fieldset')?.scrollIntoView?.({ block: 'start' });
@@ -124,8 +127,8 @@
               <option value={p.id}>{p.name}</option>
             {/each}
           </select>
-        {:else if k === 'host_stats' || k === 'shell_prompt'}
-          <select {id} class="lr-input" bind:value={form[k].value} disabled={!form[k].set} aria-describedby={helpId}>
+        {:else if k === 'host_stats' || k === 'shell_prompt' || k === 'bmc_actions'}
+          <select {id} class="lr-input" bind:value={form[k].value} disabled={!form[k].set || isFixed(k)} aria-describedby={helpId}>
             <option value="" disabled>Choose on or off</option>
             <option value="true">On</option>
             <option value="false">Off</option>
@@ -158,11 +161,12 @@
           />
         {/if}
         <p id={helpId} class="lr-field__help">
-          {#if isFixed(k)}{profileReason}{:else}{inherited(k)}{/if}
+          {#if isFixed(k)}{k === 'bmc_actions' ? bmcActionsReason : profileReason}{:else}{inherited(k)}{/if}
           {#if k === 'default_tags'} One key:value tag per line.{/if}
           {#if k === 'jump_host'} Lists the hosts loaded in the tree.{/if}
           {#if k === 'host_stats'} {hostStatsHelp}{/if}
           {#if k === 'shell_prompt'} {shellPromptHelp}{/if}
+          {#if k === 'bmc_actions'} {bmcActionsHelp}{/if}
           {#if k === 'terminal_font_size'} {minFontSize} to {maxFontSize}; terminals use {defaultFontSize} when nothing sets it.{/if}
         </p>
       </fieldset>

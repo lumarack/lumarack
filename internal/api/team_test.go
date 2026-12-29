@@ -79,6 +79,7 @@ func TestEveryServerRouteIsDecided(t *testing.T) {
 		"POST /api/vault/unseal":                                false,
 		"POST /api/workspaces/w/credential-profiles/p/reveal":   false,
 		"POST /api/workspaces/w/hosts/h/endpoints/e/bmc-ticket": false,
+		"POST /api/workspaces/w/hosts/h/endpoints/e/bmc-direct": false,
 		"GET /api/workspaces/w/hosts/h/endpoints/e/rdp-file":    false,
 	} {
 		method, at, _ := strings.Cut(path, " ")

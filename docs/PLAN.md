@@ -508,6 +508,19 @@ Fixes, simpler screens, measured speed and documentation, no big new feature, as
 - [x] R0.18D A shorter top bar, a way in for a new user, contrast in all themes
 - [x] R0.18E README with pictures from a demo server
 
+## Release 0.19: BMC logins, SSH keys and Remote Desktop
+
+The findings of the first real BMC cards and of daily use with about 600 hosts, as one branch, one PR and one release (`docs/tasks/R0.19-bmc-logins-keys.md`, which holds the decisions and the progress). Security threats T217–T230 (`docs/THREAT_MODEL.md` sections 6.24 and 6.25).
+
+- [x] R0.19A BMC panels: login by hand and by Lumarack on iDRAC 9, iDRAC 8, Supermicro and iLO, the reason when it fails, Open directly, power actions and virtual media off by default
+- [x] R0.19B SSH keys and logins: import of `.ppk` and OpenSSH keys, the passphrase once per start, a login asked for in the terminal, host keys for many hosts, the prompt in a root shell
+- [x] R0.19C Host list and desktop app: a renewed session without an error, order of hosts, menu in the search, the strip of open hosts, 1,000 hosts
+- [x] R0.19D Remote Desktop inside Lumarack, with a setting for the computer's own client (`docs/tasks/R0.19-rdp-inside.md`, threats T227–T230)
+
+## Release 0.20
+
+- [ ] Own environments with names and colors
+
 ### What still blocks 1.0
 
 - [ ] A test on a real BMC card: automatic login and KVM on every card in `docs/SUPPORT.md` (T4.4 to T4.7, T9.9c)
@@ -519,7 +532,9 @@ Fixes, simpler screens, measured speed and documentation, no big new feature, as
 ## Decisions
 
 - Name: Lumarack.
-- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates, 0.17 alerts, overview and schedules, 0.18 fixes and polish.
+- Releases are large batches (decided 2026-12-22): many commits, one pull request and one release each. 0.10 is daily use, 0.11 more connection types, 0.12 team server and AI assistant, 0.13 logins and directory, 0.14 daily use, audit page and key install, 0.15 server tools and recovery key, 0.16 host page, sudo and updates, 0.17 alerts, overview and schedules, 0.18 fixes and polish, 0.19 BMC logins, SSH keys and Remote Desktop inside Lumarack.
+- More 0.19 decisions (maintainer, 2026-12-29): Remote Desktop both ways, inside Lumarack by default; the library `@devolutions/iron-remote-desktop-rdp`, and with it NTLM in the page only, approved after a trial on a real Windows server. This replaces "no embedded RDP" of 0.11. It was first planned as 0.20 and joined 0.19 the same day.
+- 0.19 decisions (maintainer, 2026-12-27): BMC power actions and virtual media off by default; a key's passphrase asked once per start; reading `.ppk` and encrypted OpenSSH keys with AES-256-CBC, SHA-1, HMAC-SHA-1, HMAC-SHA-256 and Argon2 approved, never writing them. Own environments with names and colors follow in 0.20.
 - 0.18 decisions (maintainer, 2026-12-25): polish only; 1.0 waits for a test on a real BMC card. Ideas for later: temporary access, comparing two servers' packages or files, changing passwords on servers, command suggestions in the terminal, plugins, a macOS app, long-term graphs.
 - 0.14 decisions (maintainer, 2026-12-24): a double click opens a host, select copies and right-click pastes by default; Docker, cron and systemd together in 0.15; not planned now: changing passwords on servers. (Alerts by mail or webhook and scheduled commands were left out here, too; 0.17 replaces that.)
 - 0.16 decisions (maintainer, 2026-12-24): Lumarack asks for the sudo password every time, never stores it and never takes it from the saved login; a workspace admin allows it host by host. Alerts, scheduled commands, an overview of all hosts and a security check follow in 0.17.

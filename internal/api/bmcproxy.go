@@ -36,6 +36,8 @@ type BMCProxy interface {
 	// lock (T4.3b2).
 	ConsoleHolder(workspaceID, hostID, endpointID string) (proxy.ConsoleHold, bool)
 	ReleaseConsole(ctx context.Context, actorID, workspaceID, hostID, endpointID string) error
+	// LoginState is how the last automatic login to an endpoint went.
+	LoginState(workspaceID, hostID, endpointID string) (proxy.LoginState, bool)
 }
 
 const (
@@ -61,6 +63,11 @@ type bmcTicketHandlers struct {
 	// open, in desktop mode, opens the redeem URL in the default browser
 	// instead of answering it to the page (T8.D2 Decision 3).
 	open func(url string) error
+	// audit receives bmc.direct events. openBMC, in desktop mode, opens a
+	// card's own address in the default browser (T218).
+	audit   AuditLog
+	desktop bool
+	openBMC func(url string) error
 }
 
 func newBMCTicketHandlers(p BMCProxy, a Auth, inv Inventory, members Members, logger *slog.Logger,
@@ -72,6 +79,10 @@ func newBMCTicketHandlers(p BMCProxy, a Auth, inv Inventory, members Members, lo
 func (h *bmcTicketHandlers) register(rt *router) {
 	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-ticket",
 		workspace(rbac.PermConnect).scopedHost("host"), h.issue)
+	rt.handle("POST /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-direct",
+		workspace(rbac.PermConnect).scopedHost("host"), h.direct)
+	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/bmc-login",
+		workspace(rbac.PermConnect).scopedHost("host"), h.loginState)
 	// Members with connect see who holds the console; admins release it,
 	// which ends a colleague's console (T4.3b2, Decision 10).
 	rt.handle("GET /api/workspaces/{workspace}/hosts/{host}/endpoints/{endpoint}/console",
@@ -97,29 +108,94 @@ func (h *bmcTicketHandlers) consoleEndpoint(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusServiceUnavailable, msgProxyOff)
 		return "", "", "", false
 	}
-	if ws, hostID, endpointID, ok = keyPath(w, r); !ok {
-		return "", "", "", false
+	ws, hostID, e, ok := h.endpoint(w, r)
+	return ws, hostID, e.ID, ok
+}
+
+// endpoint is the endpoint the path names, one of the host's in the
+// workspace, or a 404 (T12).
+func (h *bmcTicketHandlers) endpoint(w http.ResponseWriter, r *http.Request) (ws, hostID string, e inventory.Endpoint, ok bool) {
+	ws, hostID, endpointID, ok := keyPath(w, r)
+	if !ok {
+		return "", "", e, false
 	}
 	if h.inv == nil {
 		h.internalError(w, "reading endpoints", errors.New("no inventory"))
-		return "", "", "", false
+		return "", "", e, false
 	}
 	eps, err := h.inv.Endpoints(r.Context(), ws, hostID)
 	switch {
 	case errors.Is(err, inventory.ErrNotFound):
 		writeError(w, http.StatusNotFound, msgNoHost)
-		return "", "", "", false
+		return "", "", e, false
 	case err != nil:
 		h.internalError(w, "reading endpoints", err)
-		return "", "", "", false
+		return "", "", e, false
 	}
 	for _, e := range eps {
 		if e.ID == endpointID {
-			return ws, hostID, endpointID, true
+			return ws, hostID, e, true
 		}
 	}
 	writeError(w, http.StatusNotFound, msgNoHost)
-	return "", "", "", false
+	return "", "", e, false
+}
+
+// direct opens the card's own address, past Lumarack: in desktop mode in the
+// default browser, else by answering the address to the page. It is built
+// from the stored endpoint only, and written down before it is given (T218).
+func (h *bmcTicketHandlers) direct(w http.ResponseWriter, r *http.Request) {
+	ws, hostID, e, ok := h.endpoint(w, r)
+	if !ok {
+		return
+	}
+	if e.Kind != "bmc" && e.Kind != "https" {
+		writeError(w, http.StatusNotFound, msgNoHost)
+		return
+	}
+	if h.desktop && h.openBMC == nil {
+		writeError(w, http.StatusServiceUnavailable, "No web browser can be opened from here.")
+		return
+	}
+	sess, _ := sessionFrom(r.Context())
+	if ok, wait := h.perUser.take(sess.User.ID); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, msgTicketLimit)
+		return
+	}
+	u, err := proxy.DirectURL(r.Context(), h.audit, sess.User.ID, ws, hostID, e.ID, e.Address, e.Port)
+	if err != nil {
+		h.internalError(w, "opening a BMC directly", err)
+		return
+	}
+	if !h.desktop {
+		writeJSON(w, http.StatusOK, ticketJSON{URL: u})
+		return
+	}
+	if err := h.openBMC(u); err != nil {
+		h.logger.Error("opening a BMC in the browser", "err", err)
+		writeError(w, http.StatusBadGateway, "The address could not be opened in your web browser.")
+		return
+	}
+	writeJSON(w, http.StatusOK, openedJSON{Opened: true})
+}
+
+// loginStateJSON is how the last automatic login went. Reason is a constant
+// code, "" after one that worked; Known is false when there was none.
+type loginStateJSON struct {
+	Known  bool       `json:"known"`
+	Reason string     `json:"reason"`
+	At     *time.Time `json:"at"`
+	Until  *time.Time `json:"until"`
+}
+
+func (h *bmcTicketHandlers) loginState(w http.ResponseWriter, r *http.Request) {
+	ws, hostID, endpointID, ok := h.consoleEndpoint(w, r)
+	if !ok {
+		return
+	}
+	st, known := h.proxy.LoginState(ws, hostID, endpointID)
+	writeJSON(w, http.StatusOK, loginStateJSON{Known: known, Reason: st.Reason, At: timeOrNil(st.At), Until: timeOrNil(st.Until)})
 }
 
 // console answers who holds the endpoint's console. Every caller has

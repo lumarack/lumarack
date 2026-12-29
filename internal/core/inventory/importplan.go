@@ -162,8 +162,8 @@ type HostRecord struct {
 	Endpoints []NewEndpoint
 }
 
-// HostRecords returns a page of the workspace's hosts as records, ordered
-// by name ignoring ASCII case. after is the Next of the previous page;
+// HostRecords returns a page of the workspace's hosts as records, in
+// the order of store.HostOrder. after is the Next of the previous page;
 // limit is 1 to MaxPage. Corrupt stored overrides fail the read.
 func (s *Service) HostRecords(ctx context.Context, workspaceID, after string, limit int) ([]HostRecord, string, error) {
 	if limit < 1 || limit > MaxPage {
@@ -188,8 +188,8 @@ func (s *Service) HostRecords(ctx context.Context, workspaceID, after string, li
 				UNION ALL SELECT kind, address, port, '', via, username, domain FROM remote_endpoints
 				WHERE workspace_id = ?1 AND host_id = h.id ORDER BY kind, address, port, driver))
 		FROM hosts h WHERE h.workspace_id = ?1
-			AND (?2 IS NULL OR h.name > ?2 COLLATE NOCASE OR (h.name = ?2 COLLATE NOCASE AND h.id > ?3))
-		ORDER BY h.name COLLATE NOCASE, h.id LIMIT ?4`, workspaceID, name, c.ID, limit+1)
+			AND (?2 IS NULL OR (host_order(h.name), h.id) > (host_order(?2), ?3))
+		ORDER BY host_order(h.name), h.id LIMIT ?4`, workspaceID, name, c.ID, limit+1)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing hosts: %w", err)
 	}

@@ -52,6 +52,13 @@ type pipeNet struct {
 	refuse func(net.Conn) // set: answers dials instead of the server
 }
 
+// tcpPipe has the address that was dialled, as a real connection does.
+type tcpPipe struct{ net.Conn }
+
+func (tcpPipe) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(net.JoinHostPort(bmcAddr, "443")))
+}
+
 func (n *pipeNet) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
 	return nil, errors.New("no DNS in tests")
 }
@@ -60,7 +67,8 @@ func (n *pipeNet) DialContext(_ context.Context, _, address string) (net.Conn, e
 	if address != net.JoinHostPort(bmcAddr, "443") {
 		return nil, errors.New("connection refused")
 	}
-	c, s := net.Pipe()
+	p, s := net.Pipe()
+	c := tcpPipe{p}
 	n.mu.Lock()
 	refuse := n.refuse
 	n.mu.Unlock()
@@ -399,6 +407,8 @@ func TestProxyResponseHeaders(t *testing.T) {
 		h.Set("X-Frame-Options", "ALLOWALL")
 		h.Set("Strict-Transport-Security", "max-age=1; includeSubDomains")
 		h.Set("X-Auth-Token", "bmc-session")
+		h["X_Language"] = []string{"en"}
+		h["X_Other"] = []string{"en"}
 		h.Set("Content-Type", "text/html")
 		h.Set("Etag", `"v1"`)
 		w.WriteHeader(http.StatusUnauthorized)
@@ -409,13 +419,13 @@ func TestProxyResponseHeaders(t *testing.T) {
 	}
 	h := rec.Header()
 	for _, k := range []string{"Set-Cookie", "Www-Authenticate", "Access-Control-Allow-Origin",
-		"Access-Control-Allow-Credentials", "Strict-Transport-Security", "X-Auth-Token"} {
+		"Access-Control-Allow-Credentials", "Strict-Transport-Security", "X-Auth-Token", "X_Other"} {
 		if v := h.Values(k); len(v) > 0 {
 			t.Errorf("%s reached the browser: %q", k, v)
 		}
 	}
-	for k, want := range map[string]string{"Content-Security-Policy": proxyCSP, "X-Frame-Options": "SAMEORIGIN",
-		"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Content-Type": "text/html", "Etag": `"v1"`,
+	for k, want := range map[string]string{"X_Language": "en", "Content-Security-Policy": proxyCSP, "X-Frame-Options": "SAMEORIGIN",
+		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "Content-Type": "text/html", "Etag": `"v1"`,
 		"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"} {
 		if v := h.Get(k); v != want {
 			t.Errorf("%s = %q, want %q", k, v, want)
@@ -570,9 +580,16 @@ func TestProxyPrecheck(t *testing.T) {
 		"sibling origin": func(r *http.Request) { r.Method = http.MethodPost; r.Header.Set("Origin", sibling) },
 		"no origin":      func(r *http.Request) { r.Method = http.MethodDelete },
 		"method":         func(r *http.Request) { r.Method = "PROPFIND" },
-		"reserved":       func(r *http.Request) { r.URL.Path = "/.lumarack/x" },
-		"absolute form":  func(r *http.Request) { r.RequestURI = "https://evil.example/" },
-		"upgrade":        func(r *http.Request) { r.Header.Set("Upgrade", "websocket") },
+		"script by post": func(r *http.Request) {
+			r.Method, r.URL.Path = http.MethodPost, shimPath
+			r.Header.Set("Origin", "https://"+r.Host)
+		},
+		"script by head":   func(r *http.Request) { r.Method, r.URL.Path = http.MethodHead, shimPath },
+		"script upgrade":   func(r *http.Request) { r.URL.Path = shimPath; r.Header.Set("Upgrade", "websocket") },
+		"script same-site": func(r *http.Request) { r.URL.Path = shimPath; r.Header.Set("Sec-Fetch-Site", "same-site") },
+		"reserved":         func(r *http.Request) { r.URL.Path = "/.lumarack/x" },
+		"absolute form":    func(r *http.Request) { r.RequestURI = "https://evil.example/" },
+		"upgrade":          func(r *http.Request) { r.Header.Set("Upgrade", "websocket") },
 	} {
 		ps.mu.Lock()
 		before := ps.requests
@@ -791,6 +808,17 @@ func TestJar(t *testing.T) {
 	if j.Cookies(other) != nil {
 		t.Fatal("another host")
 	}
+	// Quotes go back as they came: a card may compare them.
+	quoted, err := http.ParseSetCookie(`q="v 1"; Path=/quoted`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SetCookies(own, []*http.Cookie{quoted})
+	if got := j.Cookies(own.JoinPath("/../../quoted")); !slices.ContainsFunc(got, func(c *http.Cookie) bool { return c.String() == `q="v 1"` }) {
+		t.Fatalf("quoted: %v", got)
+	}
+	quoted.MaxAge = -1
+	j.SetCookies(own, []*http.Cookie{quoted})
 	j.SetCookies(own, []*http.Cookie{ck("a", "", "/", "", -1)})
 	if got := names(root); got != "c" {
 		t.Fatalf("deleted: %s", got)
@@ -800,6 +828,78 @@ func TestJar(t *testing.T) {
 	}
 	if len(j.Cookies(own)) != maxJarCookies {
 		t.Fatalf("jar not bounded: %d", len(j.Cookies(own)))
+	}
+}
+
+// A Supermicro deletes cookies with a date that Go does not read. Kept, they
+// went to the board as empty ones, in front of the session's.
+func TestJarAsABrowser(t *testing.T) {
+	t.Parallel()
+	at, _ := url.Parse("https://198.51.100.10/redfish/v1/SessionService/Sessions")
+	below, _ := url.Parse("https://198.51.100.10/redfish/v1/SessionService/Sessions/7")
+	for range 50 { // the order must not depend on a map
+		j := NewJar("198.51.100.10")
+		j.SetCookies(at, (&http.Response{Header: http.Header{"Set-Cookie": {
+			"SID=; expires=Thursday,01-Jan-1970 00:00:00 GMT; ; Secure; HttpOnly",
+			"SID=abc; path=/ ; ; Secure; HttpOnly",
+			"Token=; path=/; expires=Thursday,01-Jan-1970 00:00:00 GMT; ",
+			"lang=en; path=/", "z=1; path=/redfish", "later=1; path=/; expires=Thursday,01-Jan-2099 00:00:00 GMT"}}}).Cookies())
+		var got []string
+		for _, c := range j.Cookies(below) {
+			got = append(got, c.String())
+		}
+		if s := strings.Join(got, "; "); s != "z=1; SID=abc; lang=en; later=1" {
+			t.Fatal(s)
+		}
+		// Set again, a cookie keeps its place.
+		j.SetCookies(at, []*http.Cookie{ck("SID", "new", "/", "", 0)})
+		if c := j.copy().Cookies(below); c[1].String() != "SID=new" {
+			t.Fatal(c)
+		}
+	}
+}
+
+// A shared login's cookies stay in front, and a name it deleted stays its own.
+func TestJarProtect(t *testing.T) {
+	t.Parallel()
+	at, _ := url.Parse("https://198.51.100.10/cgi/login")
+	j := NewJar("198.51.100.10")
+	j.SetCookies(at, []*http.Cookie{ck("SID", "abc", "/", "", 0), ck("Token", "", "/", "", -1)})
+	if names := j.Protect(); len(names) != 2 || !names["SID"] || !names["Token"] {
+		t.Fatal(names)
+	}
+	j.SetCookies(at, []*http.Cookie{ck("x", "1", "/cgi", "", 0)})
+	for _, c := range [][]*http.Cookie{j.Cookies(at), j.copy().Cookies(at)} {
+		if len(c) != 2 || c[0].Name != "SID" {
+			t.Fatal(c)
+		}
+	}
+	if names := j.Protect(); len(names) != 2 {
+		t.Fatalf("a later cookie counts as the login's: %v", names)
+	}
+}
+
+func TestCookieDate(t *testing.T) {
+	t.Parallel()
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	for s, want := range map[string]time.Time{
+		"Thursday,01-Jan-1970 00:00:00 GMT": epoch,
+		"Thu, 01 Jan 1970 00:00:00 GMT":     epoch,
+		"Thu Jan  1 00:00:00 1970":          epoch,
+		"Thursday, 01-Jan-70 00:00:00 GMT":  epoch,
+		"1 February 2031 1:2:3":             time.Date(2031, 2, 1, 1, 2, 3, 0, time.UTC),
+		"31 Feb 2031 00:00:00":              {},
+		"01 Jan 1600 00:00:00":              {},
+		"01 Jan 2031 24:00:00":              {},
+		"01 Jan 2031":                       {},
+		"anfeb 2031 01 00:00:00":            {},
+		"0":                                 {},
+		"":                                  {},
+		strings.Repeat("9", 1000):           {},
+	} {
+		if got := cookieDate(s); !got.Equal(want) {
+			t.Errorf("%.40q: %v", s, got)
+		}
 	}
 }
 
@@ -874,4 +974,39 @@ func (cutAnsweringUpstreams) RoundTrip(_ context.Context, r *http.Request) (*htt
 		}
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+}
+
+// TestRedirectText: the text of a card's redirect may break off, which must not
+// stop the browser from following it (R0.19).
+func TestRedirectText(t *testing.T) {
+	t.Parallel()
+	e := newBMCEnv(t)
+	e.serve(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 302 Found\r\nLocation: /start.html\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\nno chunk")
+		_ = c.Close()
+	})
+	_, cookie := e.open(t)
+	rec, _ := e.do(e.req(t, cookie, http.MethodGet, "/index.html", nil))
+	if rec.Code != http.StatusFound || !strings.HasSuffix(rec.Header().Get("Location"), "/start.html") ||
+		rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "0" {
+		t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+// TestLanguage: of a card's language header only a language passes.
+func TestLanguage(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]string{
+		"en": "en", " de ": "de", "zh-cn": "zh-cn", "zh_CN": "zh_CN", "en-US,en;q=0.9": "en-US", "fr;x": "fr",
+		"": "en", "0123456789abcdef": "en", "ab%2Fcdefgh": "ab", "abcdefghijklmnop": "en", "de0123456789": "en", "en-abcdefghijkl": "en",
+	} {
+		if got := language(v); got != want {
+			t.Errorf("%q became %q, want %q", v, got, want)
+		}
+	}
 }

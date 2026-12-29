@@ -202,6 +202,87 @@ describe('Api CSRF token (T19)', () => {
   });
 });
 
+describe('a session that was renewed meanwhile (R0.19)', () => {
+  const me = (token: string, id = 'u1') => ({ status: 200, body: { ...admin, user: { ...admin.user, id }, csrfToken: token } });
+  const stale = { status: 403, body: { error: 'The request is missing a valid CSRF token.', code: 'csrf' } };
+  const tokens = (srv: ReturnType<typeof fakeServer>, path: string) =>
+    srv.calls.filter((c) => c.path === path).map((c) => new Headers(c.init.headers).get('X-CSRF-Token'));
+  const path = '/api/workspaces/w1/hosts';
+  const any = (_: unknown): _ is unknown => true;
+
+  it('reads the session once and repeats the request once, also for several at a time', async () => {
+    const srv = fakeServer({ 'GET /api/session': [me('one'), me('two')], [`POST ${path}`]: [stale, stale, { status: 200, body: {} }] });
+    const api = new Api(() => {});
+    await api.session();
+    const res = await Promise.all([api.send('POST', path, { name: 'a' }, any), api.send('POST', path, { name: 'b' }, any)]);
+    expect(res.every((r) => r.ok)).toBe(true);
+    expect(tokens(srv, path)).toEqual(['one', 'one', 'two', 'two']);
+    expect(srv.calls.filter((c) => c.path === '/api/session')).toHaveLength(2);
+  });
+
+  it('gives up after one repeat', async () => {
+    const srv = fakeServer({ 'GET /api/session': [me('one'), me('two')], [`POST ${path}`]: stale });
+    const api = new Api(() => {});
+    await api.session();
+    expect(await api.send('POST', path, {}, any)).toMatchObject({ ok: false, status: 403, code: 'csrf' });
+    expect(tokens(srv, path)).toEqual(['one', 'two']);
+  });
+
+  it('never repeats a request in the name of another user, nor after another refusal', async () => {
+    const srv = fakeServer({ 'GET /api/session': [me('one'), me('two', 'u2')], [`POST ${path}`]: stale, [`PUT ${path}`]: { status: 403, body: { error: 'No.' } } });
+    const api = new Api(() => {});
+    await api.session();
+    expect((await api.send('PUT', path, {}, any)).ok).toBe(false);
+    expect(srv.calls.filter((c) => c.path === '/api/session')).toHaveLength(1);
+    expect((await api.send('POST', path, {}, any)).ok).toBe(false);
+    expect((await api.send('POST', path, {}, any)).ok).toBe(false);
+    // The other user's token is not taken either.
+    expect(new Set(tokens(srv, path))).toEqual(new Set(['one']));
+  });
+
+  it('repeats a file with the same bytes', async () => {
+    const srv = fakeServer({ 'GET /api/session': [me('one'), me('two')], [`POST ${path}`]: [stale, { status: 200, body: {} }] });
+    const api = new Api(() => {});
+    await api.session();
+    const file = new Blob(['x']);
+    expect((await api.postFile(path, file)).ok).toBe(true);
+    expect(srv.writes().map((c) => c.init.body)).toEqual([file, file]);
+  });
+
+  it('repeats an upload once', async () => {
+    fakeServer({ 'GET /api/session': [me('one'), me('two')] });
+    const sent: { token: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      'XMLHttpRequest',
+      class {
+        upload = {};
+        status = 0;
+        responseText = '';
+        token = '';
+        onload = () => {};
+        open() {}
+        abort() {}
+        getResponseHeader = (k: string) => (k === 'Content-Type' ? 'application/json' : null);
+        setRequestHeader(k: string, v: string) {
+          if (k === 'X-CSRF-Token') this.token = v;
+        }
+        send(body: unknown) {
+          sent.push({ token: this.token, body });
+          const reply = this.token === 'two' ? { status: 200, body: { size: 1 } } : stale;
+          this.status = reply.status;
+          this.responseText = JSON.stringify(reply.body);
+          queueMicrotask(() => this.onload());
+        }
+      },
+    );
+    const api = new Api(() => {});
+    await api.session();
+    const file = new Blob(['x']);
+    expect((await api.upload(path, file, () => {}).done).ok).toBe(true);
+    expect(sent).toEqual([{ token: 'one', body: file }, { token: 'two', body: file }]);
+  });
+});
+
 describe('Api answers it does not trust', () => {
   it('refuses redirects and sets a timeout on every request', async () => {
     const srv = fakeServer({ 'POST /api/login': { status: 307, headers: { Location: 'https://elsewhere.example/' } } });

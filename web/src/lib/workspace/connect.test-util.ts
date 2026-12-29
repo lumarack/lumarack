@@ -67,6 +67,7 @@ const settings = (env: string): Reply => ({
       default_tags: unset,
       host_stats: unset,
       shell_prompt: unset,
+      bmc_actions: unset,
     },
   },
 });
@@ -79,9 +80,11 @@ export interface Options {
   more?: Record<string, Reply | Reply[]>;
   /** The user's hostClick setting, 'unset' for none; most tests open hosts with a click. */
   hostClick?: Settings['hostClick'] | 'unset';
+  /** The user's rdpOpen setting; inside Lumarack without it. */
+  rdpOpen?: Settings['rdpOpen'];
 }
 
-export async function start({ role = 'operator', runFleet = false, desktop = false, url = '/?w=w1', more = {}, hostClick = 'terminal' }: Options = {}) {
+export async function start({ role = 'operator', runFleet = false, desktop = false, url = '/?w=w1', more = {}, hostClick = 'terminal', rdpOpen }: Options = {}) {
   history.replaceState(null, '', url);
   const routes: Record<string, Reply | Reply[]> = {
     'GET /api/session': { status: 200, body: operator },
@@ -106,7 +109,7 @@ export async function start({ role = 'operator', runFleet = false, desktop = fal
   const context = new Map<symbol, unknown>([...apiContext(api)]);
   if (desktop) for (const [k, v] of shellContext({ logout: () => {}, instanceAdmin: () => true, desktop: () => true })) context.set(k, v);
   const mine = new UserSettings(null);
-  mine.values = hostClick === 'unset' ? {} : { hostClick };
+  mine.values = { ...(hostClick === 'unset' ? {} : { hostClick }), ...(rdpOpen ? { rdpOpen } : {}) };
   for (const [k, v] of settingsContext(mine)) context.set(k, v);
   const view = render(Workspace, { context });
   await screen.findByRole('treeitem', { name: 'Unfiled' });

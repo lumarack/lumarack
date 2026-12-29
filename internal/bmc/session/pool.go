@@ -145,7 +145,9 @@ type Pool struct {
 	backoff  map[key]*backoff
 	// detected holds detection results per device (T4.4).
 	detected map[detectKey]*detected
-	closed   bool
+	// states holds how the last login of each endpoint went.
+	states map[stateKey]proxy.LoginState
+	closed bool
 	// loggingIn counts logins in flight, which Close waits for.
 	loggingIn sync.WaitGroup
 
@@ -158,7 +160,7 @@ func New(cfg Config) *Pool {
 		cfg.Now = time.Now
 	}
 	return &Pool{cfg: cfg, t: defaultTimings, live: map[key]*entry{}, draining: map[*entry]struct{}{},
-		backoff: map[key]*backoff{}, detected: map[detectKey]*detected{}, gate: newGate(time.Minute, maxBackoffKeys, cfg.Now)}
+		backoff: map[key]*backoff{}, detected: map[detectKey]*detected{}, states: map[stateKey]proxy.LoginState{}, gate: newGate(time.Minute, maxBackoffKeys, cfg.Now)}
 }
 
 // key names what a shared session was created under. Two users share a
@@ -179,7 +181,8 @@ type key struct {
 type backoff struct {
 	until time.Time
 	wait  time.Duration
-	full  bool // the BMC had no free session
+	// reason is why the last login failed, or its session was dropped.
+	reason string
 	// drops: the BMC dropped a session soon after its login. A new login
 	// keeps the wait, so the next early drop doubles it (T4.4 item 4).
 	drops bool
@@ -229,6 +232,8 @@ type entry struct {
 	kaRunning   bool
 	dropping    bool
 	endedReason string
+	// sign is what the BMC answered when it dropped the session.
+	sign sign
 	// checked is when a browser at the panel's login last had the session
 	// asked for.
 	checked time.Time
@@ -237,15 +242,14 @@ type entry struct {
 // Open opens the BMC side of a proxy session. An endpoint whose switch for
 // untried drivers is on, with a registered driver family, a resolved BMC
 // profile and a BMC that one of the family's drivers detects, gets a pooled
-// upstream; any other gets Direct's. So does one whose automatic login
-// fails: the user has the card's own form then, as without a driver, and the
-// failure is audited (T173).
+// upstream. One without the switch or a stored login gets Direct's. A failed
+// automatic login is a *proxy.LoginFailure, which the user is shown; they get
+// Direct's, with the card's own form, once they ask for it (R0.19, T173).
 func (p *Pool) Open(ctx context.Context, s proxy.Session) (proxy.Upstream, error) {
-	u, err := p.open(ctx, s)
-	if errors.Is(err, proxy.ErrBMCLogin) || errors.Is(err, proxy.ErrBMCFull) {
+	if s.Manual {
 		return p.cfg.Direct.Open(ctx, s)
 	}
-	return u, err
+	return p.open(ctx, s)
 }
 
 func (p *Pool) open(ctx context.Context, s proxy.Session) (proxy.Upstream, error) {
@@ -267,16 +271,12 @@ func (p *Pool) open(ctx context.Context, s proxy.Session) (proxy.Upstream, error
 	}
 	if !ok {
 		// No profile: the user signs in by hand, never shared (Decision 2).
+		p.setState(stateKey{s.WorkspaceID, s.HostID, s.EndpointID}, proxy.LoginState{Reason: proxy.ReasonNoLogin, At: p.cfg.Now()})
 		return p.cfg.Direct.Open(ctx, s)
 	}
 	drv, det, err := p.detect(ctx, s, k, family)
 	if err != nil {
 		return nil, err
-	}
-	if drv == nil {
-		// Not this family's card, or unreadable: the user signs in by
-		// hand, as without a driver (T4.4 Decision 2).
-		return p.cfg.Direct.Open(ctx, s)
 	}
 	c, err := p.cfg.Pins.Client(ctx, s.UserID, s.WorkspaceID, s.HostID, s.EndpointID,
 		tlslegacy.ClientConfig{MaxBodyBytes: tlslegacy.MaxBodyLimit})
@@ -366,13 +366,10 @@ func (p *Pool) attach(ctx context.Context, s proxy.Session, k key, drv drivers.D
 			}
 		}
 		if b := p.backoff[k]; b != nil && now.Before(b.until) {
-			full := b.full
+			f := &proxy.LoginFailure{Reason: b.reason, Until: b.until}
 			p.mu.Unlock()
 			p.auditLogin(ctx, s, k, "", "backoff", nil)
-			if full {
-				return nil, proxy.ErrBMCFull
-			}
-			return nil, proxy.ErrBMCLogin
+			return nil, f
 		}
 		if len(p.live)+len(p.draining) >= p.t.entries || p.logins >= p.t.logins {
 			p.mu.Unlock()
@@ -410,6 +407,12 @@ func (p *Pool) runLogin(ctx context.Context, s proxy.Session, k key, e *entry) {
 		e.state, e.err = stateEnded, err
 		if reason != "" {
 			p.backOffLocked(k, reason)
+			f := &proxy.LoginFailure{Reason: reason}
+			if b := p.backoff[k]; b != nil {
+				f.Until = b.until
+			}
+			e.err = f
+			p.setStateLocked(k.state(), proxy.LoginState{Reason: reason, At: p.cfg.Now(), Until: f.Until})
 		}
 		close(e.done)
 		p.mu.Unlock()
@@ -429,12 +432,10 @@ func (p *Pool) runLogin(ctx context.Context, s proxy.Session, k key, e *entry) {
 	}
 	// The login's cookies are the session: no user's request may
 	// replace or delete them (T47).
-	e.protected = map[string]bool{}
-	for _, n := range e.jar.Names() {
-		e.protected[n] = true
-	}
+	e.protected = e.jar.Protect()
 	e.auth, e.sc, e.state = auth, sc, stateLive
 	now := p.cfg.Now()
+	p.setStateLocked(k.state(), proxy.LoginState{At: now})
 	// Unused until the waiting attaches join; the idle grace covers them.
 	e.started, e.lastUse, e.detachedAt = now, now, now
 	closed := p.closed
@@ -511,7 +512,7 @@ func (p *Pool) backOffLocked(k key, reason string) {
 	if reason == "bad_credentials" {
 		wait = max(wait, p.t.badLogin)
 	}
-	b.until, b.full = p.cfg.Now().Add(wait), reason == "session_limit"
+	b.until, b.reason = p.cfg.Now().Add(wait), reason
 }
 
 // login logs e in as the attaching user. It returns the driver's session
@@ -748,6 +749,23 @@ func (u *upstream) usable() (*drivers.Auth, bool) {
 	return u.e.auth, true
 }
 
+// putHeaders puts the session's headers in place of what the browser sent under
+// the same name. A name with the other of "-" and "_" is the same one: many
+// cards do not tell them apart, and would read the placeholder.
+func putHeaders(h http.Header, auth *drivers.Auth) {
+	same := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "-")) }
+	for k := range auth.Headers {
+		for sent := range h {
+			if same(sent) == same(k) {
+				delete(h, sent)
+			}
+		}
+	}
+	for k, v := range auth.Headers {
+		h[k] = append([]string(nil), v...)
+	}
+}
+
 // RoundTrip implements proxy.Upstream.
 func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Response, error) {
 	auth, ok := u.usable()
@@ -757,26 +775,44 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		}
 		return nil, proxy.ErrUpstreamEnded
 	}
-	for k, v := range auth.Headers {
-		r.Header[k] = append([]string(nil), v...)
-	}
+	putHeaders(r.Header, auth)
+	u.trim(r)
 	if err := u.putKey(r, auth); err != nil {
 		return nil, err
 	}
+	u.address(r, auth)
 	resp, err := u.c.Do(r.WithContext(ctx))
 	if err != nil {
-		return nil, err
+		return nil, tlslegacy.CleanErr(err)
 	}
 	if u.e.drv.Dropped(r, resp) && u.p.confirmDropped(ctx, u.e) {
 		_ = resp.Body.Close()
-		u.p.dropped(ctx, u.e)
+		u.p.dropped(ctx, u.e, sign{path: r.URL.Path, status: resp.StatusCode})
 		return nil, proxy.ErrUpstreamEnded
 	}
 	// A rewritten answer is checked as a whole (EchoesSecret).
-	if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !u.e.drv.Rewrites(r) {
+	if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !u.e.drv.Rewrites(r) || drivers.Picture(resp) {
 		u.guard(r, resp)
 	}
 	return resp, nil
+}
+
+// address puts the session's tokens into r's address, where the driver's card
+// wants them there and the browser sent placeholders.
+func (u *upstream) address(r *http.Request, auth *drivers.Auth) {
+	if d, ok := u.e.drv.(drivers.AddressTokens); ok {
+		to := *r.URL
+		to.RawQuery = d.AddTokens(r, auth)
+		r.URL = &to
+	}
+}
+
+// trim lets the driver take off headers that its card's pages do not send with
+// such a request.
+func (u *upstream) trim(r *http.Request) {
+	if d, ok := u.e.drv.(drivers.HeaderTrimmer); ok {
+		d.TrimHeaders(r)
+	}
 }
 
 // confirmDropped asks the BMC, with KeepAlive on the pool's own client,
@@ -802,24 +838,31 @@ func (p *Pool) confirmDropped(ctx context.Context, e *entry) bool {
 // keeps doubling over the next logins while drops come early, so a BMC
 // that drops every session cannot loop logins (T4.4 item 4). Concurrent
 // answers end the session once.
-func (p *Pool) dropped(ctx context.Context, e *entry) {
+func (p *Pool) dropped(ctx context.Context, e *entry, why sign) {
 	p.mu.Lock()
 	if (e.state != stateLive && e.state != stateDraining) || e.dropping {
 		p.mu.Unlock()
 		return
 	}
 	e.dropping = true
-	reason := "bmc_dropped"
+	reason := proxy.ReasonDropped
+	st := proxy.LoginState{At: p.cfg.Now()}
 	if p.cfg.Now().Sub(e.started) < p.t.dropGuard {
-		reason = "dropped_after_login"
-		p.backOffLocked(e.key, "")
+		reason = proxy.ReasonDroppedSoon
+		p.backOffLocked(e.key, reason)
 		if b := p.backoff[e.key]; b != nil {
-			b.drops = true
+			b.drops, st.Until = true, b.until
 		}
 	} else {
 		delete(p.backoff, e.key)
 	}
+	st.Reason = reason
+	p.setStateLocked(e.key.state(), st)
+	e.sign = why.clean(e)
+	why = e.sign
 	p.mu.Unlock()
+	// For whoever tries a driver with a new card: what looked like the end.
+	p.cfg.Logger.Warn("the BMC dropped its session", "bmc_session", e.id, "reason", reason, "path", why.path, "status", why.status)
 	p.end(context.WithoutCancel(ctx), e, reason, true)
 }
 
@@ -831,16 +874,15 @@ func (u *upstream) DialWebSocket(ctx context.Context, r *http.Request) (*websock
 		return nil, nil, proxy.ErrUpstreamEnded
 	}
 	h := r.Header.Clone()
-	for k, v := range auth.Headers {
-		h[k] = append([]string(nil), v...)
-	}
+	putHeaders(h, auth)
+	u.trim(&http.Request{Method: r.Method, URL: r.URL, Header: h})
 	protocols := proxy.OfferedProtocols(h)
 	h.Del("Sec-WebSocket-Protocol")
 	c, resp, err := websocket.Dial(ctx, r.URL.String(), &websocket.DialOptions{HTTPClient: u.c, HTTPHeader: h,
 		Host: r.Host, Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		if resp != nil && u.e.drv.Dropped(r, resp) && u.p.confirmDropped(ctx, u.e) {
-			u.p.dropped(ctx, u.e)
+			u.p.dropped(ctx, u.e, sign{path: r.URL.Path, status: resp.StatusCode})
 			return nil, nil, proxy.ErrUpstreamEnded
 		}
 		return nil, resp, err
@@ -868,7 +910,7 @@ func (u *upstream) ReleaseWebSocket(c *websocket.Conn) {
 }
 
 // ResponseHeaders implements proxy.Upstream.
-func (*upstream) ResponseHeaders() []string { return nil }
+func (*upstream) ResponseHeaders(*http.Request, int) []string { return nil }
 
 // Close implements proxy.Upstream: the proxy session leaves the shared
 // session, which stays for the others.

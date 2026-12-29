@@ -27,6 +27,9 @@ type HostSetup struct {
 	From   string
 	// Logins are assigned with the host (R0.13).
 	Logins []SetupLogin
+	// actionsOff turns the BMC's power actions off for a duplicate. It only
+	// takes away, so it needs no right (T219).
+	actionsOff bool
 }
 
 // MakeLogin returns, inside the transaction, the credential profile to
@@ -157,6 +160,9 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 	if err := createHost(ctx, tx, &out.Host, name, ev.Details); err != nil {
 		return err
 	}
+	if in.actionsOff {
+		ev.Details["bmc_actions"] = false
+	}
 	if err := s.audit.AppendTx(ctx, tx, ev); err != nil {
 		return err
 	}
@@ -173,6 +179,12 @@ func (s *Service) createSetup(ctx context.Context, tx *sql.Tx, actorID, workspac
 				ev.Details["profile_keys"] = ae.Keys
 			}
 			return &PartError{Part: "settings", Err: err}
+		}
+	}
+	if in.actionsOff {
+		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET setting_overrides = json_set(COALESCE(NULLIF(setting_overrides, ''), '{}'),
+			'$.bmc_actions', json('false')) WHERE workspace_id = ? AND id = ?`, workspaceID, hostID); err != nil {
+			return fmt.Errorf("writing settings: %w", err)
 		}
 	}
 	out.Tags = []string{}

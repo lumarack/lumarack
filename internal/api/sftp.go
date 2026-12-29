@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	"github.com/lumarack/lumarack/internal/core/sshx"
 )
@@ -21,7 +22,7 @@ import (
 // FilesOpener is what the HTTP layer needs from the sshx service for SFTP.
 // The service checks connect again and audits every operation.
 type FilesOpener interface {
-	OpenFiles(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*sshx.Files, error)
+	OpenFilesAsked(ctx context.Context, actorID, workspaceID, hostID, endpointID string, login *credential.Credential) (*sshx.Files, error)
 }
 
 // SFTP bounds.
@@ -65,10 +66,12 @@ type sftpHandlers struct {
 	checkIn time.Duration
 	idle    time.Duration
 	stall   time.Duration
+	asked   *askedLogins
+	tries   typedTries
 }
 
 func newSFTPHandlers(f FilesOpener, reg *filesRegistry, logger *slog.Logger, now func() time.Time) *sftpHandlers {
-	return &sftpHandlers{files: f, logger: logger, now: now, reg: reg,
+	return &sftpHandlers{files: f, logger: logger, now: now, reg: reg, asked: newAskedLogins(),
 		opens:   newLimiter(filesOpensPerUser, filesOpenWindow, limiterKeys, now),
 		checkIn: filesCheckInterval, idle: filesIdle, stall: transferStall}
 }
@@ -103,9 +106,28 @@ type sftpListing struct {
 func (h *sftpHandlers) list(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
+		// Login is the ticket of a typed login, for the connection this
+		// request opens if there is none.
+		Login string `json:"login"`
 	}
 	if !decodeJSONMax(w, r, &req, maxListBody) {
 		return
+	}
+	if req.Login != "" {
+		ws, _ := workspaceFrom(r.Context())
+		live, _ := liveFrom(r.Context())
+		c, ok := h.asked.take(req.Login, actor(r), live.key, ws, r.PathValue("host"), r.PathValue("endpoint"))
+		if !ok {
+			h.fail(w, errLoginTicket)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), askedForKey{}, &askedFor{login: c}))
+		// Unused when the connection was open already.
+		defer func() {
+			if left := takeAsked(r.Context()); left != nil {
+				left.Clear()
+			}
+		}()
 	}
 	if req.Path != "" && sshx.ValidPath(req.Path) != nil {
 		h.fail(w, sshx.ErrBadPath)
@@ -453,7 +475,7 @@ func (h *sftpHandlers) acquire(ctx context.Context, host, endpoint string, u use
 		return nil, nil, err
 	}
 	if created {
-		go h.open(ctx, lf, live)
+		go h.open(ctx, lf, live, takeAsked(ctx))
 	}
 	select {
 	case <-lf.ready:
@@ -477,7 +499,10 @@ func (h *sftpHandlers) acquire(ctx context.Context, host, endpoint string, u use
 
 // open opens lf's connection and starts its checks. The open is bounded by
 // the request that started it.
-func (h *sftpHandlers) open(ctx context.Context, lf *liveFiles, live liveSession) {
+func (h *sftpHandlers) open(ctx context.Context, lf *liveFiles, live liveSession, login *credential.Credential) {
+	if login != nil {
+		defer login.Clear()
+	}
 	err := func() error {
 		if ok, _ := h.opens.take(lf.key.user); !ok {
 			h.logger.Info("sftp refused", "user_id", lf.key.user, "reason", "rate")
@@ -487,12 +512,10 @@ func (h *sftpHandlers) open(ctx context.Context, lf *liveFiles, live liveSession
 		if _, err := live.check(ctx, false); err != nil {
 			return errSessionEnded
 		}
-		f, err := h.files.OpenFiles(ctx, lf.key.user, lf.key.ws, lf.key.host, lf.key.ep)
-		if err != nil {
+		return tryTyped(h.tries, lf.key.ws, lf.key.ep, login, func() (err error) {
+			lf.files, err = h.files.OpenFilesAsked(ctx, lf.key.user, lf.key.ws, lf.key.host, lf.key.ep, login)
 			return err
-		}
-		lf.files = f
-		return nil
+		})
 	}()
 	h.reg.opened(lf, err)
 	if err == nil {
@@ -544,7 +567,11 @@ func (h *sftpHandlers) fail(w http.ResponseWriter, err error) {
 	if status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "60")
 	}
-	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+	out := map[string]string{"error": msg, "code": code}
+	if id, name, at := lockedKeyOf(err); id != "" {
+		out["profileId"], out["profile"], out["at"] = id, name, at
+	}
+	writeJSON(w, status, out)
 }
 
 func (h *sftpHandlers) logFailure(doing string, err error) {
@@ -617,10 +644,12 @@ func sftpRefusal(err error) (status int, code, msg string) {
 	}
 	code, msg = terminalRefusal(err)
 	switch code {
-	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential", "jump_no_credential", "new_address":
+	case "host_key_unconfirmed", "host_key_changed", "host_key_type", "denied_address", "jump_chain", "no_credential", "jump_no_credential", "new_address", "key_locked", "second_password", "login_second", "login_ticket", "login_stored":
 		return http.StatusConflict, code, msg
-	case "unreachable", "handshake", "auth_failed", "jump_auth_failed":
+	case "unreachable", "handshake", "auth_method", "login_method", "algorithms", "auth_failed", "jump_auth_failed", "login_refused":
 		return http.StatusBadGateway, code, msg
+	case "login_limit":
+		return http.StatusTooManyRequests, code, msg
 	case "sealed":
 		return http.StatusServiceUnavailable, code, msg
 	case "not_found":

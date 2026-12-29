@@ -20,6 +20,8 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/lumarack/lumarack/internal/core/credential"
 )
 
 // SFTP audit actions. Their events carry the connection ID of their
@@ -180,9 +182,20 @@ type Files struct {
 // home directory, then writes the sftp.session start event, or a failure
 // event if the device refuses SFTP (G4, T18).
 func (s *Service) OpenFiles(ctx context.Context, actorID, workspaceID, hostID, endpointID string) (*Files, error) {
+	return s.openFiles(ctx, actorID, workspaceID, hostID, endpointID, opening{})
+}
+
+// OpenFilesAsked is OpenFiles for a person who can be asked: a host without a
+// stored login is dialled up to its host key first, and login, if any, is
+// used for this connection only (T222). It stays the caller's, who clears it.
+func (s *Service) OpenFilesAsked(ctx context.Context, actorID, workspaceID, hostID, endpointID string, login *credential.Credential) (*Files, error) {
+	return s.openFiles(ctx, actorID, workspaceID, hostID, endpointID, opening{asking: true, typed: login})
+}
+
+func (s *Service) openFiles(ctx context.Context, actorID, workspaceID, hostID, endpointID string, how opening) (*Files, error) {
 	cctx, cancel := context.WithTimeout(ctx, connectBudget)
 	defer cancel()
-	c, err := s.Connect(cctx, actorID, workspaceID, hostID, endpointID)
+	c, err := s.connect(cctx, actorID, workspaceID, hostID, hostID, endpointID, how)
 	if err != nil {
 		return nil, err
 	}

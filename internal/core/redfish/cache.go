@@ -108,6 +108,9 @@ type Status struct {
 	CollectedAt, LastAttempt, NextDue time.Time
 	// Stale: the snapshot is older than twice the interval plus a minute.
 	Stale bool
+	// ActionsOff: the reader has power, but power actions and virtual media
+	// are off for the host (T219).
+	ActionsOff bool
 }
 
 // Row is an endpoint's compact cached status for the fleet table (T5.1

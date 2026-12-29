@@ -11,6 +11,7 @@ export const themes = ['system', 'light', 'dark', 'midnight', 'paper', 'contrast
 export const terminalThemes = ['app', 'dracula', 'nord', 'gruvbox-dark', 'gruvbox-light', 'tomorrow', 'tomorrow-night'] as const;
 export const cursorStyles = ['block', 'bar', 'underline'] as const;
 export const bells = ['off', 'visual', 'sound'] as const;
+export const rdpOpens = ['inside', 'client'] as const;
 export const hostClicks = ['terminal', 'details'] as const;
 export const placements = ['top', 'bottom'] as const;
 export const environments = ['prod', 'staging', 'lab'] as const;
@@ -36,6 +37,7 @@ export interface Settings {
   rightClickPaste?: boolean;
   bell?: Bell;
   hostClick?: (typeof hostClicks)[number];
+  rdpOpen?: (typeof rdpOpens)[number];
   newHostEnvironment?: (typeof environments)[number];
   newHostFolders?: Record<string, string>;
   recover?: boolean;
@@ -67,6 +69,7 @@ const checks: Record<keyof Settings, (v: unknown) => boolean> = {
   rightClickPaste: bool,
   bell: oneOf(bells),
   hostClick: oneOf(hostClicks),
+  rdpOpen: oneOf(rdpOpens),
   newHostEnvironment: oneOf(environments),
   newHostFolders: folders,
   recover: bool,
@@ -206,6 +209,10 @@ export class UserSettings {
   /** What one click on a host does; a saved choice wins over the default. */
   get hostClick(): NonNullable<Settings['hostClick']> {
     return this.values.hostClick ?? 'details';
+  }
+  /** Where Remote Desktop opens (R0.19D). */
+  get rdpOpen(): NonNullable<Settings['rdpOpen']> {
+    return this.values.rdpOpen ?? 'inside';
   }
   get recover() {
     return this.values.recover ?? true;

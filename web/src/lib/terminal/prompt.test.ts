@@ -12,22 +12,24 @@ describe('prompt preferences', () => {
   });
 
   it('keep only known values', () => {
-    expect(loadPromptPrefs(stored('{"style":"$(x)","local":"no","ssh":true}'))).toEqual({ style: 'powerline', local: true, ssh: true });
+    expect(loadPromptPrefs(stored('{"style":"$(x)","local":"no","ssh":true}'))).toEqual({ style: 'powerline', local: true, ssh: true, root: false });
     expect(loadPromptPrefs(stored('not json'))).toEqual(defaultPromptPrefs);
   });
 
   it('say the SSH default only when chosen, and nothing at all when off', () => {
-    expect(sshPromptQuery({ style: 'plain', local: false, ssh: true })).toEqual({ prompt: 'plain', promptDefault: '1' });
-    expect(localPromptQuery({ style: 'plain', local: false, ssh: true })).toBeUndefined();
-    expect(sshPromptQuery({ style: 'off', local: true, ssh: true })).toBeUndefined();
-    expect(localPromptQuery({ style: 'off', local: true, ssh: true })).toBeUndefined();
+    expect(sshPromptQuery({ style: 'plain', local: false, ssh: true, root: false })).toEqual({ prompt: 'plain', promptDefault: '1' });
+    expect(sshPromptQuery({ style: 'plain', local: false, ssh: false, root: true })).toEqual({ prompt: 'plain', promptRoot: '1' });
+    expect(localPromptQuery({ style: 'plain', local: true, ssh: false, root: true })).toEqual({ prompt: 'plain' });
+    expect(localPromptQuery({ style: 'plain', local: false, ssh: true, root: false })).toBeUndefined();
+    expect(sshPromptQuery({ style: 'off', local: true, ssh: true, root: false })).toBeUndefined();
+    expect(localPromptQuery({ style: 'off', local: true, ssh: true, root: false })).toBeUndefined();
   });
 
   it('are stored under one key', () => {
     let kept: [string, string] | undefined;
-    savePromptPrefs({ style: 'blocks', local: false, ssh: true }, { setItem: (k, v) => (kept = [k, v]) });
+    savePromptPrefs({ style: 'blocks', local: false, ssh: true, root: false }, { setItem: (k, v) => (kept = [k, v]) });
     expect(kept![0]).toBe(promptKey);
-    expect(loadPromptPrefs(stored(kept![1]))).toEqual({ style: 'blocks', local: false, ssh: true });
+    expect(loadPromptPrefs(stored(kept![1]))).toEqual({ style: 'blocks', local: false, ssh: true, root: false });
   });
 });
 

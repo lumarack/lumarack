@@ -16,6 +16,7 @@ export const frameMirror = 0x01;
 /** Activity is reported at most this often; the server checks every 15 s. */
 export const activeEveryMs = 15_000;
 
+import { lockedKeyOf, type LockedKey } from '../api';
 import { isGroupId, groupStates, liveReasons, leaveReasons, joinCodes, type GroupState } from './multiexec';
 import { finalStates, samples, statsOf, type HostStats, type StatsState } from './stats';
 import { settingsOf, type SerialSettings } from '../serial/serial';
@@ -28,6 +29,8 @@ export type Phase = 'connecting' | 'connected' | 'moving' | 'closed';
 export interface Ended {
   code: string;
   message: string;
+  /** The key whose passphrase is asked for (key_locked). */
+  key?: LockedKey;
 }
 
 /** Codes whose message points at the host key section of the detail panel. */
@@ -280,7 +283,7 @@ export class TerminalSession {
         this.group = { ...this.group, live: m.on, liveReason: m.on ? '' : reason };
       }
     } else if (m?.type === 'error' && typeof m.code === 'string' && typeof m.message === 'string') {
-      this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512) };
+      this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512), key: lockedKeyOf(m) };
     }
   }
 

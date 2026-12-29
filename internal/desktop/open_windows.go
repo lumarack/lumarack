@@ -40,6 +40,14 @@ func OpenLink(u string) error {
 	return shellOpen(u)
 }
 
+// OpenBMC opens a management card's own address in the default browser.
+func OpenBMC(u string) error {
+	if err := checkBMCURL(u); err != nil {
+		return err
+	}
+	return shellOpen(u)
+}
+
 // OpenFolder shows dir, a folder of this app, in Explorer.
 func OpenFolder(dir string) error {
 	if err := checkFolder(dir); err != nil {

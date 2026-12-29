@@ -57,8 +57,8 @@ func (okUpstreams) RoundTrip(context.Context, *http.Request) (*http.Response, er
 func (okUpstreams) DialWebSocket(context.Context, *http.Request) (*websocket.Conn, *http.Response, error) {
 	return nil, nil, errors.New("no WebSocket")
 }
-func (okUpstreams) ResponseHeaders() []string { return nil }
-func (okUpstreams) Close(string)              {}
+func (okUpstreams) ResponseHeaders(*http.Request, int) []string { return nil }
+func (okUpstreams) Close(string)                                {}
 
 // bmcHarness serves the app and the BMC proxy hosts, with the TLS pin
 // harness's endpoint.
@@ -577,5 +577,64 @@ func TestBMCCertificateBySNI(t *testing.T) {
 	}
 	if serverTLSConfig(app, nil, svc).GetCertificate != nil {
 		t.Fatal("GetCertificate without a BMC certificate")
+	}
+}
+
+// TestBMCDirect (T218): Open directly needs connect on the host, answers the
+// address built from the stored endpoint, and is audited; it needs no proxy
+// and no confirmed certificate.
+func TestBMCDirect(t *testing.T) {
+	t.Parallel()
+	hh := newTLSPinHarness(t)
+	path := func(ws, ep string) string {
+		return "/api/workspaces/" + ws + "/hosts/" + hh.host.ID + "/endpoints/" + ep + "/bmc-direct"
+	}
+	for _, tc := range []struct {
+		name, cookie, path string
+		want               int
+	}{
+		{"viewer", hh.viewer, path(hh.a.ID, hh.ep.ID), http.StatusForbidden},
+		{"other team", hh.otherTeam, path(hh.a.ID, hh.ep.ID), http.StatusNotFound},
+		{"other workspace", hh.otherTeam, path(hh.b.ID, hh.ep.ID), http.StatusNotFound},
+		{"unknown endpoint", hh.ops, path(hh.a.ID, "nope"), http.StatusNotFound},
+	} {
+		if rec := hh.do(t, req{method: http.MethodPost, path: tc.path, cookie: tc.cookie, body: "{}"}); rec.Code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
+		}
+	}
+	events := func() (n int, details string) {
+		if err := hh.db.QueryRowContext(t.Context(), `SELECT count(*), coalesce(max(details), '') FROM audit_events WHERE action = 'bmc.direct'`).
+			Scan(&n, &details); err != nil {
+			t.Fatal(err)
+		}
+		return n, details
+	}
+	if n, d := events(); n != 0 {
+		t.Fatalf("%d events %s", n, d)
+	}
+	rec := hh.do(t, req{method: http.MethodPost, path: path(hh.a.ID, hh.ep.ID), cookie: hh.ops, body: "{}"})
+	if rec.Code != http.StatusOK || decodeInto[ticketJSON](t, rec.Body.Bytes()).URL != "https://198.51.100.30/" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if n, d := events(); n != 1 || !strings.Contains(d, `"address":"198.51.100.30"`) {
+		t.Fatalf("%d events %s", n, d)
+	}
+}
+
+// TestBMCLoginState: a member with connect reads how the last automatic
+// login went; without one, nothing is known.
+func TestBMCLoginState(t *testing.T) {
+	t.Parallel()
+	bh := newBMCHarness(t)
+	path := "/api/workspaces/" + bh.a.ID + "/hosts/" + bh.host.ID + "/endpoints/" + bh.ep.ID + "/bmc-login"
+	rec := bh.do(t, req{method: http.MethodGet, path: path, cookie: bh.ops})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `{"known":false,"reason":"","at":null,"until":null}`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := bh.do(t, req{method: http.MethodGet, path: path, cookie: bh.viewer}); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer: %d", rec.Code)
+	}
+	if rec := bh.do(t, req{method: http.MethodGet, path: path, cookie: bh.otherTeam}); rec.Code != http.StatusNotFound {
+		t.Fatalf("other team: %d", rec.Code)
 	}
 }

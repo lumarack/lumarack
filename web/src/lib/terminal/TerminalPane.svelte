@@ -67,6 +67,8 @@
   import { dialogShown } from '../components/question';
   import { credentialCodes, hostKeyButton, hostKeyCodes, TerminalSession } from './session.svelte';
   import { getChangeLogin } from '../credentials/change-login';
+  import SshAskForm from '../credentials/SshAsk.svelte';
+  import { askCodes, SshAsk } from '../credentials/ssh-ask.svelte';
   import type { Edge, Inserter, Pane } from './tabs.svelte';
   import OwnTabButtons, { type OwnTab } from './OwnTabButtons.svelte';
   import type { Xterm } from './xterm';
@@ -168,6 +170,8 @@
   }
 
   const api = getApi();
+  /** What is asked for when this host's connection lacks something (R0.19). */
+  const ask = untrack(() => new SshAsk(api, { workspace: tab.workspace, hostId: tab.hostId, hostName: tab.hostName, endpointId: tab.endpointId }));
   /** The user's settings (R0.10); the defaults outside the app shell. */
   const settings = getUserSettings() ?? new UserSettings(null);
   /** Desktop (T8.D2): each socket needs a single-use ticket first. */
@@ -453,7 +457,7 @@
   }
 
   // Automatic reconnect (R0.10): SSH terminals only, into the same xterm.
-  let open: (() => Promise<void>) | null = null;
+  let open: ((login?: string) => Promise<void>) | null = null;
   let retrying = false;
   const reconnector = new Reconnector(() => void attempt());
   const separator = new TextEncoder().encode(
@@ -489,7 +493,9 @@
         if (retrying) term?.write(separator);
         retrying = false;
         reconnector.connected();
+        if (tab.kind === 'terminal') void ask.connected().then((said) => said && (notice = said));
       } else if (phase === 'closed') {
+        ask.drop();
         if (tab.kind === 'terminal' && settings.reconnect && (s.lost || (retrying && s.unreached))) reconnector.lost();
         else stopReconnect();
       }
@@ -561,7 +567,7 @@
           : telnet
             ? telnetTerminalPath(tab.workspace, tab.hostId, tab.endpointId)
             : terminalPath(tab.workspace, tab.hostId, tab.endpointId);
-      const connect = async () => {
+      const connect = async (login?: string) => {
         // Taken before any wait, so a remount never offers it twice. A Telnet
         // terminal is never detached, so it never has one.
         const reattach = plain ? undefined : takeTicket?.();
@@ -591,6 +597,7 @@
                 ticket,
                 // The prompt (R0.12): read now, so that a reconnect takes a new choice.
                 serial && sp ? serialQuery(sp.settings, tab.hostId, sp.confirmProd) : local ? localPromptQuery() : telnet ? undefined : sshPromptQuery(),
+                login,
               ),
               (d) => t.write(d),
               undefined,
@@ -905,6 +912,11 @@
     </div>
   {:else if session?.phase === 'closed' && session.ended}
     {@const ended = session.ended}
+    {#if tab.kind === 'terminal' && askCodes.includes(ended.code)}
+      {#key session}
+        <SshAskForm {ask} code={ended.code} message={ended.message} key_={ended.key} focused={visible && (focused || !onClose)} onRetry={(login) => (open ? void open(login) : onReconnect())} onShowHost={onShowHostKey} />
+      {/key}
+    {:else}
     <div class="ended">
       <p class="small" role="alert">{ended.message}</p>
       {#if !plain && hostKeyCodes.includes(ended.code)}
@@ -928,6 +940,7 @@
       {/if}
       <Button onclick={onReconnect}>{local ? 'Open again' : 'Reconnect'}</Button>
     </div>
+    {/if}
   {/if}
   <div class="screen" bind:this={screen}></div>
 </section>

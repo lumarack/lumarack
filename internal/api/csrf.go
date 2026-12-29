@@ -79,3 +79,10 @@ func csrfProtocolCheck(r *http.Request, sessionToken string) string {
 	}
 	return ""
 }
+
+// refuseCSRF answers a request without the session's token. The code lets the
+// page read its session again and repeat the request once (R0.19): nothing of
+// it has been done.
+func refuseCSRF(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusForbidden, "csrf", csrfRejectedMsg)
+}

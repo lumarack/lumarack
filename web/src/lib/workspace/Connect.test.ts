@@ -292,6 +292,17 @@ describe('a host with only a BMC', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it('offers the card itself in the question about a prod host', async () => {
+    const { open, server } = await ready();
+    await click('live-01');
+    const dialog = await screen.findByRole('dialog', { name: 'Open the BMC panel of prod host live-01?' });
+    expect(dialog).toHaveTextContent(/without Lumarack/);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Open directly' }));
+    await waitFor(() => expect(server.writes().map((c) => c.path).filter((p) => p.endsWith('/bmc-direct'))).toHaveLength(1));
+    expect(posts(server)).toEqual([]);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it('asks when the host is prod now though the list said otherwise, and closes the blank tab', async () => {
     const { open, tab, server } = await ready();
     await click('stale-01');

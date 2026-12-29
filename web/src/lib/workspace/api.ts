@@ -242,6 +242,9 @@ export interface LoginInput {
   username?: string;
   secretType?: 'password' | 'private_key';
   secret?: string;
+  /** Of a key file that has one; keepLocked stores the file still locked with it. */
+  passphrase?: string;
+  keepLocked?: boolean;
   generate?: string;
   /** Assign it to the host's folder instead of the host. */
   forFolder?: boolean;
@@ -270,7 +273,7 @@ export function testLogin(
   ws: string,
   host: string,
   endpoint: string,
-  input: { kind: LoginInput['kind']; username: string; secretType: 'password' | 'private_key'; secret: string; unverified?: boolean },
+  input: { kind: LoginInput['kind']; username: string; secretType: 'password' | 'private_key'; secret: string; passphrase?: string; unverified?: boolean },
 ): Promise<ApiResult<LoginTest>> {
   const ok = (d: unknown): d is LoginTest =>
     isObj(d) && (d.result === 'accepted' || d.result === 'refused' || d.result === 'unclear') && isStr(d.message);
@@ -444,6 +447,7 @@ export const settingKeys = [
   'terminal_font_size',
   'host_stats',
   'shell_prompt',
+  'bmc_actions',
 ] as const;
 
 export type SettingKey = (typeof settingKeys)[number];
@@ -451,7 +455,7 @@ export type SettingKey = (typeof settingKeys)[number];
 /** One resolved setting as the server resolved it, with where it comes from. */
 export interface ResolvedSetting {
   value: unknown;
-  source: 'default' | 'folder' | 'host';
+  source: 'default' | 'workspace' | 'folder' | 'host';
   folderId: string | null;
   /** For source folder: the folder's names from the top level down. */
   path: string[];
@@ -465,7 +469,7 @@ export interface ResolvedSetting {
 
 export type ResolvedSettings = Record<SettingKey, ResolvedSetting>;
 
-const sources: readonly string[] = ['default', 'folder', 'host'];
+const sources: readonly string[] = ['default', 'workspace', 'folder', 'host'];
 
 function resolvedOf(v: unknown): ResolvedSetting | null {
   if (!isObj(v) || !isStr(v.source) || !sources.includes(v.source) || !('value' in v)) return null;
@@ -557,6 +561,13 @@ export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const
 
 /** The drivers that can log in to a panel, each behind a switch per endpoint. */
 export const loginDrivers: Record<string, string> = { idrac: 'iDRAC 8 and 9', ilo: 'iLO 5 and 6', supermicro: 'Supermicro X11 to X13' };
+
+/** What of it was tried on real cards (docs/SUPPORT.md). */
+export const loginTried: Record<string, string> = {
+  idrac: 'Tried on one iDRAC 9 and one iDRAC 8. The virtual console of an iDRAC 8 does not work through Lumarack. An iDRAC 7 or older was not tried, and Lumarack does not log in to it by itself.',
+  ilo: 'Not tried on a real iLO yet.',
+  supermicro: 'The panel was tried on one Supermicro board, its console not yet.',
+};
 
 /** What only VNC and RDP endpoints have (R0.11): the path, and RDP's login name and sharing. */
 export interface RemoteSettings {
@@ -679,6 +690,12 @@ export async function createEndpoint(api: Api, ws: string, host: string, kind: E
 export async function updateEndpoint(api: Api, ws: string, host: string, id: string, input: EndpointInput) {
   const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`;
   return mapped(await api.send('PATCH', path, input, single(endpointOf)), (d) => endpointOf(d)!);
+}
+
+/** Lets Lumarack log in to a BMC by itself, and changes nothing else. */
+export async function turnOnBmcLogin(api: Api, ws: string, host: string, id: string) {
+  const path = `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(id)}`;
+  return mapped(await api.send('PATCH', path, { experimentalLogin: true }, single(endpointOf)), (d) => endpointOf(d)!);
 }
 
 export function deleteEndpoint(api: Api, ws: string, host: string, id: string) {
@@ -939,6 +956,45 @@ export function bmcPanelDesktop(api: Api, ws: string, host: string, ep: string) 
   const ok = (d: unknown): d is { opened: true } => isObj(d) && d.opened === true;
   return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-ticket`, undefined, ok);
 }
+
+/**
+ * Open directly (R0.19): the server writes it down and answers the card's
+ * own address, which the browser then opens without Lumarack; on desktop
+ * the app opens it itself.
+ */
+export function bmcDirect(api: Api, ws: string, host: string, ep: string) {
+  const ok = (d: unknown): d is { url?: string; opened?: true } =>
+    isObj(d) && (d.opened === true || (isStr(d.url) && /^https:\/\/[^/?#@\s]+\/$/.test(d.url)));
+  return api.send('POST', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-direct`, undefined, ok);
+}
+
+/** How Lumarack's own last login to a card went. reason is '' when it worked. */
+export interface BmcLogin {
+  known: boolean;
+  reason: string;
+  at: Date | null;
+  until: Date | null;
+}
+
+export async function bmcLogin(api: Api, ws: string, host: string, ep: string) {
+  const isTime = (v: unknown) => v === null || (isStr(v) && !Number.isNaN(Date.parse(v)));
+  const ok = (d: unknown): d is { known: boolean; reason: string; at: string | null; until: string | null } =>
+    isObj(d) && typeof d.known === 'boolean' && isStr(d.reason) && isTime(d.at) && isTime(d.until);
+  const res = await api.send('GET', `${base(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}/bmc-login`, undefined, ok);
+  const date = (v: string | null) => (v === null ? null : new Date(v));
+  return mapped(res, (d): BmcLogin => ({ known: d.known, reason: d.reason, at: date(d.at), until: date(d.until) }));
+}
+
+/** Whether BMC power actions and virtual media are on where no folder or host says otherwise (R0.19). */
+export async function getBmcActions(api: Api, ws: string) {
+  return mapped(await api.send('GET', `${base(ws)}/bmc-actions`, undefined, isOn), (d) => d.on);
+}
+
+export async function setBmcActions(api: Api, ws: string, on: boolean) {
+  return mapped(await api.send('PUT', `${base(ws)}/bmc-actions`, { on }, isOn), (d) => d.on);
+}
+
+const isOn = (d: unknown): d is { on: boolean } => isObj(d) && typeof d.on === 'boolean';
 
 /** A running local port forward on desktop (T8.D2): 127.0.0.1:localPort to remoteHost:remotePort through an SSH endpoint. */
 export interface PortForward {

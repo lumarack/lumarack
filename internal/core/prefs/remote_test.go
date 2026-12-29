@@ -15,7 +15,8 @@ func TestVNCPanes(t *testing.T) {
 		{"no endpoint", `"kind":"vnc","host":"h1"`, false},
 		{"with a shell", `"kind":"vnc","host":"h1","endpoint":"e1","shell":"cmd"`, false},
 		{"with a password", `"kind":"vnc","host":"h1","endpoint":"e1","password":"x"`, false},
-		{"rdp is not a pane", `"kind":"rdp","host":"h1","endpoint":"e1"`, false},
+		{"remote desktop", `"kind":"rdp","host":"h1","endpoint":"e1"`, true},
+		{"remote desktop with a user", `"kind":"rdp","host":"h1","endpoint":"e1","username":"x"`, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

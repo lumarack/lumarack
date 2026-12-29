@@ -14,11 +14,17 @@ export const settingLabels: Record<SettingKey, string> = {
   terminal_font_size: 'Terminal font size',
   host_stats: 'Host statistics',
   shell_prompt: 'Shell prompt',
+  bmc_actions: 'BMC power and virtual media',
 };
 
 export const profileKeys: readonly SettingKey[] = ['ssh_credential_profile', 'bmc_credential_profile'];
 
 export const profileReason = 'Only workspace admins can change credential profiles.';
+
+/** The keys only a workspace admin changes, also by moving a host (T45, T219). */
+export const adminKeys: readonly SettingKey[] = [...profileKeys, 'bmc_actions'];
+
+export const bmcActionsReason = 'Only workspace admins can turn BMC power actions and virtual media on or off.';
 
 /** What is selected: a host, or a folder. */
 export type Subject = { host: string } | { folder: string };
@@ -34,6 +40,7 @@ export function sourceText(r: ResolvedSetting, subject: Subject): string {
     if ('folder' in subject && r.folderId === subject.folder) return 'Set on this folder';
     return r.path.length > 0 ? `From ${r.path.join(' / ')}` : 'From a parent folder';
   }
+  if (r.source === 'workspace') return 'From the workspace settings';
   return 'Not set';
 }
 
@@ -97,6 +104,11 @@ export const shellPromptHelp =
   'or zsh start with the Lumarack prompt in the user’s style (none for a user who chose Off). One fixed command asks the ' +
   'host for its shell first; nothing is written on the host.';
 
+/** The help next to bmc_actions (R0.19). */
+export const bmcActionsHelp =
+  'Off unless set. When on, members with the power right can switch the server on and off through its BMC and mount images. ' +
+  'Terminals, and restarting over SSH, are not affected.';
+
 /** Tags typed one per line, without blank lines. */
 export function linesOf(text: string): string[] {
   return text
@@ -128,7 +140,7 @@ export function ownOf(form: Form, before: OwnSettings, fixed: readonly SettingKe
       out[k] = n;
     } else if (k === 'default_tags') {
       out[k] = linesOf(f.value);
-    } else if (k === 'host_stats' || k === 'shell_prompt') {
+    } else if (k === 'host_stats' || k === 'shell_prompt' || k === 'bmc_actions') {
       if (f.value !== 'true' && f.value !== 'false') return `Choose on or off for ${settingLabels[k].toLowerCase()}.`;
       out[k] = f.value === 'true';
     } else {

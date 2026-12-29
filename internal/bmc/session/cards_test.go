@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -40,8 +39,9 @@ type cardCase struct {
 }
 
 var cards = []cardCase{
-	{name: "idrac9", driver: "idrac", card: drivertest.IDRAC9, alive: "/sysmgmt/2015/bmc/info", leak: "/sysmgmt/leak",
+	{name: "idrac9", driver: "idrac", card: drivertest.IDRAC9, alive: "/sysmgmt/2015/server/privileges", leak: "/sysmgmt/leak",
 		login: [3]string{"POST", "/sysmgmt/2015/bmc/session", `"authResult":0`}, logout: [2]string{"DELETE", "/sysmgmt/2015/bmc/session"},
+		first:    "/restgui/start.html",
 		viewer:   "/restgui/vconsole/index.html",
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "idrac8", driver: "idrac", card: drivertest.IDRAC8, alive: "/data?get=x",
@@ -49,14 +49,14 @@ var cards = []cardCase{
 		first: "/start.html", viewer: "/virtualconsolehtml5.html",
 		refusals: map[string]string{"password": "bad_credentials", "full": "session_limit", "change": "bmc_error", "gone": "bmc_error"}},
 	{name: "ilo5", driver: "ilo", card: func() *drivertest.Card { return drivertest.ILO("iLO 5") }, alive: "/json/overview", leak: "/json/leak",
-		login:    [3]string{"POST", "/json/login_session", `"session_key":"0000`},
-		viewer:   "/irc.html",
+		login: [3]string{"POST", "/json/login_session", `"session_key":"0000`},
+		first: "/", viewer: "/irc.html",
 		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
 	{name: "supermicro", driver: "supermicro", card: func() *drivertest.Card { return drivertest.Supermicro(smcRoot) },
 		alive: "/cgi/url_redirect.cgi?url_name=servh_sensor", leak: "/cgi/url_redirect.cgi?url_name=leak",
-		login: [3]string{"POST", "/cgi/login.cgi", "url_name=mainmenu"}, logout: [2]string{"GET", "/cgi/logout.cgi"},
+		login: [3]string{"POST", "/cgi/login.cgi", "url_name=topmenu"}, logout: [2]string{"GET", "/cgi/logout.cgi"},
 		first: "/", viewer: "/cgi/url_redirect.cgi?url_name=x&URL_NAME=Man_IKVM_html5_bootstrap",
-		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error"}},
+		refusals: map[string]string{"password": "bad_credentials", "gone": "bmc_error", "data": "bmc_error"}},
 }
 
 func newCardProxy(t *testing.T, driver string, card http.Handler) *proxyEnv {
@@ -117,12 +117,12 @@ func TestCards(t *testing.T) {
 
 			// The panel's own login and logout never reach the card.
 			before := len(card.Seen())
-			if rec := ask(a, tc.login[0], tc.login[1], "typed-by-hand", "User", "typed-by-hand"); rec.Code != http.StatusOK ||
+			if rec := ask(a, tc.login[0], tc.login[1], "typed-by-hand", "User", "typed-by-hand"); rec.Code/100 != 2 ||
 				!strings.Contains(rec.Body.String(), tc.login[2]) {
 				t.Errorf("panel login = %d %s", rec.Code, rec.Body)
 			}
 			if tc.first != "" {
-				if rec := ask(a, "GET", tc.first, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `http-equiv="refresh"`) {
+				if rec := ask(a, "GET", tc.first, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `>Open the panel</a>`) {
 					t.Errorf("first page = %d %s", rec.Code, rec.Body)
 				}
 			}
@@ -156,6 +156,16 @@ func TestCards(t *testing.T) {
 				}
 				if !strings.Contains(e.logs.String(), "holds its session") {
 					t.Error("the cut was not logged")
+				}
+			}
+
+			// The Supermicro's pictures come from the address of its pages.
+			if tc.name == "supermicro" {
+				if rec := ask(a, "GET", "/cgi/url_redirect.cgi?url_name=Snapshot", ""); rec.Code != http.StatusOK || rec.Body.String() != "BM picture" {
+					t.Errorf("picture = %d %q", rec.Code, rec.Body)
+				}
+				if rec := ask(a, "GET", "/cgi/url_redirect.cgi?url_name=leakpicture", ""); strings.Contains(rec.Body.String(), "after") {
+					t.Errorf("a token in a picture = %d %q", rec.Code, rec.Body)
 				}
 			}
 
@@ -253,13 +263,14 @@ func TestCardRefusals(t *testing.T) {
 				}
 				e.ask(t, e.redeem(t, e.Admin), "GET", tc.alive, "") // backs off
 				logins, _, open := card.Counts()
-				if logins != 1 || open != 0 {
-					t.Errorf("%d logins, %d sessions left", logins, open)
+				if logins != 1 || open != 0 || card.RedfishOpen() != 0 {
+					t.Errorf("%d logins, %d and %d sessions left", logins, open, card.RedfishOpen())
 				}
 				if got := e.logins(t, "failure"); len(got) != 2 || got[0]["reason"] != reason || got[1]["reason"] != "backoff" {
 					t.Errorf("events = %v", got)
 				}
 				card.Refuse("")
+				e.manual(t, a)
 				e.ask(t, a, tc.login[0], tc.login[1], "by-hand")
 				if s := card.Seen(); s[len(s)-1].Body != "by-hand" {
 					t.Error("the card's own form does not work")
@@ -346,18 +357,56 @@ func TestCardDetails(t *testing.T) {
 		t.Parallel()
 		e := newCardProxy(t, "idrac", drivertest.IDRAC9())
 		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/sysmgmt/2015/server/vconsole", "")
-		body, _ := url.QueryUnescape(rec.Body.String())
-		if rec.Code != 200 || strings.Contains(body, drivertest.Addr) || !strings.Contains(body, "ip="+e.host()) || !strings.Contains(body, "VCSID=1") {
-			t.Errorf("%d %s", rec.Code, body)
+		// As the card sends it, packed or not; the page's script does the rest
+		// (TestInBrowser).
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "ip="+drivertest.Addr+"&kvmport=443") {
+			t.Errorf("%d %v %s", rec.Code, rec.Header(), rec.Body)
+		}
+		// One that holds the session is cut, packed as it is.
+		if rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/sysmgmt/packed-leak", ""); strings.Contains(rec.Body.String(), "after") ||
+			!strings.Contains(e.logs.String(), "holds its session") {
+			t.Errorf("packed leak: %d %s", rec.Code, rec.Body)
 		}
 	})
 	t.Run("idrac8 packed page", func(t *testing.T) {
 		t.Parallel()
 		e := newCardProxy(t, "idrac", drivertest.IDRAC8())
-		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/index.html", "")
+		zeros := strings.Repeat("0", 32)
+		a := e.redeem(t, e.Oper)
+		rec := e.ask(t, a, "GET", "/index.html?ST1="+zeros+",ST2="+zeros, "")
 		// Unpacked on the way, so that it can be searched for the session.
-		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "the panel") {
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "Log out") ||
+			!strings.Contains(rec.Body.String(), "TOKEN_VALUE = '"+zeros+"'") {
 			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+		}
+		// Other values stay as they are, and a redirect has no text.
+		if rec := e.ask(t, a, "GET", "/index.html?ST1=1234567890,ST2="+zeros, ""); rec.Code != http.StatusFound ||
+			rec.Header().Get("Location") == "" || rec.Body.Len() != 0 {
+			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+		}
+	})
+	// http.Client quotes a redirect that it cannot read, and
+	// with it the tokens.
+	t.Run("idrac8 quoted address", func(t *testing.T) {
+		t.Parallel()
+		card := drivertest.IDRAC8()
+		e := newCardProxy(t, "idrac", card)
+		a := e.redeem(t, e.Oper)
+		e.ask(t, a, "GET", "/data?get=x", "")
+		card.Refuse("quote")
+		zeros := strings.Repeat("0", 32)
+		rec := e.ask(t, a, "GET", "/index.html?ST1="+zeros+",ST2="+zeros, "")
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+		seen := card.Seen()
+		if s := card.Secrets(); len(s) != 3 || !strings.Contains(seen[len(seen)-1].Target, s[2]) {
+			t.Fatal("the card got no tokens")
+		}
+		for _, s := range card.Secrets() {
+			if strings.Contains(e.logs.String()+rec.Body.String()+e.AllEvents(t), s) {
+				t.Error("a token is in the log, the page or an event")
+			}
 		}
 	})
 	t.Run("ilo key", func(t *testing.T) {
@@ -406,6 +455,16 @@ func TestCardDetails(t *testing.T) {
 		}
 		if rec := e.ask(t, a, "POST", "/cgi/op.cgi", "op=x", "CSRF_TOKEN", "lumarack"); rec.Body.String() != "page" {
 			t.Errorf("post = %d %s", rec.Code, rec.Body)
+		}
+		// What the menu asks, byte by byte as a browser sends it to the card.
+		if rec := e.ask(t, a, "POST", "/cgi/xml_dispatcher.cgi", "op=x", "CSRF_TOKEN", "lumarack"); !strings.Contains(rec.Body.String(), "<?xml") {
+			t.Errorf("the menu's request = %d %s", rec.Code, rec.Body)
+		}
+		asBrowsersDo(t, e.Wire())
+		h := http.Header{"CSRF-TOKEN": {"lumarack"}, "Csrf_token": {"lumarack"}, "X-Other": {"1"}}
+		putHeaders(h, &drivers.Auth{Headers: http.Header{"CSRF_TOKEN": {"real"}}})
+		if len(h) != 2 || len(h["CSRF_TOKEN"]) != 1 || h["CSRF_TOKEN"][0] != "real" { //nolint:staticcheck // SA1008: the exact spelling is the point
+			t.Errorf("headers %v", h)
 		}
 	})
 }

@@ -354,9 +354,9 @@
   <fieldset class="section typed">
     <legend class="label section-title">{ssh ? 'SSH' : 'BMC'} login</legend>
     {#if ssh}
-      <LoginFields {kind} bind:draft={form.sshLogin!} {profiles} onUse={(id) => ((form.sshProfile = id), loginChosen(kind))} error={err('login.ssh')} />
+      <LoginFields workspace={workspace.id} {kind} bind:draft={form.sshLogin!} {profiles} onUse={(id) => ((form.sshProfile = id), loginChosen(kind))} error={err('login.ssh')} />
     {:else}
-      <LoginFields {kind} bind:draft={form.bmcLogin!} {profiles} onUse={(id) => ((form.bmcProfile = id), loginChosen(kind))} error={err('login.bmc')} />
+      <LoginFields workspace={workspace.id} {kind} bind:draft={form.bmcLogin!} {profiles} onUse={(id) => ((form.bmcProfile = id), loginChosen(kind))} error={err('login.bmc')} />
     {/if}
     {#if form.folderId}
       <label class="lr-setting__toggle small">
@@ -506,7 +506,7 @@
                   removes={false}
                   entering={newLogin}
                 />
-                {#if e.credential === newLogin && e.login}<LoginFields kind="vnc" bind:draft={e.login} error={err(`${field}.login`)} />{/if}
+                {#if e.credential === newLogin && e.login}<LoginFields workspace={workspace.id} kind="vnc" bind:draft={e.login} error={err(`${field}.login`)} />{/if}
               {/if}
             </div>
           {/if}

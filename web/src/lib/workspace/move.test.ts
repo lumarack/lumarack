@@ -75,4 +75,15 @@ describe('inheritedChanges', () => {
     const item = settings({ default_tags: fromFolder('f1', []) });
     expect(inheritedChanges({ host: 'h1' }, item, null).map((c) => c.from)).toEqual(['none']);
   });
+
+  it('takes BMC actions from the workspace where no folder sets them, and unset for off', () => {
+    const on = settings({ bmc_actions: fromFolder('f1', true) });
+    const off = settings({ bmc_actions: fromFolder('f1', false) });
+    const h = { host: 'h1' };
+    const names = () => undefined;
+    expect(inheritedChanges(h, on, settings()).map((c) => [c.key, c.from, c.to, c.profile])).toEqual([['bmc_actions', 'on', 'off', true]]);
+    expect(inheritedChanges(h, off, settings())).toEqual([]);
+    expect(inheritedChanges(h, on, null, names, true)).toEqual([]);
+    expect(inheritedChanges(h, settings(), null, names, true).map((c) => [c.from, c.to])).toEqual([['off', 'on']]);
+  });
 });

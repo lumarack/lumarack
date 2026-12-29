@@ -195,6 +195,8 @@ func (h *redfishHandlers) mediaError(w http.ResponseWriter, err error) {
 		code, status, msg = "busy", http.StatusConflict, "An action is already running on this endpoint."
 	case errors.Is(err, rf.ErrRateLimited):
 		code, status, msg = "rate_limited", http.StatusTooManyRequests, "Too many virtual media actions. Try again shortly."
+	case errors.Is(err, rf.ErrActionsOff):
+		code, status, msg = codeActionsOff, http.StatusForbidden, msgActionsOff
 	case errors.Is(err, vault.ErrSealed):
 		code, status, msg = "sealed", http.StatusServiceUnavailable, "The vault is sealed."
 	case errors.Is(err, rf.ErrClosing):

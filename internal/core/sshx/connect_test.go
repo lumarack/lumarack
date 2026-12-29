@@ -66,6 +66,22 @@ type device struct {
 	// drop ends the connection when a password arrives, and second takes
 	// the right one as the first of two factors.
 	drop, second bool
+	secondKey    bool // the same for the right key
+	// afterKey is what the server wants after the right key: "password", or
+	// "question" for questions. With second it then wants a code as well.
+	// relist makes it list the key again beside the password, and hangUp end
+	// the connection when the password arrives.
+	afterKey       string
+	relist, hangUp bool
+	// only is the one kind of login the server takes, "password",
+	// "publickey" or "question", which asks questions (default one, for the
+	// password); old makes it know outdated encryption only.
+	only      string
+	questions []string
+	visible   bool
+	mute      bool // it refuses before it asks
+	asked     int
+	old       bool
 	// files, when set, serves the "sftp" subsystem from it, starting in
 	// home.
 	files *sftp.Handlers
@@ -83,10 +99,12 @@ type device struct {
 	// requests are the request types of sessions that ran exec.
 	requests []string
 	tries    int
-	forwards []string
-	sizes    []string
-	sessions int
-	closed   int
+	// passwords are those sent after the key.
+	passwords []string
+	forwards  []string
+	sizes     []string
+	sessions  int
+	closed    int
 }
 
 func (d *device) tried() {
@@ -101,10 +119,80 @@ func (d *device) authTries() int {
 	return d.tries
 }
 
+func (d *device) timesAsked() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked
+}
+
 func (d *device) forwarded() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.forwards)
+}
+
+// lateConn hangs up after the other side did, so that it reads what was sent
+// before the end.
+type lateConn struct{ net.Conn }
+
+func (c lateConn) Close() error {
+	go func() {
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, _ = io.Copy(io.Discard, c.Conn)
+		_ = c.Conn.Close()
+	}()
+	return nil
+}
+
+// afterTheKey is the second step of a server that wants a password as well.
+func (d *device) afterTheKey(raw net.Conn) error {
+	check := func(p string) (*ssh.Permissions, error) {
+		d.mu.Lock()
+		d.passwords = append(d.passwords, p)
+		d.mu.Unlock()
+		if d.hangUp {
+			_ = raw.Close()
+		}
+		if p != d.password || d.hangUp {
+			return nil, errors.New("denied")
+		}
+		if d.second {
+			return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+				KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+					return nil, errors.New("denied")
+				}}}
+		}
+		return nil, nil
+	}
+	switch d.afterKey {
+	case "password":
+		next := ssh.ServerAuthCallbacks{
+			PasswordCallback: func(_ ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) { return check(string(p)) }}
+		if d.relist {
+			next.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, errors.New("denied") }
+		}
+		return &ssh.PartialSuccessError{Next: next}
+	case "question":
+		return &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+			KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				last := ""
+				for _, q := range d.questions {
+					a, err := ask("", "", []string{q}, []bool{false})
+					if err != nil || len(a) != 1 {
+						return nil, errors.New("denied")
+					}
+					last = a[0]
+				}
+				return check(last)
+			}}}
+	}
+	return nil
+}
+
+func (d *device) sentPasswords() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.passwords)
 }
 
 func (d *device) serve(raw net.Conn) {
@@ -129,10 +217,56 @@ func (d *device) serve(raw net.Conn) {
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			d.tried()
 			if d.authKey != nil && m.User() == d.user && bytes.Equal(k.Marshal(), d.authKey.Marshal()) {
+				if next := d.afterTheKey(raw); next != nil {
+					return nil, next
+				}
+				if d.secondKey {
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+						KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+							return nil, errors.New("denied")
+						}}}
+				}
 				return nil, nil
 			}
 			return nil, errors.New("denied")
 		},
+	}
+	switch d.only {
+	case "password":
+		cfg.PublicKeyCallback = nil
+	case "publickey":
+		cfg.PasswordCallback = nil
+	case "question":
+		password := cfg.PasswordCallback
+		cfg.PasswordCallback, cfg.PublicKeyCallback = nil, nil
+		cfg.KeyboardInteractiveCallback = func(m ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			d.mu.Lock()
+			d.asked++
+			d.mu.Unlock()
+			if d.mute {
+				return nil, errors.New("denied")
+			}
+			q := d.questions
+			if q == nil {
+				q = []string{"Password: "}
+			}
+			if _, err := ask("", "Welcome", nil, nil); err != nil {
+				return nil, err
+			}
+			echos := make([]bool, len(q))
+			for i := range echos {
+				echos[i] = d.visible
+			}
+			answers, err := ask("", "", q, echos)
+			if err != nil || len(q) == 0 {
+				return nil, errors.New("denied")
+			}
+			return password(m, []byte(answers[0]))
+		}
+	}
+	if d.old {
+		raw = lateConn{raw}
+		cfg.Ciphers = []string{"aes128-cbc"}
 	}
 	cfg.AddHostKey(d.key)
 	hc := &holeConn{Conn: raw, closed: make(chan struct{})}

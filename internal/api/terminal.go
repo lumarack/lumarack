@@ -27,8 +27,8 @@ const msgRecordingUnavailable = "This terminal must be recorded, but recording i
 // Terminals is what the HTTP layer needs from the sshx service for
 // terminals. The service checks connect again and audits every terminal.
 type Terminals interface {
-	OpenTerminal(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
-		size sshx.TerminalSize, prompt ...sshx.Prompt) (*sshx.Terminal, error)
+	OpenTerminalAsked(ctx context.Context, actorID, workspaceID, hostID, endpointID string,
+		login *credential.Credential, size sshx.TerminalSize, prompt ...sshx.Prompt) (*sshx.Terminal, error)
 }
 
 // Terminal bounds.
@@ -64,6 +64,23 @@ type terminalError struct {
 	Type    string `json:"type"` // "error"
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// The login whose passphrase (key_locked) or second password
+	// (second_password) is asked for, and for the latter the endpoint.
+	ProfileID string `json:"profileId,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	At        string `json:"at,omitempty"`
+}
+
+// lockedKeyOf names the login that err asks something for: the passphrase of
+// its key, or the password that the server of endpoint at wants after it.
+func lockedKeyOf(err error) (profileID, name, at string) {
+	if e, ok := errors.AsType[*sshx.KeyLockedError](err); ok {
+		return e.ProfileID, e.Name, ""
+	}
+	if e, ok := errors.AsType[*sshx.SecondPasswordError](err); ok && e.ProfileID != "" {
+		return e.ProfileID, e.Name, e.EndpointID
+	}
+	return "", "", ""
 }
 
 var errTerminalLimit = errors.New("terminal limit")
@@ -88,6 +105,10 @@ type terminalHandlers struct {
 	// attachOver is a test's deadline; nil, so never, in the app.
 	attachOver <-chan struct{}
 	tickets    *reattachTickets
+	// asked are the typed logins that wait for a terminal, tries counts the
+	// refused ones.
+	asked *askedLogins
+	tries typedTries
 	// mx serves MultiExec groups (T9.4).
 	mx *multiExec
 }
@@ -96,7 +117,7 @@ func newTerminalHandlers(t Terminals, reg *terminalRegistry, logger *slog.Logger
 	return &terminalHandlers{terms: t, logger: logger, now: now, reg: reg,
 		opens:   newLimiter(terminalOpensPerUser, terminalOpenWindow, limiterKeys, now),
 		checkIn: terminalCheckInterval, pingIn: terminalPingInterval, attachIn: terminalAttachTimeout,
-		tickets: newReattachTickets(now), mx: newMultiExec(logger, now)}
+		tickets: newReattachTickets(now), asked: newAskedLogins(), mx: newMultiExec(logger, now)}
 }
 
 func (h *terminalHandlers) register(rt *router) {
@@ -183,7 +204,22 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		}
 	}
 
-	term, err := h.terms.OpenTerminal(ctx, sess.User.ID, ws, hostID, endpointID, size, queryPrompt(r))
+	var typed *credential.Credential
+	if v, offered, one := askedTicket(r); offered {
+		if typed, ok = h.asked.take(v, sess.User.ID, live.key, ws, hostID, endpointID); !one || !ok {
+			h.refuse(ctx, conn, "login_ticket", "The login waited too long. Enter it again.")
+			return
+		}
+		defer typed.Clear()
+	}
+	var term *sshx.Terminal
+	err = tryTyped(h.tries, ws, endpointID, typed, func() (err error) {
+		term, err = h.terms.OpenTerminalAsked(ctx, sess.User.ID, ws, hostID, endpointID, typed, size, queryPrompt(r))
+		return err
+	})
+	if typed != nil {
+		typed.Clear() // not kept for as long as the terminal is open
+	}
 	if err != nil {
 		if errors.Is(err, sshx.ErrNotAudited) {
 			h.logger.Error("opening terminal", "err", err)
@@ -195,7 +231,7 @@ func (h *terminalHandlers) serve(w http.ResponseWriter, r *http.Request, live li
 		if reason := lt.stopReason(); reason != "" {
 			code, msg = string(reason), "The terminal was closed before it connected."
 		}
-		h.refuse(ctx, conn, code, msg)
+		h.refuseFor(ctx, conn, code, msg, err)
 		return
 	}
 	// How the host is drawn follows what its SSH server says it is.
@@ -246,12 +282,24 @@ func (h *terminalHandlers) finish(term *sshx.Terminal, rec *recording.Recorder, 
 
 // refuse sends an error message and closes with closeRefused.
 func (h *terminalHandlers) refuse(ctx context.Context, conn *websocket.Conn, code, msg string) {
+	h.refuseWith(ctx, conn, terminalError{Code: code, Message: msg})
+}
+
+// refuseFor is refuse, naming the locked key that err asks for.
+func (h *terminalHandlers) refuseFor(ctx context.Context, conn *websocket.Conn, code, msg string, err error) {
+	e := terminalError{Code: code, Message: msg}
+	e.ProfileID, e.Profile, e.At = lockedKeyOf(err)
+	h.refuseWith(ctx, conn, e)
+}
+
+func (h *terminalHandlers) refuseWith(ctx context.Context, conn *websocket.Conn, e terminalError) {
+	e.Type = "error"
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
 	defer cancel()
-	if b, err := json.Marshal(terminalError{Type: "error", Code: code, Message: msg}); err == nil {
+	if b, err := json.Marshal(e); err == nil {
 		_ = conn.Write(wctx, websocket.MessageText, b)
 	}
-	_ = conn.Close(closeRefused, code)
+	_ = conn.Close(closeRefused, e.Code)
 }
 
 // recheck checks the session, permission, vault and pins, and returns why
@@ -457,7 +505,7 @@ func queryPrompt(r *http.Request) sshx.Prompt {
 	if !ok {
 		return sshx.Prompt{}
 	}
-	return sshx.Prompt{Style: style, ByDefault: q.Get("promptDefault") == "1"}
+	return sshx.Prompt{Style: style, ByDefault: q.Get("promptDefault") == "1", Root: q.Get("promptRoot") == "1"}
 }
 
 // terminalRefusal maps an OpenTerminal error to a code and a constant
@@ -465,6 +513,20 @@ func queryPrompt(r *http.Request) sshx.Prompt {
 func terminalRefusal(err error) (code, msg string) {
 	_, jump := errors.AsType[*sshx.JumpHopError](err)
 	switch {
+	case errors.Is(err, sshx.ErrKeyLocked):
+		return "key_locked", "The SSH key for this host, or for a jump host in front of it, is locked. Enter its passphrase once in a terminal of this host."
+	case errors.Is(err, sshx.ErrPasswordNeeded):
+		return passwordNeeded(err)
+	case errors.Is(err, sshx.ErrLoginStored):
+		return "login_stored", "Somebody saved a login for this host meanwhile. What you typed was not used. Connect again to use the saved one."
+	case errors.Is(err, errLoginRefused):
+		return "login_refused", "The host refused this login." + refusedWhy(err)
+	case errors.Is(err, errLoginMethod):
+		return "login_method", loginMethod(err)
+	case errors.Is(err, errLoginLimit):
+		return "login_limit", "This host refused several logins. Wait 15 minutes: more wrong ones can lock the account."
+	case errors.Is(err, errLoginTicket):
+		return "login_ticket", "The login waited too long. Enter it again."
 	case jump && errors.Is(err, sshx.ErrAuthFailed):
 		return "jump_auth_failed", "A jump host in front of this host refused its own login. This host was not asked."
 	case jump && errors.Is(err, sshx.ErrNoCredential):
@@ -479,10 +541,14 @@ func terminalRefusal(err error) (code, msg string) {
 		return "denied_address", msgDenied
 	case errors.Is(err, sshx.ErrUnreachable):
 		return "unreachable", "The host or a jump host cannot be reached."
+	case errors.Is(err, sshx.ErrNoPassword), errors.Is(err, sshx.ErrNoKeyLogin):
+		return "auth_method", loginMethod(err)
+	case errors.Is(err, sshx.ErrAlgorithms):
+		return "algorithms", msgAlgorithms
 	case errors.Is(err, sshx.ErrHandshake):
 		return "handshake", msgHandshake
 	case errors.Is(err, sshx.ErrAuthFailed):
-		return "auth_failed", "The host refused the stored login."
+		return "auth_failed", "The host refused the stored login." + refusedWhy(err)
 	case errors.Is(err, sshx.ErrJumpChain):
 		return "jump_chain", msgJumpChain
 	case errors.Is(err, credential.ErrNewAddress):
@@ -501,6 +567,46 @@ func terminalRefusal(err error) (code, msg string) {
 		return "timeout", "Connecting took too long."
 	}
 	return "internal", "Something went wrong on the server. Check the server log."
+}
+
+// passwordNeeded says which password a server wants after the key.
+func passwordNeeded(err error) (code, msg string) {
+	e, ok := errors.AsType[*sshx.SecondPasswordError](err)
+	switch {
+	case ok && e.ProfileID == "":
+		return "login_second", "The host took the key and wants a password as well. Enter both."
+	case ok && e.Refused:
+		return "second_password", "The host took the key but did not accept the password."
+	}
+	return "second_password", "The host, or a jump host in front of it, took the key and wants a password as well."
+}
+
+// refusedWhy adds what is known about a refused login: never a secret, and
+// nothing the host wrote.
+func refusedWhy(err error) string {
+	r, ok := errors.AsType[*sshx.RefusedError](err)
+	switch {
+	case !ok:
+		return ""
+	case r.SecondStep:
+		return " It accepted the first step but wants something else as well, such as a code. Lumarack cannot answer that yet."
+	case r.Password:
+		return " It took the key but refused the password."
+	case r.Lost:
+		return " It ended the connection after the login was sent."
+	case r.Key != "":
+		return " It does not accept the key " + r.Key + " for the user " + r.User + "."
+	}
+	return " The user name was " + r.User + "."
+}
+
+// loginMethod says which kind of login a host, or a jump host in front of it,
+// wants instead.
+func loginMethod(err error) string {
+	if errors.Is(err, sshx.ErrNoKeyLogin) {
+		return "The host, or a jump host in front of it, does not accept SSH keys. Use a password."
+	}
+	return "The host, or a jump host in front of it, does not accept a password alone. Use an SSH key."
 }
 
 // liveTerminal is one open terminal in the registry.

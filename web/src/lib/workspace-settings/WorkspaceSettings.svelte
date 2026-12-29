@@ -1,6 +1,7 @@
 <!--
   What a workspace decides for its members (R0.16): the recording policy
-  (T8.D3), Telnet (T9.7), the server tools (R0.15) and sudo (T195). Admins
+  (T8.D3), Telnet (T9.7), the server tools (R0.15), sudo (T195) and what may
+  be done through a BMC (T219). Admins
   change them; others see what they may see. The server decides every
   permission.
 -->
@@ -17,10 +18,10 @@
   import PolicyChoice from '../servertools/PolicyChoice.svelte';
   import SudoHosts from '../servertools/SudoHosts.svelte';
   import TotpNotice from '../totp/Notice.svelte';
-  import { getTelnetPolicy, listWorkspaces, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
+  import { getBmcActions, getTelnetPolicy, listWorkspaces, setBmcActions, setTelnetPolicy, type TelnetMode, type Workspace } from '../workspace/api';
 
   const api = getApi();
-  const sections = ['recording', 'telnet', 'server-tools', 'sudo'];
+  const sections = ['recording', 'telnet', 'server-tools', 'sudo', 'bmc'];
 
   let workspaces = $state<Workspace[]>([]);
   let current = $state<Workspace | null>(null);
@@ -43,6 +44,14 @@
   let telnetError = $state('');
   let telnetSaving = $state(false);
   let telnetSaved = $state('');
+
+  /** BMC power actions and virtual media (T219): as the server last said, and the admin's choice. */
+  let bmc = $state<boolean | null>(null);
+  let bmcOn = $state<'on' | 'off'>('off');
+  let bmcError = $state('');
+  let bmcSaving = $state(false);
+  let bmcSaved = $state('');
+  let bmcHidden = $state(false);
 
   /** Changes on every workspace switch; a late answer for another one is dropped. */
   let gen = 0;
@@ -71,8 +80,9 @@
     current = ws;
     policy = null;
     telnet = null;
-    [policyError, saved, telnetError, telnetSaved] = ['', '', '', ''];
-    policyHidden = telnetHidden = false;
+    bmc = null;
+    [policyError, saved, telnetError, telnetSaved, bmcError, bmcSaved] = ['', '', '', '', '', ''];
+    policyHidden = telnetHidden = bmcHidden = false;
     const url = new URL(location.href);
     url.searchParams.set('w', ws.id);
     try {
@@ -80,8 +90,13 @@
     } catch {
       // Before the router starts.
     }
-    const [p, tp] = await Promise.all([getPolicy(api, ws.id), getTelnetPolicy(api, ws.id)]);
+    const [p, tp, ba] = await Promise.all([getPolicy(api, ws.id), getTelnetPolicy(api, ws.id), getBmcActions(api, ws.id)]);
     if (at !== gen) return;
+    if (ba.ok) {
+      bmc = ba.data;
+      bmcOn = ba.data ? 'on' : 'off';
+    } else if (ba.status === 403) bmcHidden = true;
+    else bmcError = errorText(ba);
     if (tp.ok) {
       telnet = tp.data;
       telnetMode = tp.data;
@@ -144,6 +159,22 @@
       telnetError = '';
       telnetSaved = res.data === 'on' ? 'Saved. Telnet is on in this workspace.' : 'Saved. Telnet is off: Telnet terminals are refused.';
     } else telnetError = errorText(res);
+  }
+
+  async function saveBmc(event: SubmitEvent) {
+    event.preventDefault();
+    if (!current || bmcSaving) return;
+    const at = gen;
+    bmcSaving = true;
+    bmcSaved = '';
+    const res = await setBmcActions(api, current.id, bmcOn === 'on');
+    bmcSaving = false;
+    if (at !== gen) return;
+    if (res.ok) {
+      bmc = res.data;
+      bmcError = '';
+      bmcSaved = `Saved. They are ${res.data ? 'on' : 'off'} where no folder or host says otherwise.`;
+    } else bmcError = errorText(res);
   }
 
   void start();
@@ -260,6 +291,32 @@
       <h2 class="heading-2" id="sudo-title">Sudo</h2>
       {#if current}
         {#key current.id}<SudoHosts workspace={current.id} {admin} />{/key}
+      {/if}
+    </section>
+
+    <section class="card" id="bmc" tabindex="-1" aria-labelledby="bmc-title">
+      <h2 class="heading-2" id="bmc-title">BMC power actions and virtual media</h2>
+      <p class="small muted">
+        When on, members with the power right can switch servers on and off through their BMC, and mount images. This applies to every host
+        for which neither the host nor its folder sets something else. To turn them on for single servers only, leave this off and set it in
+        the settings of the host or folder.
+      </p>
+      {#if bmcError}<p class="lr-field__error" role="alert">{bmcError}</p>{/if}
+      {#if bmcHidden}
+        <p class="small muted">This setting applies to the whole workspace and is shown to members with workspace-wide access.</p>
+      {/if}
+      {#if bmc !== null && admin}
+        <form class="policy" onsubmit={saveBmc}>
+          <fieldset>
+            <legend class="small">In this workspace</legend>
+            <label class="choice small"><input type="radio" name="bmc" value="off" bind:group={bmcOn} /> Off</label>
+            <label class="choice small"><input type="radio" name="bmc" value="on" bind:group={bmcOn} /> On</label>
+          </fieldset>
+          <div><Button type="submit" variant="primary" disabled={bmcSaving}>Save BMC setting</Button></div>
+          {#if bmcSaved}<p class="small" role="status">{bmcSaved}</p>{/if}
+        </form>
+      {:else if bmc !== null}
+        <p class="small">They are {bmc ? 'on' : 'off'} in this workspace. Only workspace admins change this.</p>
       {/if}
     </section>
   {/if}

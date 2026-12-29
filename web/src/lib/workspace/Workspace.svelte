@@ -48,6 +48,7 @@
   import X from '@lucide/svelte/icons/x';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import ExportDialog from '../importexport/ExportDialog.svelte';
+  import HostKeysDialog from '../importexport/HostKeysDialog.svelte';
   import ImportDialog from '../importexport/ImportDialog.svelte';
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
@@ -58,6 +59,7 @@
   import { dialogShown, question } from '../components/question';
   import FirstWorkspace from './FirstWorkspace.svelte';
   import HostFinder from './HostFinder.svelte';
+  import { byHostName } from '../sort';
   import PaneSeparator from './PaneSeparator.svelte';
   import { getShell, storeCollapsed, otherScheme, storedCollapsed, themeSwitchLabel, toggleTheme, type PaneSide } from '../shell';
   import { SvelteMap } from 'svelte/reactivity';
@@ -66,6 +68,7 @@
     createFolder,
     deleteFolder,
     getHost,
+    getBmcActions,
     getTelnetPolicy,
     fleetLimit,
     listHosts,
@@ -96,7 +99,7 @@
   import NewHostDialog from './NewHostDialog.svelte';
   import type { BulkAction, BulkHost, CreatedHost } from './api';
   import Palette from './Palette.svelte';
-  import { blankTab, openPanel } from './panel';
+  import { blankTab, openDirect, openPanel } from './panel';
   import PanelDialog from './PanelDialog.svelte';
   import TelnetConfirm from './TelnetConfirm.svelte';
   import SerialConfirm from '../serial/SerialConfirm.svelte';
@@ -445,10 +448,10 @@
   }
 
   /** A panel from a host page that may be open for hours: the environment is read now, and unknown counts as prod. */
-  async function panelFromPage(page: HostPage, h: Host, e: Endpoint) {
+  async function panelFromPage(page: HostPage, h: Host, e: Endpoint, direct = false) {
     const mine = question();
     const prod = await page.tools.prod();
-    if (!destroyed && active && mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e);
+    if (!destroyed && active && mine() && shownPages.includes(page) && current?.id === page.workspace) requestPanel({ id: h.id, name: page.hostName }, prod ? 'prod' : page.environment, e, direct);
   }
 
   function goSection(page: HostPage, section: Section) {
@@ -601,14 +604,14 @@
   function openRdp(hostId: string, endpointId: string) {
     if (current && canConnect) rdp = { ws: current.id, hostId, endpointId };
   }
-  /** A VNC pane or the Remote Desktop dialog, from the detail panel or the palette. */
+  /** A VNC or Remote Desktop pane, or the dialog of this computer's own client when that is the setting (R0.19D). */
   function openRemote(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
-    if (e.kind === 'vnc') openTerminal(h, environment, e, 'vnc');
-    else if (e.kind === 'rdp') openRdp(h.id, e.id);
+    if (e.kind === 'rdp' && settings.rdpOpen === 'client') openRdp(h.id, e.id);
+    else if (isRemoteKind(e.kind)) openTerminal(h, environment, e, e.kind);
   }
-  /** A VNC screen cannot move: it closes here and opens, disconnected, in another window. */
+  /** A VNC or RDP screen cannot move: it closes here and opens, disconnected, in another window. */
   async function vncWindow(p: Pane) {
-    const saved = [{ root: { pane: { host: p.hostId, endpoint: p.endpointId, kind: 'vnc' as const } } }];
+    const saved = [{ root: { pane: { host: p.hostId, endpoint: p.endpointId, kind: p.kind === 'rdp' ? ('rdp' as const) : ('vnc' as const) } } }];
     const opened = await (desktop
       ? (windows as DesktopWindows).openRestored(p.workspace, saved)
       : (windows as MainWindows).openRestored(p.workspace, saved));
@@ -621,6 +624,8 @@
     hostName: string;
     environment: Environment | null;
     endpoint: Endpoint;
+    /** The card's own address, without Lumarack. */
+    direct?: boolean;
   }
   let panel = $state<{ target: PanelTarget; phase: 'confirm' | 'blocked' | 'error'; url?: string; error?: string; pin?: boolean } | null>(null);
 
@@ -628,9 +633,9 @@
   let notice = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
 
   /** Opens a BMC panel; production asks first, and the confirming click opens it. */
-  function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
+  function requestPanel(h: { id: string; name: string }, environment: Environment | null, e: Endpoint, direct = false) {
     if (!current || !canConnect) return;
-    const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e };
+    const target = { ws: current.id, hostId: h.id, hostName: h.name, environment, endpoint: e, direct };
     if (environment === 'prod') panel = { target, phase: 'confirm' };
     else void launchPanel(target);
   }
@@ -643,7 +648,7 @@
   async function launchPanel(t: PanelTarget, tab?: Window | null) {
     panel = null;
     lastPanel = { id: t.endpoint.id, at: Date.now() };
-    const res = await openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab);
+    const res = await (t.direct ? openDirect(api, t.ws, t.hostId, t.endpoint.id, desktop) : openPanel(api, t.ws, t.hostId, t.endpoint.id, desktop, tab));
     if (res.ok === true) noteRecent(t.ws, t.hostId);
     // Another question came up meanwhile, or the user went on: this one only leaves a line.
     if (res.ok !== true && (destroyed || !active || dialogShown())) {
@@ -742,7 +747,7 @@
     tabs.notice = '';
     const refs = h.endpoints ?? [];
     const onlyRemote = !refs.some((e) => e.kind === 'ssh' || isPanelKind(e.kind));
-    const pane = wish ? undefined : (paneOf(h.id) ?? (onlyRemote ? paneOf(h.id, 'vnc') : undefined));
+    const pane = wish ? undefined : (paneOf(h.id) ?? (onlyRemote ? (paneOf(h.id, 'vnc') ?? paneOf(h.id, 'rdp')) : undefined));
     if (pane) {
       wanted = '';
       return showPane(pane);
@@ -801,8 +806,8 @@
       return;
     }
     drop();
-    if (kind === 'rdp') openRdp(h.id, e.id);
-    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'vnc' || kind === 'tools' ? kind : 'terminal');
+    if (isRemoteKind(e.kind)) openRemote({ id: h.id, name: host.name }, environment, e);
+    else openTerminal({ id: h.id, name: host.name }, environment, e, kind === 'sftp' || kind === 'tools' ? kind : 'terminal');
   }
 
   /** What opens a host by itself, of the endpoints it has. */
@@ -912,6 +917,7 @@
       { id: 'host', label: 'New host', icon: Server, run: () => begin({ mode: 'new-host', parent: parentOfSelection() }) },
       { id: 'folder', label: 'New folder', icon: FolderPlus, run: () => begin({ mode: 'new-folder', parent: parentOfSelection() }) },
       { id: 'import', label: 'Import hosts…', icon: Upload, separator: true, run: () => (transfer = 'import') },
+      ...(current?.role === 'admin' ? [{ id: 'host-keys', label: 'Import host keys…', icon: KeyRound, run: () => (transfer = 'host-keys') }] : []),
     ];
   }
 
@@ -990,7 +996,7 @@
           for (const h of page.data.hosts) out.set(h.id, { id: h.id, name: h.name, environment: h.environment });
         }
       }
-      return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+      return { hosts: [...out.values()].sort((a, b) => byHostName(a.name, b.name)), complete };
     } catch {
       return { hosts: [], complete: false };
     }
@@ -1018,7 +1024,7 @@
             }
           }
         }
-        return { hosts: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), complete };
+        return { hosts: [...out.values()].sort((a, b) => byHostName(a.name, b.name)), complete };
       } catch {
         return { hosts: [], complete: false };
       }
@@ -1230,7 +1236,7 @@
     };
     const open = new Map<string, Host>();
     for (const p of tabs.panes) {
-      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'tools' && p.kind !== 'vnc')) continue;
+      if (p.workspace !== ws.id || !p.hostId || (p.kind !== 'terminal' && p.kind !== 'sftp' && p.kind !== 'tools' && p.kind !== 'vnc' && p.kind !== 'rdp')) continue;
       const h = known.get(p.hostId) ?? ({ id: p.hostId, name: p.hostName, folderId: null } as Host);
       // The pane read the environment when it opened: newer than the tree's row.
       open.set(h.id, { ...h, environment: p.environment } as Host);
@@ -1295,7 +1301,7 @@
     for (const q of tabs.panes) if (q.workspace === workspace && q.hostId === hostId) q.environment = now;
     // A Telnet pane names a Telnet target, which the server checks when it connects.
     if (kind === 'telnet') return { ...target, hostName: name, environment: now, kind };
-    const e = detail.data.endpoints.find((x) => x.id === endpointId && x.kind === (kind === 'vnc' ? 'vnc' : 'ssh'));
+    const e = detail.data.endpoints.find((x) => x.id === endpointId && x.kind === (kind === 'vnc' || kind === 'rdp' ? kind : 'ssh'));
     if (!e) return `That endpoint of ${name} is gone.`;
     return { ...target, hostName: name, environment: now, endpoint: addr(e), kind };
   }
@@ -1442,10 +1448,10 @@
     // A serial pane is not split: its port is opened from the picker (T10.5b2).
     // An empty pane has no host to split onto (R0.10).
     if (p.kind === 'serial' || p.kind === 'empty') return;
-    // A split of a VNC pane opens the same screen again (R0.11); the new pane
+    // A split of a VNC or RDP pane opens the same screen again (R0.11); the new pane
     // reads the environment and asks on prod itself.
-    if (p.kind === 'vnc') {
-      tabs.split(p.id, edge, p, 'vnc');
+    if (p.kind === 'vnc' || p.kind === 'rdp') {
+      tabs.split(p.id, edge, p, p.kind);
       return;
     }
     // A split of a local pane opens the same shell of this computer again (R0.11).
@@ -1972,7 +1978,7 @@
   const loadedHosts = $derived.by(() => {
     const seen = new Map<string, string>();
     for (const list of Object.values(model?.lists ?? {})) for (const h of list.hosts) seen.set(h.id, h.name);
-    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => byHostName(a.name, b.name));
   });
 
   /** Raised when the tree was read again. */
@@ -2038,19 +2044,20 @@
     const ws = current.id;
     const moved = movedOf(r);
     moveBusy = true;
-    const [item, target] = await Promise.all([
+    const [item, target, actions] = await Promise.all([
       resolvedSettings(api, ws, moved),
       dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+      dest ? Promise.resolve(null) : getBmcActions(api, ws),
     ]);
     moveBusy = false;
     if (model !== m) return;
-    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    const failed = !item.ok ? item : target && !target.ok ? target : actions && !actions.ok ? actions : null;
     if (failed) {
       moving = { row: r, step: { phase: 'preview', dest, changes: [], error: errorText(failed) } };
       return;
     }
     if (!item.ok) return;
-    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id), !!actions?.ok && actions.data);
     if (changes.length === 0) {
       moving = null;
       await send(r, dest);
@@ -2076,18 +2083,19 @@
     const moved = movedOf(r);
     const dest = step.dest;
     moveBusy = true;
-    const [item, target] = await Promise.all([
+    const [item, target, actions] = await Promise.all([
       resolvedSettings(api, ws, moved),
       dest ? resolvedSettings(api, ws, { folder: dest }) : Promise.resolve(null),
+      dest ? Promise.resolve(null) : getBmcActions(api, ws),
     ]);
     moveBusy = false;
     if (model !== m || moving?.row !== r) return;
-    const failed = !item.ok ? item : target && !target.ok ? target : null;
+    const failed = !item.ok ? item : target && !target.ok ? target : actions && !actions.ok ? actions : null;
     if (failed || !item.ok) {
       moving = { row: r, step: { phase: 'preview', dest, changes: [], error: failed ? errorText(failed) : '' } };
       return;
     }
-    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id));
+    const changes = inheritedChanges(moved, item.data, target?.ok ? target.data : null, (id) => m.hostName(id), !!actions?.ok && actions.data);
     // A move that now changes nothing needs no second look.
     if (changes.length > 0 && !sameChanges(changes, step.changes)) {
       moving = { row: r, step: { phase: 'preview', dest, changes, error: '', stale: true } };
@@ -2286,7 +2294,7 @@
     sendingMacro = m;
   }
   /** The open export or import dialog (T6.1e); import is offered only to members who may edit. */
-  let transfer = $state<'export' | 'import' | null>(null);
+  let transfer = $state<'export' | 'import' | 'host-keys' | null>(null);
 
   /** Ctrl+K or Cmd+K opens the palette, unless another dialog is open. */
   /** Whether something lies over the terminals: a dialog, or the password form. */
@@ -2404,6 +2412,7 @@
     if (ws) out.push({ id: 'recordings', label: 'Open recordings', icon: pages.recordings.icon, run: goPage(pages.recordings.href) });
     if (ws) out.push({ id: 'export', icon: Download, label: `Export workspace ${ws.name}…`, run: () => (transfer = 'export') });
     if (ws && editable) out.push({ id: 'import', icon: Upload, label: `Import hosts into ${ws.name}…`, run: () => (transfer = 'import') });
+    if (ws?.role === 'admin') out.push({ id: 'host-keys', icon: KeyRound, label: `Import host keys into ${ws.name}…`, run: () => (transfer = 'host-keys') });
     if (ws && editable) out.push({ id: 'discovery', label: 'Discover devices', icon: Radar, run: () => goto(`/discovery?${new URLSearchParams({ w: ws.id })}`) });
     if (ws && canRunFleet) {
       const r = selected;
@@ -2450,6 +2459,12 @@
   }
 
   /** A palette host: open its folder (or Unfiled) and select it there. */
+  /** A host's row under its folder, also while the tree does not show it. */
+  function rowOf(h: Host): Row {
+    const group = h.folderId ? folderKey(h.folderId) : unfiledKey;
+    return { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
+  }
+
   async function goToHost(h: Host, focus = true) {
     if (!model) return;
     const m = model;
@@ -2459,7 +2474,7 @@
     await m.showHosts(group);
     if (model !== m || gen !== selectGen) return;
     // A host beyond the folder's first page is not in the tree; its detail still opens.
-    const row: Row = { key: hostKey(group, h.id), kind: 'host', label: h.name, level: 1, posinset: 1, setsize: 1, parentKey: group, expandable: false, expanded: false, host: h, group };
+    const row = rowOf(h);
     await selectInTree(m, row.key, row, focus);
   }
 
@@ -2600,6 +2615,7 @@
           onShowHost={() => void showHostKey(p)}
           onAddEndpoint={() => void addEndpoint(h)}
           onOpenPanel={(e) => void panelFromPage(p, h, e)}
+          onOpenDirect={(e) => void panelFromPage(p, h, e, true)}
           onRedfishChanged={() => void redfish?.refresh()}
         />
       </div>
@@ -2660,7 +2676,7 @@
       {:else if model}
         {#key model}
           {@const openOnClick = settings.hostClick === 'terminal'}
-          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} {openOnClick}>
+          <HostFinder {model} onOpen={openFound} onPick={(h) => void goToHost(h, false)} onMenu={(h, at) => openMenu(rowOf(h), at)} revision={treeReads} {openOnClick}>
             <Tree
               {model}
               selected={selected?.key ?? null}
@@ -2710,7 +2726,7 @@
     </section>
   {/if}
   <!-- Hidden, not destroyed, while the fleet table shows: open terminals stay connected. -->
-  <section class="pane tabs" class:hp={pageTabs} class:open={tabs.tabs.length > 0 || pageTabs} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
+  <section class="pane tabs" class:hp={pageTabs} class:open={tabs.tabs.length > 0 || pageTabs || hostPages.list.length > 0} aria-label="Tabs" hidden={!!fleet} bind:this={tabsArea}>
     {#if !hostPage && hostPages.list.length}<OpenHosts pages={hostPages} onAdd={() => (choosingHost = 'open')} />{/if}
     {#if pageTabs && hostPage}{@render tabSection(hostPage)}{/if}
     {#if notice}
@@ -2760,6 +2776,7 @@
         onReconnectSerial={(p) => void reconnectSerial(p)}
         onReconnectLocal={(p) => void reconnectLocal(p)}
         onVncWindow={windows && !teamId ? (p) => void vncWindow(p) : undefined}
+        onRdpClient={(p) => p.workspace === current?.id && openRdp(p.hostId, p.endpointId)}
         localItems={shellsHere ? localItems : undefined}
         newTabItems={canConnect || shellsHere ? newTabItems : undefined}
         onDuplicate={(id) => void duplicateTab(id)}
@@ -2850,6 +2867,7 @@
       {#key `${current.id}:${selected.key}:${visit}:${loginsChanged}`}
         <Detail
           bind:this={detail}
+          visible={active}
           model={m}
           workspace={current}
           row={selected}
@@ -2863,6 +2881,7 @@
           onOpenTools={canConnect && selected.host ? (e, env) => openTerminal(selected!.host!, env, e, 'tools') : undefined}
           onOpenPage={canConnect && selected.host ? () => void openHostPage(selected!.host!) : undefined}
           onOpenPanel={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e) : undefined}
+          onOpenDirect={canConnect && selected.host ? (e, env) => requestPanel(selected!.host!, env, e, true) : undefined}
           onOpenRemote={canConnect && selected.host ? (e, env) => openRemote(selected!.host!, env, e) : undefined}
           onEndpoints={(hostId, endpoints, environment) => {
             ssh = { hostId, endpoints, environment };
@@ -2982,8 +3001,10 @@
     phase={p.phase}
     url={p.url}
     error={p.error}
+    direct={p.target.direct}
     onShowPin={p.pin ? () => void showPin(p.target) : undefined}
     onConfirm={() => void launchPanel(p.target)}
+    onDirect={p.target.direct || teamId ? undefined : () => void launchPanel({ ...p.target, direct: true })}
     onClose={() => (panel = null)}
   />
   {/key}
@@ -3053,6 +3074,8 @@
 
 {#if transfer === 'export' && current}
   <ExportDialog workspace={current} onClose={() => (transfer = null)} />
+{:else if transfer === 'host-keys' && current?.role === 'admin'}
+  <HostKeysDialog workspace={current} onClose={() => (transfer = null)} />
 {:else if transfer === 'import' && current && model && editable}
   {@const m = model}
   <ImportDialog workspace={current} model={m} onImported={() => void refresh(m)} onClose={() => (transfer = null)} />

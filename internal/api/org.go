@@ -24,6 +24,8 @@ type Org interface {
 	MoveFolder(ctx context.Context, actorID, workspaceID, folderID, parentID string, sortOrder *int) (org.Folder, error)
 	DeleteFolder(ctx context.Context, actorID, workspaceID, folderID string) error
 	Folders(ctx context.Context, vis rbac.VisibleSet) ([]org.Folder, error)
+	BMCActions(ctx context.Context, workspaceID string) (bool, error)
+	SetBMCActions(ctx context.Context, actorID, workspaceID string, on bool) error
 	SetFolderSettings(ctx context.Context, actorID, workspaceID, folderID string, st org.Settings) error
 	FolderSettings(ctx context.Context, workspaceID, folderID string) (org.Settings, org.ResolvedSettings, error)
 }
@@ -60,6 +62,8 @@ func (h *orgHandlers) register(rt *router) {
 	rt.handle("GET /api/admin/workspaces/{id}/contents", manage, h.with(h.workspaceContents))
 
 	rt.handle("GET /api/workspaces/{workspace}/folders", workspace(rbac.PermView).scopedList(), h.with(h.folders))
+	rt.handle("GET /api/workspaces/{workspace}/bmc-actions", workspace(rbac.PermView), h.with(h.bmcActions))
+	rt.handle("PUT /api/workspaces/{workspace}/bmc-actions", workspace(rbac.PermManageWorkspace), h.with(h.setBMCActions))
 	edit := workspace(rbac.PermEdit)
 	editFolder := edit.scopedFolder("folder")
 	rt.handle("POST /api/workspaces/{workspace}/folders", edit.scopedCreate(), h.with(h.createFolder))
@@ -81,6 +85,41 @@ func (h *orgHandlers) with(fn http.HandlerFunc) http.HandlerFunc {
 		}
 		fn(w, r)
 	}
+}
+
+// bmcActionsJSON says whether BMC power actions and virtual media are on for
+// the workspace (T219).
+type bmcActionsJSON struct {
+	On bool `json:"on"`
+}
+
+func (h *orgHandlers) bmcActions(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	on, err := h.org.BMCActions(r.Context(), ws)
+	if err != nil {
+		h.orgError(w, "reading BMC actions", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bmcActionsJSON{On: on})
+}
+
+func (h *orgHandlers) setBMCActions(w http.ResponseWriter, r *http.Request) {
+	ws, _ := workspaceFrom(r.Context())
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if !decodeJSONMax(w, r, &in, 1<<10) {
+		return
+	}
+	if in.On == nil {
+		writeError(w, http.StatusBadRequest, "Say whether they are on.")
+		return
+	}
+	if err := h.org.SetBMCActions(r.Context(), actor(r), ws, *in.On); err != nil {
+		h.orgError(w, "setting BMC actions", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bmcActionsJSON{On: *in.On})
 }
 
 type workspaceJSON struct {
@@ -385,7 +424,7 @@ func (h *orgHandlers) deleteFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 // msgProfileAssignment answers a refused profile assignment (T45).
-const msgProfileAssignment = "Only workspace admins can change which credential profile a host uses."
+const msgProfileAssignment = "Only workspace admins can change which credential profile a host uses, or whether its BMC may be switched."
 
 // Refusals of folder-scoped writes (T10.1).
 const (

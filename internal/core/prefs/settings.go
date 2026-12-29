@@ -33,6 +33,7 @@ var (
 	cursorStyles = []string{"block", "bar", "underline"}
 	bells        = []string{"off", "visual", "sound"}
 	hostClicks   = []string{"terminal", "details"}
+	rdpOpens     = []string{"inside", "client"}
 	placements   = []string{"top", "bottom"}
 	environments = []string{"prod", "staging", "lab"}
 )
@@ -41,16 +42,19 @@ var (
 // field left out keeps the default. Workspace and instance policy is kept
 // elsewhere and always wins.
 type Settings struct {
-	Theme             *string `json:"theme,omitempty"`
-	TerminalTheme     *string `json:"terminalTheme,omitempty"`
-	FontSize          *int    `json:"fontSize,omitempty"`
-	CursorStyle       *string `json:"cursorStyle,omitempty"`
-	CursorBlink       *bool   `json:"cursorBlink,omitempty"`
-	Scrollback        *int    `json:"scrollback,omitempty"`
-	CopyOnSelect      *bool   `json:"copyOnSelect,omitempty"`
-	RightClickPaste   *bool   `json:"rightClickPaste,omitempty"`
-	Bell              *string `json:"bell,omitempty"`
-	HostClick         *string `json:"hostClick,omitempty"`
+	Theme           *string `json:"theme,omitempty"`
+	TerminalTheme   *string `json:"terminalTheme,omitempty"`
+	FontSize        *int    `json:"fontSize,omitempty"`
+	CursorStyle     *string `json:"cursorStyle,omitempty"`
+	CursorBlink     *bool   `json:"cursorBlink,omitempty"`
+	Scrollback      *int    `json:"scrollback,omitempty"`
+	CopyOnSelect    *bool   `json:"copyOnSelect,omitempty"`
+	RightClickPaste *bool   `json:"rightClickPaste,omitempty"`
+	Bell            *string `json:"bell,omitempty"`
+	HostClick       *string `json:"hostClick,omitempty"`
+	// RDPOpen is where Remote Desktop opens: inside Lumarack, the default,
+	// or in this computer's own client (R0.19D).
+	RDPOpen           *string `json:"rdpOpen,omitempty"`
 	NewHostEnv        *string `json:"newHostEnvironment,omitempty"`
 	Recover           *bool   `json:"recover,omitempty"`
 	Reconnect         *bool   `json:"reconnect,omitempty"`
@@ -79,6 +83,7 @@ func (s Settings) Validate() error {
 		{"cursorStyle", s.CursorStyle, cursorStyles},
 		{"bell", s.Bell, bells},
 		{"hostClick", s.HostClick, hostClicks},
+		{"rdpOpen", s.RDPOpen, rdpOpens},
 		{"newHostEnvironment", s.NewHostEnv, environments},
 		{"statsPlacement", s.StatsPlacement, placements},
 		{"macroBarPlacement", s.MacroBarPlacement, placements},

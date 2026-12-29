@@ -399,6 +399,16 @@
       (x) => save({ hostClick: x as Settings['hostClick'] }),
     )}
     {@render select(
+      'rdp',
+      'Open Remote Desktop',
+      settings.rdpOpen,
+      [
+        ['inside', 'Inside Lumarack (default)'],
+        ['client', 'In this computer’s own Remote Desktop'],
+      ],
+      (x) => save({ rdpOpen: x as Settings['rdpOpen'] }),
+    )}
+    {@render select(
       'environment',
       'Environment of a new host',
       v.newHostEnvironment ?? '',

@@ -33,7 +33,7 @@ func TestTestLogin(t *testing.T) {
 	w := &loginWorld{world: h.w}
 	h.reader = w
 	manage := []rbac.Permission{rbac.PermView, rbac.PermConnect, rbac.PermManageCredentials}
-	s := NewService(h.Collector, roles{"admin/A": manage, "oper/A": powerPerms,
+	s := newOnService(h.Collector, roles{"admin/A": manage, "oper/A": powerPerms,
 		"keeper/A": {rbac.PermView, rbac.PermManageCredentials}})
 	login := credential.Credential{Username: "root", SecretType: credential.SecretPassword, Secret: []byte("typed-secret")}
 	try := func(user, ws string) error { return s.TestLogin(t.Context(), user, ws, "hA", "eA", login) }

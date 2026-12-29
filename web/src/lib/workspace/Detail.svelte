@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { byHostName } from '../sort';
   import Activity from '@lucide/svelte/icons/activity';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Wrench from '@lucide/svelte/icons/wrench';
@@ -66,6 +67,7 @@
   import HostKey from './HostKey.svelte';
   import PortForwards from './PortForwards.svelte';
   import { getShell } from '../shell';
+  import BmcAccess from './BmcAccess.svelte';
   import ConsoleLock from './ConsoleLock.svelte';
   import RedfishStatus from './RedfishStatus.svelte';
   import TLSPin from './TLSPin.svelte';
@@ -97,6 +99,8 @@
     onOpenPage?: () => void;
     /** Opens a BMC or HTTPS endpoint's panel; only for roles with connect. */
     onOpenPanel?: (endpoint: Endpoint, environment: Environment | null) => void;
+    /** Opens a card's own address, without Lumarack. */
+    onOpenDirect?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** Opens a VNC screen or Remote Desktop (R0.11); only for roles with connect. */
     onOpenRemote?: (endpoint: Endpoint, environment: Environment | null) => void;
     /** The host's endpoints and resolved environment, each time they load or change. */
@@ -119,9 +123,12 @@
     onOpenTelnet?: (target: TelnetTarget, environment: Environment | null) => void;
     /** The host's Telnet targets, each time they load or change. */
     onTelnetTargets?: (hostId: string, targets: TelnetTarget[]) => void;
+    /** The page is on screen. */
+    visible?: boolean;
   }
 
   let {
+    visible = true,
     model,
     workspace,
     row,
@@ -135,6 +142,7 @@
     onOpenTools,
     onOpenPage,
     onOpenPanel,
+    onOpenDirect,
     onOpenRemote,
     onEndpoints,
     focusEndpoint = null,
@@ -183,6 +191,7 @@
   let formError = $state('');
   /** The settings dialog opens at the SSH keys. */
   let atSsh = $state(false);
+  let atActions = $state(false);
   let endpointsSection = $state<HTMLElement>();
   let text = $state('');
   let profiles = $state<ProfileName[] | null>(null);
@@ -213,7 +222,7 @@
   const loadedHosts = $derived.by(() => {
     const seen = new Map<string, string>();
     for (const list of Object.values(model.lists)) for (const h of list.hosts) seen.set(h.id, h.name);
-    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => byHostName(a.name, b.name));
   });
 
   async function load() {
@@ -272,6 +281,7 @@
 
   function begin(o: Open) {
     atSsh = false;
+    atActions = false;
     formError = '';
     open = o;
     if (o.kind === 'icon') text = host?.host.icon ?? '';
@@ -537,6 +547,21 @@
                       onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
                     />
                   {/key}
+                  {#if onOpenDirect}
+                    <BmcAccess
+                      {workspace}
+                      {visible}
+                      hostId={row.host!.id}
+                      hostName={row.label}
+                      endpoint={e}
+                      onOpenPanel={onOpenPanel ? () => onOpenPanel(e, environment) : undefined}
+                      onOpenDirect={() => onOpenDirect(e, environment)}
+                      onChanged={(n) => {
+                        if (host) host.endpoints = host.endpoints.map((x) => (x.id === n.id ? n : x));
+                        onChanged();
+                      }}
+                    />
+                  {/if}
                   {#if onOpenPanel && e.experimentalLogin}
                     <!-- Only a driver's shared session has a console lock (T4.3b). -->
                     <ConsoleLock {workspace} hostId={row.host!.id} hostName={row.label} endpointId={e.id} {environment} />
@@ -552,6 +577,7 @@
                         {environment}
                         address={addr(e)}
                         refreshList={onRedfishChanged}
+                        onHostSettings={isAdmin ? () => { begin({ kind: 'settings' }); atActions = true; } : undefined}
                         onChangeLogin={canLogins ? (refused) => begin({ kind: 'login', of: 'bmc', endpointId: e.id, refused }) : undefined}
                       />
                     {/key}
@@ -669,6 +695,7 @@
     {profilesError}
     hosts={loadedHosts}
     {atSsh}
+    {atActions}
     {hostName}
     {busy}
     error={formError}

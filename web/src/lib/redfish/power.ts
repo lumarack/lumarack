@@ -38,6 +38,15 @@ export function needsTypedName(type: ResetType, environment: Environment | null)
   return environment === 'prod' && type !== 'On';
 }
 
+/**
+ * The Power menu's actions: Force off comes last, and Power on is left out
+ * while the BMC reports the server as on.
+ */
+export function powerMenu(offered: readonly ResetType[], power: PowerState): ResetType[] {
+  const order: readonly ResetType[] = ['On', 'GracefulRestart', 'GracefulShutdown', 'ForceOff'];
+  return order.filter((t) => offered.includes(t) && !(t === 'On' && power === 'on'));
+}
+
 /** Whether the cached power state already is what the action leads to. */
 export function alreadyThere(type: ResetType, power: PowerState): boolean {
   if (type === 'On') return power === 'on';
@@ -46,6 +55,7 @@ export function alreadyThere(type: ResetType, power: PowerState): boolean {
 }
 
 const codeText: Record<string, string> = {
+  actions_off: 'Power actions are off for this host. A workspace admin can turn them on.',
   busy: 'Another power action is running on this BMC. Wait for it to finish.',
   rate_limited: 'Too many power actions. Wait a few seconds and try again.',
   not_allowed: 'The BMC no longer offers this action for this system.',

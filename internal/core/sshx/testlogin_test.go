@@ -12,7 +12,7 @@ import (
 
 func typed(t *testing.T, user, password string) credential.Credential {
 	t.Helper()
-	c, err := credential.TypedLogin(credential.KindSSH, credential.SecretPassword, user, []byte(password))
+	c, err := credential.TypedLogin(credential.KindSSH, credential.SecretPassword, user, []byte(password), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

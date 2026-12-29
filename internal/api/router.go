@@ -17,6 +17,7 @@ import (
 
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/auth"
+	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 )
 
@@ -373,7 +374,7 @@ func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.Han
 		if !safeMethod(r.Method) {
 			if reason := csrfCheck(r, token); reason != "" {
 				rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-				writeError(w, http.StatusForbidden, csrfRejectedMsg)
+				refuseCSRF(w)
 				return
 			}
 		}
@@ -392,7 +393,8 @@ func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.Han
 		}
 		ctx = context.WithValue(ctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, csrfKey{}, csrfToken(token))
-		ctx = context.WithValue(ctx, liveKey{}, rt.live(token))
+		live := rt.live(token)
+		ctx = withKeySession(context.WithValue(ctx, liveKey{}, live), live)
 		if a.kind == accessWorkspace {
 			ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
 		}
@@ -403,12 +405,25 @@ func (rt *router) guarded(pattern string, a access, h http.HandlerFunc) http.Han
 // live returns the live session of token.
 func (rt *router) live(token string) liveSession {
 	a := rt.auth
-	return liveSession{key: sessionRef(token), check: func(ctx context.Context, active bool) (auth.Session, error) {
+	return liveSession{key: sessionRef(token), desktop: rt.desktop, check: func(ctx context.Context, active bool) (auth.Session, error) {
 		if active {
 			return a.Authenticate(ctx, token)
 		}
 		return a.Check(ctx, token)
 	}}
+}
+
+// withKeySession lets the connections made in ctx use the SSH keys that the
+// session opened (T221). The desktop app has one such session for as long as
+// it runs unlocked.
+func withKeySession(ctx context.Context, live liveSession) context.Context {
+	if live.desktop {
+		return credential.WithKeySession(ctx, credential.KeySession{ID: desktopKeySession, OneUser: true})
+	}
+	return credential.WithKeySession(ctx, credential.KeySession{ID: live.key, Alive: func(ctx context.Context) bool {
+		_, err := live.check(ctx, false)
+		return err == nil
+	}})
 }
 
 // streamIdle is the first read and write deadline of a streaming route;
@@ -507,6 +522,8 @@ func sameOriginFetch(r *http.Request, desktop bool) bool {
 type liveSession struct {
 	// key names the session in the terminal registry: a hash of its token.
 	key string
+	// desktop marks the desktop app's local session.
+	desktop bool
 	// check returns the session if it is still valid. active marks it
 	// used, which restarts its idle time; otherwise it is only read.
 	check func(ctx context.Context, active bool) (auth.Session, error)
@@ -550,7 +567,8 @@ func (rt *router) websocket(pattern string, a access, h wsHandler) {
 		}
 		ctx = context.WithValue(vctx, sessionKey{}, sess)
 		ctx = context.WithValue(ctx, workspaceKey{}, r.PathValue(workspacePathValue))
-		h(w, r.WithContext(ctx), rt.live(token))
+		live := rt.live(token)
+		h(w, r.WithContext(withKeySession(ctx, live)), live)
 	})
 }
 
@@ -577,7 +595,7 @@ func (rt *router) upgradable(w http.ResponseWriter, r *http.Request, a access) (
 	}
 	if reason := csrfProtocolCheck(r, token); reason != "" {
 		rt.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-		writeError(w, http.StatusForbidden, csrfRejectedMsg)
+		refuseCSRF(w)
 		return auth.Session{}, "", false
 	}
 	// A socket ticket belongs to the session it was issued to.

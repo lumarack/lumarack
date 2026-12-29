@@ -627,6 +627,9 @@ func (s *Service) mediaAuthz(ctx context.Context, ev *audit.Event, workspaceID, 
 	if ev.Target == "endpoint:" || ev.Details["host"] == nil {
 		return s.refuse(ctx, *ev, "not_found", ErrNotFound)
 	}
+	if err := s.actionsOn(ctx, workspaceID, hostID); err != nil {
+		return s.refuseActions(ctx, *ev, err)
+	}
 	return nil
 }
 

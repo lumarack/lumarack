@@ -36,6 +36,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/prefs"
 	"github.com/lumarack/lumarack/internal/core/rbac"
 	rf "github.com/lumarack/lumarack/internal/core/redfish"
+	"github.com/lumarack/lumarack/internal/core/remotex"
 	"github.com/lumarack/lumarack/internal/core/runbook"
 	"github.com/lumarack/lumarack/internal/core/serialx"
 	"github.com/lumarack/lumarack/internal/core/servertools"
@@ -84,6 +85,9 @@ type Options struct {
 	// OpenURL opens a BMC panel's URL in the default browser
 	// (desktop.OpenBrowser).
 	OpenURL func(string) error
+	// OpenBMC opens a management card's own address (desktop.OpenBMC); nil
+	// leaves Open directly out.
+	OpenBMC func(string) error
 	// OpenLink opens a link from a terminal (desktop.OpenLink); nil leaves
 	// the route out.
 	OpenLink func(string) error
@@ -207,8 +211,9 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		compose.PurgeSessions(bg, users, authz, logger)
 	}()
 
-	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx))
+	inv := inventory.New(db.DB, auditLog, authz, inventory.WithPinReaders(sshx.EndpointPinsTx, tlslegacy.EndpointPinsTx, remotex.EndpointPinsTx))
 	creds := credential.New(db.DB, auditLog, vlt, authz)
+	vlt.OnSeal(creds.DropOpenKeys)
 	addresses, err := compose.LoginAddresses(ctx, db.DB, auditLog, authz, inv, creds)
 	if err != nil {
 		stopBG()
@@ -217,6 +222,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	expired := make(chan struct{})
 	go func() {
 		defer close(expired)
+		go creds.RunKeySweep(bg)
 		creds.RunExpiry(bg, func(err error) { logger.Warn("deleting earlier logins", "err", err) })
 	}()
 	ssh := sshx.New(sshx.Config{DB: db.DB, Audit: auditLog, Authz: authz, Inventory: inv, Credentials: creds, Vault: vlt})
@@ -233,6 +239,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		return nil, err
 	}
 	redfish := rf.NewService(collector, authz)
+	redfish.UseSettings(inv)
 	// No built-in image serving on desktop (G10): operator URLs only.
 	redfish.EnableMedia(nil, inv)
 	// Schedules run only while the app is open and unlocked; a time missed
@@ -319,12 +326,12 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 	telnet := compose.Telnet(telnetCfg)
 	// Only while the app is open and unlocked, as the scheduled scans.
 	unattended, stopUnattended, err := compose.StartUnattended(ctx, compose.UnattendedConfig{DB: db.DB, Audit: auditLog, Authz: authz, Users: users,
-		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger})
+		Inventory: inv, SSH: ssh, Redfish: redfish, Runs: runs, Vault: vlt, Ready: unlocked, Logger: logger, OpenKeys: true})
 	if err != nil {
 		return nil, err
 	}
 	a.closers = append(a.closers, stopUnattended)
-	remote := compose.Remote(telnetCfg, auditLog)
+	remote := compose.Remote(db.DB, telnetCfg, auditLog)
 	rdp := rdpclient.New(rdpclient.Config{Dir: opts.DataDir, Remote: remote, Logger: logger, Env: opts.LaunchEnv,
 		Listen: func(ctx context.Context) (net.Listener, error) { return desktop.ListenTunnel(ctx, logger) }})
 	a.closers = append(a.closers, rdp.CloseAll)
@@ -354,6 +361,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		Inventory:      inv,
 		Credentials:    creds,
 		HostKeys:       ssh,
+		SSHAsks:        ssh,
 		Logins:         compose.Logins(creds, inv, authz, ssh, redfish, remote, addresses),
 		LoginAddresses: addresses,
 		TLSPins:        pins,
@@ -387,6 +395,7 @@ func Open(ctx context.Context, opts Options) (app *App, err error) {
 		UsernameKey:     userKey,
 		Desktop:         a.desktop,
 		DesktopOpen:     opts.OpenURL,
+		DesktopOpenBMC:  opts.OpenBMC,
 		DesktopOpenLink: opts.OpenLink, DesktopClipboard: opts.Clipboard, Version: opts.Version,
 		DesktopWindows: opts.Windows,
 		DesktopOrigin:  opts.Origin, DesktopDirectSockets: opts.DirectSockets, DesktopSaveDialog: opts.SaveDialog,

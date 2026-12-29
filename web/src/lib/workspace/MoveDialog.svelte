@@ -51,6 +51,14 @@
 
   const blocked = $derived(step.phase === 'preview' && !isAdmin && step.changes.some((c) => c.profile));
 
+  const blockedBy = $derived.by(() => {
+    const keys = step.phase === 'preview' ? step.changes.filter((c) => c.profile).map((c) => c.key) : [];
+    const what = [];
+    if (keys.some((k) => k !== 'bmc_actions')) what.push('the credential profile');
+    if (keys.includes('bmc_actions')) what.push('whether BMC power actions are on');
+    return what.join(' and ');
+  });
+
   function pick(event: SubmitEvent) {
     event.preventDefault();
     if (options.length > 0 && !busy) onPick(choice === '' ? null : choice);
@@ -90,9 +98,9 @@
     <form class="lr-dialog__form" onsubmit={confirm}>
       {#if step.error}
         <p class="lr-field__error" role="alert">
-          Could not check what this move changes: {step.error} This move may change the environment and the credential
-          profiles {isHost ? 'this host uses' : 'the hosts in this folder use'}. The server still checks the move when
-          it is sent{isAdmin ? '' : ', and refuses it if a credential profile would change'}.
+          Could not check what this move changes: {step.error} This move may change the environment, the credential
+          profiles {isHost ? 'this host uses' : 'the hosts in this folder use'}, and BMC power actions. The server still checks the move when
+          it is sent{isAdmin ? '' : ', and refuses it if a credential profile or BMC power actions would change'}.
         </p>
       {:else}
         {#if step.stale}
@@ -109,8 +117,8 @@
       {/if}
       {#if blocked}
         <p class="lr-dialog__notice" role="alert">
-          Only workspace admins can make this move, because it changes which credential profile
-          {isHost ? 'this host uses' : 'the hosts in this folder use'}. Ask an admin to move it.
+          Only workspace admins can make this move, because it changes {blockedBy}
+          for {isHost ? 'this host' : 'the hosts in this folder'}. Ask an admin to move it.
         </p>
       {/if}
       <div class="lr-dialog__actions">

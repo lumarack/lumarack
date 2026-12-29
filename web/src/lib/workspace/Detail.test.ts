@@ -36,6 +36,7 @@ const resolved = {
   terminal_font_size: unset,
   host_stats: unset,
   shell_prompt: unset,
+  bmc_actions: unset,
   default_tags: { value: ['site:fra'], source: 'folder', folderId: 'f1', path: ['Frankfurt'] },
 };
 const hostSettings = (over: Record<string, unknown> = {}, own: Record<string, unknown> = { ssh_user: 'root' }): Reply => ({
@@ -97,6 +98,7 @@ const hostKey = (over: Record<string, unknown> = {}): Reply => ({
   },
 });
 
+/** Read twice when a host opens: by the certificate's section, and for Copy password. */
 const pinPath = `${ws}/hosts/h1/endpoints/e2/tls-pin`;
 const consolePath = `${ws}/hosts/h1/endpoints/e2/console`;
 const freeConsole = { inUse: false, byYou: false, holder: null, since: null };
@@ -550,7 +552,7 @@ describe('TLS certificate', () => {
 
   it('lets an admin confirm the shown certificate after seeing the BMC profile and the TLS version', async () => {
     const server = await openHost('admin', {
-      [`GET ${pinPath}`]: [pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA, { byName: 'root-admin' }) })],
+      [`GET ${pinPath}`]: [pending, pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA, { byName: 'root-admin' }) })],
       [`POST ${pinPath}/confirm`]: { status: 204 },
     });
     await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm TLS certificate' }));
@@ -576,7 +578,7 @@ describe('TLS certificate', () => {
     const changed = (fp: string) => tlsPin({ state: 'changed', pinned: certInfo(fpB), pending: certInfo(fp, legacy) });
     const fpC = 'SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
     const server = await openHost('admin', {
-      [`GET ${pinPath}`]: [changed(fpA), changed(fpA), changed(fpC)],
+      [`GET ${pinPath}`]: [changed(fpA), changed(fpA), changed(fpA), changed(fpC)],
       [`POST ${pinPath}/confirm`]: { status: 409, body: { error: stale } },
     });
     const d = detail();
@@ -599,7 +601,7 @@ describe('TLS certificate', () => {
   it('closes the dialog when the certificate was confirmed or reset meanwhile', async () => {
     const stale = 'No certificate is waiting for confirmation.';
     await openHost('admin', {
-      [`GET ${pinPath}`]: [pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA) })],
+      [`GET ${pinPath}`]: [pending, pending, pending, tlsPin({ state: 'pinned', pinned: certInfo(fpA) })],
       [`POST ${pinPath}/confirm`]: { status: 409, body: { error: stale } },
     });
     await fireEvent.click(await within(detail()).findByRole('button', { name: 'Confirm TLS certificate' }));
@@ -633,7 +635,7 @@ describe('TLS certificate', () => {
   it('lets an admin reset the pin', async () => {
     const pinned = tlsPin({ state: 'pinned', pinned: certInfo(fpA) });
     const server = await openHost('admin', {
-      [`GET ${pinPath}`]: [pinned, pinned, tlsPin()],
+      [`GET ${pinPath}`]: [pinned, pinned, pinned, tlsPin()],
       [`DELETE ${pinPath}`]: { status: 204 },
     });
     await fireEvent.click(await within(detail()).findByRole('button', { name: 'Reset pin of the TLS certificate' }));

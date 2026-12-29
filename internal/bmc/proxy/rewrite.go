@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -24,7 +25,8 @@ const proxyCSP = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; 
 
 // dropUp are request headers never sent to a BMC (T28): the browser's
 // cookies (the upstream adds the BMC's own), credentials, forwarding
-// headers, hop-by-hop headers and headers rebuilt from the endpoint.
+// headers, hop-by-hop headers and headers rebuilt from the endpoint. The one
+// exception is typedLogin.
 var dropUp = map[string]bool{
 	"Cookie": true, "Authorization": true, "Proxy-Authorization": true, "Forwarded": true, "X-Real-Ip": true,
 	"Via": true, "X-Csrf-Token": true, "Connection": true, "Keep-Alive": true, "Proxy-Connection": true,
@@ -34,7 +36,7 @@ var dropUp = map[string]bool{
 	"X-Cluster-Client-Ip": true, "X-Original-Forwarded-For": true, "Fastly-Client-Ip": true,
 	// A card that follows one would take a request for another than the
 	// driver matched (T47).
-	"X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
+	typedHeader: true, "X-Http-Method-Override": true, "X-Http-Method": true, "X-Method-Override": true,
 }
 
 // dropUpPrefix are request header prefixes never sent to a BMC.
@@ -46,6 +48,26 @@ var dropUpPrefix = []string{"X-Forwarded-", "Sec-", "Proxy-", "Cf-"}
 // HSTS, CSP and session token headers included, is dropped.
 var passDown = []string{"Content-Type", "Content-Disposition", "Content-Range", "Content-Language",
 	"Accept-Ranges", "Etag", "Last-Modified", "Expires", "Vary"}
+
+// cardLanguage is the header with the language of an iDRAC 8, whose pages load
+// no texts without it. Only the language itself passes.
+const cardLanguage = "X_language"
+
+var aLanguage = regexp.MustCompile(`^[A-Za-z]{2}([-_][A-Za-z]{2,4})?\b`)
+
+// language is what passes of cardLanguage: English, which every card has, for
+// a value that is none.
+func language(v string) string {
+	if l := aLanguage.FindString(strings.TrimSpace(v)); l != "" {
+		return l
+	}
+	return "en"
+}
+
+// spelled are headers whose spelling a card minds, by the one Go gives them:
+// the page of a Supermicro sends its token under exactly these names, and Go
+// changes them on the way.
+var spelled = map[string]string{"Csrf_token": "CSRF_TOKEN", "Csrf-Token": "CSRF-TOKEN"} // #nosec G101 -- header names
 
 // upHeader rebuilds the browser's request headers for the BMC at
 // bmcOrigin (https://<address>[:port]); proxyOrigin is this proxy host's
@@ -68,6 +90,9 @@ func upHeader(in http.Header, proxyOrigin, bmcOrigin string) (http.Header, bool)
 		k = textproto.CanonicalMIMEHeaderKey(k)
 		if dropUp[k] || named[k] || hasPrefix(k, dropUpPrefix) {
 			continue
+		}
+		if s := spelled[k]; s != "" {
+			k = s
 		}
 		for _, v := range vs {
 			add(k, v)
@@ -227,6 +252,9 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 			out[k] = append([]string(nil), vs...)
 		}
 	}
+	if vs := resp.Header.Values(cardLanguage); len(vs) > 0 {
+		out.Set(cardLanguage, language(vs[0]))
+	}
 	if vs := resp.Header.Values("Content-Encoding"); len(vs) == 1 && strings.EqualFold(strings.TrimSpace(vs[0]), "gzip") {
 		out.Set("Content-Encoding", "gzip")
 	}
@@ -258,11 +286,24 @@ func (t target) downHeader(resp *http.Response, extra []string, proxyOrigin stri
 	return out, true
 }
 
+// mislabeled says that resp may be a script or style sheet that the card calls
+// something else, as an iDRAC8 does with a script of its login page. With
+// nosniff the browser would refuse it, and does not where the card itself says
+// nothing. Only what the browser asked for as such is excepted: opened as a
+// page, the same answer keeps the header.
+func mislabeled(r *http.Request, resp *http.Response) bool {
+	return (oneOf(r.Header, "Sec-Fetch-Dest", "script") || oneOf(r.Header, "Sec-Fetch-Dest", "style")) &&
+		len(resp.Header.Values("X-Content-Type-Options")) == 0
+}
+
 // securePanel sets the proxy's security headers on a proxied response.
 func securePanel(h http.Header) {
 	h.Set("Content-Security-Policy", proxyCSP)
 	h.Set("X-Frame-Options", "SAMEORIGIN")
-	h.Set("Referrer-Policy", "no-referrer")
+	// Not no-referrer: a browser would send a form with "Origin: null" and
+	// no Referer, which precheck and older cards refuse (R0.19). Nothing
+	// leaves the panel's own origin.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")

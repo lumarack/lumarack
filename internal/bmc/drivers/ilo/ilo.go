@@ -113,6 +113,9 @@ func (d Driver) Login(ctx context.Context, c *http.Client, t drivers.Target, cre
 			return nil, drivers.ErrBadCredentials
 		}
 	}
+	if r.Status == http.StatusUnauthorized || r.Status == http.StatusForbidden {
+		return nil, drivers.ErrBadCredentials
+	}
 	return nil, drivers.ErrBMC
 }
 
@@ -165,9 +168,19 @@ func (Driver) Dropped(r *http.Request, resp *http.Response) bool {
 		strings.HasPrefix(drivers.Path(r), "/json/")
 }
 
+// first is the panel's first page. The card's login page sets the cookie from
+// which its scripts take the session key, so it is set here with the
+// placeholder; the browser's cookies never reach the card. Assumed: with it
+// /index.html opens the overview. Without, it shows the login page, as before.
+const first = `<!doctype html><title>BMC</title><script>document.cookie="` + cookieName + "=" + placeholder +
+	`; path=/; SameSite=Strict";location.replace("/index.html")</script><p><a href="/index.html">Open the panel</a></p>`
+
 // PanelLogin implements drivers.Driver. A logout gets the same answer: the
 // panel goes back to its login page, and the shared session stays.
 func (Driver) PanelLogin(r *http.Request) (drivers.Answer, bool) {
+	if r.Method == http.MethodGet && drivers.Path(r) == "/" {
+		return drivers.Answer{Status: http.StatusOK, ContentType: "text/html; charset=utf-8", Body: []byte(first)}, true
+	}
 	if r.Method != http.MethodPost || drivers.Path(r) != pathLogin {
 		return drivers.Answer{}, false
 	}

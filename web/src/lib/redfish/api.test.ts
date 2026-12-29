@@ -136,7 +136,7 @@ describe('getEndpointStatus', () => {
   it('reads a null snapshot before the first poll', async () => {
     fakeServer({ [`GET ${path}`]: { status: 200, body: status({ state: 'pin_unconfirmed', collected_at: null, snapshot: null }) } });
     const res = await getEndpointStatus(new Api(() => {}), 'w1', 'h1', 'e1');
-    expect(res.ok && res.data).toEqual({ hostId: 'h1', endpointId: 'e1', state: 'pin_unconfirmed', collectedAt: null, stale: false, snapshot: null });
+    expect(res.ok && res.data).toEqual({ hostId: 'h1', endpointId: 'e1', state: 'pin_unconfirmed', collectedAt: null, stale: false, snapshot: null, actionsOff: false });
   });
 
   it('cleans hostile strings, drops malformed items and counts them', async () => {

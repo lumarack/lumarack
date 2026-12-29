@@ -14,7 +14,7 @@
 
 ---
 
-> **Status: release candidate (0.18.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
+> **Status: release candidate (0.19.0-rc.1).** Lumarack is a pre-release candidate, not yet accepted on real hardware. Do not store production credentials in it. v1.0 is released only when auto-login and KVM work on every card in [docs/SUPPORT.md](docs/SUPPORT.md).
 
 Lumarack is a self-hosted platform for reaching every layer of your servers from one place: the management controller (Dell iDRAC, HPE iLO, Supermicro IPMI, Redfish) and the operating system shell (SSH, SFTP).
 
@@ -47,7 +47,7 @@ Most infrastructure teams juggle browser bookmarks for BMC panels, a password ma
 **Connect**
 - SSH terminals with tabs, split panes, jump hosts, macros and recording; SFTP between this computer and servers, or from server to server
 - BMC panels through an isolating proxy, with certificates an admin confirms; Redfish health, power and virtual media
-- VNC, Remote Desktop through your computer's own client, and Telnet (off until an admin turns it on)
+- VNC and Remote Desktop, inside Lumarack or in your computer's own client, and Telnet (off until an admin turns it on)
 
 **Look after servers**
 - A page for each Linux host: overview, Docker, services, logs, cron, updates (apt, dnf, zypper, pacman) and a security check. For root it asks for the sudo password and never stores it.
@@ -59,7 +59,7 @@ Most infrastructure teams juggle browser bookmarks for BMC panels, a password ma
 - A hash-chained audit log of every connection, change and look at a password
 - Network discovery; import from `~/.ssh/config`, PuTTY, MobaXterm and CSV; encrypted backups
 
-**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have not been tried with a real card, and are off until you turn them on for a host. Without them, you log in on the BMC's own page.
+**Experimental:** one-click login to iDRAC, iLO and Supermicro panels. The drivers were written from published descriptions, have been tried briefly on one iDRAC 9, one iDRAC 8 and one Supermicro board but on no iLO, and are off until you turn them on for a host. Without them, you log in on the BMC's own page.
 
 **Honest limits:** much of this has not been tried on real hardware or many real hosts yet ([the list](docs/SUPPORT.md#built-but-not-tested-on-real-hardware-or-hosts)). There is no macOS app, and there are no plugins. The full plan is in [docs/PLAN.md](docs/PLAN.md).
 
@@ -81,7 +81,7 @@ You need a Linux host with Docker and the Compose plugin, a DNS name for the app
 
 ```sh
 sudo git clone https://github.com/lumarack/lumarack.git /opt/lumarack && cd /opt/lumarack
-sudo git checkout v0.18.0-rc.1     # a release candidate
+sudo git checkout v0.19.0-rc.1     # a release candidate
 sudo cp .env.example .env         # set LUMARACK_IMAGE (verified, by digest), LUMARACK_HOST, LUMARACK_BMC_DOMAIN
 sudo mkdir -p certs               # cert.pem and key.pem (key: owner 65532, mode 600)
 sudo docker compose up -d

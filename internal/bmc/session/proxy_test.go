@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +32,7 @@ func newProxy(t *testing.T) *proxyEnv {
 func newProxyOf(t *testing.T, e *poolEnv) *proxyEnv {
 	t.Helper()
 	svc := proxy.New(proxy.Config{Domain: "bmc.example.com", Scheme: "https", Pins: e.Pins, Audit: e.Audit,
-		Upstreams: e.pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Upstreams: e.pool, Logger: slog.New(slog.NewTextHandler(e.logs, nil))})
 	t.Cleanup(func() { svc.Close(context.Background()) })
 	return &proxyEnv{poolEnv: e, svc: svc}
 }
@@ -75,6 +74,21 @@ func (e *proxyEnv) get(t *testing.T, cookie, path string) *httptest.ResponseReco
 	rec := httptest.NewRecorder()
 	e.svc.ServeHTTP(rec, r)
 	return rec
+}
+
+// action follows a link of the page about a failed login.
+func (e *proxyEnv) action(t *testing.T, cookie, name string, h ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.ask(t, cookie, "GET", "/.lumarack/"+name, "",
+		append([]string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Fetch-User", "?1"}, h...)...)
+}
+
+// manual chooses the card's own login form.
+func (e *proxyEnv) manual(t *testing.T, cookie string) {
+	t.Helper()
+	if rec := e.action(t, cookie, "manual"); rec.Code != http.StatusOK {
+		t.Fatalf("by hand: %d %s", rec.Code, rec.Body)
+	}
 }
 
 // TestProxyPanelLogout: one user's panel logout never reaches the BMC and
@@ -149,8 +163,8 @@ func TestProxySessionEnded(t *testing.T) {
 		t.Fatalf("logins %d logouts %d", logins, logouts)
 	}
 
-	// After a refused credential the panel is the BMC's own, without a
-	// session (T173): this one answers 401.
+	// A refused credential is said, and the BMC's own login page comes only
+	// when it is asked for (T173): this one answers 401.
 	e.BMC.Set(true, false, false)
 	if _, err := e.Creds.UpdateProfile(context.Background(), e.Admin, e.WS, e.Profile.ID,
 		credential.ProfileUpdate{Secret: []byte("wrong")}); err != nil {
@@ -159,8 +173,12 @@ func TestProxySessionEnded(t *testing.T) {
 	e.pool.sweep(context.Background())
 	_ = e.get(t, c, "/panel") // the ended session
 	rec = e.get(t, c, "/panel")
-	if rec.Code != http.StatusUnauthorized || len(e.logins(t, "failure")) != 1 {
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "refused the user name or password") || len(e.logins(t, "failure")) != 1 {
 		t.Fatalf("refused login: %d %s, %v", rec.Code, rec.Body, e.logins(t, "failure"))
+	}
+	e.manual(t, c)
+	if rec = e.get(t, c, "/panel"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("by hand: %d %s", rec.Code, rec.Body)
 	}
 	if logins, _, _, _ := e.counts(); logins != 3 {
 		t.Fatalf("%d logins for one refusal", logins-2)

@@ -579,7 +579,7 @@ func (h *authHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		case err == nil:
 			if reason := csrfCheck(r, c.Value); reason != "" {
 				h.logger.Info("csrf token rejected", "user_id", sess.User.ID, "route", r.Pattern, "reason", reason)
-				writeError(w, http.StatusForbidden, csrfRejectedMsg)
+				refuseCSRF(w)
 				return
 			}
 		case !errors.Is(err, auth.ErrSessionInvalid):

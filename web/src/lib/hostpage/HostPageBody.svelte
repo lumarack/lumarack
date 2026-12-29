@@ -56,10 +56,11 @@
     onShowHost: () => void;
     onAddEndpoint: () => void;
     onOpenPanel: (e: Endpoint) => void;
+    onOpenDirect: (e: Endpoint) => void;
     onRedfishChanged?: () => void;
   }
 
-  let { page, workspace, visible, askSudo, onShowHost, onAddEndpoint, onOpenPanel, onRedfishChanged }: Props = $props();
+  let { page, workspace, visible, askSudo, onShowHost, onAddEndpoint, onOpenPanel, onOpenDirect, onRedfishChanged }: Props = $props();
 
   const section = $derived(page.section);
   const label = $derived(sections.find((s) => s.id === section)?.label ?? '');
@@ -96,7 +97,7 @@
 
 <div class="content" class:hidden={!visible || isTabSection(section)} role="region" aria-label="{label} of {page.hostName}" tabindex="-1" data-host-page={page.id}>
   {#if section === 'bmc'}
-    <Bmc {page} {workspace} {visible} {onOpenPanel} onAddBmc={onAddEndpoint} {onShowHost} {onRedfishChanged} />
+    <Bmc {page} {workspace} {visible} {onOpenPanel} {onOpenDirect} onAddBmc={onAddEndpoint} {onShowHost} {onRedfishChanged} />
   {:else if needsTools}
     <ToolsBody>
       {#if !page.endpointId}

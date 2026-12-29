@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -83,6 +84,15 @@ func CheckLogin(cred credential.Credential, bad func(r rune) bool) error {
 	return nil
 }
 
+// Redirects reports whether a browser follows an answer with this status.
+func Redirects(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
 // Path is r's path for matching, in lower case and without a slash at the
 // end: the cards' web servers are not known to tell the spellings apart.
 func Path(r *http.Request) string {
@@ -120,4 +130,23 @@ func GoTo(target string) Answer {
 	return Answer{Status: http.StatusOK, ContentType: "text/html; charset=utf-8",
 		Body: []byte(`<!doctype html><title>BMC</title><meta http-equiv="refresh" content="0; url=` + t +
 			`"><p><a href="` + t + `">Open the panel</a></p>`)}
+}
+
+// pictures are the types that a browser shows as a picture and never reads as
+// a document. SVG and other XML can hold scripts.
+var pictures = map[string]bool{"image/bmp": true, "image/x-ms-bmp": true, "image/jpeg": true, "image/png": true,
+	"image/gif": true, "image/webp": true, "image/x-icon": true}
+
+// Picture reports whether resp says, once, that it is a plain picture. A card
+// may send one from an address whose pages are rewritten (Supermicro's preview
+// of the console). It is not rewritten; the pool searches it for the session's
+// secrets, as it does every other answer that is not (G5). Both ask here, so
+// that no answer is neither.
+func Picture(resp *http.Response) bool {
+	vs := resp.Header.Values("Content-Type")
+	if len(vs) != 1 {
+		return false // the browser may go by another one
+	}
+	mt, _, err := mime.ParseMediaType(vs[0])
+	return err == nil && pictures[mt]
 }

@@ -17,8 +17,11 @@
   import Badge from '../components/Badge.svelte';
   import { question } from '../components/question';
   import Button from '../components/Button.svelte';
+  import MenuButton from '../components/MenuButton.svelte';
+  import Power from '@lucide/svelte/icons/power';
+  import { pages } from '../pages';
   import { getEndpointStatus, power, type Condition, type EndpointStatus, type Reading, type ResetType, type System } from '../redfish/api';
-  import { resetLabel, resetSent } from '../redfish/power';
+  import { powerMenu, resetLabel, resetSent } from '../redfish/power';
   import { healthStatus, healthWords, powerStatus, powerWords, stateHelp } from '../redfish/summary';
   import { attended } from '../servertools/attended';
   import { relativeTime } from '../time';
@@ -41,11 +44,13 @@
     onChangeLogin?: (refused: boolean) => void;
     /** Before an action asks: brings the host's environment up to date. */
     beforeAsk?: () => Promise<void>;
+    /** Leads to the host's settings, where an admin turns power actions on. */
+    onHostSettings?: () => void;
     /** On screen; off it nothing is read. */
     visible?: boolean;
   }
 
-  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin, beforeAsk, visible = true }: Props = $props();
+  let { workspace, hostId, endpointId, hostName, environment = null, address = '', refreshList, onChangeLogin, beforeAsk, onHostSettings, visible = true }: Props = $props();
 
   /** The cache changes in the background; read it again this often. */
   const REFRESH_MS = 30_000;
@@ -245,6 +250,18 @@
       {@const refused = status.state === 'auth_failed'}
       <div><Button onclick={() => onChangeLogin(refused)}>{refused ? 'Enter the new login' : 'Enter a login'}</Button></div>
     {/if}
+    {#if status.actionsOff}
+      <p class="small muted">
+        Power actions are off.
+        {#if workspace.role === 'admin'}
+          Turn them on for
+          {#if onHostSettings}<button type="button" class="link" onclick={onHostSettings}>this host</button> or{/if}
+          <a href="{pages.workspaceSettings.href}?{new URLSearchParams({ w: workspace.id })}#bmc">the whole workspace</a>.
+        {:else}
+          A workspace admin can turn them on for this host.
+        {/if}
+      </p>
+    {/if}
     {#if status.snapshot}
       {@const snap = status.snapshot}
       {#each snap.systems as s, i (i)}
@@ -255,10 +272,21 @@
             <Badge status={healthStatus[worse(s.health, s.healthRollup)]} label="Health: {healthWords[worse(s.health, s.healthRollup)]}" />
           </p>
           {#if s.allowedResetTypes && s.allowedResetTypes.length > 0}
-            <div class="power" role="group" aria-label="Power actions for System {s.id}">
-              {#each s.allowedResetTypes as t (t)}
-                <Button onclick={() => void ask(s, t)}>{resetLabel[t]}</Button>
-              {/each}
+            {@const offered = s.allowedResetTypes}
+            <div role="group" aria-label="Power actions for System {s.id}">
+              <MenuButton
+                label="Power"
+                items={() =>
+                  powerMenu(offered, s.power).map((t) => ({
+                    id: t,
+                    label: `${resetLabel[t]}…`,
+                    danger: t === 'ForceOff',
+                    separator: t === 'ForceOff',
+                    run: () => void ask(s, t),
+                  }))}
+              >
+                {#snippet icon()}<Power />{/snippet}
+              </MenuButton>
             </div>
           {/if}
           {#if sent && sent.systemId === s.id}
@@ -267,7 +295,7 @@
               {sent.late ? 'The BMC has not reported a new state yet. It will show at the next poll.' : 'Waiting for the BMC to report…'}
             </p>
           {/if}
-          {#if canPower(workspace.role)}
+          {#if canPower(workspace.role) && !status.actionsOff}
             {#key s.id}
               <VirtualMedia {workspace} {hostId} {endpointId} systemId={s.id} {hostName} {environment} {address} {beforeAsk} {visible} />
             {/key}
@@ -345,12 +373,6 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2);
-  }
-
-  .power {
-    display: flex;
-    flex-wrap: wrap;
     gap: var(--space-2);
   }
 

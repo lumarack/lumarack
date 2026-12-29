@@ -123,7 +123,7 @@ func run() error {
 	log.Info("starting lumarack desktop", "version", appVersion(), "data_dir", dir, "loopback_port", ln.Port())
 
 	opts := desktopapp.Options{DataDir: dir, UI: web.UI(), Keychain: desktop.SystemKeychain(),
-		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenLink: desktop.OpenLink,
+		Logger: log, Version: appVersion(), Listener: ln, OpenURL: desktop.OpenBrowser, OpenBMC: desktop.OpenBMC, OpenLink: desktop.OpenLink,
 		OpenRelease: desktop.OpenReleasePage, OpenFolder: desktop.OpenFolder, Windows: windows, LaunchEnv: launchEnv}
 	opts.ChooseFolder = chooseFolder(app)
 	opts.Clipboard = clipboardText(pasteAsked(app), app.Clipboard.Text)

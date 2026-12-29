@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 )
 
@@ -56,7 +58,7 @@ func (s *Service) precheck(w http.ResponseWriter, r *http.Request, endpoint stri
 	switch {
 	case !strings.HasPrefix(r.RequestURI, "/"):
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
-	case strings.HasPrefix(r.URL.Path, "/.lumarack/"):
+	case strings.HasPrefix(r.URL.Path, "/.lumarack/") && (r.URL.Path != shimPath || r.Method != http.MethodGet):
 		s.page(w, http.StatusNotFound, msgNotFound, "")
 	case !oneOf(r.Header, "Sec-Fetch-Site", "same-origin") && !oneOf(r.Header, "Sec-Fetch-Site", "none"):
 		s.page(w, http.StatusForbidden, msgFetchSite, "")
@@ -108,11 +110,15 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		return
 	}
 	// Driver matchers compare one spelling of a path (T47).
+	foldSlashes(r)
+	if v, ok := typedLogin(r, up); ok {
+		h.Set("Authorization", v)
+	}
 	if driverMatched(up) && !canonicalPath(r) {
 		s.page(w, http.StatusBadRequest, msgBadTarget, "")
 		return
 	}
-	if s.panelLogout(r.Context(), w, r, ps, up) || s.panelLogin(w, r, up) ||
+	if s.panelLogout(r.Context(), w, r, ps, up) || s.panelLogin(w, r, ps, up) ||
 		s.consolePage(r.Context(), w, r, ps, up) {
 		return
 	}
@@ -144,7 +150,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		body = &upBody{x: x, r: r.Body, left: s.bounds.upload, n: &ps.bytesUp}
 		out.Body = body
 	}
-	resp, err := up.RoundTrip(x.ctx, out)
+	resp, err := up.RoundTrip(noteDialed(x.ctx, ps), out)
 	if err != nil {
 		switch {
 		case body != nil && body.tooLarge.Load():
@@ -155,6 +161,11 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		default:
 			if errors.Is(err, ErrUpstreamEnded) {
 				ps.dropUpstream(up)
+				if r.Method == http.MethodGet && navigation(r) {
+					// Opened anew, or told why it cannot be.
+					s.page(w, http.StatusOK, msgBMCReopen, "/")
+					return
+				}
 			}
 			s.upstreamFailed(w, r, ps, err)
 		}
@@ -174,10 +185,13 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		s.page(w, http.StatusBadGateway, msgBMCInvalid, "")
 		return
 	}
-	hd, ok := t.downHeader(resp, up.ResponseHeaders(), origin, r.Method == http.MethodHead)
+	hd, ok := t.downHeader(resp, up.ResponseHeaders(r, resp.StatusCode), origin, r.Method == http.MethodHead)
 	if !ok {
 		s.page(w, http.StatusBadGateway, msgBMCRedirect, "")
 		return
+	}
+	if mislabeled(r, resp) {
+		hd.Del("X-Content-Type-Options")
 	}
 	for _, vs := range hd {
 		if echoes(up, []byte(strings.Join(vs, "\n"))) {
@@ -185,12 +199,18 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 			return
 		}
 	}
-	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK {
+	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK && !drivers.Picture(resp) {
 		// Buffered and rewritten by the driver; never passed unrewritten.
 		out, ok := s.rewrite(x, r, resp, up, rw, origin)
 		if !ok {
 			s.page(w, http.StatusBadGateway, msgDriver, "")
 			return
+		}
+		if takesShim(r, resp) {
+			if out, err = io.ReadAll(&shimmed{r: bytes.NewReader(out)}); err != nil {
+				s.page(w, http.StatusBadGateway, msgDriver, "")
+				return
+			}
 		}
 		for _, k := range []string{"Accept-Ranges", "Content-Range", "Etag", "Last-Modified"} {
 			hd.Del(k)
@@ -204,6 +224,26 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		_, _ = w.Write(out)
 		return
 	}
+	if drivers.Redirects(resp.StatusCode) && hd.Get("Location") != "" {
+		// The browser follows it without its text, which may be cut or hold
+		// the session and would then stop it (R0.19).
+		for _, k := range []string{"Content-Encoding", "Content-Type", "Accept-Ranges", "Etag", "Last-Modified"} {
+			hd.Del(k)
+		}
+		hd.Set("Content-Length", "0")
+		for k, v := range hd {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
+	var down io.Reader = resp.Body
+	if takesShim(r, resp) {
+		down = &shimmed{r: resp.Body, gz: hd.Get("Content-Encoding") == "gzip"}
+		for _, k := range []string{"Content-Encoding", "Content-Length", "Accept-Ranges", "Etag", "Last-Modified"} {
+			hd.Del(k)
+		}
+	}
 	for k, v := range hd {
 		w.Header()[k] = v
 	}
@@ -211,7 +251,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, err = x.copy(io.LimitReader(resp.Body, s.bounds.response+1), s.bounds.response, &ps.bytesDown)
+	_, err = x.copy(io.LimitReader(down, s.bounds.response+1), s.bounds.response, &ps.bytesDown)
 	// A body that ended after the exchange was cut (stall, time limit,
 	// session end) may read as a clean end: never pass it as whole.
 	if err != nil && !errors.Is(err, io.EOF) || x.ctx.Err() != nil {
@@ -294,7 +334,11 @@ func (s *Service) openUpstream(ctx context.Context, ps *session) (up Upstream, e
 			up, err = nil, errUpstreamPanic
 		}
 	}()
-	return s.cfg.Upstreams.Open(ctx, ps.public())
+	pub := ps.public()
+	ps.mu.Lock()
+	pub.Manual = ps.manual
+	ps.mu.Unlock()
+	return s.cfg.Upstreams.Open(ctx, pub)
 }
 
 // dialReasons are the constant reasons of tlslegacy refusals, in order of
@@ -331,7 +375,7 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 		}
 		return
 	}
-	if s.poolFailed(w, err) {
+	if s.poolFailed(w, ps, err) {
 		return
 	}
 	for _, d := range dialReasons {
@@ -353,10 +397,10 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionEnded) {
 		// A url.Error names the BMC URL, whose query may hold a console
-		// token (T23): log only what it wraps.
+		// token (T23), and what it wraps may quote a redirect.
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			err = ue.Err
+			err = tlslegacy.CleanErr(ue)
 		}
 		s.cfg.Logger.Error("proxying a BMC request", "session", ps.id, "err", err)
 	}
@@ -467,6 +511,7 @@ type upBody struct {
 var (
 	errUploadTooLarge   = errors.New("the upload is too large")
 	errResponseTooLarge = errors.New("the response is too large")
+	errResponseCoding   = errors.New("the response is not packed as it says")
 )
 
 // bounds are a service's limits on proxied requests: the constants, or

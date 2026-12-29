@@ -21,7 +21,7 @@ func TestDuplicateHost(t *testing.T) {
 		Host:      NewHost{FolderID: f, Name: "db", Notes: "n", Icon: "debian"},
 		Endpoints: []NewEndpoint{{Kind: "ssh", Address: "10.0.0.5", Port: 2222}},
 		Tags:      []string{"role:db"},
-		Settings:  &org.Settings{SSHCredentialProfile: &ssh, SSHUser: ptr("root")},
+		Settings:  &org.Settings{SSHCredentialProfile: &ssh, SSHUser: ptr("root"), BMCActions: ptr(false)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestDuplicateHost(t *testing.T) {
 			t.Fatalf("%s: %+v", tt.actor, got)
 		}
 		own, _, err := e.s.HostSettings(t.Context(), ws, got.Host.ID)
-		if err != nil || own.SSHUser == nil || (own.SSHCredentialProfile != nil) == tt.skipped {
+		if err != nil || own.SSHUser == nil || own.BMCActions == nil || *own.BMCActions || (own.SSHCredentialProfile != nil) == tt.skipped {
 			t.Fatalf("%s: settings %+v %v", tt.actor, own, err)
 		}
 		var pins int

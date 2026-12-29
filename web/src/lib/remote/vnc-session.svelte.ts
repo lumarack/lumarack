@@ -2,6 +2,7 @@
 // and by which path, then both sides speak RFB in binary frames, which only
 // the viewer reads. The page's one text message is {"type":"active"}. Server
 // texts are shown as text; the password and the clipboard are never stored.
+import { lockedKeyOf, type LockedKey } from '../api';
 import { activeEveryMs } from '../terminal/session.svelte';
 import { createViewer, unsupportedViewerText, type Channel, type RfbClass, type Viewer } from './rfb';
 
@@ -14,6 +15,8 @@ export type VncPhase = 'connecting' | 'connected' | 'closed';
 export interface VncEnded {
   code: string;
   message: string;
+  /** The key whose passphrase is asked for (key_locked). */
+  key?: LockedKey;
 }
 
 const endTexts: Record<string, string> = {
@@ -116,7 +119,7 @@ export class VncSession {
       this.encrypted = m.encrypted === true;
       this.#start(target, RFB);
     } else if (m?.type === 'error' && typeof m.code === 'string' && typeof m.message === 'string') {
-      this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512) };
+      this.#error = { code: m.code.slice(0, 64), message: m.message.slice(0, 512), key: lockedKeyOf(m) };
     }
   }
 

@@ -268,14 +268,14 @@ func (l *Log) Each(ctx context.Context, v View, f Filter, last int64, fn func(Fo
 }
 
 // connected is the condition on audit_events of a user reaching a host: an
-// SSH or Telnet connection, the start of a VNC, BMC panel or serial session,
+// SSH or Telnet connection, the start of a VNC, RDP, BMC panel or serial session,
 // and a Remote Desktop file or start.
 const connected = `result = 'success' AND (action IN ('ssh.connect', 'telnet.connect', 'rdp.launch', 'rdp.download') OR
-	(action IN ('vnc.session', 'bmc.proxy', 'serial.session') AND json_extract(details, '$.phase') = 'start'))`
+	(action IN ('vnc.session', 'rdp.session', 'bmc.proxy', 'serial.session') AND json_extract(details, '$.phase') = 'start'))`
 
 // ConnectionKinds name the actions of a Connection.
 var ConnectionKinds = map[string]string{"ssh.connect": "SSH", "telnet.connect": "Telnet", "rdp.launch": "Remote Desktop",
-	"rdp.download": "Remote Desktop file", "vnc.session": "VNC", "bmc.proxy": "BMC panel", "serial.session": "Serial"}
+	"rdp.download": "Remote Desktop file", "rdp.session": "Remote Desktop", "vnc.session": "VNC", "bmc.proxy": "BMC panel", "serial.session": "Serial"}
 
 // Connection is one successful connection to a host.
 type Connection struct {

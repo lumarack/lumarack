@@ -32,6 +32,13 @@ type Redfish interface {
 // maxPowerBody bounds a power request's body (T5.1 item 14).
 const maxPowerBody = 1 << 10
 
+// codeActionsOff answers a power action or virtual media that nobody turned on
+// for the host (T219).
+const (
+	codeActionsOff = "actions_off"
+	msgActionsOff  = "BMC power actions and virtual media are off for this host. A workspace admin can turn them on."
+)
+
 // msgNoRedfish answers a lookup of an endpoint the cache does not hold.
 const msgNoRedfish = "No Redfish status for this endpoint."
 
@@ -95,6 +102,9 @@ type redfishStatusJSON struct {
 	CollectedAt *time.Time   `json:"collected_at"`
 	Stale       bool         `json:"stale"`
 	Snapshot    *rf.Snapshot `json:"snapshot"`
+	// ActionsOff: the caller has power, but power actions and virtual media
+	// are off for the host.
+	ActionsOff bool `json:"actions_off,omitempty"`
 }
 
 // timeOrNil is t in UTC, or nil when zero.
@@ -141,7 +151,7 @@ func (h *redfishHandlers) status(w http.ResponseWriter, r *http.Request) {
 		at = time.Time{}
 	}
 	writeJSON(w, http.StatusOK, redfishStatusJSON{HostID: st.HostID, EndpointID: st.EndpointID,
-		State: string(st.State), CollectedAt: timeOrNil(at), Stale: st.Stale, Snapshot: st.Snapshot})
+		State: string(st.State), CollectedAt: timeOrNil(at), Stale: st.Stale, Snapshot: st.Snapshot, ActionsOff: st.ActionsOff})
 }
 
 // powerRequest is a power action's body.
@@ -190,6 +200,8 @@ func (h *redfishHandlers) powerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest,
 			"The system must be a System ID and reset_type one of On, GracefulShutdown, ForceOff or GracefulRestart.")
 		return
+	case errors.Is(err, rf.ErrActionsOff):
+		code, status, msg = codeActionsOff, http.StatusForbidden, msgActionsOff
 	case errors.Is(err, rf.ErrBusy):
 		code, status, msg = "busy", http.StatusConflict, "A power action is already running on this endpoint."
 	case errors.Is(err, rf.ErrRateLimited):

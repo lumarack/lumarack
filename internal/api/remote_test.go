@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 	"github.com/lumarack/lumarack/internal/core/audit"
 	"github.com/lumarack/lumarack/internal/core/credential"
 	"github.com/lumarack/lumarack/internal/core/inventory"
@@ -125,7 +126,7 @@ func newRemoteRig(t *testing.T, greeting string) remoteRig {
 	// in once those exist.
 	lazy := &lazyRemote{}
 	th := newTerminalHarnessWith(t, func(cfg *Config) { cfg.Remote = lazy })
-	lazy.Service = remotex.New(remotex.Config{Inventory: th.inv, Authz: th.rbac, Vault: seal, Audit: audit.New(th.db.DB),
+	lazy.Service = remotex.New(remotex.Config{TLS: tlslegacy.ShownCertificate, DB: th.db.DB, Inventory: th.inv, Authz: th.rbac, Vault: seal, Audit: audit.New(th.db.DB),
 		Creds: credential.NewForTests(th.db.DB, audit.New(th.db.DB), th.vault, th.rbac),
 		Guard: netguard.Guard{Resolver: f, Dialer: f, Own: func() ([]netip.Prefix, error) { return nil, nil }}})
 	r := remoteRig{terminalHarness: th, f: f, seal: seal}

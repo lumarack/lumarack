@@ -109,6 +109,7 @@ const settings = (env: string, font: number | null = null): Reply => ({
       default_tags: unset,
       host_stats: unset,
       shell_prompt: unset,
+      bmc_actions: unset,
     },
   },
 });
