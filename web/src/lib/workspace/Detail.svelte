@@ -123,9 +123,12 @@
     onOpenTelnet?: (target: TelnetTarget, environment: Environment | null) => void;
     /** The host's Telnet targets, each time they load or change. */
     onTelnetTargets?: (hostId: string, targets: TelnetTarget[]) => void;
+    /** The page is on screen. */
+    visible?: boolean;
   }
 
   let {
+    visible = true,
     model,
     workspace,
     row,
@@ -547,6 +550,7 @@
                   {#if onOpenDirect}
                     <BmcAccess
                       {workspace}
+                      {visible}
                       hostId={row.host!.id}
                       hostName={row.label}
                       endpoint={e}

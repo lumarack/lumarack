@@ -19,12 +19,14 @@
     /** The card's own address, without Lumarack. */
     direct?: boolean;
     onConfirm: () => void;
+    /** Opens the card's own address instead, where that is possible. */
+    onDirect?: () => void;
     onClose: () => void;
     /** Shows the endpoint's certificate, when the panel was refused for it. */
     onShowPin?: () => void;
   }
 
-  let { hostName, address, environment, phase, url = '', error = '', direct = false, onConfirm, onClose, onShowPin }: Props = $props();
+  let { hostName, address, environment, phase, url = '', error = '', direct = false, onConfirm, onDirect, onClose, onShowPin }: Props = $props();
 
   const title = $derived(phase === 'confirm' ? `Open the BMC ${direct ? 'itself' : 'panel'} of prod host ${hostName}?` : `BMC panel of ${hostName}`);
 </script>
@@ -34,6 +36,7 @@
     <p class="lr-dialog__body"><EnvironmentTag {environment} /> <span class="mono-small">{address}</span></p>
     {#if phase === 'confirm'}
       <p class="lr-dialog__body">The panel opens in a new tab and acts on a production host.{direct ? ' It opens without Lumarack; you log in there yourself.' : ''}</p>
+      {#if onDirect}<p class="lr-dialog__body"><strong>Open directly</strong> opens the card's own address in your browser, without Lumarack. You log in there yourself, and nothing checks the card's certificate but your browser.</p>{/if}
     {:else if phase === 'blocked'}
       <p class="lr-dialog__body">The browser blocked the new tab. Open the panel with this link{direct ? '' : ' within 30 seconds'}:</p>
       <p class="lr-dialog__body">
@@ -45,6 +48,7 @@
     <div class="lr-dialog__actions">
       <Button onclick={onClose}>{phase === 'confirm' ? 'Cancel' : 'Close'}</Button>
       {#if phase === 'error' && onShowPin}<Button variant="primary" onclick={onShowPin}>Show certificate</Button>{/if}
+      {#if phase === 'confirm' && onDirect}<Button onclick={onDirect}>Open directly</Button>{/if}
       {#if phase === 'confirm'}<Button variant="danger" onclick={onConfirm}>Open panel</Button>{/if}
     </div>
   </div>

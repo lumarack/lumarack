@@ -41,10 +41,11 @@ describe('BmcAccess', () => {
 
   it('is quiet after a login that worked, and asks nothing for a login by hand', async () => {
     const { server } = show(state(''));
-    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+    const asked = (s: typeof server) => s.calls.filter((c) => c.path === `${ep}/bmc-login`);
+    await vi.waitFor(() => expect(asked(server)).toHaveLength(1));
     expect(screen.queryByRole('status')).toBeNull();
     const second = show(null, false);
-    expect(second.server.calls).toHaveLength(0);
+    expect(asked(second.server)).toHaveLength(0);
   });
 
   const patch = (reply: Reply, role: 'admin' | 'operator' = 'admin') => {

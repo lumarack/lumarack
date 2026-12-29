@@ -11,6 +11,7 @@
   import { teamId } from '../team/team';
   import { bmcLogin, loginDrivers, turnOnBmcLogin, type BmcLogin, type Endpoint, type Workspace } from './api';
   import { loginProblem } from './bmc-login';
+  import BmcLoginCopy from './BmcLoginCopy.svelte';
 
   interface Props {
     workspace: Workspace;
@@ -85,7 +86,8 @@
 {#if !teamId}
   <div class="direct">
     <Button variant="ghost" aria-label="Open the BMC of {hostName} directly" onclick={onOpenDirect}>Open directly</Button>
-    <span class="small muted">Opens the card's own address in your browser, without Lumarack. You log in there yourself.</span>
+    {#if endpoint.kind === 'bmc'}<BmcLoginCopy {workspace} {hostId} {hostName} endpointId={endpoint.id} {visible} />{/if}
+    <span class="small muted">Opens the card's own address in your browser, without Lumarack. You log in there yourself, and nothing checks the card's certificate but your browser.</span>
   </div>
 {/if}
 

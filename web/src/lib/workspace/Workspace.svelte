@@ -2867,6 +2867,7 @@
       {#key `${current.id}:${selected.key}:${visit}:${loginsChanged}`}
         <Detail
           bind:this={detail}
+          visible={active}
           model={m}
           workspace={current}
           row={selected}
@@ -3003,6 +3004,7 @@
     direct={p.target.direct}
     onShowPin={p.pin ? () => void showPin(p.target) : undefined}
     onConfirm={() => void launchPanel(p.target)}
+    onDirect={p.target.direct || teamId ? undefined : () => void launchPanel({ ...p.target, direct: true })}
     onClose={() => (panel = null)}
   />
   {/key}
