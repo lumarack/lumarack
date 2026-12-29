@@ -25,6 +25,7 @@ type Card struct {
 
 	mu       sync.Mutex
 	sessions map[string]string // cookie value to token
+	first    string            // the iDRAC8's other token
 	redfish  map[string]string // a Supermicro's Redfish sessions, ID to token
 	logins   int
 	logouts  int
@@ -79,6 +80,9 @@ func (c *Card) Secrets() []string {
 	}
 	for _, v := range c.redfish {
 		out = append(out, v)
+	}
+	if c.first != "" {
+		out = append(out, c.first)
 	}
 	return out
 }
@@ -283,7 +287,20 @@ func IDRAC8() *Card {
 			// A script that the card calls a page (R0.19).
 			return packed(`function preloadSysSummary() { return 'Login'; }`)
 		case r.URL.Path == "/index.html":
-			return packed(idrac8Panel)
+			if c.refuse == "quote" {
+				// No address that Go reads, with the tokens in it.
+				w.Header().Set("Location", "/%zz?"+r.URL.RawQuery)
+				return write(w, http.StatusFound, "text/html", "moved")
+			}
+			// Only with the session's tokens in its address, and one of them in
+			// the page.
+			ck, err := r.Cookie(cookie)
+			q := "ST1=" + c.first + ",ST2="
+			if err != nil || c.sessions[ck.Value] == "" || r.URL.RawQuery != q+c.sessions[ck.Value] {
+				w.Header().Set("Location", "/start.html")
+				return write(w, http.StatusFound, "text/html", "moved")
+			}
+			return packed(idrac8Panel + "<script>const TOKEN_VALUE = '" + c.sessions[ck.Value] + "';</script>")
 		case r.URL.Path == "/data" && r.URL.RawQuery == "get=prodServerGen":
 			return write(w, 200, "text/xml", `<?xml version="1.0" encoding="UTF-8"?> <root> <prodServerGen>13G</prodServerGen> <status>ok</status> </root>`)
 		case r.URL.Path == "/data/login" && r.Method == http.MethodPost:
@@ -292,7 +309,8 @@ func IDRAC8() *Card {
 			case "":
 				ck, tk := c.open()
 				setCookie(w, cookie, ck)
-				return answer("0", "index.html?ST1="+randHex()[:32]+",ST2="+tk)
+				c.first = randHex()[:32]
+				return answer("0", "index.html?ST1="+c.first+",ST2="+tk)
 			case "password":
 				return answer("1", "")
 			case "full":

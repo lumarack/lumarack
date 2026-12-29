@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lumarack/lumarack/internal/bmc/drivers"
 	"github.com/lumarack/lumarack/internal/bmc/tlslegacy"
 )
 
@@ -223,6 +224,19 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 		_, _ = w.Write(out)
 		return
 	}
+	if drivers.Redirects(resp.StatusCode) && hd.Get("Location") != "" {
+		// The browser follows it without its text, which may be cut or hold
+		// the session and would then stop it (R0.19).
+		for _, k := range []string{"Content-Encoding", "Content-Type", "Accept-Ranges", "Etag", "Last-Modified"} {
+			hd.Del(k)
+		}
+		hd.Set("Content-Length", "0")
+		for k, v := range hd {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
 	var down io.Reader = resp.Body
 	if takesShim(r, resp) {
 		down = &shimmed{r: resp.Body, gz: hd.Get("Content-Encoding") == "gzip"}
@@ -383,10 +397,10 @@ func (s *Service) upstreamFailed(w http.ResponseWriter, r *http.Request, ps *ses
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionEnded) {
 		// A url.Error names the BMC URL, whose query may hold a console
-		// token (T23): log only what it wraps.
+		// token (T23), and what it wraps may quote a redirect.
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			err = ue.Err
+			err = tlslegacy.CleanErr(ue)
 		}
 		s.cfg.Logger.Error("proxying a BMC request", "session", ps.id, "err", err)
 	}

@@ -47,3 +47,31 @@ func TestDetect(t *testing.T) {
 		})
 	}
 }
+
+// TestAddTokens: only the first page with exactly the placeholders gets the
+// tokens.
+func TestAddTokens(t *testing.T) {
+	t.Parallel()
+	const z = "00000000000000000000000000000000"
+	const q = "ST1=" + z + ",ST2=" + z
+	both := &drivers.Auth{Key: "first-one", Headers: http.Header{"St2": {"second-one"}}}
+	for _, tc := range []struct {
+		method, path, query, want string
+		auth                      *drivers.Auth
+	}{
+		{"GET", "/index.html", q, "ST1=first-one,ST2=second-one", both},
+		{"GET", "/Index.html", q, "ST1=first-one,ST2=second-one", both},
+		{"GET", "/index.html", q, q, &drivers.Auth{Headers: both.Headers}},
+		{"POST", "/index.html", q, q, both},
+		{"GET", "/data", q, q, both},
+		{"GET", "/index.html", "a=1&" + q, "a=1&" + q, both},
+		{"GET", "/index.html", q + "," + q, q + "," + q, both},
+		{"GET", "/index.html", "ST2=" + z, "ST2=" + z, both},
+		{"GET", "/index.html", "", "", both},
+	} {
+		r := &http.Request{Method: tc.method, URL: &url.URL{Path: tc.path, RawQuery: tc.query}}
+		if got := New().AddTokens(r, tc.auth); got != tc.want {
+			t.Errorf("%s %s?%s = %s, want %s", tc.method, tc.path, tc.query, got, tc.want)
+		}
+	}
+}

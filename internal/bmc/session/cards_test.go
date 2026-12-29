@@ -361,10 +361,42 @@ func TestCardDetails(t *testing.T) {
 	t.Run("idrac8 packed page", func(t *testing.T) {
 		t.Parallel()
 		e := newCardProxy(t, "idrac", drivertest.IDRAC8())
-		rec := e.ask(t, e.redeem(t, e.Oper), "GET", "/index.html", "")
+		zeros := strings.Repeat("0", 32)
+		a := e.redeem(t, e.Oper)
+		rec := e.ask(t, a, "GET", "/index.html?ST1="+zeros+",ST2="+zeros, "")
 		// Unpacked on the way, so that it can be searched for the session.
-		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "Log out") {
+		if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" || !strings.Contains(rec.Body.String(), "Log out") ||
+			!strings.Contains(rec.Body.String(), "TOKEN_VALUE = '"+zeros+"'") {
 			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+		}
+		// Other values stay as they are, and a redirect has no text.
+		if rec := e.ask(t, a, "GET", "/index.html?ST1=1234567890,ST2="+zeros, ""); rec.Code != http.StatusFound ||
+			rec.Header().Get("Location") == "" || rec.Body.Len() != 0 {
+			t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+		}
+	})
+	// http.Client quotes a redirect that it cannot read, and
+	// with it the tokens.
+	t.Run("idrac8 quoted address", func(t *testing.T) {
+		t.Parallel()
+		card := drivertest.IDRAC8()
+		e := newCardProxy(t, "idrac", card)
+		a := e.redeem(t, e.Oper)
+		e.ask(t, a, "GET", "/data?get=x", "")
+		card.Refuse("quote")
+		zeros := strings.Repeat("0", 32)
+		rec := e.ask(t, a, "GET", "/index.html?ST1="+zeros+",ST2="+zeros, "")
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+		seen := card.Seen()
+		if s := card.Secrets(); len(s) != 3 || !strings.Contains(seen[len(seen)-1].Target, s[2]) {
+			t.Fatal("the card got no tokens")
+		}
+		for _, s := range card.Secrets() {
+			if strings.Contains(e.logs.String()+rec.Body.String()+e.AllEvents(t), s) {
+				t.Error("a token is in the log, the page or an event")
+			}
 		}
 	})
 	t.Run("ilo key", func(t *testing.T) {

@@ -973,3 +973,25 @@ func (cutAnsweringUpstreams) RoundTrip(_ context.Context, r *http.Request) (*htt
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
+
+// TestRedirectText: the text of a card's redirect may break off, which must not
+// stop the browser from following it (R0.19).
+func TestRedirectText(t *testing.T) {
+	t.Parallel()
+	e := newBMCEnv(t)
+	e.serve(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 302 Found\r\nLocation: /start.html\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\nno chunk")
+		_ = c.Close()
+	})
+	_, cookie := e.open(t)
+	rec, _ := e.do(e.req(t, cookie, http.MethodGet, "/index.html", nil))
+	if rec.Code != http.StatusFound || !strings.HasSuffix(rec.Header().Get("Location"), "/start.html") ||
+		rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "0" {
+		t.Errorf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+}

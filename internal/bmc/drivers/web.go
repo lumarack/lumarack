@@ -83,6 +83,15 @@ func CheckLogin(cred credential.Credential, bad func(r rune) bool) error {
 	return nil
 }
 
+// Redirects reports whether a browser follows an answer with this status.
+func Redirects(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
 // Path is r's path for matching, in lower case and without a slash at the
 // end: the cards' web servers are not known to tell the spellings apart.
 func Path(r *http.Request) string {

@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +32,7 @@ func newProxy(t *testing.T) *proxyEnv {
 func newProxyOf(t *testing.T, e *poolEnv) *proxyEnv {
 	t.Helper()
 	svc := proxy.New(proxy.Config{Domain: "bmc.example.com", Scheme: "https", Pins: e.Pins, Audit: e.Audit,
-		Upstreams: e.pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Upstreams: e.pool, Logger: slog.New(slog.NewTextHandler(e.logs, nil))})
 	t.Cleanup(func() { svc.Close(context.Background()) })
 	return &proxyEnv{poolEnv: e, svc: svc}
 }

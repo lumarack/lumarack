@@ -26,7 +26,9 @@ var errEchoed = errors.New("the BMC's answer holds its session")
 type guarded struct {
 	r       io.ReadCloser
 	secrets [][]byte
-	echoed  func()
+	// masked are those of secrets that are overwritten with zeros instead.
+	masked [][]byte
+	echoed func()
 
 	ready, held []byte
 	err         error
@@ -40,6 +42,9 @@ func (g *guarded) Read(p []byte) (int, error) {
 		buf := make([]byte, 32<<10)
 		n, err := g.r.Read(buf)
 		b := append(g.held, buf[:n]...)
+		for _, s := range g.masked {
+			b = bytes.ReplaceAll(b, s, bytes.Repeat([]byte("0"), len(s)))
+		}
 		for _, s := range g.secrets {
 			if bytes.Contains(b, s) {
 				g.held, g.err = nil, errEchoed
@@ -113,6 +118,40 @@ func (u *upstream) guardedValues() [][]byte {
 	return out[:min(len(out), maxGuarded)]
 }
 
+// maskedValues are the tokens that the answer to r may repeat.
+func (u *upstream) maskedValues(r *http.Request) [][]byte {
+	d, ok := u.e.drv.(drivers.AddressTokens)
+	if !ok || !d.MaskTokens(r) {
+		return nil
+	}
+	u.p.mu.Lock()
+	auth := u.e.auth
+	u.p.mu.Unlock()
+	if auth == nil {
+		return nil
+	}
+	var out [][]byte
+	for _, vs := range auth.Headers {
+		for _, v := range vs {
+			out = append(out, []byte(v))
+		}
+	}
+	out = append(out, []byte(auth.Key))
+	return maskable(out, u.guardedValues())
+}
+
+// maskable are those of tokens that can be overwritten without letting a part
+// of any of secrets through.
+func maskable(tokens, secrets [][]byte) [][]byte {
+	return slices.DeleteFunc(tokens, func(v []byte) bool {
+		// A longer one is searched for by its start only, and cut. So is one
+		// that shares its text with another secret, whose rest would pass.
+		return len(v) < minEcho || len(v) > maxGuardedLen || slices.ContainsFunc(secrets, func(s []byte) bool {
+			return !bytes.Equal(s, v) && (bytes.Contains(s, v) || bytes.Contains(v, s))
+		})
+	})
+}
+
 // escaped are the other spellings of v in JSON and in an address.
 func escaped(v string) []string {
 	forms := []string{strings.ReplaceAll(v, "/", `\/`), url.QueryEscape(v), url.PathEscape(v)}
@@ -159,7 +198,7 @@ func (u *upstream) guard(r *http.Request, resp *http.Response) {
 		return
 	}
 	path := r.URL.Path
-	resp.Body = &guarded{r: resp.Body, secrets: secrets, echoed: func() {
+	resp.Body = &guarded{r: resp.Body, secrets: secrets, masked: u.maskedValues(r), echoed: func() {
 		// For whoever tries a driver with a new card.
 		u.p.mu.Lock()
 		at := sign{path: path}.clean(u.e)

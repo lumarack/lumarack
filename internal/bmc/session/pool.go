@@ -780,9 +780,10 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 	if err := u.putKey(r, auth); err != nil {
 		return nil, err
 	}
+	u.address(r, auth)
 	resp, err := u.c.Do(r.WithContext(ctx))
 	if err != nil {
-		return nil, err
+		return nil, tlslegacy.CleanErr(err)
 	}
 	if u.e.drv.Dropped(r, resp) && u.p.confirmDropped(ctx, u.e) {
 		_ = resp.Body.Close()
@@ -794,6 +795,16 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		u.guard(r, resp)
 	}
 	return resp, nil
+}
+
+// address puts the session's tokens into r's address, where the driver's card
+// wants them there and the browser sent placeholders.
+func (u *upstream) address(r *http.Request, auth *drivers.Auth) {
+	if d, ok := u.e.drv.(drivers.AddressTokens); ok {
+		to := *r.URL
+		to.RawQuery = d.AddTokens(r, auth)
+		r.URL = &to
+	}
 }
 
 // trim lets the driver take off headers that its card's pages do not send with

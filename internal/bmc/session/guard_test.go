@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"strings"
@@ -30,6 +31,57 @@ func TestGuarded(t *testing.T) {
 			if tc.cut != errors.Is(err, errEchoed) || tc.cut != (cuts == 1) || !strings.HasPrefix(tc.want, string(got)) || !tc.cut && string(got) != tc.want {
 				t.Errorf("%s, %s: %q, %v", name, kind, got, err)
 			}
+		}
+	}
+}
+
+// TestGuardedMask: a token is overwritten, however the answer is split, and
+// another secret beside it still cuts.
+func TestGuardedMask(t *testing.T) {
+	t.Parallel()
+	const zeroed, cuts = "aabaabaac-zeroed", "aabaab-another"
+	zeros := strings.Repeat("0", len(zeroed))
+	for in, want := range map[string]string{
+		"x " + zeroed + " y " + zeroed: "x " + zeros + " y " + zeros,
+		"aabaab" + zeroed:              "aabaab" + zeros,
+		"x " + zeroed[:10]:             "x " + zeroed[:10],
+		zeroed + cuts + " y":           "",
+	} {
+		for kind, reader := range map[string]io.Reader{"whole": strings.NewReader(in), "bytes": iotest.OneByteReader(strings.NewReader(in))} {
+			g := &guarded{r: io.NopCloser(reader), masked: [][]byte{[]byte(zeroed)}, secrets: [][]byte{[]byte(zeroed), []byte(cuts)}, echoed: func() {}}
+			got, err := io.ReadAll(g)
+			if want == "" {
+				if !errors.Is(err, errEchoed) || strings.Contains(string(got), zeroed) || strings.Contains(string(got), cuts) {
+					t.Errorf("%s: %q, %v", kind, got, err)
+				}
+			} else if err != nil || string(got) != want {
+				t.Errorf("%s, %q: %q, %v", kind, in, got, err)
+			}
+		}
+	}
+}
+
+// TestMaskedValues: a token that shares its text with another secret is not
+// overwritten, so that the answer is cut.
+func TestMaskedValues(t *testing.T) {
+	t.Parallel()
+	b := func(vs ...string) (out [][]byte) {
+		for _, v := range vs {
+			out = append(out, []byte(v))
+		}
+		return out
+	}
+	const one, two = "first-token", "second-token"
+	for name, tc := range map[string]struct {
+		secrets [][]byte
+		want    string
+	}{
+		"apart":           {b(one, two, "a-cookie"), one + " " + two},
+		"in a cookie":     {b(one, two, "a"+one+"b"), two},
+		"around a cookie": {b(one, two, "cond-tok"), one},
+	} {
+		if got := string(bytes.Join(maskable(b(one, two, "short", strings.Repeat("x", maxGuardedLen+1)), tc.secrets), []byte(" "))); got != tc.want {
+			t.Errorf("%s: %s", name, got)
 		}
 	}
 }

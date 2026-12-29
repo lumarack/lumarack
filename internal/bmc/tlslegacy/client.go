@@ -52,7 +52,7 @@ var (
 var clientErrors = []error{ErrForeignURL, ErrBodyTooLarge, ErrUnpinned, ErrPinMismatch, ErrKeyType,
 	ErrCertificate, ErrHandshake, ErrTimeout, ErrProfile, ErrNotFound, ErrDeniedAddress, ErrUnreachable,
 	ErrEndpointChanged, ErrPinRevoked, vault.ErrSealed, rbac.ErrForbidden, rbac.ErrNotMember, context.Canceled,
-	context.DeadlineExceeded}
+	context.DeadlineExceeded, ErrHTTPTimeout}
 
 // cleanErr maps err to a constant error without peer data.
 func cleanErr(err error) error {
@@ -71,6 +71,16 @@ func cleanErr(err error) error {
 		return ErrHTTPTimeout
 	}
 	return ErrHTTP
+}
+
+// CleanErr maps an error of a client's Do to a constant one. http.Client adds
+// errors of its own that quote the address asked for, or the one a card
+// redirects to, and either may hold a session's tokens.
+func CleanErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return cleanErr(err)
 }
 
 // DialFunc opens a pinned TLS connection to the endpoint, from the TCP

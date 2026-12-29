@@ -598,7 +598,8 @@ func (l *lockedBuffer) String() string {
 }
 
 // TestRelayNoUpstream: an upstream that cannot dial answers like a
-// failed request, writes no relay event, and logs no BMC URL (T23).
+// failed request, writes no relay event, and logs no BMC URL, nor a redirect
+// that the error quotes (T23).
 func TestRelayNoUpstream(t *testing.T) {
 	t.Parallel()
 	e := newBMCEnv(t)
@@ -613,7 +614,7 @@ func TestRelayNoUpstream(t *testing.T) {
 	if ev := e.events(t, ActionRelay); len(ev) != 0 {
 		t.Fatalf("events %v", ev)
 	}
-	if l := logs.String(); !strings.Contains(l, "dial failed") || strings.Contains(l, "secret-q") {
+	if l := logs.String(); !strings.Contains(l, "proxying a BMC request") || strings.Contains(l, "secret-q") {
 		t.Fatalf("log %q", l)
 	}
 }
@@ -625,5 +626,5 @@ func (failingUpstreams) Open(context.Context, Session) (Upstream, error) {
 }
 
 func (failingUpstreams) DialWebSocket(context.Context, *http.Request) (*websocket.Conn, *http.Response, error) {
-	return nil, nil, &url.Error{Op: "Get", URL: "https://" + bmcAddr + "/ws?token=secret-q", Err: errors.New("dial failed")}
+	return nil, nil, &url.Error{Op: "Get", URL: "https://" + bmcAddr + "/ws?token=secret-q", Err: errors.New("failed to parse /%zz?token=secret-q")}
 }

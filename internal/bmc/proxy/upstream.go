@@ -195,7 +195,7 @@ func (u *directUpstream) RoundTrip(ctx context.Context, r *http.Request) (*http.
 	if err == nil && login && resp.StatusCode == http.StatusOK {
 		u.learnKey(r.URL, resp)
 	}
-	return resp, err
+	return resp, tlslegacy.CleanErr(err)
 }
 
 // iloLogin is where an iLO's page logs in and out.

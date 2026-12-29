@@ -49,7 +49,7 @@ func (t Target) URL(path string) string {
 type Auth struct {
 	Headers http.Header
 	// Key is a session key that the driver puts into request bodies
-	// (RequestRewriter); empty for most.
+	// (RequestRewriter) or an address (AddressTokens); empty for most.
 	Key string
 	// Ref names a second session on the card that Logout must end, such as
 	// a Redfish session's ID; empty for most.
@@ -149,6 +149,18 @@ type HeaderTrimmer interface {
 	// TrimHeaders removes from r, which is about to be sent, the session's
 	// headers that do not belong there. It adds none.
 	TrimHeaders(r *http.Request)
+}
+
+// AddressTokens is a Driver whose card wants its session's tokens in the
+// address of a page as well. The browser only has placeholders.
+type AddressTokens interface {
+	// AddTokens returns r's query with the session's tokens in place of the
+	// placeholders, or the query as it is.
+	AddTokens(r *http.Request, a *Auth) string
+	// MaskTokens reports whether the answer to r may repeat the tokens of
+	// Auth, which are then overwritten with zeros. Elsewhere an answer that
+	// holds one is cut.
+	MaskTokens(r *http.Request) bool
 }
 
 // Detection is what an unauthenticated look at a BMC found. Model and
