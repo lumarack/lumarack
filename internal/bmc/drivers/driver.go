@@ -120,7 +120,7 @@ type Driver interface {
 	PanelLogin(r *http.Request) (Answer, bool)
 	// Rewrites reports whether the answer to r goes through
 	// RewriteResponse; only those are buffered. It matches exact paths
-	// of GET requests.
+	// of GET requests. A Picture passes without it.
 	Rewrites(r *http.Request) bool
 	// RewriteResponse returns the new body of an answer Rewrites chose,
 	// at most MaxRewriteOut bytes. It changes the body only: the status

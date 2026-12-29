@@ -133,6 +133,7 @@ const smcLogin = `<!doctype html><title>login</title><!-- ATEN International, /c
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const v = (id) => document.getElementById(id).value;
+  localStorage.setItem('language', 'en');
   if (redfish('GET', '/redfish/v1')) {
     const r = redfish('POST', '/redfish/v1/SessionService/Sessions', {UserName: v('u'), Password: v('p')});
     if (r && r.status === 401) { document.title = 'refused'; return; }
@@ -166,12 +167,19 @@ window.addEventListener('unload', () => { if (leaving) navigator.sendBeacon('/cg
   if (!auth) { document.title = 'timed out'; return; }
   const r = redfish('GET', '/redfish/v1//Managers/1', null, auth);
   if (!r || r.status === 401) { document.title = 'timed out'; return; }
+  // Its texts, in the language that the login page kept; without them the page
+  // is white.
+  const d = new XMLHttpRequest();
+  d.open('GET', '/js/lang/dictionary_' + localStorage.getItem('language') + '.js?x=1', false);
+  d.send();
+  if (d.status !== 200) { document.title = 'white'; return; }
+  (0, eval)(d.responseText);
   const p = new XMLHttpRequest();
   p.open('POST', '/cgi/xml_dispatcher.cgi', false);
   p.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
   p.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
   p.send('op=Get_PlatformCap.XML&r=(0%2C0)');
-  document.title = r.status === 200 && p.responseXML && p.responseXML.documentElement ? 'dashboard' : 'broken';
+  document.title = r.status === 200 && window.dict && p.responseXML && p.responseXML.documentElement ? 'dashboard' : 'broken';
 })();
 document.getElementById('out').onclick = async () => {
   leaving = false;

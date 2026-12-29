@@ -480,6 +480,8 @@ func Supermicro(redfish string) *Card {
 				return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=mainmenu"</script>`)
 			}
 			return write(w, 200, "text/html", `<script>location.href="/cgi/url_redirect.cgi?url_name=topmenu"</script>`)
+		case r.URL.Path == "/js/lang/dictionary_en.js":
+			return write(w, 200, "text/javascript", `window.dict = {menu: 'Menu'};`)
 		case !strings.HasPrefix(r.URL.Path, "/cgi/"):
 			return false
 		case !ok || !strings.HasPrefix(r.Header.Get("Referer"), "https://"+r.Host+"/"), r.Header.Get("X-Auth-Token") != "":
@@ -497,6 +499,11 @@ func Supermicro(redfish string) *Card {
 			return write(w, 200, "text/html", strings.Replace(menu, "TOKEN_HERE", c.sessions[id], 1))
 		case r.URL.Query().Get("url_name") == "mainmenu":
 			return write(w, 200, "text/html", strings.Replace(menu, "TOKEN_HERE", c.sessions[id], 1))
+		case r.URL.Query().Get("url_name") == "Snapshot":
+			// The console's preview comes from the pages' address.
+			return write(w, 200, "image/bmp", "BM picture")
+		case r.URL.Query().Get("url_name") == "leakpicture":
+			return write(w, 200, "image/bmp", "BM "+c.sessions[id]+" after")
 		case r.URL.Query().Get("url_name") == "leak":
 			return write(w, 200, "text/html", "before "+id+" after")
 		}

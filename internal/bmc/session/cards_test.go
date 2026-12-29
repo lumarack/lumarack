@@ -159,6 +159,16 @@ func TestCards(t *testing.T) {
 				}
 			}
 
+			// The Supermicro's pictures come from the address of its pages.
+			if tc.name == "supermicro" {
+				if rec := ask(a, "GET", "/cgi/url_redirect.cgi?url_name=Snapshot", ""); rec.Code != http.StatusOK || rec.Body.String() != "BM picture" {
+					t.Errorf("picture = %d %q", rec.Code, rec.Body)
+				}
+				if rec := ask(a, "GET", "/cgi/url_redirect.cgi?url_name=leakpicture", ""); strings.Contains(rec.Body.String(), "after") {
+					t.Errorf("a token in a picture = %d %q", rec.Code, rec.Body)
+				}
+			}
+
 			// Nor does one get past in a header, in halves, or under another
 			// spelling of a path or method.
 			if rec := ask(a, "GET", "/header-leak", ""); rec.Code != http.StatusBadGateway {

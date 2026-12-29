@@ -43,10 +43,12 @@ const (
 )
 
 // start is the panel's first page: it leaves placeholders where the board's
-// login page leaves the token and number of its Redfish session, and opens
+// login page leaves the token and number of its Redfish session, names a
+// language, without which the menu finds no texts and stays white, and opens
 // the menu. Older firmware does not read them.
 const start = `<!doctype html><title>BMC</title><script>` +
 	`sessionStorage.setItem("_x_auth","` + placeholder + `");sessionStorage.setItem("_sess_idx","` + placeholder + `");` +
+	`localStorage.getItem("language")||localStorage.setItem("language","en");` +
 	`localStorage.setItem("auth","` + placeholder + `");localStorage.setItem("idx","` + placeholder + `");` +
 	`location.replace("` + pathRedirect + `?url_name=` + pageMenu + `")</script>` +
 	`<p><a href="` + pathRedirect + `?url_name=` + pageMenu + `">Open the panel</a></p>`

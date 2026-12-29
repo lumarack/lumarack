@@ -791,7 +791,7 @@ func (u *upstream) RoundTrip(ctx context.Context, r *http.Request) (*http.Respon
 		return nil, proxy.ErrUpstreamEnded
 	}
 	// A rewritten answer is checked as a whole (EchoesSecret).
-	if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !u.e.drv.Rewrites(r) {
+	if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !u.e.drv.Rewrites(r) || drivers.Picture(resp) {
 		u.guard(r, resp)
 	}
 	return resp, nil

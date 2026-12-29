@@ -308,7 +308,9 @@ func TestProxyRewrite(t *testing.T) {
 		rewrite          func(*http.Request, drivers.Rewrite) ([]byte, error)
 	}{
 		"encoded":    {ctype: "application/json", enc: "gzip", body: "{}"},
-		"other type": {ctype: "image/png", body: "{}"},
+		"other type": {ctype: "application/octet-stream", body: "{}"},
+		"svg":        {ctype: "image/svg+xml", body: "{}"},
+		"xml":        {ctype: "image/x+xml", body: "{}"},
 		"too large":  {ctype: "application/json", body: strings.Repeat("a", drivers.MaxRewriteIn+1)},
 		"error":      {ctype: "application/json", body: "{}", rewrite: func(*http.Request, drivers.Rewrite) ([]byte, error) { return nil, errors.New("no") }},
 		"result size": {ctype: "application/json", body: "{}", rewrite: func(*http.Request, drivers.Rewrite) ([]byte, error) {
@@ -321,6 +323,14 @@ func TestProxyRewrite(t *testing.T) {
 		if rec := e.get(t, c, drivertest.PathLaunch); rec.Code != http.StatusBadGateway ||
 			strings.Contains(rec.Body.String(), tok) || strings.Contains(rec.Body.String(), "aaaa") {
 			t.Fatalf("%s: %d", name, rec.Code)
+		}
+	}
+	// A picture passes as it is, but searched: one that holds the token is cut.
+	e.drv.Rewrite = nil
+	for body, want := range map[string]string{"a picture": "a picture", "x " + tok + " after": "x "} {
+		e.BMC.SetLaunch("image/bmp", "", body)
+		if got := e.ask(t, c, "GET", drivertest.PathLaunch, "").Body.String(); !strings.HasPrefix(want, got) || body == want && got != want {
+			t.Fatalf("picture %q: %q", body, got)
 		}
 	}
 	// Only the driver's own paths are buffered: the panel passes as is.

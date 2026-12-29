@@ -199,7 +199,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, ps *session) {
 			return
 		}
 	}
-	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK {
+	if rw, ok := rewrites(up, r); ok && resp.StatusCode == http.StatusOK && !drivers.Picture(resp) {
 		// Buffered and rewritten by the driver; never passed unrewritten.
 		out, ok := s.rewrite(x, r, resp, up, rw, origin)
 		if !ok {
