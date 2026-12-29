@@ -562,6 +562,13 @@ export const bmcDrivers = ['', 'idrac', 'ilo', 'supermicro', 'redfish'] as const
 /** The drivers that can log in to a panel, each behind a switch per endpoint. */
 export const loginDrivers: Record<string, string> = { idrac: 'iDRAC 8 and 9', ilo: 'iLO 5 and 6', supermicro: 'Supermicro X11 to X13' };
 
+/** What of it was tried on real cards (docs/SUPPORT.md). */
+export const loginTried: Record<string, string> = {
+  idrac: 'Tried on one iDRAC 9 and one iDRAC 8. The virtual console of an iDRAC 8 does not work through Lumarack. An iDRAC 7 or older was not tried, and Lumarack does not log in to it by itself.',
+  ilo: 'Not tried on a real iLO yet.',
+  supermicro: 'The panel was tried on one Supermicro board, its console not yet.',
+};
+
 /** What only VNC and RDP endpoints have (R0.11): the path, and RDP's login name and sharing. */
 export interface RemoteSettings {
   via?: 'network' | 'ssh';

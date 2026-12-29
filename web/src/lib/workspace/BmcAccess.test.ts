@@ -34,6 +34,16 @@ describe('BmcAccess', () => {
     expect(onOpenPanel).toHaveBeenCalledOnce();
   });
 
+  it('says of an iLO that nobody tried a real one, and nothing of the others', () => {
+    const props = { workspace, hostId: 'h1', hostName: 'db-01', onOpenPanel: vi.fn(), onOpenDirect: vi.fn() };
+    fakeServer({});
+    const { unmount } = render(BmcAccess, { context: apiContext(new Api(() => {})), props: { ...props, endpoint: { ...endpoint(false), driver: 'ilo' } as Endpoint } });
+    expect(screen.getByText(/Not tried on a real iLO yet/)).toHaveTextContent('then use “Open directly”');
+    unmount();
+    show(null, false);
+    expect(screen.queryByText(/Not tried on a real/)).toBeNull();
+  });
+
   it('never shows a code it does not know', async () => {
     show(state('constructor'));
     expect(await screen.findByText(/The login failed\./)).not.toHaveTextContent('constructor');

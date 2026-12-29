@@ -9,7 +9,7 @@
   import { errorText, getApi } from '../api';
   import Button from '../components/Button.svelte';
   import { teamId } from '../team/team';
-  import { bmcLogin, loginDrivers, turnOnBmcLogin, type BmcLogin, type Endpoint, type Workspace } from './api';
+  import { bmcLogin, loginDrivers, loginTried, turnOnBmcLogin, type BmcLogin, type Endpoint, type Workspace } from './api';
   import { loginProblem } from './bmc-login';
   import BmcLoginCopy from './BmcLoginCopy.svelte';
 
@@ -82,6 +82,9 @@
     {/if}
   </div>
   {#if error}<p class="lr-field__error" role="alert">{error}</p>{/if}
+{/if}
+{#if onOpenPanel && endpoint.kind === 'bmc' && endpoint.driver === 'ilo'}
+  <p class="small muted">{loginTried.ilo} Parts of its panel or console may not work{teamId ? '.' : ': then use “Open directly”.'}</p>
 {/if}
 {#if !teamId}
   <div class="direct">

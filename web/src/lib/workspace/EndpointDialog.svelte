@@ -14,7 +14,7 @@
   import { isRemoteKind } from '../remote/remote';
   import RemoteFields from '../remote/RemoteFields.svelte';
   import VncCredential from '../remote/VncCredential.svelte';
-  import { bmcDrivers, endpointKinds, loginDrivers, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
+  import { bmcDrivers, endpointKinds, loginDrivers, loginTried, type ConnectionTest, type Endpoint, type EndpointInput, type EndpointKind, type ProfileName } from './api';
   import { defaultPorts } from './newhost';
 
   interface Props {
@@ -200,7 +200,7 @@
           <p id="{uid}-auto-help" class="lr-field__help">
             Meant for {loginDrivers[driver]}. When a panel opens, Lumarack logs in with the stored BMC login, after the
             certificate check. If that fails, it says why and offers the card's own login page. Experimental: parts of a panel or
-            its console may not work.
+            its console may not work. {loginTried[driver]}
             {#if !isAdmin}Only an admin can change this.{/if}
           </p>
         </div>
