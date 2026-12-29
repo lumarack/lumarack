@@ -210,7 +210,7 @@ export class UserSettings {
   get hostClick(): NonNullable<Settings['hostClick']> {
     return this.values.hostClick ?? 'details';
   }
-  /** Where Remote Desktop opens (R0.20A). */
+  /** Where Remote Desktop opens (R0.19D). */
   get rdpOpen(): NonNullable<Settings['rdpOpen']> {
     return this.values.rdpOpen ?? 'inside';
   }

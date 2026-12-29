@@ -604,7 +604,7 @@
   function openRdp(hostId: string, endpointId: string) {
     if (current && canConnect) rdp = { ws: current.id, hostId, endpointId };
   }
-  /** A VNC or Remote Desktop pane, or the dialog of this computer's own client when that is the setting (R0.20A). */
+  /** A VNC or Remote Desktop pane, or the dialog of this computer's own client when that is the setting (R0.19D). */
   function openRemote(h: { id: string; name: string }, environment: Environment | null, e: Endpoint) {
     if (e.kind === 'rdp' && settings.rdpOpen === 'client') openRdp(h.id, e.id);
     else if (isRemoteKind(e.kind)) openTerminal(h, environment, e, e.kind);

@@ -1,5 +1,5 @@
 <!--
-  One Remote Desktop inside Lumarack (R0.20A). Before a login is typed, the
+  One Remote Desktop inside Lumarack (R0.19D). Before a login is typed, the
   server's certificate is read: only one that a workspace admin confirmed
   lets the login form appear, and the server side compares it again when the
   screen connects (T227). On a prod host the name is typed first. The

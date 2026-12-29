@@ -1,4 +1,4 @@
-// Fits IronRDP, the Remote Desktop viewer (R0.20A), to the page's policy at
+// Fits IronRDP, the Remote Desktop viewer (R0.19D), to the page's policy at
 // build time (T229). Its compiled part sits in the script as a data: address,
 // which connect-src forbids: it becomes a file of its own. It opens its own
 // WebSocket: it gets one from Lumarack instead. And it could make web

@@ -1,4 +1,4 @@
-// The Remote Desktop viewer (R0.20A): IronRDP, compiled to WebAssembly, is
+// The Remote Desktop viewer (R0.19D): IronRDP, compiled to WebAssembly, is
 // loaded with the first pane that opens one. This is all that touches it: it
 // draws into one canvas, gets keys and the pointer, and hands on text only
 // within limits (T229). The login goes to it and is dropped here.

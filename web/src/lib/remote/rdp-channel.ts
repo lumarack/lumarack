@@ -1,4 +1,4 @@
-// The one connection the Remote Desktop viewer can open (R0.20A, T229). The
+// The one connection the Remote Desktop viewer can open (R0.19D, T229). The
 // viewer asks for a socket by address; rdp-plugin.ts sends that here, and it
 // gets the channel a pane made for it, once, or nothing. No address it names
 // is ever connected to.

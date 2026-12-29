@@ -1,5 +1,5 @@
 // Package remotex opens the connections behind a host's VNC and RDP
-// endpoints (R0.11, R0.20A, T119–T125, T227–T230): rbac and the prod confirmation first, then
+// endpoints (R0.11, R0.19D, T119–T125, T227–T230): rbac and the prod confirmation first, then
 // a TCP connection that is direct, through the host's jump host or through
 // the host's own SSH connection. The only credential it ever uses on a target
 // is a VNC endpoint's stored password, to answer the server's challenge

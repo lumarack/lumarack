@@ -53,7 +53,7 @@ type Settings struct {
 	Bell            *string `json:"bell,omitempty"`
 	HostClick       *string `json:"hostClick,omitempty"`
 	// RDPOpen is where Remote Desktop opens: inside Lumarack, the default,
-	// or in this computer's own client (R0.20A).
+	// or in this computer's own client (R0.19D).
 	RDPOpen           *string `json:"rdpOpen,omitempty"`
 	NewHostEnv        *string `json:"newHostEnvironment,omitempty"`
 	Recover           *bool   `json:"recover,omitempty"`

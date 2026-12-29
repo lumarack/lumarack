@@ -1,4 +1,4 @@
-// One Remote Desktop inside Lumarack (R0.20A): the pane's WebSocket carries
+// One Remote Desktop inside Lumarack (R0.19D): the pane's WebSocket carries
 // the viewer's bytes in binary frames and Lumarack's own words in text, as a
 // VNC screen's does. The login goes to the viewer only; nothing is stored.
 import { lockedKeyOf, type LockedKey } from '../api';

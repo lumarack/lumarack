@@ -23,7 +23,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/remotex/internal/rdpgate"
 )
 
-// Remote Desktop inside Lumarack (R0.20A, T227-T230). The viewer in the page
+// Remote Desktop inside Lumarack (R0.19D, T227-T230). The viewer in the page
 // speaks RDP and logs in; this side dials, makes the TLS connection and lets
 // the viewer go on only when the server shows the certificate that a
 // workspace admin confirmed. With NLA the login is encrypted for the server

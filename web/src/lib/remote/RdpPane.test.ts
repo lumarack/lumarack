@@ -1,4 +1,4 @@
-// Remote Desktop in panes (R0.20A), with a stand-in for the viewer: what it
+// Remote Desktop in panes (R0.19D), with a stand-in for the viewer: what it
 // is given, when, and what the pane does with its end.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

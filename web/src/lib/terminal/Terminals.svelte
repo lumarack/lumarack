@@ -107,7 +107,7 @@
     newTabItems?: () => MenuItem[];
     /** Opens the same targets again in a new tab, through the checks of a normal open. */
     onDuplicate?: (tab: number) => void;
-    /** Opens an RDP pane's target in this computer's own client (R0.20A); absent in pop-out windows. */
+    /** Opens an RDP pane's target in this computer's own client (R0.19D); absent in pop-out windows. */
     onRdpClient?: (pane: Pane) => void;
     /** Moves a VNC or RDP pane to another window, where it waits disconnected (R0.11). */
     onVncWindow?: (pane: Pane) => void;

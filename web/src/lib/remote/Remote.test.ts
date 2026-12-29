@@ -50,7 +50,7 @@ describe('Remote Desktop', () => {
     expect(rdpFileName('a'.repeat(81))).toBe('remote-desktop.rdp');
   });
 
-  it('opens inside Lumarack unless the user chose their own client (R0.20A)', async () => {
+  it('opens inside Lumarack unless the user chose their own client (R0.19D)', async () => {
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}

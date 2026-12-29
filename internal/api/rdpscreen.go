@@ -13,7 +13,7 @@ import (
 	"github.com/lumarack/lumarack/internal/core/sshx"
 )
 
-// Remote Desktop inside Lumarack (R0.20A): the certificate a server shows,
+// Remote Desktop inside Lumarack (R0.19D): the certificate a server shows,
 // its confirmation, and the relay of the viewer in the page.
 
 // rdpCertJSON is a certificate as the page shows it. The name is the

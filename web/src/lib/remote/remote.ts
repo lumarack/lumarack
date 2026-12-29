@@ -12,7 +12,7 @@ const endpointPath = (ws: string, host: string, ep: string) =>
   `/api/workspaces/${enc(ws)}/hosts/${enc(host)}/endpoints/${enc(ep)}`;
 
 export const vncPath = (ws: string, host: string, ep: string) => `${endpointPath(ws, host, ep)}/vnc`;
-/** The socket of a Remote Desktop inside Lumarack (R0.20A). */
+/** The socket of a Remote Desktop inside Lumarack (R0.19D). */
 export const rdpScreenPath = (ws: string, host: string, ep: string) => `${endpointPath(ws, host, ep)}/rdp`;
 export const rdpFilePath = (ws: string, host: string, ep: string, confirmProd: boolean) =>
   `${endpointPath(ws, host, ep)}/rdp-file${confirmProd ? '?confirm=prod' : ''}`;

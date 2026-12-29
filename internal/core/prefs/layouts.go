@@ -54,7 +54,7 @@ const (
 	KindLocal = "local"
 	// KindVNC is a VNC screen (R0.11): a host and its VNC endpoint.
 	KindVNC = "vnc"
-	// KindRDP is a Remote Desktop inside Lumarack (R0.20A): a host and its
+	// KindRDP is a Remote Desktop inside Lumarack (R0.19D): a host and its
 	// RDP endpoint.
 	KindRDP = "rdp"
 )
