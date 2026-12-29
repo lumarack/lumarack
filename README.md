@@ -47,7 +47,7 @@ Most infrastructure teams juggle browser bookmarks for BMC panels, a password ma
 **Connect**
 - SSH terminals with tabs, split panes, jump hosts, macros and recording; SFTP between this computer and servers, or from server to server
 - BMC panels through an isolating proxy, with certificates an admin confirms; Redfish health, power and virtual media
-- VNC, Remote Desktop through your computer's own client, and Telnet (off until an admin turns it on)
+- VNC and Remote Desktop, inside Lumarack or in your computer's own client, and Telnet (off until an admin turns it on)
 
 **Look after servers**
 - A page for each Linux host: overview, Docker, services, logs, cron, updates (apt, dnf, zypper, pacman) and a security check. For root it asks for the sudo password and never stores it.

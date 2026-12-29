@@ -342,9 +342,15 @@ Lumarack cannot learn other addresses that reach it: the container host's LAN ad
 A host can have VNC and RDP targets (default ports 5900 and 3389). Operators and admins open them; nothing connects until you click.
 
 - **VNC** is shown inside Lumarack. The server relays between your browser and the target. It is often unencrypted, so prefer **through SSH**: the target is then reached through the host's own SSH connection, and `127.0.0.1` means the host itself. You type the password; Lumarack keeps it in the page's memory only and never stores it. The clipboard is off in both directions until you switch it on for the pane.
-- **Remote Desktop** is opened in your computer's own client: the desktop app on Windows starts Remote Desktop Connection, on Linux Remmina if it is installed; in the browser you download an `.rdp` file. Drives, printers and the clipboard are shared only if the target says so (Remmina cannot share drives). Lumarack never passes or stores the password. A target behind SSH or a jump host can be opened from the desktop app only; the client then connects to a local address and warns about the certificate's name.
+- **Remote Desktop** opens inside Lumarack, in a tab like a terminal. Each user can change that under **Settings, Hosts, Open Remote Desktop**.
+  - **Certificate:** before anyone can log in, a workspace admin confirms the server's certificate once. Compare the SHA-256 in Lumarack with the one on the server, in PowerShell as administrator: `Get-ChildItem 'Cert:\LocalMachine\Remote Desktop' | ForEach-Object { $_.GetCertHashString('SHA256') }`. Its key must be RSA of 2048 bits or more, ECDSA P-256 or larger, or Ed25519. When the server later shows another one, Lumarack stops before the login and an admin has to compare again. Windows makes a new self-signed certificate about every six months; a certificate from your own authority lasts longer.
+  - **Login:** you type the password for each connection. It is not stored. A server with Network Level Authentication, the default of Windows, gets it encrypted for that server alone: Lumarack cannot read it. With a server without it, such as xrdp, the password passes through Lumarack's memory, and the login form says so. Only NTLM logins work, no Kerberos: members of the group *Protected Users*, and servers that refuse NTLM, need the other way.
+  - **Shared:** clipboard text of up to 64 KiB, and only when you choose it (the target's setting is the suggestion). Drives, printers and sound are not shared inside Lumarack.
+  - **Servers:** TLS 1.2 or newer, so Windows Server 2012 R2 and later. The screen follows the size of the pane.
+  - It works through SSH and jump hosts, and in the browser as well as in the desktop app.
+- **Remote Desktop in your computer's own client** is the other way: the desktop app on Windows starts Remote Desktop Connection, on Linux Remmina if it is installed; in the browser you download an `.rdp` file. Drives, printers and the clipboard are shared only if the target says so (Remmina cannot share drives). Lumarack never passes or stores the password. A target behind SSH or a jump host can be opened from the desktop app only; the client then connects to a local address and warns about the certificate's name.
 
-The server applies the same address rules as for Telnet (below) to a direct VNC target: it may not point at Lumarack itself.
+The server applies the same address rules as for Telnet (below) to a direct VNC or Remote Desktop target: it may not point at Lumarack itself.
 
 ## Files
 
@@ -465,7 +471,7 @@ Some features are off until someone turns them on, or are open only to some role
 - **Port forwards** (desktop app only): **Forward a port** under an SSH endpoint of a host. The forward listens on `127.0.0.1` on your computer.
 - **Serial console** (desktop app only): the **Serial console…** button above the host tree, for operators and admins. On Linux your user needs access to the device, usually through the `dialout` group (`uucp` on some distributions); sign in again after joining it.
 - **Local terminal** (desktop app only): shells of this computer (PowerShell, Command Prompt, WSL distributions, Git Bash; on Linux your login shell) in the same tabs and splits as hosts. Off until you turn it on under **Settings**; the operating system then asks in its own dialog. A shell has your rights on this computer.
-- **VNC**: add a VNC target to a host, like any endpoint. See [VNC and Remote Desktop](#vnc-and-remote-desktop).
+- **VNC and Remote Desktop**: add a VNC or RDP target to a host, like any endpoint. See [VNC and Remote Desktop](#vnc-and-remote-desktop).
 - **Files**: the **Files** pane of an SSH terminal shows the host beside another host or, in the desktop app, a folder of this computer. See [Files](#files).
 
 ### Run command output
