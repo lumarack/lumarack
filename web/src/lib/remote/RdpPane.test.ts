@@ -222,11 +222,26 @@ describe('a Remote Desktop pane', () => {
     await connect();
     expect(viewer.login).toMatchObject({ username: 'bob', domain: 'OTHER' });
     const say = (text: string) => (viewer.options.remoteClipboardChangedCallback as (d: unknown) => void)({ items: () => [{ mimeType: () => 'text/plain', value: () => text }] });
+    // Closed, the panel takes no room; the button says that something came.
+    expect(pane().queryByLabelText('Remote clipboard')).not.toBeInTheDocument();
     say('from there');
+    await fireEvent.click(await pane().findByRole('button', { name: 'Clipboard: new' }));
     await waitFor(() => expect(pane().getByLabelText('Remote clipboard')).toHaveValue('from there'));
     say('x'.repeat((64 << 10) + 1));
     expect(await pane().findByText(/over 64 KiB was not taken/)).toBeInTheDocument();
     expect(pane().getByLabelText('Remote clipboard')).toHaveValue('from there');
+    await fireEvent.click(pane().getByRole('button', { name: 'Close' }));
+    expect(pane().getByRole('button', { name: 'Clipboard' })).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(canvas());
+  });
+
+  it('has the way out of a full screen in its own header', async () => {
+    await start();
+    await connect();
+    await fireEvent.click(pane().getByRole('button', { name: /Maximize pane/ }));
+    await fireEvent.click(await pane().findByRole('button', { name: 'Exit full screen' }));
+    expect(tabs.maximized).toBeNull();
+    expect(pane().queryByRole('button', { name: 'Exit full screen' })).not.toBeInTheDocument();
   });
 
   it('sends keys by place, lock keys as they stand, and lets go of all on Alt+Shift+Up', async () => {
@@ -250,7 +265,7 @@ describe('a Remote Desktop pane', () => {
     expect(document.activeElement?.tagName).toBe('BUTTON');
     expect(viewer.session.releaseAllInputs).toHaveBeenCalled();
     expect(viewer.inputs).toHaveLength(2);
-    await fireEvent.click(pane().getByRole('button', { name: 'Send Ctrl+Alt+Del' }));
+    await fireEvent.click(pane().getByRole('button', { name: 'Ctrl+Alt+Del' }));
     expect(viewer.inputs[2]).toBe(`down 29, down 56, down ${0xe053}, up ${0xe053}, up 56, up 29`);
   });
 

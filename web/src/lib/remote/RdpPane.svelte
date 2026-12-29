@@ -15,7 +15,7 @@
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { errorText, getApi, type LockedKey, type SocketTicket } from '../api';
   import { fieldPasteKeys, readClipboard } from '../clipboard';
   import Badge from '../components/Badge.svelte';
@@ -48,13 +48,15 @@
     onReconnect: () => void;
     onShowHostKey: () => void;
     onMaximize?: () => void;
+    /** The ways out of a full screen, which here stand in the header: the remote screen needs the room. */
+    exits?: Snippet;
     /** Opens this screen in another window, disconnected there; absent where it cannot. */
     onNewWindow?: () => void;
     /** Opens the target in this computer's own client; absent in pop-out windows. */
     onClient?: () => void;
   }
 
-  let { pane, visible, focused = false, focusAsk = 0, isShortcut, onSplit, onClose, ownTab, onReconnect, onShowHostKey, onMaximize, onNewWindow, onClient }: Props = $props();
+  let { pane, visible, focused = false, focusAsk = 0, isShortcut, onSplit, onClose, ownTab, onReconnect, onShowHostKey, onMaximize, exits, onNewWindow, onClient }: Props = $props();
 
   const api = getApi();
   const ask = untrack(() => new SshAsk(api, { workspace: pane.workspace, hostId: pane.hostId, hostName: pane.hostName, endpointId: pane.endpointId }));
@@ -86,6 +88,12 @@
   let opening = $state(false);
   let outgoing = $state('');
   let copied = $state('');
+  /** The clipboard panel lies over the screen, so that the server's screen keeps its size. */
+  let clipOpen = $state(false);
+  /** What the panel says, and what it said when it was last open. */
+  const clipSays = $derived(session ? session.notice + session.clipboardText : '');
+  let clipSaid = $state('');
+  const clipNews = $derived(!clipOpen && !!clipSays && clipSays !== clipSaid);
 
   const connected = $derived(session?.phase === 'connected');
   /** The certificate is the confirmed one, and nothing is connected or connecting. */
@@ -316,6 +324,12 @@
     canvas?.focus({ preventScroll: true });
   }
 
+  function toggleClip() {
+    clipOpen = !clipOpen;
+    clipSaid = clipSays;
+    if (!clipOpen) canvas?.focus({ preventScroll: true });
+  }
+
   async function copy() {
     copied = '';
     try {
@@ -351,11 +365,10 @@
 
 <section class="pane" class:hidden={!visible} aria-label="Remote Desktop of {pane.hostName}">
   <header class="head edge-{env}" class:focused bind:this={head}>
-    <span class="label name">{pane.hostName}</span>
+    <span class="label name" title={pane.endpoint}>{pane.hostName}</span>
     <EnvironmentTag environment={pane.environment} />
-    <Badge status="unknown" label="Remote Desktop" />
-    <span class="mono-small muted" title={pane.endpoint}>{pane.endpoint}</span>
-    {#if session?.path && session.phase !== 'closed'}<span class="small muted">{pathText[session.path]}</span>{/if}
+    {#if !connected}<Badge status="unknown" label="Remote Desktop" />{/if}
+    <span class="mono-small muted" class:spare={connected} title={session?.path ? `${pane.endpoint}. ${pathText[session.path]}` : pane.endpoint}>{pane.endpoint}</span>
     <span class="state small">
       {#if failure}
         <span role="status">Not connected</span>
@@ -375,11 +388,25 @@
         <span role="status">Asking the server…</span>
       {/if}
     </span>
+    {#if connected}
+      <button type="button" class="act" aria-label="Type on screen" title="Gives the keyboard to the remote screen. Alt+Shift+Up takes it back." onclick={() => canvas?.focus()}>
+        <Keyboard size={16} aria-hidden="true" />
+      </button>
+      <Button variant="ghost" title="Sends Ctrl+Alt+Del to the server" onclick={() => press('ControlLeft', 'AltLeft', 'Delete')}>Ctrl+Alt+Del</Button>
+      <Button variant="ghost" title="Opens the server's Start menu" onclick={() => press('MetaLeft')}>Windows key</Button>
+      {#if clipboard}
+        <Button variant="ghost" aria-expanded={clipOpen} title="Clipboard text from and to the server" onclick={toggleClip}>
+          Clipboard{clipNews ? ': new' : ''}
+        </Button>
+      {/if}
+      <Button variant="ghost" title="Closes this screen; the session on the server goes on" onclick={() => session?.close()}>Disconnect</Button>
+    {/if}
     {#if onNewWindow}
       <Button variant="ghost" title="Disconnects here and opens this screen in another window, where you connect again" onclick={onNewWindow}>
         New window
       </Button>
     {/if}
+    {@render exits?.()}
     {#if onMaximize}
       <button type="button" class="act" aria-label="Maximize pane: {pane.hostName}" title="Maximize pane (Alt+Shift+F)" onclick={onMaximize}>
         <Maximize2 size={16} aria-hidden="true" />
@@ -400,30 +427,6 @@
       </button>
     {/if}
   </header>
-
-  {#if connected}
-    <div class="bar" role="group" aria-label="Remote screen controls">
-      <Button variant="ghost" title="Gives the keyboard to the remote screen" onclick={() => canvas?.focus()}>
-        {#snippet icon()}<Keyboard />{/snippet}Type on screen
-      </Button>
-      <Button variant="ghost" onclick={() => press('ControlLeft', 'AltLeft', 'Delete')}>Send Ctrl+Alt+Del</Button>
-      <Button variant="ghost" title="Opens the server's Start menu" onclick={() => press('MetaLeft')}>Windows key</Button>
-      <Button variant="ghost" title="Closes this screen; the session on the server goes on" onclick={() => session?.close()}>Disconnect</Button>
-      <span class="small muted">Alt+Shift+Up releases the keyboard from the remote screen.</span>
-    </div>
-    {#if clipboard && session}
-      <div class="clip">
-        <label class="lr-field__label" for="{uid}-in">Remote clipboard</label>
-        <textarea id="{uid}-in" class="lr-input lr-input--mono" rows="2" readonly value={session.clipboardText}></textarea>
-        <Button disabled={!session.clipboardText} onclick={copy}>Copy to this computer</Button>
-        <label class="lr-field__label" for="{uid}-out">Text to send</label>
-        <textarea id="{uid}-out" class="lr-input lr-input--mono" rows="2" bind:value={outgoing}></textarea>
-        <Button disabled={!outgoing} onclick={() => session?.sendClipboard(outgoing) && (outgoing = '')}>Send text</Button>
-        <Button onclick={sendMine}>Send my clipboard</Button>
-        <span class="small muted" role="status">{session.notice || copied}</span>
-      </div>
-    {/if}
-  {/if}
 
   {#if pane.disconnected}
     <div class="ended">
@@ -514,6 +517,7 @@
         <input type="checkbox" bind:checked={clipboard} />
         Share clipboard text with the server
       </label>
+      <p class="small muted">The remote screen takes every key. Alt+Shift+Up gives the keyboard back.</p>
       {#if loginError}<p class="lr-field__error" role="alert">{loginError}</p>{/if}
       <div class="lr-dialog__actions">
         {@render client()}
@@ -540,6 +544,7 @@
       tabindex={connected ? 0 : -1}
       role="application"
       aria-label="Remote screen of {pane.hostName}"
+      aria-describedby="{uid}-keys"
       onkeydown={onKey}
       onkeyup={onKey}
       onblur={() => session?.viewer?.releaseKeys()}
@@ -548,7 +553,23 @@
       onpointermove={(e) => connected && session?.viewer?.move(e)}
       oncontextmenu={(e) => e.preventDefault()}
     ></canvas>
+    <span id="{uid}-keys" hidden>Alt+Shift+Up releases the keyboard.</span>
     <canvas class="pointer" bind:this={pointer} hidden aria-hidden="true"></canvas>
+    {#if connected && clipboard && clipOpen && session}
+      <div class="clip" role="group" aria-label="Clipboard">
+        <label class="lr-field__label" for="{uid}-in">Remote clipboard</label>
+        <textarea id="{uid}-in" class="lr-input lr-input--mono" rows="3" readonly value={session.clipboardText}></textarea>
+        <Button disabled={!session.clipboardText} onclick={copy}>Copy to this computer</Button>
+        <label class="lr-field__label" for="{uid}-out">Text to send</label>
+        <textarea id="{uid}-out" class="lr-input lr-input--mono" rows="3" bind:value={outgoing}></textarea>
+        <div class="lr-dialog__actions">
+          <Button disabled={!outgoing} onclick={() => session?.sendClipboard(outgoing) && (outgoing = '')}>Send text</Button>
+          <Button onclick={sendMine}>Send my clipboard</Button>
+        </div>
+        <span class="small muted" role="status">{session.notice || copied}</span>
+        <Button variant="ghost" onclick={toggleClip}>Close</Button>
+      </div>
+    {/if}
   </div>
 </section>
 
@@ -571,6 +592,14 @@
     min-width: 0;
     min-height: 0;
     background: var(--bg-000);
+    container-type: inline-size;
+  }
+
+  /* One row in most panes: the remote screen needs the height. The name's tooltip has the address too. */
+  @container (max-width: 72rem) {
+    .spare {
+      display: none;
+    }
   }
 
   .hidden {
@@ -578,8 +607,6 @@
   }
 
   .head,
-  .bar,
-  .clip,
   .ended {
     display: flex;
     flex-wrap: wrap;
@@ -629,9 +656,22 @@
     flex: 1;
   }
 
-  .clip textarea {
-    flex: 1;
-    min-width: 12rem;
+  .clip {
+    position: absolute;
+    top: var(--space-2);
+    right: var(--space-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    width: 24rem;
+    max-width: calc(100% - 2 * var(--space-2));
+    max-height: calc(100% - 2 * var(--space-2));
+    overflow: auto;
+    padding: var(--space-3);
+    background: var(--bg-100);
+    color: var(--ink-100);
+    border: 1px solid var(--border-200);
+    border-radius: var(--radius-md);
   }
 
   .login {
@@ -708,7 +748,7 @@
   }
 
   /* The ring shows that the keyboard is on the remote screen. */
-  .screen:focus-within {
+  .screen:has(canvas:focus) {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }

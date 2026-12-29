@@ -632,13 +632,8 @@
           ondragleave={(e) => dragLeave(e, p.id)}
           ondrop={(e) => drop(e, p.id)}
         >
-          {#if tabs.maximized === p.id}
-            <div class="maxbar">
-              <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
-                {#snippet icon()}<Minimize />{/snippet}Exit full screen
-              </Button>
-              {#if screenMode.active}{@render screenButton()}{/if}
-            </div>
+          {#if tabs.maximized === p.id && p.kind !== 'rdp'}
+            <div class="maxbar">{@render exits()}</div>
           {/if}
           {#if p.kind === 'empty'}
             <EmptyPane
@@ -686,6 +681,7 @@
               ownTab={ownTab(p, tab)}
               onReconnect={() => tabs.reconnect(p.id)}
               onShowHostKey={() => onShowHostKey(p)}
+              exits={tabs.maximized === p.id ? exits : undefined}
               onMaximize={tabs.maximized === p.id ? undefined : () => ((tab.focused = p.id), (tabs.maximized = p.id), tabs.focusAsks++)}
               onNewWindow={onVncWindow ? () => onVncWindow(p) : undefined}
               onClient={onRdpClient ? () => onRdpClient(p) : undefined}
@@ -805,6 +801,13 @@
     onClose={() => (broadcast.picking = null)}
   />
 {/if}
+
+{#snippet exits()}
+  <Button onclick={() => ((tabs.maximized = null), tabs.focusAsks++)} title="Exit full screen (Alt+Shift+F)">
+    {#snippet icon()}<Minimize />{/snippet}Exit full screen
+  </Button>
+  {#if screenMode.active}{@render screenButton()}{/if}
+{/snippet}
 
 {#snippet screenButton()}
   <Button variant="ghost" title={screenMode.active ? 'Exit window full screen' : 'Full screen window'} onclick={() => void screenMode.toggle()}>
